@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import type { Draft, SessionControls } from '@acpira/shared/transcript';
 import { BUILTIN_AGENT_ID } from '@acpira/shared/providers';
 import type { ComposerProps } from '../chat/Composer';
+import { composerCommands } from '../chat/slashCommands';
 import { pendingPlanReview, reviseOption } from '../chat/planReview';
 import { compactingNow } from '../chat/usageBreakdown';
 import { panel } from '../panel/store';
@@ -11,13 +12,15 @@ const EMPTY_CONTROLS: SessionControls = { modes: [], options: [] };
 
 type ComposerInputs = Pick<ShellProps,
   'on' | 'onOpenSettings' | 'pluginView' | 'runDevice' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'turns' | 'earlier' | 'noProject' | 'cwd' | 'theme'
-  | 'controls' | 'hidden' | 'usage' | 'commands' | 'compactAt' | 'steerQueued' | 'personas' | 'modelMemory' | 'modelShapes' | 'sidekickShapes'>;
+  | 'controls' | 'hidden' | 'usage' | 'commands' | 'goalActions' | 'compactAt' | 'steerQueued' | 'personas' | 'modelMemory' | 'modelShapes' | 'sidekickShapes'>;
 
 // The main composer's props: a plugin view's routed composer, else the session's own.
 export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: ComposerProps['onNotice']): ComposerProps {
   const { on } = p;
   const isPluginView = !!p.pluginView;
   const pluginComposer = p.pluginView?.composer?.enabled ? p.pluginView.composer : undefined;
+  const canSetGoal = !!p.goalActions?.includes('set');
+  const commands = useMemo(() => composerCommands(p.commands, canSetGoal), [p.commands, canSetGoal]);
   // With steering on, a message sent mid-turn joins that turn right away; a queued row's button steers the rest
   const steering = !!p.steerQueued && p.running;
   // A plan card waiting on the user turns the composer into its revision box, as Cursor's "Steer the plan": a send answers
@@ -59,8 +62,8 @@ export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: 
     // Picks stay open while the session starts: the host defers them over the held settings and replays them once the
     // agent is up (`defer_pick`), so the chip is never dead during a slow CLI spawn
     controlsLocked: (p.status !== 'ready' && p.status !== 'starting') || p.runDevice?.state === 'control',
-    theme: p.theme, turnCount, compacting: isCompacting, controls: p.controls, hidden: p.hidden?.[p.agent.id],
-    usage: p.usage, commands: p.commands, compactAt: p.compactAt, cwd: p.cwd ?? '',
+    theme: p.theme, turnCount, compacting: isCompacting, controls: p.controls, agentId: p.agent.id, hidden: p.hidden?.[p.agent.id],
+    usage: p.usage, commands, compactAt: p.compactAt, cwd: p.cwd ?? '',
     onSend: reviseBlock && reviseChoice && p.activeSessionId ? (text: string, attachments: Draft[]) => {
       on.permission(p.activeSessionId!, reviseBlock, reviseChoice);
       on.send(text, attachments);
@@ -77,5 +80,5 @@ export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: 
       }
       : undefined,
     canAddModel: p.agent.id === BUILTIN_AGENT_ID,
-  }), [isPluginView, pluginComposer, p.running, stoppable, steering, reviseBlock, reviseChoice, p.activeSessionId, on.permission, p.noProject, p.status, p.runDevice?.state, p.theme, turnCount, isCompacting, p.controls, p.hidden, p.agent.id, p.usage, p.commands, p.compactAt, p.cwd, on.send, on.searchFiles, notice, on.stop, on.setMode, on.setConfig, on.compact, p.personas, p.onOpenSettings, p.modelMemory, p.modelShapes, p.sidekickShapes]);
+  }), [isPluginView, pluginComposer, p.running, stoppable, steering, reviseBlock, reviseChoice, p.activeSessionId, on.permission, p.noProject, p.status, p.runDevice?.state, p.theme, turnCount, isCompacting, p.controls, p.hidden, p.agent.id, p.usage, commands, p.compactAt, p.cwd, on.send, on.searchFiles, notice, on.stop, on.setMode, on.setConfig, on.compact, p.personas, p.onOpenSettings, p.modelMemory, p.modelShapes, p.sidekickShapes]);
 }

@@ -24,7 +24,7 @@ import { droppedPathResolver, hostDragPaths } from '../vscodeApi';
 import { carriesDrafts, droppedDrafts, pastedSessions } from './pageDrag';
 import { SessionTitleContext } from '../markdown/fileLinks';
 import { MentionList, mentionAt, personaOfHit, useMentionHits, type MentionPersona } from './Mention';
-import { SlashList, commandAt, commandHint, completeCommand, isHostAction, promptMarks, useSlashHits, type HostAction, type SlashHit } from './Slash';
+import { PROMPT_COMMANDS, SlashList, commandAt, commandHint, completeCommand, isHostAction, promptCommand, promptMarks, removeCommand, useSlashHits, type HostAction, type PromptCommand, type SlashHit } from './Slash';
 import { accessIcon, accessLabel, modeHint, modeIcon, modeLabel, modeName, type ModeIcon } from './modeIcons';
 import { ModelControl, OptionControl, ReasoningControl } from './ModelPicker';
 import { ContextRing } from './ContextUsage';
@@ -49,6 +49,8 @@ export interface ComposerProps {
   sidekickLive?: boolean;
   // Text + send locked for login / error / read-only. Starting still accepts a first prompt into the queue
   disabled?: boolean;
+  // Keep the local text editable while send, stop, commands and session controls remain unavailable.
+  draftOnly?: { placeholder: string; toolbar: ReactNode };
   // Mode / model chips stay inert until session/new has real controls
   controlsLocked?: boolean;
   theme: 'dark' | 'light';
@@ -127,7 +129,7 @@ export const Composer = memo(function Composer(p: ComposerProps) {
   return (
     <div className={cn(p.edit ? 'min-w-0' : flush ? 'pt-0' : 'px-dock pb-dock')}>
       <WorkingBeam active={beamActive} theme={p.theme} field={p.resetKey}>
-        <ComposerField {...p} onBeam={setBeamActive} />
+        <ComposerField {...p} disabled={p.disabled || !!p.draftOnly} onBeam={setBeamActive} />
       </WorkingBeam>
     </div>
   );
@@ -160,8 +162,15 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   }, []);
   const textNow = useRef('');
   const draftsNow = useRef<Draft[]>([]);
-  const emptyInput = useCallback(() => textNow.current.length === 0 && draftsNow.current.length === 0, []);
-  const { text, setText: updateText, drafts, setDrafts } = useComposerDraft(p.draftKey, p.edit?.text, p.main ? { focus: focusInput, empty: emptyInput, write: writeInput } : undefined);
+  const commandNow = useRef<PromptCommand>(undefined);
+  const emptyInput = useCallback(() => !commandNow.current && textNow.current.length === 0 && draftsNow.current.length === 0, []);
+  const { text, setText: updateText, drafts, setDrafts, command: picked, setCommand } = useComposerDraft(
+    p.draftKey, p.edit?.text, p.main ? { focus: focusInput, empty: emptyInput, write: writeInput } : undefined,
+  );
+  // A start-page draft can move to a different agent. Never prefix a command the new session doesn't offer.
+  const command = useMemo(() => picked && p.commands?.some(c => promptCommand(c) === picked) ? picked : undefined, [picked, p.commands]);
+  commandNow.current = command;
+  const removeTag = useCallback(() => { setCommand(undefined); focusInput(); }, [setCommand, focusInput]);
   typedFallback.current = updateText;
   textNow.current = text;
   draftsNow.current = drafts;
@@ -208,6 +217,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const beamActive = focused || openMenus > 0;
   useLayoutEffect(() => { onBeam(beamActive); }, [onBeam, beamActive]);
   const dim = p.running || p.disabled;
+  const textDisabled = p.disabled && !p.draftOnly;
   const parsedControls = useMemo(() => composerControls(p.controls.options), [p.controls.options]);
   const { models, permission } = parsedControls;
   // Current provider settings supersede learned parameters, including when a model's last level was removed.
@@ -219,10 +229,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // Files are read asynchronously after a paste / drop; sending is held until every read has landed, so a message never leaves without its attachments
   const [reading, setReading] = useState(0);
   const [sending, setSending] = useState(false);
-  const hasContent = text.trim().length > 0 || drafts.length > 0 || !!p.edit?.hasAttachments;
+  // A tag still needs an objective or task. Sending a bare /goal would query the agent instead.
+  const hasContent = text.trim().length > 0 || (!command && (drafts.length > 0 || !!p.edit?.hasAttachments));
   const canSend = !p.disabled && !sending && reading === 0 && hasContent;
   // A follow-up uses the same send path as Enter; pending attachment reads / sends keep it from becoming a stop action.
-  const showStop = (p.stoppable ?? p.running) && !hasContent && reading === 0 && !sending;
+  const showStop = (p.stoppable ?? p.running) && !hasContent && !command && reading === 0 && !sending;
   const sendingRef = useRef(false);
   const resetGen = useRef(0);
   const [lastReset, setLastReset] = useState(p.resetKey);
@@ -276,11 +287,12 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       const included = contexts.filter(contextOn);
       const offeredDrafts = [...(sel ? [sel] : []), ...included.flatMap(c => contextDrafts(c.source, c.items))]
         .filter(l => !drafts.some(d => sameRange(d, l) || sameContext(d, l)));
-      await p.onSend(as ?? text, [...drafts, ...offeredDrafts], invertSteer);
+      await p.onSend(as ?? (command ? `/${command} ${text}` : text), [...drafts, ...offeredDrafts], invertSteer);
       if (offeredOn) markSelectionSent(offered);
       for (const c of included) markContextSent(c);
       if (resetGen.current === gen) {
         setText('');
+        setCommand(undefined);
         setDrafts([]);
         setDismissed(undefined);
         setSlashDismissed(undefined);
@@ -447,7 +459,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     requestAnimationFrame(() => textarea.current?.setSelectionRange(span.start, span.start));
   };
   // / command: a slash at the start or after whitespace with the caret in its token lists the commands the agent advertised for
-  // this session, so a skill can also be called up mid-sentence like an @ mention. Picking completes the token in place (`/name `)
+  // this session, so a skill can also be called up mid-sentence like an @ mention. Most picks complete the token in place (`/name `)
   // — the command goes out through the ordinary send path and the agent runs it; the list is discovery, never a whitelist, so with
   // no match the slash stays plain text. The two lists stay mutually exclusive: the token under the caret starts with @ or /, never both
   const [slashDismissed, setSlashDismissed] = useState<number>();
@@ -485,15 +497,18 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const listed = useMemo(() => (hostCompact ? p.commands?.filter(c => c.name !== 'compact') : p.commands), [p.commands, hostCompact]);
   const slash = useSlashHits(listed, slashLive?.query, hostActions);
   const slashOpen = !!slashLive && slash.hits.length > 0;
+  const tagOf = (hit: SlashHit) => p.main && !p.edit && !isHostAction(hit) ? promptCommand(hit) : undefined;
   const pickCommand = (c: SlashHit) => {
     if (!slashSpan) return;
-    // A host action runs at once and takes its token out of the draft
-    if (isHostAction(c)) {
-      const head = text.slice(0, slashSpan.start);
-      setText(head + text.slice(caret).replace(/^\S*/, '').trimStart());
-      setCaret(head.length);
-      requestAnimationFrame(() => textarea.current?.setSelectionRange(head.length, head.length));
-      c.run();
+    // Host actions run immediately. A goal or swarm instead qualifies just the next send, even when picked
+    // in the middle of a draft. Picking another replaces it rather than nesting slash commands.
+    const tag = tagOf(c);
+    if (tag || isHostAction(c)) {
+      setText(removeCommand(text, slashSpan, caret));
+      setCaret(slashSpan.start);
+      requestAnimationFrame(() => textarea.current?.setSelectionRange(slashSpan.start, slashSpan.start));
+      if (isHostAction(c)) c.run();
+      else setCommand(tag);
       return;
     }
     const next = completeCommand(text, slashSpan, caret, c.name);
@@ -530,9 +545,13 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     if (slashOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); slash.move(e.key === 'ArrowDown' ? 1 : -1); return; }
       if (e.key === 'Escape') { e.preventDefault(); setSlashDismissed(slashSpan!.start); return; }
-      // Tab completes; Enter completes too unless the token already is the active command — then it sends, so `/compact⏎` is one keystroke
+      // Enter picks a tag even on an exact match. Ordinary exact commands still send in one keystroke.
       const hit = slash.hits[slash.active];
-      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && hit && (isHostAction(hit) || hit.name !== slashSpan!.query))) { e.preventDefault(); if (hit) pickCommand(hit); return; }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && hit && (isHostAction(hit) || tagOf(hit) || hit.name !== slashSpan!.query))) {
+        e.preventDefault();
+        if (hit) pickCommand(hit);
+        return;
+      }
     }
     if (mentionOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); move(e.key === 'ArrowDown' ? 1 : -1); return; }
@@ -549,7 +568,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     }
     // Recall never steals selection / modified arrows, completion navigation, or cursor movement inside a message.
     const el = e.currentTarget;
-    if (p.main && !p.edit && !p.disabled && !sending && p.promptHistory &&
+    if (p.main && !p.edit && !command && !p.disabled && !sending && p.promptHistory &&
       (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
       el.selectionStart === el.selectionEnd && (el.selectionStart === 0 || el.selectionStart === text.length)) {
       const next = recall.move(p.promptHistory, text, e.key === 'ArrowUp' ? -1 : 1);
@@ -613,17 +632,18 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         data-main-composer={p.main && !p.edit ? '' : undefined}
         rows={1}
         value={text}
-        disabled={p.disabled || sending}
+        disabled={textDisabled || sending}
         readOnly={rewrite === 'busy'}
         autoFocus={!!p.edit}
-        aria-label={p.edit ? t('history.edit') : t('composer.placeholder')}
+        aria-label={p.draftOnly?.placeholder ?? (p.edit ? t('history.edit') : t('composer.placeholder'))}
         onChange={e => { setText(e.target.value); syncCaret(e.target); }}
         onKeyUp={e => syncCaret(e.currentTarget)}
         onClick={e => syncCaret(e.currentTarget)}
         onSelect={e => syncCaret(e.currentTarget)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
-        placeholder={p.disabled ? t('composer.notReady') : p.placeholder ?? (p.revisePlan ? t('composer.placeholder.revisePlan') : p.running ? t(p.steer ? 'composer.placeholder.steer' : 'composer.placeholder.queue') : t('composer.placeholder'))}
+        placeholder={p.draftOnly ? p.draftOnly.placeholder : p.disabled ? t('composer.notReady') : command ? t(PROMPT_COMMANDS[command].placeholder)
+          : p.placeholder ?? (p.revisePlan ? t('composer.placeholder.revisePlan') : p.running ? t(p.steer ? 'composer.placeholder.steer' : 'composer.placeholder.queue') : t('composer.placeholder'))}
         className={cn(
           // The text starts on the --pad line in every composer; inline editors also match UserMessage's py-gap / gap-gap
           // vertical rhythm so clicking to edit never nudges the text up or down. Do not transition color: toggling
@@ -632,7 +652,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
           p.edit ? 'pt-gap' : 'pt-2.5',
           'max-h-[calc(8*var(--text-1-lh))] placeholder:text-fg-3',
           // Queued / follow-up text while a turn runs stays at full strength; only an unready session dims the field
-          p.disabled ? 'text-fg-3/60 placeholder:text-fg-3/60' : 'text-fg-strong',
+          textDisabled ? 'text-fg-3/60 placeholder:text-fg-3/60' : 'text-fg-strong',
         )}
       />
       {/* The hint sits under the text like a second, faint line: the agent's own wording for what to type after the command */}
@@ -644,6 +664,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       {/* The row keeps a --ctl vertical floor so toolbar height stays consistent across densities and custom plugin slot
           controls; box-content keeps the floor off the padding (under border-box, min-h-ctl minus vertical padding left less than a chip) */}
       <ComposerToolbar
+        draftToolbar={p.draftOnly?.toolbar}
+        agentId={p.agentId}
         resetKey={p.resetKey}
         squeeze={squeeze}
         tight={tight}
@@ -671,6 +693,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         turns={p.turns}
         compactAt={p.compactAt}
         commands={p.commands}
+        command={command}
+        onRemoveCommand={removeTag}
         sessionId={p.sessionId}
         cwd={p.cwd}
         toolbarStart={p.toolbarStart}
@@ -709,6 +733,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
 type ParsedControls = ReturnType<typeof composerControls>;
 
 interface ComposerToolbarProps {
+  draftToolbar?: ReactNode;
   resetKey?: string;
   squeeze: SqueezeLevel;
   tight: boolean;
@@ -737,6 +762,8 @@ interface ComposerToolbarProps {
   turns?: Turn[];
   compactAt?: number;
   commands?: SlashCommand[];
+  command?: PromptCommand;
+  onRemoveCommand: () => void;
   sessionId?: string;
   cwd: string;
   toolbarStart?: ReactNode;
@@ -773,14 +800,24 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
   const { tight } = p;
   const { models, reasoning, modelConfig, collaboration, permission, agent, sidekick, sidekickEffort, sidekickFast, other } = p.parsedControls;
   const pill = p.split ? p.controls.modes.find((m, i) => i > 0 && m.id === p.controls.modeId) : undefined;
+  const tag = p.command && PROMPT_COMMANDS[p.command];
   const contextOn = (c: LiveContext) => !p.excludedContexts.has(`${c.source.id}\n${c.key}`);
   const flatOptions = useMemo(
     () => (models.length ? other : [...other, ...modelConfig, ...sidekick, ...sidekickEffort, ...sidekickFast]),
     [models.length, other, modelConfig, sidekick, sidekickEffort, sidekickFast],
   );
   const slotKey = p.resetKey ?? '';
+  // The small takeover button sits on the card's 8px corner line even when the send glyph has a wider inset.
+  const bar = cn('group/bar @container box-content flex min-h-ctl min-w-0 items-center gap-1 pl-pad pt-1 pb-corner-b',
+    p.draftToolbar ? 'pr-2' : 'pr-composer-end');
+  // Keep plugin frames mounted across session switches, including while the draft toolbar replaces the controls.
+  const hidden = tight || !!p.draftToolbar;
+  const pieces = !p.edit && p.main && (
+    <SlotPieces key="pieces" slot="composer.toolbar" className={cn('flex shrink-0 items-center gap-1', hidden && 'hidden')} offscreen={hidden} />
+  );
+  if (p.draftToolbar) return <div className={bar}>{p.draftToolbar}{pieces}</div>;
   return (
-    <div className="group/bar @container box-content flex min-h-ctl min-w-0 items-center gap-1 pl-pad pr-composer-end pt-1 pb-corner-b" data-squeezed={p.squeeze > 0 || undefined}>
+    <div className={bar} data-squeezed={p.squeeze > 0 || undefined}>
       <fieldset key={`left:${slotKey}`} disabled={p.controlsDisabled} className="m-0 flex min-w-0 shrink-0 items-center gap-1 border-0 p-0">
         {/* -ml-2 cancels the leading quiet chip's px-1.5 plus the ~2px optical margin inside 24x24 icon viewBoxes so
             the visible glyph aligns flush under the --pad text / caret line while its hover box sits in an 8px corner */}
@@ -805,9 +842,11 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
             <ModeMenu key={c.id} controlId={c.id} title={c.name} value={c.value} onOpenChange={p.onOpenChange} onSetConfig={p.onSetConfig}
               modes={c.options} hidden={p.hidden?.[c.id]} labelOf={plainModeLabel} />
           ))}
-          {pill && <ModePill mode={pill} onExit={() => p.onSetMode(p.controls.modes[0]!.id)} />}
+          {pill && <ModePill icon={modeIcon(pill)} name={modeName(pill)} title={[pill.name, pill.description].filter(Boolean).join(t('common.metaSep'))}
+            onExit={() => p.onSetMode(p.controls.modes[0]!.id)} />}
         </div>
       </fieldset>
+      {tag && <ModePill icon={tag.icon} name={t(tag.label)} title={`/${p.command}`} exit={t('common.removeNamed', { name: t(tag.label) })} onExit={p.onRemoveCommand} />}
       {/* The live chips share one slot, however many sources there are, and give way first: the slot starts at its content
           width and its huge shrink factor takes the whole shortfall before the model side loses a pixel. Splitting the free
           width evenly instead let a long label push the model chip over the send button */}
@@ -822,11 +861,7 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
         <CommandButtons key={slotKey} commands={p.commands} sessionId={p.sessionId} getDraft={p.getDraft} getAttachments={p.getAttachments} disabled={p.controlsDisabled}
           onSend={p.onSendCommand} onSendBare={p.onSendBareCommand} onDraft={p.onDraftRewritten} onRewriting={p.onRewritingChange} onNotice={p.onNotice} onOpenChange={p.onOpenChange} />
       )}
-      {/* Plugin chips (plugins/Pieces.tsx) after the built-in ones, on the main composer only.
-          Kept mounted across session switches and toolbar squeezes so sandboxed iframes never reload or flash */}
-      {!p.edit && p.main && (
-        <SlotPieces slot="composer.toolbar" className={cn('flex shrink-0 items-center gap-1', p.tight && 'hidden')} offscreen={p.tight} />
-      )}
+      {pieces}
       {/* flex-auto: the model side's base size is its content, so the live chips above shrink before it does */}
       <fieldset key={`right:${slotKey}`} disabled={p.controlsDisabled} className="m-0 flex min-w-0 flex-auto items-center gap-1 border-0 p-0">
         <div className="min-w-0 flex-1" />
@@ -925,15 +960,12 @@ const ModeMenu = memo(function ModeMenu({ modes, hidden, value, title, controlId
   );
 });
 
-// The working mode in force, after the permission chip: borderless like the sibling chips, with a unified hover fill so
-// it reads as a light removable token rather than a boxed badge. Its × goes back to the first mode; below the sm tier
-// only the glyph and the × stay
-function ModePill({ mode, onExit }: { mode: SessionOption; onExit: () => void }) {
-  const Icon = modeIcon(mode);
-  const name = modeName(mode);
-  const exit = t('composer.modeExit', { mode: name });
+// Working modes and one-send commands share a single hover fill. Only the glyph and × stay below the sm tier.
+function ModePill({ icon: Icon, name, title, exit = t('composer.modeExit', { mode: name }), onExit }: {
+  icon: ModeIcon; name: string; title: string; exit?: string; onExit: () => void;
+}) {
   return (
-    <span title={[mode.name, mode.description].filter(Boolean).join(t('common.metaSep'))}
+    <span title={title}
       className="inline-flex h-ctl-sm shrink-0 animate-[acp-fade-in_var(--dur-open)_ease-out] items-center gap-1 rounded-sm px-1.5 text-3 text-fg-2 transition-colors hover:bg-active hover:text-fg-1">
       <Icon className="size-icon shrink-0" strokeWidth={1.75} />
       <span className="@max-sm:hidden group-data-[squeezed]/bar:hidden">{name}</span>

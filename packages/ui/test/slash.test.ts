@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SlashCommand, Turn } from '@acpira/shared/transcript';
-import { commandAt, commandHint, commandMarks, completeCommand, markRoom, matchCommands, promptMarks, summonMarks } from '../chat/slashCommands';
+import { commandAt, commandHint, commandMarks, completeCommand, composerCommands, markRoom, matchCommands, promptCommand, promptMarks, removeCommand, summonMarks } from '../chat/slashCommands';
 
 import { presentCommand } from '@acpira/shared/commandPresentation';
 import { commandName, namedCommand, restoreCommandReceipts } from '@acpira/shared/slashCommands';
@@ -57,6 +57,27 @@ describe('completeCommand', () => {
   it('completes a mid-text token in place', () => {
     expect(completeCommand('拆分一下提交 /rel 按规范', { start: 7, query: 'rel' }, 11, 'agents:release'))
       .toEqual({ text: '拆分一下提交 /agents:release 按规范', caret: 23 });
+  });
+});
+
+describe('whole-draft commands', () => {
+  it('offers a capability-only goal without duplicating an advertised command or shadowing a plugin', () => {
+    const goal = { name: 'goal', description: 'Set a goal', input: { hint: 'objective' } };
+    const swarm = { name: 'swarm', description: 'Start a swarm' };
+    expect(composerCommands([swarm], false)?.map(promptCommand)).toEqual(['swarm']);
+    expect(composerCommands([swarm], true)?.map(promptCommand)).toEqual(['swarm', 'goal']);
+    expect(composerCommands([goal], true)).toEqual([goal]);
+    const plugin = { ...goal, plugin: 'tracker' };
+    expect(composerCommands([plugin], true)).toEqual([plugin]);
+    expect(promptCommand(plugin)).toBeUndefined();
+    expect(promptCommand({ ...swarm, plugin: 'tracker' })).toBeUndefined();
+  });
+
+  it('keeps the surrounding draft intact when picking from inside a token or before indented lines', () => {
+    const take = (text: string, caret: number) => removeCommand(text, commandAt(text, caret)!, caret);
+    expect(take('/goal fix it', 3)).toBe('fix it');
+    expect(take('check /swarm tests', 9)).toBe('check tests');
+    expect(take('先检查/蜂群\n  再修复', 5)).toBe('先检查\n  再修复');
   });
 });
 

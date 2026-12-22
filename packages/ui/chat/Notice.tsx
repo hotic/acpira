@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
-import { Download, ExternalLink, KeyRound, Laptop, RotateCw, SquareTerminal, UserRound } from 'lucide-react';
+import { Download, ExternalLink, Eye, KeyRound, Laptop, RotateCw, SquareTerminal, Unplug, UserRound } from 'lucide-react';
 import type { AccountInfo, AgentInfo, AuthMethodInfo, SessionStatus, SessionView, ViewNote } from '@acpira/shared/transcript';
 import type { AccountAction, AddAccountVia, AgentInstallProgress } from '@acpira/shared/protocol';
 import { Button, IconButton } from '../ui/Button';
@@ -21,7 +21,6 @@ export interface NoticeProps {
   status: SessionStatus;
   error?: string;
   errorNote?: ViewNote;
-  runDevice?: SessionView['runDevice'];
   agent: AgentInfo;
   authMethods?: AuthMethodInfo[];
   // Accounts saved for this agent (only for agents on the account layer) and the one bound to the current session
@@ -115,6 +114,21 @@ export function ConnectingNotice({ status, agent }: { status: SessionStatus; age
   );
 }
 
+// A live viewer keeps the draft field. Only its toolbar changes when the session becomes writable.
+export function WatchStatus({ device, onTakeOver }: { device: NonNullable<SessionView['runDevice']>; onTakeOver?: () => void }) {
+  useLocale();
+  const machine = device.name || t('host.sessionCopyAnother');
+  const status = t(`session.follow.${device.state}`);
+  const Icon = device.state === 'disconnected' ? Unplug : Eye;
+  return (
+    <Row className="min-w-0 flex-1 text-3 [&>.row-lead]:w-icon" lead={<Icon className="size-icon" strokeWidth={1.5} />}
+      trailing={onTakeOver && <Button size="sm" variant="primary" onClick={onTakeOver}>{t('notice.takeOver')}</Button>}>
+      <span role="status" className="max-w-full shrink-0 truncate" title={status}>{status}</span>
+      <span className="truncate text-fg-3" title={machine}>{machine}</span>
+    </Row>
+  );
+}
+
 // Render a structured engine notice in this page's locale, falling back to `error` for older hosts or unknown keys.
 function resolveViewNote(note: ViewNote | undefined, fallback: string | undefined): string | undefined {
   if (!note) return fallback;
@@ -134,7 +148,7 @@ function resolveViewNote(note: ViewNote | undefined, fallback: string | undefine
 // Once an import found no local login, signing in in the terminal becomes the primary and import stays greyed out in the menu.
 // A locked credential store (the macOS keychain in an SSH session) keeps the saved logins unreadable, so importing or signing in again
 // would only duplicate them: unlocking is the one action then
-export function Notice({ status, error, errorNote, runDevice, agent, authMethods, accounts, accountId, accountAction, onLogin, onRetry, onNewSession, onSelectAccount, onAddAccount, onAddAccountKey, onUnlock, onTakeOver, onRunHere, remoteAuth, remoteHost, install, installingAgent, onInstall, onCancelInstall, onInstallInTerminal, onOpenExternal }: NoticeProps) {
+export function Notice({ status, error, errorNote, agent, authMethods, accounts, accountId, accountAction, onLogin, onRetry, onNewSession, onSelectAccount, onAddAccount, onAddAccountKey, onUnlock, onTakeOver, onRunHere, remoteAuth, remoteHost, install, installingAgent, onInstall, onCancelInstall, onInstallInTerminal, onOpenExternal }: NoticeProps) {
   useLocale();
   // The pasted-key way open: the box takes the actions' place until the key is sent or the way is cancelled
   const [keying, setKeying] = useState(false);
@@ -159,14 +173,6 @@ export function Notice({ status, error, errorNote, runDevice, agent, authMethods
     }
   }
   if (status === 'ready' || status === 'starting') return null;
-  if (status === 'readonly' && runDevice && runDevice.state !== 'snapshot') {
-    return (
-      <div className="flex items-center gap-gap px-dock pb-gap-half text-2 text-fg-2" role="status">
-        <span className="min-w-0 flex-1 break-words">{runDevice.name || t('host.sessionCopyAnother')}{t('common.metaSep')}{t(`session.follow.${runDevice.state}`)}</span>
-        {onTakeOver && <Button className={DOCK_BUTTON} onClick={onTakeOver}>{t('notice.takeOver')}</Button>}
-      </div>
-    );
-  }
   const withAccounts = !!agent.accounts;
   const locked = status === 'auth_required' && withAccounts && !!agent.credentialsLocked;
   const action = status === 'auth_required' && accountAction?.agent === agent.id ? accountAction : undefined;

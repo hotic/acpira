@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState, type RefObject } from 'react';
-import { Goal, SquareSlash, type LucideIcon } from 'lucide-react';
+import { Boxes, Goal, SquareSlash, type LucideIcon } from 'lucide-react';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import type { SlashCommand } from '@acpira/shared/transcript';
 import { presentCommand } from '@acpira/shared/commandPresentation';
 import { getLocale, t } from '../i18n';
 import { CompletionList } from './Completion';
 import type { ModeIcon } from './modeIcons';
-import { matchCommands } from './slashCommands';
+import { matchCommands, promptCommand, type PromptCommand } from './slashCommands';
 
-export { commandAt, commandHint, commandMarks, completeCommand, matchCommands, promptMarks, summonMarks, type CommandMark, type SlashSpan } from './slashCommands';
+export { commandAt, commandHint, commandMarks, completeCommand, matchCommands, promptCommand, promptMarks, removeCommand, summonMarks, type CommandMark, type PromptCommand, type SlashSpan } from './slashCommands';
 
 // Something the shell does itself, listed by name ahead of the agent's commands: entering a working mode, compacting.
 // `id` is its English handle, matched beside the localized label so `/plan` finds it in any language
@@ -24,10 +24,15 @@ function matchActions(actions: readonly HostAction[], query: string): HostAction
   return [...prefix, ...actions.filter(a => !prefix.includes(a) && a.label.toLowerCase().includes(q))];
 }
 
-// Agent commands the shell knows well enough to list by a localized name, right after its own actions. Presentation
-// only: a pick still writes `/name`, which is what goes to the agent
-const NAMED: Record<string, { label: MsgKey; icon: LucideIcon }> = { goal: { label: 'composer.action.goal', icon: Goal } };
-const named = (c: SlashCommand) => (Object.hasOwn(NAMED, c.name) ? NAMED[c.name] : undefined);
+// The slash menu and the composer's removable tag share a name and glyph.
+export const PROMPT_COMMANDS: Record<PromptCommand, { label: MsgKey; placeholder: MsgKey; icon: LucideIcon }> = {
+  goal: { label: 'composer.action.goal', placeholder: 'composer.placeholder.goal', icon: Goal },
+  swarm: { label: 'composer.action.swarm', placeholder: 'composer.placeholder.swarm', icon: Boxes },
+};
+function named(c: SlashCommand) {
+  const name = promptCommand(c);
+  return name && PROMPT_COMMANDS[name];
+}
 
 // Named commands first, each tier in the agent's order; a query also finds one by the start of its localized name
 function withNamed(commands: readonly SlashCommand[], matched: SlashCommand[], query: string): SlashCommand[] {
@@ -75,7 +80,7 @@ export function SlashList({ anchor, hits, active, onHover, onPick }: SlashListPr
         <known.icon className="size-icon shrink-0" strokeWidth={1.75} />
         <span className="shrink-0">{t(known.label)}</span>
         {c.input?.hint && <span className="max-w-[30%] shrink-0 truncate font-mono text-mono text-fg-3">{c.input.hint}</span>}
-        {c.description && <span title={c.description} className="min-w-0 flex-1 truncate text-3 text-fg-3">{c.description}</span>}
+        <span className="min-w-0 flex-1 truncate text-3 text-fg-3" title={c.description}>{c.description || t(known.placeholder)}</span>
       </>;
       return <>
       <SquareSlash className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />

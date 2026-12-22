@@ -4,6 +4,18 @@ import type { SlashCommand } from '@acpira/shared/transcript';
 
 // Pure helpers behind the / command completion (Slash.tsx renders them; a lowercase `slash.ts` would clash with it on a case-insensitive disk); kept DOM-free so the host tsconfig can type-check their tests
 
+// Some adapters expose the goal extension without listing /goal. Its set action takes the same prompt.
+export function composerCommands(commands: SlashCommand[] | undefined, canSetGoal: boolean): SlashCommand[] | undefined {
+  if (!canSetGoal || commands?.some(c => c.name === 'goal')) return commands;
+  return [...(commands ?? []), { name: 'goal', description: '' }];
+}
+
+// Only an agent command can qualify the whole draft. A plugin with the same spelling owns its own arguments.
+export type PromptCommand = 'goal' | 'swarm';
+export function promptCommand(c: SlashCommand): PromptCommand | undefined {
+  return !c.plugin && (c.name === 'goal' || c.name === 'swarm') ? c.name : undefined;
+}
+
 // What may sit right before an `@` / `/` sigil for it to count: whitespace, or CJK text and its full-width punctuation,
 // which Chinese / Japanese / Korean prose writes without spaces (`问问@GPT`, `然后/review`), so a sigil typed into the
 // middle of an existing sentence still opens its list. Latin letters, digits and ASCII punctuation keep `a@b.com`,
@@ -38,6 +50,14 @@ export function commandAt(text: string, caret: number): SlashSpan | undefined {
 export function completeCommand(text: string, span: SlashSpan, caret: number, name: string): { text: string; caret: number } {
   const head = `${text.slice(0, span.start)}/${name} `;
   return { text: head + text.slice(caret).replace(/^\S*/, '').trimStart(), caret: head.length };
+}
+
+// Picking a mode or a prompt command consumes only the token under the caret. Keep both sides of the draft,
+// including line breaks and indentation after it.
+export function removeCommand(text: string, span: SlashSpan, caret: number): string {
+  const head = text.slice(0, span.start);
+  const tail = text.slice(caret).replace(/^\S*/, '');
+  return head + (!head || /\s$/.test(head) ? tail.replace(/^ /, '') : tail);
 }
 
 // Commands matching the typed query: name prefixes first, then names containing it or descriptions with a word starting with it; each tier keeps

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Draft } from '@acpira/shared/transcript';
+import type { PromptCommand } from './slashCommands';
 
 // Unsent drafts by session id. Each session has its own composer state: switching away parks what was typed / pasted here, switching back
 // restores it, and a draft never leaks into another session's field. Webview memory only — a window reload starts clean
-const DRAFTS = new Map<string, { text: string; drafts: Draft[] }>();
+interface ComposerDraft { text: string; drafts: Draft[]; command?: PromptCommand }
+const DRAFTS = new Map<string, ComposerDraft>();
 
 type Update = (drafts: Draft[]) => Draft[];
 interface Sink { update: (u: Update) => void; focus: () => void; empty?: () => boolean; write?: (text: string, replace: boolean) => void; key?: string }
@@ -46,7 +48,7 @@ export function writeMainComposer(text: string, replace: boolean, session?: stri
     const nextDrafts = applyAttachments
       ? (replace ? [...attachments!] : [...(prev?.drafts ?? []), ...attachments!])
       : (prev?.drafts ?? []);
-    if (nextText || nextDrafts.length) DRAFTS.set(session, { text: nextText, drafts: nextDrafts });
+    if (nextText || nextDrafts.length || prev?.command) DRAFTS.set(session, { ...prev, text: nextText, drafts: nextDrafts });
     else DRAFTS.delete(session);
     return;
   }
@@ -58,18 +60,16 @@ export function writeMainComposer(text: string, replace: boolean, session?: stri
 // A draft command's text that came back after its composer went (the user switched sessions): parked as that
 // session's draft, so it is there on the way back
 export function parkDraftText(draftKey: string, text: string) {
-  DRAFTS.set(draftKey, { text, drafts: DRAFTS.get(draftKey)?.drafts ?? [] });
+  DRAFTS.set(draftKey, { drafts: [], ...DRAFTS.get(draftKey), text });
 }
 
-interface DraftState {
+interface DraftState extends ComposerDraft {
   key: string | undefined;
-  text: string;
-  drafts: Draft[];
 }
 
 function readDraft(draftKey?: string, editText?: string): DraftState {
   const parked = draftKey ? DRAFTS.get(draftKey) : undefined;
-  return { key: draftKey, text: parked?.text ?? editText ?? '', drafts: parked?.drafts ?? [] };
+  return { key: draftKey, text: parked?.text ?? editText ?? '', drafts: parked?.drafts ?? [], command: parked?.command };
 }
 
 export function useComposerDraft(draftKey?: string, editText?: string, main?: { focus: () => void; empty?: () => boolean; write?: (text: string, replace: boolean) => void }) {
@@ -92,7 +92,14 @@ export function useComposerDraft(draftKey?: string, editText?: string, main?: { 
     setState(prev => {
       const base = prev.key === key ? prev : readDraft(key, editRef.current);
       const text = typeof next === 'function' ? next(base.text) : next;
-      return { key, text, drafts: base.drafts };
+      return { ...base, text };
+    });
+  }, []);
+  const setCommand = useCallback((command?: PromptCommand) => {
+    const key = keyRef.current;
+    setState(prev => {
+      const base = prev.key === key ? prev : readDraft(key, editRef.current);
+      return base.command === command ? base : { ...base, command };
     });
   }, []);
   const setDrafts = useCallback((next: Draft[] | ((cur: Draft[]) => Draft[])) => {
@@ -100,14 +107,14 @@ export function useComposerDraft(draftKey?: string, editText?: string, main?: { 
     setState(prev => {
       const base = prev.key === key ? prev : readDraft(key, editRef.current);
       const drafts = typeof next === 'function' ? next(base.drafts) : next;
-      return { key, text: base.text, drafts };
+      return { ...base, drafts };
     });
   }, []);
   useEffect(() => {
     if (!draftKey || state.key !== draftKey) return;
-    if (state.text || state.drafts.length) DRAFTS.set(draftKey, { text: state.text, drafts: state.drafts });
+    if (state.text || state.drafts.length || state.command) DRAFTS.set(draftKey, { text: state.text, drafts: state.drafts, command: state.command });
     else DRAFTS.delete(draftKey);
-  }, [draftKey, state.key, state.text, state.drafts]);
+  }, [draftKey, state]);
   const isMain = !!main;
   const focus = main?.focus;
   const empty = main?.empty;
@@ -120,7 +127,7 @@ export function useComposerDraft(draftKey?: string, editText?: string, main?: { 
     if (pendingFocus) { pendingFocus = false; focus(); }
     return () => { if (sink === own) sink = undefined; };
   }, [isMain, focus, empty, write, draftKey, setDrafts]);
-  return { text: current.text, setText, drafts: current.drafts, setDrafts };
+  return { text: current.text, setText, drafts: current.drafts, setDrafts, command: current.command, setCommand };
 }
 
 // What an inline editor parked under this key, read when its card renders closed

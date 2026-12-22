@@ -19,7 +19,7 @@ import { isChatFolder } from '../chat/sessionTree';
 import { HistoryComposerContext, HistoryContext } from '../chat/HistoryMessage';
 import { QuoteToolbar } from '../chat/QuoteToolbar';
 import { Composer } from '../chat/Composer';
-import { ConnectingNotice, Notice } from '../chat/Notice';
+import { ConnectingNotice, Notice, WatchStatus } from '../chat/Notice';
 import { Toast } from '../ui/Toast';
 import { writeClipboardLater } from '../ui/useCopied';
 import { sessionLink } from '@acpira/shared/sessionLinks';
@@ -353,6 +353,15 @@ export const Shell = memo(function Shell(p: ShellProps) {
     const id = p.activeSessionId;
     return p.runDevice && canTakeOverLocal && id ? () => on.takeOverLocal!(id) : on.takeOver;
   }, [p.canTakeOver, p.activeSessionId, p.runDevice, canTakeOverLocal, on.takeOverLocal, on.takeOver]);
+  const locale = useLocale();
+  // A saved copy still needs the full takeover warning. A live feed keeps the same input, even across disconnects.
+  const draftOnly = useMemo(() => {
+    if (!watching || isPluginView || !p.runDevice || p.runDevice.state === 'snapshot') return undefined;
+    return {
+      placeholder: t(takeOver ? 'composer.placeholder.takeOver' : 'composer.placeholder.draft'),
+      toolbar: <WatchStatus device={p.runDevice} onTakeOver={takeOver} />,
+    };
+  }, [watching, isPluginView, p.runDevice, takeOver, locale]);
   const runHere = useMemo(() => {
     if (!canOfferRunHere || !on.runHere || !p.cwd) return undefined;
     const cwd = p.cwd;
@@ -637,7 +646,6 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // Session tool rows name the session they read by its title: keyed by id and by the agent's own session id. An untitled
   // one reads in the current language, so the map is rebuilt when it changes; a ref keeps the context callback stable
   // when unread/running flags change on the session list.
-  const locale = useLocale();
   const titlesRef = useRef<Map<string, string> | undefined>(undefined);
   titlesRef.current = useMemo(() => {
     const titles = new Map<string, string>();
@@ -967,8 +975,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
                       onNewSession={() => on.newSession(folderAgent(p.cwd))}
                     />
                   )}
-                  {!isPluginView && <MemoNotice
-                    status={p.status} error={p.error} errorNote={p.errorNote} runDevice={p.runDevice} agent={p.agent} authMethods={p.authMethods}
+                  {!isPluginView && !draftOnly && <MemoNotice
+                    status={p.status} error={p.error} errorNote={p.errorNote} agent={p.agent} authMethods={p.authMethods}
                     accounts={noticeAccounts} accountId={p.accountId}
                     accountAction={p.accountAction} remoteAuth={p.remoteAuth} remoteHost={remoteHost} install={p.agentInstall} installingAgent={p.installingAgent}
                     onLogin={on.login} onRetry={on.retry} onNewSession={onNoticeNewSession}
@@ -988,12 +996,12 @@ export const Shell = memo(function Shell(p: ShellProps) {
                   {/* Sibling keys include the component role; duplicate session-only keys leave stale queue rows after reconciliation. */}
                   {/* The sidekick is the lead's own second hand: the model chip lights its half while it works, and only
                       summoned helpers count towards the graph's entry */}
-                  {watching ? null : isPluginView
+                  {watching && !draftOnly ? null : isPluginView
                     ? (pluginComposer
                       ? <Composer resetKey={p.activeSessionId} {...composerProps} draftKey={p.activeSessionId} sessionId={p.activeSessionId} main shareSelection={false}
                           sidekickLive={false} promptHistory={recalledPrompts} toolbarStart={false} />
                       : p.pluginView?.gate ? <PluginViewGate pluginView={p.pluginView} /> : null)
-                    : <Composer resetKey={p.activeSessionId} {...composerProps} draftKey={p.activeSessionId} sessionId={p.activeSessionId} main shareSelection={p.shareEditorSelection}
+                    : <Composer resetKey={p.activeSessionId} {...composerProps} draftOnly={draftOnly} draftKey={p.activeSessionId} sessionId={p.activeSessionId} main shareSelection={p.shareEditorSelection}
                         sidekickLive={sidekickLive} promptHistory={recalledPrompts} toolbarStart={helpers > 0 && toolbarStart} />}
                 </DockStack>
               </div>

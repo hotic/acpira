@@ -25,6 +25,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case bookOpen
   case bookmark
   case bot
+  case boxes
   case braces
   case brain
   case brainCircuit
@@ -255,6 +256,7 @@ extension LucideIcon {
     case .bookOpen: [.path("M12 5v16"), .path("M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z")]
     case .bookmark: [.path("M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z")]
     case .bot: [.path("M12 8V4H8"), .rect(x: 4, y: 8, width: 16, height: 12, rx: 2), .path("M2 14h2"), .path("M20 14h2"), .path("M15 13v2"), .path("M9 13v2")]
+    case .boxes: [.path("M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z"), .path("m7 16.5-4.74-2.85"), .path("m7 16.5 5-3"), .path("M7 16.5v5.17"), .path("M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z"), .path("m17 16.5-5-3"), .path("m17 16.5 4.74-2.85"), .path("M17 16.5v5.17"), .path("M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z"), .path("M12 8 7.26 5.15"), .path("m12 8 4.74-2.85"), .path("M12 13.5V8")]
     case .braces: [.path("M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"), .path("M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1")]
     case .brain: [.path("M12 18V5"), .path("M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"), .path("M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5"), .path("M17.997 5.125a4 4 0 0 1 2.526 5.77"), .path("M18 18a4 4 0 0 0 2-7.464"), .path("M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517"), .path("M6 18a4 4 0 0 1-2-7.464"), .path("M6.003 5.125a4 4 0 0 0-2.526 5.77")]
     case .brainCircuit: [.path("M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"), .path("M9 13a4.5 4.5 0 0 0 3-4"), .path("M6.003 5.125A3 3 0 0 0 6.401 6.5"), .path("M3.477 10.896a4 4 0 0 1 .585-.396"), .path("M6 18a4 4 0 0 1-1.967-.516"), .path("M12 13h4"), .path("M12 18h6a2 2 0 0 1 2 2v1"), .path("M12 8h8"), .path("M16 8V5a2 2 0 0 1 2-2"), .circle(cx: 16, cy: 13, r: 0.5), .circle(cx: 18, cy: 3, r: 0.5), .circle(cx: 20, cy: 21, r: 0.5), .circle(cx: 20, cy: 8, r: 0.5)]

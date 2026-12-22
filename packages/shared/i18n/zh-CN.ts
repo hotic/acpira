@@ -457,9 +457,13 @@ export const zhCN = {
 
   // Composer
   'composer.placeholder': '有什么要改的？@ 引用文件',
+  'composer.placeholder.takeOver': '先写草稿，接管后再发送',
+  'composer.placeholder.draft': '可以先写草稿，暂时无法发送',
   'composer.placeholder.queue': '排队一条，等这轮结束再发',
   'composer.placeholder.steer': '插一句，直接引导正在运行的回合',
   'composer.placeholder.revisePlan': '补充要求，或说说计划要怎么改',
+  'composer.placeholder.goal': '想达成什么目标？',
+  'composer.placeholder.swarm': '想让蜂群协作完成什么？',
   'composer.notReady': '会话未就绪',
   'composer.escAgainToStop': '再按一次 Esc 停止当前轮次',
   'composer.mode': '模式',
@@ -477,6 +481,7 @@ export const zhCN = {
   'composer.action.compact': '压缩',
   'composer.action.compactHint': '压缩对话，腾出上下文',
   'composer.action.goal': '目标',
+  'composer.action.swarm': '蜂群',
   'composer.modelParams': '{model} 的参数',
   'composer.modeShort.autoEdit': '自动编辑',
   'composer.modeShort.auto': '自动审批',
