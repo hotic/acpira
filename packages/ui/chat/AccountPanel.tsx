@@ -151,12 +151,9 @@ export function AccountPanel(p: AccountPanelProps) {
     : undefined;
   const add = { label: t('composer.addAccount'), icon: <Plus strokeWidth={1.75} />, onClick: () => { p.onAddAccount(p.agent.id, 'auto'); p.close(); } };
   const manualRefresh = !p.agent.credentialsLocked && !unlock && saved.length > 0 ? refreshAction : undefined;
-  const padBottom = endsWithBar(p.accounts.at(-1)?.quota);
   return <div className="flex flex-col">
     <PanelHeader actions={manualRefresh ? [manualRefresh, add] : undefined} action={manualRefresh ? undefined : (unlock ?? add)}>{p.agent.name}</PanelHeader>
-    {/* pb-1 only when the last row ends on a quota bar: the bar has no line half-leading, so it needs extra room above
-        the popup edge to look as far from it as the title; outside the rows, so their hover fill keeps its shape */}
-    <RadioGroup.Root ref={list} aria-label={p.agent.name} value={p.accountId ?? ''} className={cn('scroll-none flex max-h-pop flex-col overflow-y-auto', padBottom && 'pb-1')}>
+    <RadioGroup.Root ref={list} aria-label={p.agent.name} value={p.accountId ?? ''} className="scroll-none flex max-h-pop flex-col overflow-y-auto">
       {/* Stored accounts do not describe CLI credentials: a local API key can work with an empty account list. */}
       {!p.accounts.length && <StateLine>{t('settings.agent.accounts.none')}</StateLine>}
       {p.accounts.map((a, i) => <Fragment key={a.id}>
@@ -166,7 +163,10 @@ export function AccountPanel(p: AccountPanelProps) {
         {/* Same skeleton as the official account: one identity line (email, plan, check), the quota bars below it.
             No avatar and no state dot: a stock person glyph said nothing, and a dot that is green on every row said as
             little. While the keychain is locked the rows stay listed, tagged: they cannot be read until the header's unlock */}
-        <RadioGroup.Item value={a.id} onClick={() => { p.onSelectAccount(a.id); p.close(); }} className="min-h-0 flex-col items-stretch gap-0 py-1.5">
+        {/* pb-2.5 only when the last row ends on a quota bar: the bar has no line half-leading, so it needs extra room to look
+            as far from the popup edge as the title. Inside the row, so its hover fill keeps the popup padding on all sides */}
+        <RadioGroup.Item value={a.id} onClick={() => { p.onSelectAccount(a.id); p.close(); }}
+          className={cn('min-h-0 flex-col items-stretch gap-0 pt-1.5', i === p.accounts.length - 1 && endsWithBar(a.quota) ? 'pb-2.5' : 'pb-1.5')}>
           {/* Only the email truncates. The trailing slot stands on the right text edge, where the quota bars end and the header's
               "+" stands: the check, or the remove button over it on hover. The radio's own `:has(+ …)` sees the remove button's
               keyboard focus; a group-level `:has()` restyled the whole shell on every keystroke */}
