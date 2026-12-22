@@ -49,6 +49,10 @@ pub struct SpawnSpec {
 /// vendor and host extensions flow through `on_custom_notification` (synchronous on the reader task)
 /// and `on_custom_request`.
 pub trait ClientHandlers: Send + Sync + 'static {
+  /// Only for a child explicitly launched with a model endpoint. The default leaves the wire bytes alone.
+  fn prepare_model_request(&self, _body: &mut Value) -> bool {
+    false
+  }
   fn on_update(&self, params: Value);
   fn on_permission(&self, req: Value, cancel: Cancel) -> BoxFuture<Result<Value, RpcError>>;
   fn on_elicitation(&self, req: Value, cancel: Cancel) -> BoxFuture<Result<Value, RpcError>>;
@@ -96,7 +100,7 @@ impl std::fmt::Display for AgentSpawnError {
 
 impl std::error::Error for AgentSpawnError {}
 
-type HandlerBox = Arc<parking_lot::RwLock<Arc<dyn ClientHandlers>>>;
+pub(crate) type HandlerBox = Arc<parking_lot::RwLock<Arc<dyn ClientHandlers>>>;
 
 struct Router {
   box_: HandlerBox,
@@ -197,8 +201,12 @@ impl AgentProcess {
   }
 
   /// Spawn an agent subprocess from a fully resolved `SpawnSpec` and run the ACP `initialize` handshake.
-  pub(crate) async fn spawn_spec(spec: SpawnSpec, h: Arc<dyn ClientHandlers>, codex: Option<CodexRuntime>) -> Result<Arc<AgentProcess>> {
-    let box_: HandlerBox = Arc::new(parking_lot::RwLock::new(h));
+  pub(crate) async fn spawn_spec(
+    spec: SpawnSpec,
+    box_: HandlerBox,
+    codex: Option<CodexRuntime>,
+    endpoint: Option<tokio::sync::oneshot::Sender<()>>,
+  ) -> Result<Arc<AgentProcess>> {
     let mut cmd = launch::command(&spec.binary, &spec.args);
     cmd.current_dir(&spec.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(false);
     for key in &spec.env_remove {
@@ -249,6 +257,8 @@ impl AgentProcess {
     let reaper = signals.clone();
     tokio::spawn(async move {
       let status = child.wait().await;
+      // The endpoint belongs to this process even when the warm slot is rebound or initialize fails.
+      drop(endpoint);
       if let Some(sig) = &reaper {
         #[cfg(windows)]
         sig.job.terminate();

@@ -92,9 +92,11 @@ pub async fn spawn_agent(
   extra_env: Option<&StrMap>,
   init_timeout: Option<Duration>,
 ) -> Result<Arc<AgentProcess>> {
-  let spec = spawn_spec(def, binary, cwd, extra_env, init_timeout);
+  let mut spec = spawn_spec(def, binary, cwd, extra_env, init_timeout);
   let codex = codex_runtime(def, &spec).await;
-  AgentProcess::spawn_spec(spec, h, codex).await
+  let handlers = Arc::new(parking_lot::RwLock::new(h));
+  let endpoint = super::agy_endpoint::start(def, &mut spec, &handlers).await;
+  AgentProcess::spawn_spec(spec, handlers, codex, endpoint).await
 }
 
 /// `initialize` reports the adapter version. The app-server is its npm dependency unless CODEX_PATH wins.

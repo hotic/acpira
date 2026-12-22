@@ -244,6 +244,7 @@ impl Phase {
 /// first restore, and the agent's own titles being ignored
 #[derive(Default)]
 pub(crate) struct Lineage {
+  pub agy_anchors: Vec<crate::store::record::AgyAnchor>,
   /// The retained transcript has not reached the peer: its next prompt carries it as context.
   pub history_pending: bool,
   /// The peer lacks the full recorded history even after the handoff; keep self-read and the existing title.
@@ -657,6 +658,7 @@ impl AcpSession {
           model_facts: ModelFacts::default(),
           picks: ControlPicks::default(),
           lineage: Lineage {
+            agy_anchors: record.agy_anchors,
             history_pending: record.history_pending,
             history_context: record.history_context || record.history_pending,
             agent_title_muted: record.forked_from.is_some() || record.history_context || record.history_pending,
@@ -813,6 +815,7 @@ impl AcpSession {
         copy_of: None,
         client_ids: Vec::new(),
         plugin_menus: Default::default(),
+        agy_anchors: vec![],
         settings_from: None,
       },
       deps,

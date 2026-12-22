@@ -60,6 +60,15 @@ pub struct CopyOf {
   pub running: bool,
 }
 
+/// Position of a branch's runtime block in agy's model input. Never store a prompt, path or request body here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyAnchor {
+  pub session_id: String,
+  pub index: usize,
+  pub digest: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRecord {
@@ -69,6 +78,8 @@ pub struct SessionRecord {
   pub account_id: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub acp_session_id: Option<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub agy_anchors: Vec<AgyAnchor>,
   pub cwd: String,
   #[serde(default)]
   pub title: String,

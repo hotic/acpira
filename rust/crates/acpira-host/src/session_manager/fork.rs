@@ -288,6 +288,7 @@ impl SessionManager {
       client_ids: Vec::new(),
       // The fork keeps the plugin menus as they were picked
       plugin_menus: source.plugin_menus.clone(),
+      agy_anchors: vec![],
       settings_from: source.settings_from.clone().filter(|_| host.is_none()),
     };
     // Every blob the copied turns point at (prompt / steer attachments and the images the agent produced, subagent

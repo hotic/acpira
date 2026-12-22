@@ -229,6 +229,7 @@ mod tests {
       agent: "claude".into(),
       account_id: None,
       acp_session_id: None,
+      agy_anchors: vec![],
       cwd: "/Users/dev/repo".into(),
       title: title.into(),
       renamed: false,

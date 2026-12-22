@@ -677,6 +677,8 @@ struct RecordRef<'a> {
   account_id: Option<&'a str>,
   #[serde(skip_serializing_if = "Option::is_none")]
   acp_session_id: Option<&'a str>,
+  #[serde(skip_serializing_if = "<[crate::store::record::AgyAnchor]>::is_empty")]
+  agy_anchors: &'a [crate::store::record::AgyAnchor],
   cwd: &'a str,
   title: String,
   created_at: &'a str,
@@ -724,6 +726,7 @@ impl AcpSession {
       agent: &self.agent,
       account_id: c.account_id.as_deref(),
       acp_session_id: c.acp_session_id.as_deref(),
+      agy_anchors: &c.lineage.agy_anchors,
       cwd: &self.cwd,
       title: Self::title_of(c),
       created_at: &self.created_at,

@@ -28,6 +28,13 @@ aes-gcm.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 flate2.workspace = true
+# Stream agy's Cloud Code responses over loopback using the HTTP/TLS stack already linked by the gateway.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls-no-provider", "socks"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 tar.workspace = true
 libc.workspace = true
 parking_lot.workspace = true

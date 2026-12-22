@@ -1,10 +1,11 @@
 # Agent quirks: Antigravity
 
-How `agy acp` behaves on the ACP wire, with the version observed ("source" / "binary" = read from the shipped binary). Other CLIs and cross-agent notes: `agent-quirks.md`.
+Observed `agy acp` behaviour by version. “Binary” refers to the shipped CLI. See `agent-quirks.md` for other CLIs.
 
 ## Antigravity
 
-- Runs `agy acp` (agy 1.5.9). The older `agy_acp_server` package (Registry `antigravity-acp`) offers Claude / GPT only to allowlisted `clientInfo.name`s.
+- The older `agy_acp_server` (Registry `antigravity-acp`) restricts Claude / GPT by `clientInfo.name`.
+- Gemini (1.6.1 live) lost all cache reads on fork when the system UUID and artifact path changed. Moving them to each latest prompt also lost second-turn reads. Pinning them once per branch preserved both.
 - Login: keychain item `gemini` / `antigravity`, or a file in the gemini dir under SSH; saved accounts: `accounts/antigravity.rs`. 1.5.16's `agy acp` (macOS) reads the keychain despite `SSH_CONNECTION` (`-p` does not); only `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` keeps it on the file.
 - A process reads its token once (1.5.13–1.5.18): a token file renewed under it stays unseen, and once the old ticket lapses every turn ends `⚠ Authentication expired. Please log back in.` A plugin account that renews by rewriting the file (a refresh token the CLI cannot use) therefore reopens its sessions (`credential_rotated`); background work (a `tail -f` monitor) must not hold that off past the user's next prompt, or each such session fails once per ticket. A turn that fails anyway reconnects (`reserve_reauth`).
 - A prompt comes back as `user_message_chunk` before the reply; after `session/cancel` (`agy acp` 1.5.30), the async step streamer can still flush `user_message_chunk` (and `session_info_update` titles) after `session/prompt` has already returned `cancelled`. `updates.rs` therefore ignores `user_message_chunk` everywhere outside initial native-session import (`import_pending` while `Starting`).

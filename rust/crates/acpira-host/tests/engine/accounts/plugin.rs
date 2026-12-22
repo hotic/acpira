@@ -103,6 +103,7 @@ async fn a_session_off_a_removed_plugin_account_or_unbound_opens_on_a_saved_acco
       copy_of: None,
       client_ids: vec![],
       plugin_menus: Default::default(),
+      agy_anchors: vec![],
       settings_from: None,
     }
   };

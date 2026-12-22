@@ -150,6 +150,24 @@ impl SessionHandlers {
 }
 
 impl ClientHandlers for SessionHandlers {
+  fn prepare_model_request(&self, body: &mut Value) -> bool {
+    let Some(s) = self.live().filter(|s| s.vendor == Vendor::Antigravity) else { return false };
+    let (sid, anchors) = {
+      let c = s.core.lock();
+      let Some(sid) = c.acp_session_id.clone() else { return false };
+      (sid, c.lineage.agy_anchors.clone())
+    };
+    // Never hash a potentially large attachment while holding the session lock. A racing reconnect or
+    // another first request wins; the endpoint then forwards the original bytes unchanged.
+    let Some(next) = crate::acp::vendors::antigravity_cache::prepare(body, &sid, &anchors) else { return false };
+    let mut c = s.core.lock();
+    if c.proc_gen != self.gen_id || c.acp_session_id.as_ref() != Some(&sid) || c.lineage.agy_anchors != anchors {
+      return false;
+    }
+    c.lineage.agy_anchors = next;
+    true
+  }
+
   fn on_update(&self, params: Value) {
     if let Some(s) = self.live() {
       s.on_update(params);

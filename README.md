@@ -163,7 +163,7 @@ The **Acpira** agent is built in and needs only a model endpoint and its key; se
 - [OpenCode](https://opencode.ai): `opencode` (`opencode acp`)
 - [DSH](https://deepseekdocs.com/en/docs/guides/acp-automation-server): `dsh` (`npm install -g @deepseek-ai/dsh`)
 - [Pi](https://github.com/svkozak/pi-acp): `pi` and `pi-acp` (`npm install -g @earendil-works/pi-coding-agent pi-acp`)
-- [Antigravity](https://antigravity.google/docs/ide/extensions): installed from its settings page as a checksum-verified native download. It has its own Google sign-in, separate from the `agy` CLI.
+- [Antigravity](https://antigravity.google/docs/ide/extensions) runs `agy acp`. With `agy` 1.6.1 and its default Google endpoint, Acpira forwards Cloud Code requests through a per-process loopback listener so Gemini can reuse prompt prefixes across native forks. Set `ACPIRA_AGY_FORK_CACHE=0` in the agent environment and restart the agent to disable forwarding. Cache hits depend on Google and the shared history.
 - [Droid](https://factory.ai/product/cli): `droid` (`droid exec --output-format acp`). The copy inside the Factory desktop app is found too.
 - [Hermes Agent](https://hermes-agent.nousresearch.com): `hermes` (`hermes acp`)
 - [Oh My Pi](https://github.com/can1357/oh-my-pi): `omp` (`omp acp`)

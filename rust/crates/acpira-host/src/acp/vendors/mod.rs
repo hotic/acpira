@@ -3,6 +3,7 @@
 //! launches one of these CLIs under another id gets none of them
 
 pub mod antigravity;
+pub(crate) mod antigravity_cache;
 pub mod antigravity_subagents;
 pub mod claude_auth;
 pub mod claude_autonomous;

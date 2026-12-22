@@ -163,7 +163,7 @@ Acpira 通过 [ACP](https://agentclientprotocol.com) 连接 Agent CLI，把模�
 - [OpenCode](https://opencode.ai)：`opencode`（`opencode acp`）
 - [DSH](https://deepseekdocs.com/en/docs/guides/acp-automation-server)：`dsh`（`npm install -g @deepseek-ai/dsh`）
 - [Pi](https://github.com/svkozak/pi-acp)：`pi` 与 `pi-acp`（`npm install -g @earendil-works/pi-coding-agent pi-acp`）
-- [Antigravity](https://antigravity.google/docs/ide/extensions)：在它的设置页安装，下载的原生包会经过校验和核对。它使用独立的 Google 登录，与 `agy` CLI 的登录互不相通。
+- [Antigravity](https://antigravity.google/docs/ide/extensions) 通过 `agy acp` 运行。使用 `agy` 1.6.1 和默认 Google 端点时，Acpira 为每个进程在本机转发 Cloud Code 请求，让 Gemini 原生分叉有机会复用提示词前缀。实际命中取决于 Google 和共享历史。在 Agent 环境变量中设置 `ACPIRA_AGY_FORK_CACHE=0` 并重启该 Agent 即可关闭转发。
 - [Droid](https://factory.ai/product/cli)：`droid`（`droid exec --output-format acp`），Factory 桌面版里自带的那份也能找到
 - [Hermes Agent](https://hermes-agent.nousresearch.com)：`hermes`（`hermes acp`）
 - [Oh My Pi](https://github.com/can1357/oh-my-pi)：`omp`（`omp acp`）

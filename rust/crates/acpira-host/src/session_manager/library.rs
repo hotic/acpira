@@ -263,6 +263,7 @@ impl SessionManager {
       copy_of: None,
       client_ids: Vec::new(),
       plugin_menus: Default::default(),
+      agy_anchors: vec![],
       settings_from: None,
     };
     if let Err(e) = self.deps.store.flush(Arc::new(record.clone())).await {

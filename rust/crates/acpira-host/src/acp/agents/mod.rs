@@ -1,4 +1,5 @@
 pub mod adapter_info;
+mod agy_endpoint;
 pub mod cli_latest;
 pub mod config;
 pub mod installer;
