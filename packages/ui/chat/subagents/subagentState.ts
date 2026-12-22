@@ -22,10 +22,11 @@ export function nodesByTurn(nodes: SubagentSummary[], prev?: Map<number, Subagen
   return next;
 }
 
-// Which of a turn's nodes can sit at their delegation row: those whose id a root tool call in the turn carries
-export function delegatedIds(blocks: AgentBlock[], turnNodes: SubagentSummary[]): Set<string> {
+// Nodes owned by a delegation row, including one in the unloaded prefix of a partial turn.
+export function delegatedIds(blocks: AgentBlock[], turnNodes: SubagentSummary[], partial = false): Set<string> {
   const ids = new Set(turnNodes.map(n => n.id));
   const out = new Set<string>();
+  if (partial) for (const n of turnNodes) if (!n.parentId && n.peer.toolCallId) out.add(n.id);
   for (const b of blocks) if (b.type === 'tool_call' && b.subagentId !== undefined && ids.has(b.subagentId)) out.add(b.subagentId);
   return out;
 }

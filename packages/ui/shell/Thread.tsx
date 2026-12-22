@@ -569,7 +569,7 @@ function ThreadContent(props: ThreadProps) {
   for (let k = window.start; k < exchangeSlots.length; k++) {
     const slot = exchangeSlots[k]!;
     const recycledHeight = recycler.recycled.get(slot.key);
-    renderedExchanges.push(<ExchangeSection key={slot.key} slot={slot} lead={k === 0 ? lead : undefined} exchangeRef={exchangeRef} watchExchange={recycler.watch}
+    renderedExchanges.push(<ExchangeSection key={slot.key} slot={slot} lead={k === 0 ? lead : undefined} partialTurn={k === 0 && earlier?.blocks ? turnOffset : undefined} exchangeRef={exchangeRef} watchExchange={recycler.watch}
       recycledHeight={recycledHeight} remounted={recycledHeight === undefined && recycler.wasRecycled(slot.key)}
       session={session} replayKey={replayKey}
       blobUrl={blobUrl} commands={commands} summons={summons} activeTurn={k === activeExchange ? activeTurn : -1}
@@ -682,6 +682,7 @@ interface ExchangeSectionProps extends Pick<ThreadProps, 'session' | 'replayKey'
   lastTurn: number;
   canFork: boolean;
   subagents?: ExchangeSubagents;
+  partialTurn?: number;
   exchangeRef: ReturnType<typeof useExchangeSkip>;
   watchExchange: (key: number, el: HTMLElement | null) => void;
   recycledHeight?: number;
@@ -697,7 +698,7 @@ function QuietRemount({ active, children }: { active: boolean; children: ReactNo
   return <QuietEntranceContext.Provider value={quiet}>{children}</QuietEntranceContext.Provider>;
 }
 
-const ExchangeSection = memo(function ExchangeSection({ slot, lead, exchangeRef, watchExchange, recycledHeight, remounted, session, replayKey, blobUrl, commands, summons,
+const ExchangeSection = memo(function ExchangeSection({ slot, lead, partialTurn, exchangeRef, watchExchange, recycledHeight, remounted, session, replayKey, blobUrl, commands, summons,
   activeTurn, lastTurn, canFork, subagents, onInspect, onPermission, onFailureAction, boundary }: ExchangeSectionProps) {
   const recycled = recycledHeight !== undefined;
   const sectionEl = useRef<HTMLElement | null>(null);
@@ -749,7 +750,7 @@ const ExchangeSection = memo(function ExchangeSection({ slot, lead, exchangeRef,
     const memoryKey = replayKey !== undefined ? `${replayKey}:${ti}:${turn.startedAt ?? ''}` : undefined;
     const agentKey = previous?.role === 'user' && previous.id ? `a:${ti}:${previous.id}` : `a:${ti}:${turn.startedAt ?? ''}`;
     messages.push(<AgentMessage key={agentKey} turn={turn} index={index} compacting={compacting} running={running} onPermission={onPermission} memoryKey={memoryKey}
-      turnIndex={ti} last={last} settings={previous?.role === 'user' ? previous.settings : undefined} actions={!switchedAway} joined={afterRows || afterActions ? 'rows' : switchedIn}
+      turnIndex={ti} last={last} partial={ti === partialTurn} settings={previous?.role === 'user' ? previous.settings : undefined} actions={!switchedAway} joined={afterRows || afterActions ? 'rows' : switchedIn}
       subagents={entry?.nodes} allSubagents={entry?.all} onInspect={onInspect} onFailureAction={last ? onFailureAction : undefined} />);
   }
   // Paint containment keeps fold changes local. The clip extends to the row hit areas and card shadows,

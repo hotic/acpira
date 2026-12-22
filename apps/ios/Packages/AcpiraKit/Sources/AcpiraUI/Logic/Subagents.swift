@@ -41,6 +41,19 @@ func placeNodes(_ turnNodes: [SubagentSummary], placed: Set<String>) -> (byId: [
   return (byId, rest)
 }
 
+/// A linked root whose launch row is in the unloaded prefix must not fall through to the turn's tail.
+/// Its descendants wait with it, unless they have a visible launch row of their own.
+func partialTurnNodes(_ blocks: [AgentBlock], _ nodes: [SubagentSummary]) -> [SubagentSummary] {
+  let linked = Set(nodes.filter { $0.parentId == nil && $0.peer.toolCallId != nil }.map(\.id))
+  guard !linked.isEmpty else { return nodes }
+  let visible = delegatedIds(blocks, nodes)
+  let missing = linked.subtracting(visible)
+  guard !missing.isEmpty else { return nodes }
+  let groups = placeNodes(nodes, placed: visible.union(missing)).byId
+  let hidden = Set(missing.flatMap { groups[$0] ?? [] }.map(\.id))
+  return nodes.filter { !hidden.contains($0.id) }
+}
+
 /// rootRows: the group's rows, top-level children in announce order. A node whose parent was anchored to another turn
 /// still shows here: a child row that never renders anywhere would be worse than a slightly wrong one
 func rootRows(_ turnNodes: [SubagentSummary]) -> [SubagentSummary] {

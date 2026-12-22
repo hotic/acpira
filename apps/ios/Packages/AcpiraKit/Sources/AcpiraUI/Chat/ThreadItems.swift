@@ -149,7 +149,8 @@ func threadItems(_ session: SessionView, preOpen: Set<PreOpen> = [], loadingEarl
       let running = session.running && item.index == activeAgent && !item.turn.hasEnded
       let isLastTurn = item.index == session.turns.count - 1
       // A child announced in a turn ahead of the view has no row until that turn is loaded
-      let subagents = nodes[index] ?? []
+      let turnNodes = nodes[index] ?? []
+      let subagents = item.index == 0 && (session.earlier?.blocks ?? 0) > 0 ? partialTurnNodes(item.turn.blocks, turnNodes) : turnNodes
       let actions = !(wokenNext && item.index == exchange.agents.last?.index)
       let compacting = isCompactTurn(item.turn, prompt: exchange.user)
       let scope = "\(session.id):\(index)"

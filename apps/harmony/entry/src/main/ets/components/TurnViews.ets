@@ -160,7 +160,7 @@ export struct AgentMessage {
 
   @Computed
   get delegated(): Set<string> {
-    return delegatedIds(this.blocks(), this.turnNodes);
+    return delegatedIds(this.blocks(), this.turnNodes, this.index === this.thread.partialTurn);
   }
 
   @Computed

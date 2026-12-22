@@ -310,7 +310,7 @@ fun AgentMessage(
   remember(key, cut) { if (shown.blocks.size > 1) seedEntrances(shown, split.process, key) }
   // Subagent rows sit where they were delegated: a placed delegation row stays in the turn's process, and its node with
   // that node's same-turn descendants renders at that point. The others follow the turn's process (AgentMessage.swift)
-  val placed = remember(shown, subagents) { cc.hotic.acpira.logic.delegatedIds(shown.blocks, subagents) }
+  val placed = remember(shown, subagents, cut) { cc.hotic.acpira.logic.delegatedIds(shown.blocks, subagents, partial = cut > 0) }
   val placement = remember(subagents, placed) { cc.hotic.acpira.logic.placeNodes(subagents, placed) }
   val readOnly = cc.hotic.acpira.ui.subagents.LocalSubagentTranscript.current
   // An older settled reply opens and closes its action row on a tap (the newest one always shows it). Rows, links and

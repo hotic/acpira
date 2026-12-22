@@ -9,9 +9,14 @@ import { ComposerControls, vendorBrand } from './ModelCatalog';
 // the turn's process.
 
 /** delegatedIds: the turn's nodes that can sit at their delegation row, those whose id a root tool call carries */
-export function delegatedIds(blocks: Block[], turnNodes: SubagentSummary[]): Set<string> {
+export function delegatedIds(blocks: Block[], turnNodes: SubagentSummary[], partial: boolean = false): Set<string> {
   const ids = new Set<string>(turnNodes.map((n: SubagentSummary) => n.id));
   const out = new Set<string>();
+  if (partial) {
+    for (const n of turnNodes) {
+      if (n.parentId === undefined && n.peer?.toolCallId !== undefined) out.add(n.id);
+    }
+  }
   for (const b of blocks) {
     if (b.type === 'tool_call' && b.subagentId !== undefined && ids.has(b.subagentId)) {
       out.add(b.subagentId);

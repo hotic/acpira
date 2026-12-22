@@ -241,8 +241,13 @@ export interface SubagentHarness {
   group?: string;
 }
 
+export interface SubagentPeer {
+  toolCallId?: string;
+}
+
 export interface SubagentSummary {
   id: string;
+  peer?: SubagentPeer;
   parentId?: string;
   turnIndex: number;
   title?: string;

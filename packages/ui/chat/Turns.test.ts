@@ -46,6 +46,24 @@ describe('a turn that summons subagents', () => {
     expect(html).not.toContain('mcp__acpira__ask_agent');
   });
 
+  it('keeps a paged-out summon off the tail until its launch row is loaded', () => {
+    const [first, second] = nodes.map((n, i) => ({ ...n, peer: { toolCallId: `d${i + 1}` } }));
+    const unlinked = node('legacy', 'Unlinked child', 'Thinking');
+    const after: AgentTurn['blocks'][number] = { type: 'text', phase: 'commentary', markdown: 'Later work' };
+    const show = (blocks: AgentTurn['blocks'], partial: boolean) => renderToStaticMarkup(createElement(AgentMessage, {
+      turn: { ...turn, blocks }, index: 1, turnIndex: 1, running: true, last: true, partial,
+      onPermission: () => {}, onInspect: () => {}, subagents: [first!, second!, unlinked],
+    }));
+    const tail = show([turn.blocks[2]!, after], true);
+    expect(tail).not.toContain('Review the diff');
+    expect(tail).toContain('Test edge cases');
+    expect(tail).toContain('Unlinked child');
+    const full = show([...turn.blocks, after], false);
+    expect(full.match(/class="[^"]*subagent-row /g)).toHaveLength(3);
+    expect(full.indexOf('Review the diff')).toBeLessThan(full.indexOf('Test edge cases'));
+    expect(full.indexOf('Test edge cases')).toBeLessThan(full.indexOf('Later work'));
+  });
+
   it('closes into one Done head with the rows still in view once the turn ends', () => {
     const done: AgentTurn = { ...turn, endedAt: 9_001, stop: 'end_turn', blocks: [...turn.blocks, { type: 'text', markdown: 'Both agree.' }] };
     const html = render(done, false, nodes.map(n => ({ ...n, state: 'completed', activity: undefined, result: `${n.title}: fine.` })));

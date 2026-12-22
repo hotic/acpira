@@ -47,7 +47,7 @@ function sameHarness(a: SubagentHarness | undefined, b: SubagentHarness | undefi
 function sameSubagent(a: SubagentSummary, b: SubagentSummary): boolean {
   // Structured card payloads are opaque here. A new payload must reach the row even when the summary is unchanged.
   return a === b || (a.id === b.id && a.parentId === b.parentId && a.turnIndex === b.turnIndex && a.title === b.title &&
-    a.task === b.task && a.role === b.role && a.state === b.state && a.idle === b.idle && a.announcedAt === b.announcedAt &&
+    a.peer?.toolCallId === b.peer?.toolCallId && a.task === b.task && a.role === b.role && a.state === b.state && a.idle === b.idle && a.announcedAt === b.announcedAt &&
     a.endedAt === b.endedAt && a.model === b.model && a.activity === b.activity && a.result === b.result &&
     a.toolCount === b.toolCount && a.permissions === b.permissions && a.question === b.question && a.steps === b.steps &&
     sameHarness(a.harness, b.harness));
@@ -90,6 +90,8 @@ export class ThreadContext {
   @Trace commands: string[] = [];
   /** The running turn's index, -1 while idle; like `retry`, counted from the session's first turn, as the rows' own */
   @Trace live: number = -1;
+  /** The first turn when its launch rows may still be outside the loaded window. */
+  @Trace partialTurn: number = -1;
   /** The failed turn Retry answers (TurnEdit.swift retryableTurn), -1 for none */
   @Trace retry: number = -1;
   /** The newest turn, counted like `live`: its reply keeps the action row at rest, older ones open theirs on a tap */
@@ -125,6 +127,7 @@ export class ThreadContext {
     this.live = view !== undefined && liveTail(view.turns, view.running) ? last : -1;
     this.retry = view !== undefined && retryable(view) ? last : -1;
     this.newest = last;
+    this.partialTurn = view?.earlier !== undefined && view.earlier.blocks > 0 ? view.earlier.turns : -1;
     const now: number = Date.now();
     if (switched || now - this.guideCheckedAt >= TOUCH_GUIDE_REFRESH_MS) {
       this.guideCheckedAt = now;

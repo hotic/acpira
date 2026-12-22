@@ -24,9 +24,12 @@ fun isDelegation(block: AgentBlock): Boolean = (block as? ToolCallBlock)?.subage
 fun nodesByTurn(nodes: List<SubagentSummary>): Map<Int, List<SubagentSummary>> = nodes.groupBy { it.turnIndex }
 
 /** delegatedIds: the turn's nodes that can sit at their delegation row, those whose id a root tool call carries */
-fun delegatedIds(blocks: List<AgentBlock>, turnNodes: List<SubagentSummary>): Set<String> {
+fun delegatedIds(blocks: List<AgentBlock>, turnNodes: List<SubagentSummary>, partial: Boolean = false): Set<String> {
   val ids = turnNodes.map { it.id }.toSet()
-  return blocks.mapNotNull { (it as? ToolCallBlock)?.subagentId }.filter { it in ids }.toSet()
+  return buildSet {
+    if (partial) turnNodes.filter { it.parentId == null && it.peer.toolCallId != null }.forEach { add(it.id) }
+    blocks.mapNotNull { (it as? ToolCallBlock)?.subagentId }.filterTo(this) { it in ids }
+  }
 }
 
 /** What [placeNodes] answers: the nodes placed at each delegation, and the ones that follow the turn's process */

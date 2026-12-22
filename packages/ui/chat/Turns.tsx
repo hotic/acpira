@@ -231,8 +231,8 @@ function sameSet<T>(a: ReadonlySet<T> | undefined, b: ReadonlySet<T> | undefined
 // Each turn's activity owns its Orb (observed subagent transcripts included); detailed rows show their own verbs with static icons.
 // Memoized: the host pushes the whole view on every stream chunk and `reuse` keeps finished turns by reference, so only the live turn renders.
 // `memoryKey` names the turn for fold memory (session + turn); without one the fold state lives only in the component.
-export const AgentMessage = memo(function AgentMessage({ turn, index, running, onPermission, compacting, memoryKey, turnIndex, last, settings, subagents, allSubagents, onInspect, actions = true, onFailureAction, joined }: {
-  turn: AgentTurn; index: number; running: boolean; onPermission: OnPermission; compacting?: boolean; memoryKey?: string; turnIndex: number; last: boolean; settings?: TurnSettings;
+export const AgentMessage = memo(function AgentMessage({ turn, index, running, onPermission, compacting, memoryKey, turnIndex, last, partial, settings, subagents, allSubagents, onInspect, actions = true, onFailureAction, joined }: {
+  turn: AgentTurn; index: number; running: boolean; onPermission: OnPermission; compacting?: boolean; memoryKey?: string; turnIndex: number; last: boolean; partial?: boolean; settings?: TurnSettings;
   // Nodes anchored to this turn plus the session-wide list (breadcrumbs/descendant counts may cross turns)
   subagents?: SubagentSummary[]; allSubagents?: SubagentSummary[]; onInspect?: (id: string) => void;
   // Off for a turn a hidden continue carries on (`isContinue` in Shell.tsx); fork also needs `TurnActionsContext.fork`
@@ -260,12 +260,12 @@ export const AgentMessage = memo(function AgentMessage({ turn, index, running, o
   // Nodes with no delegation row in this turn trail the content as before. Delegation rows never render as tools.
   const placedRef = useRef<Set<string> | undefined>(undefined);
   const placed = useMemo(() => {
-    const next = subagents?.length && onInspect ? delegatedIds(raw.blocks, subagents) : undefined;
+    const next = subagents?.length && onInspect ? delegatedIds(raw.blocks, subagents, partial) : undefined;
     const prev = placedRef.current;
     if (sameSet(prev, next)) return prev;
     placedRef.current = next;
     return next;
-  }, [raw.blocks, subagents, onInspect]);
+  }, [raw.blocks, subagents, onInspect, partial]);
   const { byId: placedNodes, rest: restNodes } = useMemo(() => placed?.size ? placeNodes(subagents!, placed) : { byId: undefined, rest: subagents }, [placed, subagents]);
   const sectionsRef = useRef<PlanSection[] | undefined>(undefined);
   const sections = useMemo(() => {
