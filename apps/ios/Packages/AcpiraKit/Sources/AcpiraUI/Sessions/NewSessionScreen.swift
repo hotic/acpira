@@ -76,7 +76,7 @@ struct NewSessionScreen: View {
         // The composer rests where the list's system bottom bar does
         DockSeat(homeInset: homeInset) {
           Composer(session: draft, text: $composer.text, staged: $composer.staged, onSend: start,
-                   onSetMode: { form.session.controls.modeId = $0; form.remember() }, onSetConfig: setConfig,
+                   onSetMode: form.pickMode, onSetConfig: setConfig,
                    placeholder: t("mobile.new.placeholder"))
             .modifier(HandoffHidden(id: draft.id))
             #if os(iOS)
@@ -180,7 +180,8 @@ struct NewSessionScreen: View {
   /// The engine's answer for the agent and folder came or changed: it fills the draft unless something was picked
   private func followKnown() {
     model.probeUnknownControls(draft.agent, cwd: draft.cwd)
-    form.follow(model.controls(for: draft.agent, cwd: draft.cwd), catalog: model.knownControls(draft.agent, cwd: draft.cwd))
+    form.follow(model.controls(for: draft.agent, cwd: draft.cwd), catalog: model.knownControls(draft.agent, cwd: draft.cwd),
+                shapes: model.shapes(for: draft.agent, cwd: draft.cwd))
   }
 
   /// Another agent picked on the ring
@@ -196,12 +197,7 @@ struct NewSessionScreen: View {
   }
 
   private func setConfig(_ control: String, _ value: String) {
-    guard draft.controls.options.contains(where: { $0.id == control }) else { return }
-    // No session answers set_config_option here, so a model pick brings that model's own parameters from the
-    // remembered shapes (TurnEdit.swift): a model without Fast loses the previous model's Fast, as on the desktop
-    form.session.controls = editTurnConfig(draft.controls, live: draft.controls, id: control, value: value,
-                                          shapes: model.shapes(for: draft.agent, cwd: draft.cwd))
-    form.remember(approval: control == "approval" ? value : nil)
+    form.pickConfig(control, value)
     followKnown()
   }
 

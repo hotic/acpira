@@ -209,11 +209,28 @@ impl SessionManager {
       }
       me.register_project(Some(&v), &cwd).await;
       // Inheritable settings are snapped before the session starts spawning
-      let last = me.last_settings(&id).unwrap_or_default();
+      let mut last = me.last_settings(&id).unwrap_or_default();
       let mut held = last.clone();
-      if let Some(draft) = draft {
-        held.config.extend(draft.config);
-        if draft.mode_id.is_some() { held.mode_id = draft.mode_id; }
+      if let Some(draft) = &draft {
+        held.config.extend(draft.config.clone());
+        if draft.mode_id.is_some() { held.mode_id.clone_from(&draft.mode_id); }
+      }
+      let known = me.known_start_controls(&id, Some(&held)).await;
+      // A model-only draft pick inherits that model's parameters, not the default model's. Keep the old model
+      // id in the comparison baseline so the confirmed switch is still remembered as a manual pick.
+      if let Some(draft) = &draft
+        && let Some(model) = known.options.iter().find(|c| acpira_shared::model_shapes::is_model_control(c))
+        && let Some(pick) = draft.config.get(&model.id).filter(|v| last.config.get(&model.id) != Some(*v))
+        && let Some(offered) = acpira_shared::model_shapes::offered_model(model, pick)
+        && let Some(memory) = me.model_memory_arc(&id)
+        && let Some(params) = memory.picks.get(offered).or_else(|| memory.picks.get(pick))
+      {
+        if let Some(previous) = last.config.get(&model.id).and_then(|m| memory.picks.get(m)) {
+          last.config.retain(|k, _| !previous.contains_key(k));
+        }
+        last.config.extend(params.clone());
+        held.config.clone_from(&last.config);
+        held.config.extend(draft.config.clone());
       }
       let s = AcpSession::fresh(&id, &cwd, me.session_deps(), acc);
       // Started from a page, it reads the settings of the page's machine from its first request
@@ -223,7 +240,7 @@ impl SessionManager {
       if category.is_some() {
         s.set_category(category);
       }
-      s.preview_controls(&me.known_start_controls(&id, Some(&held)).await, Some(&held));
+      s.preview_controls(&known, Some(&held));
       // Held even with nothing remembered: a pick made while the session starts then waits for the replay instead of
       // being dropped
       s.hold_settings(&held);

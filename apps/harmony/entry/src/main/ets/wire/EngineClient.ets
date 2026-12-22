@@ -3,7 +3,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { HostMsg, isWireObject, SIDECAR_PROTOCOL_VERSION, SidecarMsg } from './Wire';
-import { Draft, EditTurnRequest, QuestionAnswer, SessionFindOptions } from './Wire';
+import { Draft, EditTurnRequest, QuestionAnswer, SessionFindOptions, TurnSettings } from './Wire';
 
 // One wire to an engine (apps/android sync/EngineClient.kt, apps/ios AcpiraSync/EngineClient.swift): hello first,
 // attachView once helloOk lands, actions queued until then and wrapped in webviewMessage. The development engine
@@ -32,6 +32,7 @@ export interface WebviewMsg {
   agent?: string;
   cwd?: string;
   chat?: boolean;
+  settings?: TurnSettings;
   // Session list, settings, prefs (list agent): session actions, the search, exports, settings and category ops
   title?: string;
   pinned?: boolean;

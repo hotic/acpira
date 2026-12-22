@@ -536,7 +536,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         } else if (prompt !== undefined) {
           this.awaiting = undefined;
           this.openId = view.id;
-          const extras = this.composer.takeStartExtras();
+          const extras = this.composer.finishStart();
           this.composer.applyPicks(view.id, extras?.controls, view.controls);
           if (prompt.length > 0 || (extras?.attachments ?? []).length > 0) this.send(prompt, extras?.attachments ?? []);
         }
@@ -837,10 +837,10 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       this.awaitingFrom = this.openId ?? this.view?.id;
       this.openId = undefined;
       this.view = undefined;
-      this.post({ type: 'newSession', agent: agent, cwd: cwd, chat: cwd === undefined ? true : undefined });
+      this.post({ type: 'newSession', agent: agent, cwd: cwd, chat: cwd === undefined ? true : undefined, settings: this.composer.firstSettings() });
       return;
     }
-    const extras = this.composer.takeStartExtras();
+    const extras = this.composer.finishStart();
     const id = `demo-new-${++this.demoSeq}`;
     const now = new Date(this.now()).toISOString();
     const title = text.trim().split('\n')[0].slice(0, 40);

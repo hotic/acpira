@@ -26,32 +26,52 @@ final class ComposerDraft {
 final class NewSessionDraft {
   let composer = ComposerDraft()
   var session: SessionView
-  private var picks: [String: SessionControls] = [:]
-  private var approvals: [String: String] = [:]
+  private var picks: [String: TurnSettings] = [:]
   var agentPicked = false
 
   private var key: String { hostControlsKey(session.agent, session.cwd) ?? session.agent }
 
-  func remember(approval: String? = nil) {
-    picks[key] = session.controls
-    if let approval { approvals[key] = approval }
+  func pickMode(_ value: String) {
+    picks[key, default: TurnSettings()].modeId = value
+    session.controls.modeId = value
   }
 
-  func follow(_ base: SessionControls, catalog: [ConfigControl]?) {
-    var next = picks[key] ?? base
-    // A kept session supplies modes and model controls; the executing engine knows which approval a new chat inherits.
-    if var approval = catalog?.first(where: { $0.id == "approval" }) ?? next.options.first(where: { $0.id == "approval" }) {
-      if let pick = approvals[key], approval.options.contains(where: { $0.id == pick }) { approval.value = pick }
+  func pickConfig(_ id: String, _ value: String) {
+    guard let control = session.controls.options.first(where: { $0.id == id }) else { return }
+    var pick = picks[key] ?? TurnSettings()
+    if isModelControl(control), control.value != value {
+      for c in session.controls.options where ComposerControls.isReasoning(c) || c.category == "model_config" || c.category == "speed" {
+        pick.config.removeValue(forKey: c.id)
+      }
+    }
+    pick.config[id] = value
+    picks[key] = pick
+  }
+
+  func follow(_ base: SessionControls, catalog: [ConfigControl]?, shapes: ModelShapes? = nil) {
+    var live = base
+    if let catalog, !catalog.isEmpty { live.options = catalog }
+    let pick = picks[key]
+    var next = openTurnControls(live, pick, shapes: shapes)
+    if let side = next.options.first(where: { $0.category == ComposerControls.sidekickCategory }),
+       let value = pick?.config[side.id], side.options.contains(where: { $0.id == value }) {
+      next = editTurnConfig(next, live: next, id: side.id, value: value, shapes: shapes)
+      next = controlsForTurn(next, pick)
+    }
+    // Model shapes can omit session-wide controls; approval always comes from the executing engine.
+    if let approval = controlsForTurn(live, pick).options.first(where: { $0.id == "approval" }) {
       if let i = next.options.firstIndex(where: { $0.id == approval.id }) { next.options[i] = approval }
       else { next.options.insert(approval, at: 0) }
     }
     if next != session.controls { session.controls = next }
   }
 
-  /// A cached approval shown before the host answers is never an instruction to change permissions.
+  /// Even before a fresh catalog arrives, sending an untouched draft must inherit the engine's choices.
   var startControls: SessionControls {
+    let pick = picks[key]
     var next = session.controls
-    next.options.removeAll { $0.id == "approval" && $0.value != approvals[key] }
+    if next.modeId != pick?.modeId { next.modeId = nil }
+    next.options.removeAll { $0.value == nil || $0.value != pick?.config[$0.id] }
     return next
   }
 

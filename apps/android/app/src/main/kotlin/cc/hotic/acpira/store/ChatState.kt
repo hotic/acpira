@@ -6,7 +6,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import cc.hotic.acpira.logic.ComposerControls
 import cc.hotic.acpira.logic.TurnEdit
+import cc.hotic.acpira.logic.controlsForTurn
+import cc.hotic.acpira.logic.editTurnConfig
+import cc.hotic.acpira.logic.isModelControl
+import cc.hotic.acpira.logic.openTurnControls
+import cc.hotic.acpira.model.ModelShapes
+import cc.hotic.acpira.model.TurnSettings
 import cc.hotic.acpira.model.AccountInfo
 import cc.hotic.acpira.model.ConfigControl
 import cc.hotic.acpira.model.SessionControls
@@ -66,26 +73,42 @@ class NewSessionDraft {
   var pickedAgent by mutableStateOf<String?>(null)
   /** Null follows the entry's default folder, an empty string selects a chat. */
   var pickedCwd by mutableStateOf<String?>(null)
-  private val picks = mutableStateMapOf<String, SessionControls>()
-  private val approvals = mutableStateMapOf<String, String>()
+  private val picks = mutableStateMapOf<String, TurnSettings>()
 
-  fun remember(key: String, controls: SessionControls, approval: String? = null) {
-    picks[key] = controls
-    if (approval != null) approvals[key] = approval
+  fun pickMode(key: String, value: String) {
+    picks[key] = (picks[key] ?: TurnSettings()).copy(modeId = value)
   }
 
-  fun controls(key: String, base: SessionControls, catalog: List<ConfigControl>?): SessionControls {
-    val next = picks[key] ?: base
-    val offer = catalog?.firstOrNull { it.id == "approval" } ?: next.options.firstOrNull { it.id == "approval" } ?: return next
-    val value = approvals[key]?.takeIf { pick -> offer.options.any { it.id == pick } }
-    val approval = if (value != null) offer.copy(value = value) else offer
+  fun pickConfig(key: String, shown: SessionControls, id: String, value: String) {
+    val control = shown.options.firstOrNull { it.id == id } ?: return
+    val pick = picks[key] ?: TurnSettings()
+    val config = pick.config.toMutableMap()
+    if (isModelControl(control) && control.value != value) {
+      shown.options.filter { ComposerControls.isReasoning(it) || it.category in listOf("model_config", "speed") }.forEach { config.remove(it.id) }
+    }
+    config[id] = value
+    picks[key] = pick.copy(config = config)
+  }
+
+  fun controls(key: String, base: SessionControls, catalog: List<ConfigControl>?, shapes: ModelShapes?): SessionControls {
+    val live = if (catalog.isNullOrEmpty()) base else base.copy(options = catalog)
+    val pick = picks[key] ?: return live
+    var next = openTurnControls(live, pick, shapes)
+    val side = next.options.firstOrNull { it.category == ComposerControls.sidekickCategory }
+    if (side != null) pick.config[side.id]?.takeIf { v -> side.options.any { it.id == v } }?.let {
+      next = controlsForTurn(editTurnConfig(next, next, side.id, it, shapes), pick)
+    }
+    val approval = controlsForTurn(live, pick).options.firstOrNull { it.id == "approval" } ?: return next
     if (next.options.none { it.id == approval.id }) return next.copy(options = listOf(approval) + next.options)
     return next.copy(options = next.options.map { if (it.id == approval.id) approval else it })
   }
 
-  /** The initial chat may answer before the catalog: never replay an unpicked approval from a cached session. */
-  fun startControls(key: String, shown: SessionControls): SessionControls =
-    shown.copy(options = shown.options.filterNot { it.id == "approval" && it.value != approvals[key] })
+  /** A preview can be stale. Only explicit, still-offered picks may override the engine. */
+  fun startControls(key: String, shown: SessionControls): SessionControls {
+    val pick = picks[key]
+    return shown.copy(modeId = shown.modeId?.takeIf { it == pick?.modeId },
+      options = shown.options.filter { it.value != null && it.value == pick?.config?.get(it.id) })
+  }
 }
 
 /** One session's composer contents (apps/ios ComposerDraft) */

@@ -12,6 +12,7 @@ import cc.hotic.acpira.design.IconStore
 import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.Outgoing
+import cc.hotic.acpira.logic.captureTurnSettings
 import cc.hotic.acpira.logic.isModelControl
 import cc.hotic.acpira.logic.lastForkableTurn
 import cc.hotic.acpira.logic.left
@@ -686,7 +687,7 @@ class AppModel(
       awaiting = (feed.views.kept + listOfNotNull(feed.views.current?.id)).toSet() to replace
       // A chat gets a fresh folder of its own from the engine; an engine that is no project shell ignores the flag
       val chat = startsChat(cwd)
-      post(WebviewMsg.NewSession(agent = agent, cwd = if (chat) null else cwd, chat = if (chat) true else null))
+      post(WebviewMsg.NewSession(agent = agent, cwd = if (chat) null else cwd, chat = if (chat) true else null, settings = picked?.let(::captureTurnSettings)))
       return
     }
     val id = "demo-${++demoSeq}"

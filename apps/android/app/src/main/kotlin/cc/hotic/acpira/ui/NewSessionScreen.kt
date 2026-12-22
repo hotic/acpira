@@ -36,7 +36,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import cc.hotic.acpira.model.SessionSection
 import cc.hotic.acpira.store.Connection
-import cc.hotic.acpira.logic.editTurnConfig
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -125,7 +124,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
   val key = hostControlsKey(agent, cwd) ?: agent
   // The folder menu's "Add folder" is open
   var adding by remember { mutableStateOf(false) }
-  val controls = draft.controls(key, model.controlsFor(agent, cwd), known)
+  val controls = draft.controls(key, model.controlsFor(agent, cwd), known, model.newSessionShapes(agent, cwd))
 
   Box(Modifier.fillMaxSize()) {
   Scaffold(
@@ -171,15 +170,8 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
           }
         },
         onStop = {},
-        onSetMode = { draft.remember(key, controls.copy(modeId = it)) },
-        onSetConfig = { id, value ->
-          // No session answers set_config_option here, so a model pick brings that model's own parameters and a
-          // sidekick pick its level select from the remembered shapes (logic/TurnEdit.kt): a model without Fast loses
-          // the previous model's Fast
-          if (controls.options.any { it.id == id }) {
-            draft.remember(key, editTurnConfig(controls, controls, id, value, model.newSessionShapes(agent, cwd)), value.takeIf { id == "approval" })
-          }
-        },
+        onSetMode = { draft.pickMode(key, it) },
+        onSetConfig = { id, value -> draft.pickConfig(key, controls, id, value) },
         onToast = model::showToast,
         // The agent's newest session's commands give the draft its `/` list, since the CLI only starts with the first
         // prompt; `@` summons the personas, but there is no session yet to search files in

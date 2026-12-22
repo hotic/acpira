@@ -448,9 +448,10 @@ impl SessionManager {
     // A manual refresh also probes the CLI for the inventory's version and health.
     let probed = if fresh { Some(self.probe_controls(agent).await) } else { None };
     let commands = self.known_commands(agent).await;
-    let (mut controls, shapes) = if agent == SELF_AGENT_ID {
-      // One provider snapshot covers every model, even a never-used one or one whose levels were switched off.
-      let c = self.builtin_controls(None, None);
+    let saved = self.last_settings(agent).unwrap_or_default();
+    let (mut controls, mut shapes) = if agent == SELF_AGENT_ID {
+      // Build the current model's controls from the live provider catalog, including never-used models.
+      let c = self.builtin_controls(Some(&saved), None);
       (c.options, Some(c.model_params))
     } else {
       let options = match probed {
@@ -459,13 +460,33 @@ impl SessionManager {
       };
       (options, self.model_shapes(agent))
     };
-    // A probe or newly opened CLI reports its default before the user's picks are replayed. The draft sends its
-    // displayed approval with the first prompt, so use the executing engine's current pick when it is still offered.
-    if let Some(approval) = controls.iter_mut().find(|c| c.id == crate::acp::session::access::APPROVAL)
-      && let Some(value) = self.last_settings(agent).and_then(|mut s| s.config.remove(&approval.id))
-      && approval.options.iter().any(|o| o.id == value)
-    {
-      approval.value = Some(value);
+    use acpira_shared::composer_controls::{is_model_config_control, is_reasoning_control};
+    use acpira_shared::model_shapes::{offered_model, shape_for};
+    let parameter = |c: &ConfigControl| is_reasoning_control(c) || is_model_config_control(c);
+    let restore = |c: &mut ConfigControl, picks: &BTreeMap<String, String>| {
+      if let Some(v) = picks.get(&c.id).filter(|v| c.options.iter().any(|o| &o.id == *v)) { c.value = Some(v.clone()); }
+    };
+    // Learned shapes describe the menu, not necessarily the last level picked on it.
+    if let (Some(shapes), Some(memory)) = (&mut shapes, self.model_memory_arc(agent)) {
+      for (model, shape) in shapes {
+        if let Some(picks) = memory.picks.get(model) {
+          for c in shape.iter_mut().filter(|c| parameter(c)) { restore(c, picks); }
+        }
+      }
+    }
+    let mut use_saved_params = true;
+    if let Some(model) = controls.iter_mut().find(|c| is_model_control(c)) && let Some(pick) = saved.config.get(&model.id) {
+      if let Some(id) = offered_model(model, pick).map(str::to_owned) {
+        if model.value.as_ref() != Some(&id) {
+          model.value = Some(id.clone());
+          let shape = shape_for(shapes.as_ref(), model, &id);
+          controls.retain(|c| !parameter(c));
+          controls.extend(shape.into_iter().flatten().filter(|c| parameter(c)).cloned());
+        }
+      } else { use_saved_params = false; }
+    }
+    for c in &mut controls {
+      if c.id == crate::acp::session::access::APPROVAL || (use_saved_params && parameter(c)) { restore(c, &saved.config); }
     }
     HostMsg::Controls { agent: agent.to_owned(), controls, shapes, commands, cwd }
   }
@@ -838,6 +859,27 @@ mod tests {
       "commands": []
     }))
     .unwrap()
+  }
+
+  #[tokio::test]
+  async fn draft_model_and_effort_follow_the_saved_pick_not_the_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = test_manager(dir.path());
+    let options = serde_json::from_value(json!([
+      {"id":"model","name":"Model","value":"a","options":[{"id":"a","name":"A"},{"id":"b","name":"B"}]},
+      {"id":"effort","name":"Effort","category":"thought_level","value":"low","options":[{"id":"low","name":"Low"}]}
+    ])).unwrap();
+    {
+      let mut st = m.state.lock();
+      st.probed.insert("fake".into(), crate::acp::probe::probe_controls::ProbeResult { options, runtime: Default::default() });
+      st.prefs.model_shapes = Some(serde_json::from_value(json!({"fake":{"b":[
+        {"id":"effort","name":"Effort","category":"thought_level","value":"low","options":[{"id":"low","name":"Low"},{"id":"high","name":"High"}]}
+      ]}})).unwrap());
+      st.prefs.last_settings.insert("fake".into(), serde_json::from_value(json!({"config":{"model":"b","effort":"high"}})).unwrap());
+    }
+    let HostMsg::Controls { controls, .. } = m.page_controls("fake", false, None).await else { panic!("expected controls") };
+    assert_eq!(controls[0].value.as_deref(), Some("b"));
+    assert_eq!(controls[1].value.as_deref(), Some("high"));
   }
 
   #[tokio::test]

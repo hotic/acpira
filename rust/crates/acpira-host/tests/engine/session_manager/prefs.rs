@@ -114,6 +114,25 @@ async fn each_model_keeps_its_own_level_and_a_switch_back_restores_it() {
   next.dispose().await;
 }
 
+// A phone sends only touched controls. A model-only pick restores its own level; a level picked with it wins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sparse_mobile_draft_inherits_the_target_models_effort() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  m.handle(json!({"type":"setConfig","configId":"effort","value":"low"})).await;
+  m.handle(json!({"type":"setConfig","configId":"model","value":"m2","also":{"effort":"high"}})).await;
+  for (config, model, effort) in [(json!({}), "m2", "high"), (json!({"model":"m1"}), "m1", "low"),
+    (json!({"model":"m2","effort":"low"}), "m2", "low")] {
+    m.handle(json!({"type":"newSession","settings":{"config":config}})).await;
+    assert_eq!(option_values(&m.active().unwrap()), [json!(model), json!(effort)]);
+    assert_eq!(m.m.last_settings("fake").unwrap().config["effort"], effort);
+  }
+  m.dispose().await;
+}
+
 // The approval level and the sidekick are the session's, not a model's: neither is kept per model nor put back by a
 // model switch, while the model's own Fast toggle is
 #[tokio::test(flavor = "multi_thread")]

@@ -64,12 +64,12 @@ import Testing
     full.options[0].value = "full"
     let cwd = "ssh://dev/work"
     let form = NewSessionDraft(agent: "antigravity", cwd: cwd, controls: base)
-    form.remember() // A model pick while the host's approval is still in flight.
+    // Sending before the host's catalog arrives must inherit its settings.
     #expect(form.startControls.options.isEmpty)
     form.follow(base, catalog: full.options)
     #expect(form.session.controls.options.first?.value == "full")
     #expect(form.startControls.options.isEmpty)
-    form.remember(approval: "full")
+    form.pickConfig("approval", "full")
     form.session.cwd = "ssh://other/work"
     form.follow(base, catalog: base.options)
     #expect(form.session.controls.options.first?.value == "ask" && form.startControls.options.isEmpty)
@@ -77,9 +77,30 @@ import Testing
     form.follow(base, catalog: base.options)
     #expect(form.startControls.options.first?.value == "full")
     form.session.controls = base
-    form.remember(approval: "ask")
+    form.pickConfig("approval", "ask")
     form.follow(full, catalog: full.options)
     #expect(form.startControls.options.first?.value == "ask")
+  }
+
+  @Test func draftSendsOnlyManualModelAndEffortPicks() throws {
+    let stale = try JSONDecoder().decode(SessionControls.self, from: Data(#"{"options":[{"id":"model","name":"Model","value":"a","options":[{"id":"a","name":"A"},{"id":"b","name":"B"}]},{"id":"reasoning_effort","name":"Effort","value":"low","options":[{"id":"low","name":"Low"},{"id":"high","name":"High"}]}]}"#.utf8))
+    var saved = stale
+    saved.options[0].value = "b"
+    saved.options[1].value = "high"
+    let form = NewSessionDraft(agent: "fake", cwd: "", controls: stale)
+    #expect(captureTurnSettings(form.startControls).config.isEmpty)
+    form.follow(stale, catalog: saved.options)
+    #expect(form.session.controls == saved && form.startControls.options.isEmpty)
+    form.pickConfig("reasoning_effort", "low")
+    form.follow(stale, catalog: saved.options)
+    #expect(captureTurnSettings(form.startControls).config == ["reasoning_effort": "low"])
+    form.pickConfig("model", "a")
+    form.follow(stale, catalog: saved.options, shapes: ["a": [saved.options[1]]])
+    #expect(form.session.controls.options[1].value == "high")
+    #expect(captureTurnSettings(form.startControls).config == ["model": "a"])
+    form.pickConfig("reasoning_effort", "low")
+    form.follow(stale, catalog: saved.options, shapes: ["a": [saved.options[1]]])
+    #expect(captureTurnSettings(form.startControls).config == ["model": "a", "reasoning_effort": "low"])
   }
 
   @Test func newSessionGoesToTheTopOfTheList() throws {

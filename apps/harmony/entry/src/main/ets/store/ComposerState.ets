@@ -1,11 +1,12 @@
 import { util } from '@kit.ArkTS';
 import {
   AgentInfo, Attachment, ComposerHostMsg, ConfigControl, earlierTurns, QueuedPrompt, SessionControls, SessionView,
-  SettingsView, SlashCommand, viewWithTurns
+  SettingsView, SlashCommand, TurnSettings, viewWithTurns
 } from '../wire/Wire';
 import {
-  base64, canEditPrompts, editTurnConfig, editTurnRequest, isModelControl, openTurnControls, pendingPlanReview, TurnEdit
+  base64, canEditPrompts, captureTurnSettings, controlsForTurn, editTurnConfig, editTurnRequest, isModelControl, openTurnControls, pendingPlanReview, TurnEdit
 } from '../logic/Composing';
+import { ComposerControls } from '../logic/ModelCatalog';
 import { MentionPersona, personasOf } from '../logic/SlashCommands';
 import { ChatHost } from './ChatActions';
 import { ComposerDraft, FileSearch, Goo } from './Composing';
@@ -55,7 +56,8 @@ export class ComposerState {
   /** What a new session of an agent offers before it runs (`controls`), and the picks made on the new-session page */
   @Trace agentControls: Map<string, ConfigControl[]> = new Map<string, ConfigControl[]>();
   @Trace agentCommands: Map<string, SlashCommand[]> = new Map<string, SlashCommand[]>();
-  @Trace newPicks: Map<string, SessionControls> = new Map<string, SessionControls>();
+  @Trace private newPicks: Map<string, TurnSettings> = new Map<string, TurnSettings>();
+  @Trace private shapes: Map<string, Record<string, ConfigControl[]>> = new Map<string, Record<string, ConfigControl[]>>();
   private controlsAsked: Set<string> = new Set<string>();
   /** The new-session page's attachments and picks, held until the session they are for shows */
   private startExtras: StartExtras | undefined = undefined;
@@ -93,22 +95,22 @@ export class ComposerState {
    * when it is that agent's, else the engine's answer, else (demo) the showcase fixture's
    */
   controlsFor(agent: string): SessionControls {
-    const picked = this.newPicks.get(agent);
-    if (picked !== undefined) {
-      return picked;
-    }
     this.askControls(agent);
     const view = this.host.view;
-    if (view !== undefined && view.agent === agent && view.controls !== undefined && view.controls.options.length > 0) {
-      return view.controls;
-    }
-    const options = this.agentControls.get(agent);
-    if (options !== undefined && options.length > 0) {
-      return { modes: [], options: options };
-    }
-    // The demo borrows the showcase fixture's controls for that fixture's agent only, never another agent's models
     const demo = this.host.live ? undefined : fixtureView('showcase');
-    return (demo !== undefined && demo.agent === agent ? demo.controls : undefined) ?? { modes: [], options: [] };
+    const kept = view?.agent === agent ? view.controls : demo?.agent === agent ? demo.controls : undefined;
+    const catalog = this.agentControls.get(agent);
+    const base: SessionControls = { modes: kept?.modes ?? [], modeId: kept?.modeId, modeConfigId: kept?.modeConfigId,
+      options: catalog !== undefined && catalog.length > 0 ? catalog : kept?.options ?? [] };
+    const pick = this.newPicks.get(agent);
+    if (pick === undefined) return base;
+    const model = base.options.find(isModelControl);
+    const id = model === undefined ? undefined : pick.config[model.id];
+    if (id !== undefined && model !== undefined && id !== model.value && model.options.some((o) => o.id === id)) {
+      const shape = this.shapes.get(agent)?.[id] ?? [];
+      base.options = base.options.filter((c: ConfigControl) => !this.modelParameter(c)).concat(shape.filter((c: ConfigControl) => this.modelParameter(c)));
+    }
+    return controlsForTurn(base, pick);
   }
 
   /** The engine's new-session controls for `agent`, asked once per wire */
@@ -139,21 +141,49 @@ export class ComposerState {
   }
 
   setNewMode(agent: string, mode: string): void {
-    const c = this.controlsFor(agent);
-    const next = new Map<string, SessionControls>(this.newPicks);
-    next.set(agent, { modes: c.modes, modeId: mode, modeConfigId: c.modeConfigId, options: c.options });
+    const next = new Map<string, TurnSettings>(this.newPicks);
+    next.set(agent, { modeId: mode, config: next.get(agent)?.config ?? {} });
     this.newPicks = next;
   }
 
   setNewConfig(agent: string, id: string, value: string): void {
-    const next = new Map<string, SessionControls>(this.newPicks);
-    next.set(agent, editTurnConfig(this.controlsFor(agent), id, value));
+    const shown = this.controlsFor(agent);
+    const control = shown.options.find((c: ConfigControl) => c.id === id);
+    if (control === undefined) return;
+    const before = this.newPicks.get(agent);
+    const config: Record<string, string> = {};
+    const switchModel = isModelControl(control) && control.value !== value;
+    for (const c of shown.options) {
+      const held = before?.config[c.id];
+      if (held !== undefined && !(switchModel && this.modelParameter(c))) config[c.id] = held;
+    }
+    config[id] = value;
+    const next = new Map<string, TurnSettings>(this.newPicks);
+    next.set(agent, { modeId: before?.modeId, config: config });
     this.newPicks = next;
   }
 
   /** The new-session page's send: its attachments ride with the first prompt and its picks are set on the session */
   prepareStart(agent: string, staged: Attachment[]): void {
-    this.startExtras = { attachments: staged, controls: this.newPicks.get(agent) };
+    const shown = this.controlsFor(agent);
+    const pick = this.newPicks.get(agent);
+    const explicit: SessionControls = { modes: shown.modes, modeId: shown.modeId === pick?.modeId ? shown.modeId : undefined,
+      options: shown.options.filter((c: ConfigControl) => c.value !== undefined && c.value === pick?.config[c.id]) };
+    this.startExtras = { attachments: staged, controls: this.host.live ? explicit : shown };
+  }
+
+  private modelParameter(c: ConfigControl): boolean {
+    return ComposerControls.isReasoning(c) || c.category === 'model_config' || c.category === 'speed';
+  }
+
+  firstSettings(): TurnSettings | undefined {
+    const controls = this.startExtras?.controls;
+    return controls === undefined ? undefined : captureTurnSettings(controls);
+  }
+
+  finishStart(): StartExtras | undefined {
+    this.newPicks = new Map<string, TurnSettings>();
+    return this.takeStartExtras();
   }
 
   /** The session the page asked for is here: the extras it prepared, taken once */
@@ -204,7 +234,8 @@ export class ComposerState {
     this.forgetControlRequests();
     this.agentControls = new Map<string, ConfigControl[]>();
     this.agentCommands = new Map<string, SlashCommand[]>();
-    this.newPicks = new Map<string, SessionControls>();
+    this.newPicks = new Map<string, TurnSettings>();
+    this.shapes = new Map<string, Record<string, ConfigControl[]>>();
   }
 
   // The open chat's composer
@@ -491,6 +522,9 @@ export class ComposerState {
     } else if (message.type === 'editTurnResult') {
       this.editAnswered(message.requestId ?? '', message.error);
     } else if (message.type === 'controls' && message.agent !== undefined && message.cwd === undefined) {
+      const shapes = new Map<string, Record<string, ConfigControl[]>>(this.shapes);
+      if (message.shapes !== undefined) shapes.set(message.agent, message.shapes); else shapes.delete(message.agent);
+      this.shapes = shapes;
       const nextControls = message.controls ?? [];
       const prevControls = this.agentControls.get(message.agent);
       if (nextControls.length > 0 || prevControls === undefined || prevControls.length === 0) {

@@ -830,6 +830,7 @@ export interface ComposerHostMsg {
   /** `controls`: what a new session of `agent` offers (in `cwd` on a remote host) */
   agent?: string;
   controls?: ConfigControl[];
+  shapes?: Record<string, ConfigControl[]>;
   commands?: SlashCommand[];
   cwd?: string;
 }

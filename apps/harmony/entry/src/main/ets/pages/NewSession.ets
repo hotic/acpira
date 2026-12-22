@@ -52,6 +52,7 @@ export struct NewSession {
   @Local pageY: number = 0;
 
   aboutToAppear(): void {
+    this.model.composer.forgetControlRequests();
     if (this.ringOnLaunch) {
       setTimeout(() => {
         this.ring = true;
