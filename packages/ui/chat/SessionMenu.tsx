@@ -92,7 +92,7 @@ export function Submenu({ icon, label, value, side = 'inline-start', children }:
 // Whether the list shows the session's unread mark (a background session carries it beside its ring)
 export const isUnread = (s: SessionSummary) => s.state === 'unread' || !!s.unread;
 
-// The session menu's rows (Cursor's shape): session actions, fork / copy / export, archive and delete. Shared by the "…" dropdown of the list row and the
+// The session menu's rows (Cursor's shape): session actions, copy / export / fork, archive and delete. Shared by the "…" dropdown of the list row and the
 // header and by the row's right-click menu; Base UI's context menu is built from the same Menu parts, so the rows are one set.
 // An item only renders when its handler exists; a separator only between two non-empty groups
 // `inWindow`: the desktop app, where "open in editor" opens the session in a window of its own
@@ -173,6 +173,23 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
     top.push(<DropdownMenu.Item key="move" onClick={onMove}><OptionContent icon={<FolderInput strokeWidth={1.5} />}>{t('session.move')}</OptionContent></DropdownMenu.Item>);
   }
   const middle: ReactElement[] = [];
+  // Copy: link and folder are written inside the click, transcript formats are fetched
+  if (onCopy) {
+    middle.push(<Submenu key="copy" side={subSide} icon={<Copy strokeWidth={1.5} />} label={t('session.copy')}>{[
+      <DropdownMenu.Item key="link" onClick={() => onCopy('link')}><OptionContent icon={<Link strokeWidth={1.5} />}>{t('session.copy.link')}</OptionContent></DropdownMenu.Item>,
+      <DropdownMenu.Item key="markdown" onClick={() => onCopy('markdown')}><OptionContent icon={<FileText strokeWidth={1.5} />}>{t('session.copy.markdown')}</OptionContent></DropdownMenu.Item>,
+      <DropdownMenu.Item key="text" title={t('session.export.textHint')} onClick={() => onCopy('text')}><OptionContent icon={<LetterText strokeWidth={1.5} />}>{t('session.export.text')}</OptionContent></DropdownMenu.Item>,
+      ...session.cwd ? [<DropdownMenu.Item key="cwd" title={session.cwd} onClick={() => onCopy('cwd')}><OptionContent icon={<Folder strokeWidth={1.5} />}>{t('session.copy.cwd')}</OptionContent></DropdownMenu.Item>] : [],
+    ]}</Submenu>);
+  }
+  // Export: one submenu like Copy; plain text keeps only what was said (prompts and replies, no tools or thinking)
+  if (onExport) {
+    middle.push(<Submenu key="export" side={subSide} icon={<FileDown strokeWidth={1.5} />} label={t('session.export')}>{[
+      <DropdownMenu.Item key="md" onClick={() => onExport('markdown')}><OptionContent icon={<FileText strokeWidth={1.5} />}>{t('session.export.markdown')}</OptionContent></DropdownMenu.Item>,
+      <DropdownMenu.Item key="json" onClick={() => onExport('json')}><OptionContent icon={<FileJson strokeWidth={1.5} />}>{t('session.export.json')}</OptionContent></DropdownMenu.Item>,
+      <DropdownMenu.Item key="text" title={t('session.export.textHint')} onClick={() => onExport('text')}><OptionContent icon={<LetterText strokeWidth={1.5} />}>{t('session.export.text')}</OptionContent></DropdownMenu.Item>,
+    ]}</Submenu>);
+  }
   // Fork sits with copy and export: actions that derive from or carry the transcript out, separate from list management above
   if (onFork) {
     const agents = forkTargets?.() ?? [];
@@ -194,23 +211,6 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
         </DropdownMenu.Item>,
       );
     }
-  }
-  // Copy: link and folder are written inside the click, transcript formats are fetched
-  if (onCopy) {
-    middle.push(<Submenu key="copy" side={subSide} icon={<Copy strokeWidth={1.5} />} label={t('session.copy')}>{[
-      <DropdownMenu.Item key="link" onClick={() => onCopy('link')}><OptionContent icon={<Link strokeWidth={1.5} />}>{t('session.copy.link')}</OptionContent></DropdownMenu.Item>,
-      <DropdownMenu.Item key="markdown" onClick={() => onCopy('markdown')}><OptionContent icon={<FileText strokeWidth={1.5} />}>{t('session.copy.markdown')}</OptionContent></DropdownMenu.Item>,
-      <DropdownMenu.Item key="text" title={t('session.export.textHint')} onClick={() => onCopy('text')}><OptionContent icon={<LetterText strokeWidth={1.5} />}>{t('session.export.text')}</OptionContent></DropdownMenu.Item>,
-      ...session.cwd ? [<DropdownMenu.Item key="cwd" title={session.cwd} onClick={() => onCopy('cwd')}><OptionContent icon={<Folder strokeWidth={1.5} />}>{t('session.copy.cwd')}</OptionContent></DropdownMenu.Item>] : [],
-    ]}</Submenu>);
-  }
-  // Export: one submenu like Copy; plain text keeps only what was said (prompts and replies, no tools or thinking)
-  if (onExport) {
-    middle.push(<Submenu key="export" side={subSide} icon={<FileDown strokeWidth={1.5} />} label={t('session.export')}>{[
-      <DropdownMenu.Item key="md" onClick={() => onExport('markdown')}><OptionContent icon={<FileText strokeWidth={1.5} />}>{t('session.export.markdown')}</OptionContent></DropdownMenu.Item>,
-      <DropdownMenu.Item key="json" onClick={() => onExport('json')}><OptionContent icon={<FileJson strokeWidth={1.5} />}>{t('session.export.json')}</OptionContent></DropdownMenu.Item>,
-      <DropdownMenu.Item key="text" title={t('session.export.textHint')} onClick={() => onExport('text')}><OptionContent icon={<LetterText strokeWidth={1.5} />}>{t('session.export.text')}</OptionContent></DropdownMenu.Item>,
-    ]}</Submenu>);
   }
   // Plugin pieces that take a dropped session (`drop`): the same call as dragging the row onto them, for the keyboard, a
   // touch screen, or a piece whose tab is not open. One piece is an item, more gather under a submenu
