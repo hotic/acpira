@@ -40,6 +40,7 @@ import { ProjectDialog } from '../chat/ProjectDialog';
 import { DesktopContext, desktopOS, desktopShell, pageCaption, postWindowControl, useShellToasts } from '../desktop';
 import { focusMainComposer, moveDraft } from '../chat/useComposerDraft';
 import { ChatFind, type ThreadSearchBridge } from '../chat/ChatFind';
+import { SessionFindDialog, type SessionFindDraft } from '../chat/SessionFindDialog';
 import { QuickOpen } from '../panel/QuickOpen';
 import { ProjectPick, StartPicker, usePresence } from '../chat/StartPage';
 import { AppMenu, NoProject, ShellToastItems, ShellToasts, TitleRow, TitleSpace, useSessionHistory } from './DesktopFrame';
@@ -434,13 +435,13 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const stableForward = useCallback(() => { trailRef.current.forward?.(); }, []);
   const titleBack = hasBack ? stableBack : undefined;
   const titleForward = hasForward ? stableForward : undefined;
-  const focusSearch = () => {
-    const focus = () => sessionPanel.current?.querySelector<HTMLInputElement>('input')?.focus();
-    // A narrow window has a drawer, not the docked column: the column's folded flag does not apply there
-    if (!canDock) { if (drawerOpen) focus(); else openDrawer(); }
-    else if (columnHidden) { hideColumn(false); requestAnimationFrame(focus); }
-    else focus();
-  };
+  const [findOpen, setFindOpen] = useState(false);
+  const lastFind = useRef<SessionFindDraft | undefined>(undefined);
+  const focusSearch = useCallback(() => {
+    setQuickOpen(false);
+    setFindOpen(true);
+    root.current?.querySelector<HTMLInputElement>('[data-session-find] input')?.select();
+  }, [root]);
   // ⌘N new session, ⌘K search, ⌘B the left column, ⌘O open a folder, ⌘, settings, ⌘[ / ⌘] back and forward (Ctrl elsewhere); the latest
   // closures through a ref. A narrow window's title row has no back and forward buttons, so the keys are their way there
   // ⌥⌘B: the tool panel, or the session column at the right edge in the files layout
@@ -558,7 +559,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
       nativeSessions={p.nativeSessions}
       onListNative={on.listNativeSessions}
       onImportNative={on.importNativeSession}
-      onSearch={on.searchSessions}
+      onOpenSearch={focusSearch}
       categories={p.categories}
       onFile={on.setSessionCategory}
       onCategoryOp={on.categoryOp}
@@ -1056,6 +1057,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
         {editingProject && on.categoryOp && <ProjectDialog cwd={editingProject} meta={p.categories?.projectMeta?.[editingProject]} home={p.home}
           onPickFolder={on.pickFolder} onSave={op => on.categoryOp?.(op)} onRemove={() => on.categoryOp?.({ op: 'removeProject', cwd: editingProject })}
           onClose={() => setEditingProject(undefined)} />}
+        {findOpen && <SessionFindDialog sessions={p.sessions} agents={p.agents} activeId={p.pendingSessionId ?? p.activeSessionId}
+          cwd={p.cwd ?? p.workspace} categories={p.categories} chats={p.chats} initial={lastFind.current}
+          search={on.findSessions} onSelect={openSession} onClose={draft => { lastFind.current = draft; setFindOpen(false); }} />}
         {quickOpen && (
           <QuickOpen
             searchFiles={on.searchFiles}

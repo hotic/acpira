@@ -5,7 +5,7 @@ import { common } from '@kit.AbilityKit';
 import { ListHostMsg, ProjectMeta, SessionCategories, SessionHit, SessionSection, SessionSummary, SessionView } from '../wire/Wire';
 import { WebviewMsg } from '../wire/EngineClient';
 import { t } from './L10n';
-import { exportFileName, exportJson, exportMarkdown, exportText, folderLabel, searchSnippet, searchTerms } from './SessionLogic';
+import { exportFileName, exportJson, exportMarkdown, exportText, folderLabel, searchSnippet, SessionQuery } from './SessionLogic';
 import { PrefKey, prefs } from './Prefs';
 
 // The session list's state and the session actions its rows, its menus and the chat's "…" menu post (apps/ios
@@ -88,6 +88,8 @@ export class SessionLists {
   /** The history search's content hits (id → snippet), for the query they answered */
   @Trace hits: Map<string, string> | undefined = undefined;
   @Trace hitsQuery: string = '';
+  @Trace literals: Map<string, string> = new Map<string, string>();
+  @Trace invalid: boolean = false;
   /** Summaries a content search brought that the list does not hold */
   @Trace hitSummaries: SessionSummary[] = [];
   /** Projects folded open in the by-project view; undefined until one is toggled (the demo opens the latest one) */
@@ -98,7 +100,7 @@ export class SessionLists {
   private host: ListHost;
   private trash: Map<string, SessionSummary> = new Map<string, SessionSummary>();
   private searchSeq: number = 0;
-  private searchQuery: string = '';
+  private searchQuery: SessionQuery | undefined = undefined;
   private askSeq: number = 0;
   private asks: Ask[] = [];
   /** Title requests waiting for `suggestSessionTitleResult`, by request id */
@@ -176,20 +178,27 @@ export class SessionLists {
 
   receive(message: ListHostMsg): void {
     switch (message.type) {
-      case 'sessionHits': {
+      case 'sessionHits':
+      case 'sessionMatches': {
         // A reply to an older query is dropped rather than mixed in
-        if (message.seq !== this.searchSeq) {
+        const request = this.searchQuery;
+        if (message.seq !== this.searchSeq || request === undefined || request.filtered !== (message.type === 'sessionMatches')) {
           return;
         }
         const found = new Map<string, string>();
         const extra: SessionSummary[] = [];
+        const literals = new Map<string, string>();
         (message.hits ?? []).forEach((h: SessionHit) => {
+          if (found.has(h.id)) return;
           found.set(h.id, h.snippet);
+          if (h.matched !== undefined) literals.set(h.id, h.matched);
           if (h.summary !== undefined) {
             extra.push(h.summary);
           }
         });
-        this.hitsQuery = this.searchQuery;
+        this.hitsQuery = request.key;
+        this.literals = literals;
+        this.invalid = message.filtered === false;
         this.hitSummaries = extra;
         this.hits = found;
         break;
@@ -754,29 +763,31 @@ export class SessionLists {
     this.toast(t('session.movedTo', words));
   }
 
-  /** The history search over saved conversations: the engine answers `sessionHits`, the demo searches its views */
-  search(query: string): void {
-    const terms = searchTerms(query);
+  /** Scope and agent can narrow the list even without engine support. */
+  search(request: SessionQuery): void {
     this.searchSeq++;
-    if (terms.length === 0) {
-      this.searchQuery = '';
+    this.searchQuery = request;
+    if (!request.needsSearch) {
+      this.hitsQuery = '';
       this.hits = undefined;
       this.hitSummaries = [];
+      this.literals = new Map<string, string>();
+      this.invalid = false;
       return;
     }
-    const q = terms.join(' ');
-    this.searchQuery = q;
-    if (this.host.postLive({ type: 'searchSessions', query: q, seq: this.searchSeq })) {
-      return;
-    }
+    const msg: WebviewMsg = {
+      type: request.filtered ? 'findInSessions' : 'searchSessions', query: request.text, seq: this.searchSeq,
+      find: request.filtered ? request.find : undefined
+    };
+    if (this.host.postLive(msg)) return;
     const found = new Map<string, string>();
     this.host.demoViews().forEach((v: SessionView) => {
-      const snippet = searchSnippet(v, terms);
-      if (snippet !== undefined) {
-        found.set(v.id, snippet);
-      }
+      const snippet = searchSnippet(v, request, this.host.agentName(v.agent));
+      if (snippet !== undefined) found.set(v.id, snippet);
     });
-    this.hitsQuery = q;
+    this.hitsQuery = request.key;
+    this.invalid = false;
+    this.literals = new Map<string, string>();
     this.hitSummaries = [];
     this.hits = found;
   }

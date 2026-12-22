@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use serde_json::Value;
 
-use acpira_shared::protocol::SessionHit;
+use acpira_shared::protocol::{SessionFindOptions, SessionHit};
 use acpira_shared::transcript::*;
 
 use super::fork::holds_unseen_turns;
@@ -174,6 +174,8 @@ impl SessionManager {
           (snippet.is_some() || terms.iter().all(|t| title.contains(t))).then(|| SessionHit {
             id: s.id.clone(),
             snippet: snippet.unwrap_or_default(),
+            matched: None,
+            scattered: None,
             summary: Some(s),
           })
         })
@@ -182,8 +184,22 @@ impl SessionManager {
     }
     let mut hits = hits;
     let mut known: HashSet<String> = hits.iter().map(|h| h.id.clone()).collect();
-    hits.extend(self.search_hosts(query).await.into_iter().filter(|h| known.insert(h.id.clone())));
+    hits.extend(self.search_hosts(query, None).await.into_iter().filter(|h| known.insert(h.id.clone())));
     hits
+  }
+
+  /// Only a peer's list view needs full summaries. Its query stops here, even when it has SSH connections of its own.
+  pub async fn find_sessions_for(&self, viewer: &Viewer, query: &str, options: SessionFindOptions) -> Option<Vec<SessionHit>> {
+    let peer = viewer.has_list_scope();
+    let mut sessions = self.sessions();
+    sessions.retain(|s| s.remote_run != Some(true) && (!peer || !acpira_shared::remote::is_remote_folder(&s.cwd)));
+    let names = self.agents().into_iter().map(|a| (a.id, a.name)).collect();
+    let mut hits = self.search.find(self.deps.store.clone(), query, options.clone(), sessions, names, peer).await?;
+    if !peer {
+      let mut known: HashSet<String> = hits.iter().map(|h| h.id.clone()).collect();
+      hits.extend(self.search_hosts(query, Some(&options)).await.into_iter().filter(|h| known.insert(h.id.clone())));
+    }
+    Some(hits)
   }
 
   /// `cwd`: the folder to list for (`folder_for`); nothing to list without one

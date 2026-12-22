@@ -15,7 +15,8 @@ import cc.hotic.acpira.logic.SessionExport
 import cc.hotic.acpira.logic.SessionHits
 import cc.hotic.acpira.logic.SessionLinks
 import cc.hotic.acpira.logic.SessionSearch
-import cc.hotic.acpira.logic.searchTerms
+import cc.hotic.acpira.logic.SessionQuery
+import cc.hotic.acpira.model.SessionFindOptions
 import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.CategoryOp
 import cc.hotic.acpira.model.ConnectionView
@@ -102,6 +103,14 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
   var hits by mutableStateOf<SessionHits?>(null)
   /** The search field's text, kept across navigations and sidebar folds so returning to the list keeps its hits */
   var query by mutableStateOf("")
+  var filters by mutableStateOf(SessionFindOptions())
+  val advanced: Boolean get() = !archivedOnly && (!model.live || "findInSessions" in model.engineFeatures)
+  val request by derivedStateOf {
+    val text = query.trim()
+    val limited = if (text.length > 200 && text.codePointCount(0, text.length) > 200) text.substring(0, text.offsetByCodePoints(0, 200)) else text
+    val options = if (advanced) filters else SessionFindOptions(folders = filters.folders, agent = filters.agent)
+    SessionQuery(limited, options, advanced)
+  }
   /** The view menu's "archived": the list shows the archived sessions, and only those */
   var archivedOnly by mutableStateOf(false)
   /** Per open project, how many sessions past its latest few are out (SessionList.tsx `more`) */
@@ -118,7 +127,8 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
   /** The demo's deleted sessions, for Undo */
   private val trash = HashMap<String, Pair<SessionSummary, SessionView?>>()
   private var searchSeq = 0
-  private var searchQuery = ""
+  var searchQuery: SessionQuery? = null
+    private set
   private var askSeq = 0
   private val asks = HashMap<Int, CompletableDeferred<String?>>()
   /** Title requests waiting for `suggestSessionTitleResult`, by request id */
@@ -138,12 +148,6 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
   /** Sets or clears how many extra rows are expanded for a project (or chats) */
   fun setMore(cwd: String, count: Int?) {
     moreShown = if (count == null) moreShown - cwd else moreShown + (cwd to count)
-  }
-
-  /** Whether [query] already matches what [search] last asked for or answered, so re-entering the list skips a duplicate ask */
-  fun isSearched(query: String): Boolean {
-    val q = searchTerms(query).joinToString(" ")
-    return q == searchQuery && (q.isEmpty() || hits?.query == q)
   }
 
   // Toasts
@@ -194,8 +198,16 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
     when (message) {
       is HostMsg.SessionHits -> {
         // A reply to an older query is dropped rather than mixed in
-        if (message.seq != searchSeq) return
-        hits = SessionHits(searchQuery, message.hits.associate { it.id to it.snippet }, message.hits.mapNotNull { it.summary })
+        val q = searchQuery ?: return
+        if (message.seq != searchSeq || q.filtered) return
+        hits = SessionHits(q, message.hits.associate { it.id to it.snippet }, message.hits.mapNotNull { it.summary })
+      }
+      is HostMsg.SessionMatches -> {
+        val q = searchQuery ?: return
+        if (message.seq != searchSeq || !q.filtered) return
+        val rows = message.hits.distinctBy { it.id }
+        hits = SessionHits(q, rows.associate { it.id to it.snippet }, rows.mapNotNull { it.summary },
+          rows.mapNotNull { row -> row.matched?.let { row.id to it } }.toMap(), invalid = !message.filtered)
       }
       is HostMsg.SessionMarkdown -> asks.remove(message.seq)?.complete(message.markdown)
       // As App.tsx: an answer without a title is a refusal, with the engine's reason when it gave one
@@ -217,6 +229,8 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
     connections = from.connections
     hits = from.hits
     searchQuery = from.searchQuery
+    searchSeq = from.searchSeq
+    filters = from.filters
     query = from.query
     archivedOnly = from.archivedOnly
     moreShown = from.moreShown
@@ -656,27 +670,21 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
     toast(t("session.movedTo", "title" to titleOf(id), "project" to projectTitle(cwd)))
   }
 
-  /**
-   * The history search over saved conversations; its content hits land in [hits] (the engine answers `sessionHits`,
-   * the demo searches its own views)
-   */
-  fun search(query: String) {
-    val terms = searchTerms(query)
-    if (terms.isEmpty()) {
-      searchSeq++
-      searchQuery = ""
+  /** Older engines still handle free text. Project and agent filters also apply locally. */
+  fun search(q: SessionQuery) {
+    searchSeq++
+    searchQuery = q
+    if (!q.needsSearch) {
       hits = null
-      return
+    } else if (model.live) {
+      model.post(if (q.filtered) WebviewMsg.FindInSessions(q.wireText, searchSeq, q.find)
+        else WebviewMsg.SearchSessions(q.wireText, searchSeq))
+    } else {
+      val found = model.views.mapNotNull { (id, view) ->
+        SessionSearch.snippet(view, q, model.agent(view.agent).name)?.let { id to it }
+      }.toMap()
+      hits = SessionHits(q, found)
     }
-    val q = terms.joinToString(" ")
-    if (model.live) {
-      searchSeq++
-      searchQuery = q
-      model.post(WebviewMsg.SearchSessions(q, searchSeq))
-      return
-    }
-    val found = model.views.mapNotNull { (id, view) -> SessionSearch.snippet(view, terms)?.let { id to it } }.toMap()
-    hits = SessionHits(q, found)
   }
 
   /**

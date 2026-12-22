@@ -98,6 +98,7 @@ internal fun SessionRow(
   branchLine: BranchLine? = null,
   snippet: String?,
   terms: List<String>,
+  exact: Boolean,
   active: Boolean,
   onSelect: () -> Unit,
   press: Modifier,
@@ -151,7 +152,7 @@ internal fun SessionRow(
           )
         } else {
           Text(
-            marked(session.title, terms), color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine,
+            marked(title, terms, exact), color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
           )
         }
@@ -176,7 +177,7 @@ internal fun SessionRow(
           )
         } else {
           Text(
-            marked(snippet, terms), color = Palette.fg2, fontSize = Type.text3, lineHeight = Type.text3Line, maxLines = 2,
+            marked(snippet, terms, exact), color = Palette.fg2, fontSize = Type.text3, lineHeight = Type.text3Line, maxLines = 2,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("session.snippet:${session.id}"),
           )
         }

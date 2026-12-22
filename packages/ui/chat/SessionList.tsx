@@ -22,7 +22,7 @@ import { Submenu, type MoveProject, type SessionCopyKind } from './SessionMenu';
 import { setWebviewState, webviewState } from '../vscodeApi';
 import { matchesTitle, searchTerms } from './sessionSearch';
 import { needsAttention } from './sessionNav';
-import { NAV_LEAD, NAV_ROW, NavDivider, NavEmpty, NavHint, NavSearch } from './NavRows';
+import { NAV_LEAD, NAV_ROW, NavDivider, NavEmpty, NavHint, NavSearch, SessionSearchButton } from './NavRows';
 import { sessionLink } from '@acpira/shared/sessionLinks';
 import { holdSession, useHeldSession } from '../plugins/heldSession';
 import { normalizeFolderKey, usePluginRows } from '../plugins/pluginSurfaces';
@@ -114,6 +114,7 @@ export interface SessionListProps {
   onTakeOverLocal?: (id: string) => void;
   // Searches the saved conversations too; content hits join the title matches with a snippet under their title
   onSearch?: (query: string) => Promise<SessionHit[]>;
+  onOpenSearch?: () => void;
   // User categories (shared by every window through the host). With onFile + onCategoryOp the list shows them, files
   // sessions by drag or the row menu, and offers "new category"; without them it is the plain pinned + flat list
   categories?: SessionCategories;
@@ -220,7 +221,7 @@ function perKey<T>(compute: (key: string) => T): (key: string) => T {
 // (FlipRows). The desktop app (DesktopContext) lists its registered projects in their own order, each open project
 // showing its latest loose sessions (the rest behind one row) followed by its categories.
 // Deletion applies immediately, undo lives on the Toast at the shell's bottom
-export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onFork, onMove, onExport, onCopy, onTakeOverLocal, onSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat }: SessionListProps) {
+export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onFork, onMove, onExport, onCopy, onTakeOverLocal, onSearch, onOpenSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat, forkAgentsFor }: SessionListProps) {
   const locale = useLocale();
   const desktop = useDesktop();
   const localCapable = useMemo(() => new Set(agents.filter(canRunHere).map(a => a.id)), [agents]);
@@ -1030,10 +1031,9 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
                 </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
               </DropdownMenu.Root>
             )}
-          {/* Desktop: the row reads like the one above it until focused, its shortcut at the end */}
-          <NavSearch part="session-search" value={query} onChange={setQuery} autoFocus={autoFocus} quiet={desktop} hint={desktop && shortcutLabel('K')}
+          {onOpenSearch ? <SessionSearchButton onClick={onOpenSearch} /> : <NavSearch part="session-search" value={query} onChange={setQuery} autoFocus={autoFocus} quiet={desktop}
             placeholder={desktop ? t('session.searchShort') : onSearch ? t('session.searchContent') : t('session.search')}
-            label={onSearch ? t('session.searchContent') : t('session.search')} />
+            label={onSearch ? t('session.searchContent') : t('session.search')} />}
         </div>
         <NavDivider />
         {/* The scroller bleeds through the panel's padding like the other layout's, so the thumb rides the panel edge. Its gutter

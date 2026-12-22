@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use acpira_shared::context::{ContextContent, ContextRaw, ContextReport};
-use acpira_shared::protocol::{EditTurnRequest, HostMsg, SessionHit};
+use acpira_shared::protocol::{EditTurnRequest, HostMsg, SessionFindOptions, SessionHit};
 use acpira_shared::remote::{ConnectionView, format_remote_folder, parse_remote_folder};
 use acpira_shared::session_patch::{LastTurnParts, ViewParts};
 use acpira_shared::sidecar::SessionListScope;
@@ -38,6 +38,7 @@ mod publisher;
 mod takeover;
 
 pub const FEED_FEATURE: &str = "sessionFeed";
+pub const FIND_FEATURE: &str = "findInSessions";
 
 pub(crate) use self::takeover::HandOverOutcome;
 use self::takeover::TakeOverOutcome;
@@ -390,14 +391,18 @@ impl HostRun {
     Ok(record)
   }
 
-  async fn search(&self, query: &str) -> Vec<SessionHit> {
+  async fn search(&self, query: &str, find: Option<SessionFindOptions>) -> Vec<SessionHit> {
     if !*self.up.borrow() {
       return vec![];
     }
     let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
     let reply = self
       .request(format!("search-{seq}"), || {
-        self.send_to_view(LIST_VIEW, json!({ "type": "searchSessions", "query": query, "seq": seq }));
+        let request = match &find {
+          Some(options) => json!({ "type": "findInSessions", "query": query, "seq": seq, "find": options }),
+          None => json!({ "type": "searchSessions", "query": query, "seq": seq }),
+        };
+        self.send_to_view(LIST_VIEW, request);
       })
       .await;
     let mut hits: Vec<SessionHit> =

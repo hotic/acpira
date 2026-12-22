@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 
 use acpira_shared::context::{ContextContent, ContextRaw, ContextReport};
-use acpira_shared::protocol::{EditTurnRequest, HostMsg, SessionHit, WebviewMsg};
+use acpira_shared::protocol::{EditTurnRequest, HostMsg, SessionFindOptions, SessionHit, WebviewMsg};
 use acpira_shared::remote::parse_remote_folder;
 use acpira_shared::transcript::SessionSummary;
 
@@ -68,15 +68,31 @@ impl SessionManager {
 
   /// Search only on demand; the owning host supplies summaries outside the project subscription.
   /// Deduplicated by session id with the same ranking `host_of` uses so two hosts holding the same id never double-list.
-  pub(crate) async fn search_hosts(&self, query: &str) -> Vec<SessionHit> {
-    let runs: Vec<_> = self.hosts.runs.lock().values().cloned().collect();
+  pub(crate) async fn search_hosts(&self, query: &str, find: Option<&SessionFindOptions>) -> Vec<SessionHit> {
+    let runs: Vec<_> = match find.and_then(|f| f.session.as_deref()) {
+      Some(id) => self.host_of(id).into_iter().collect(),
+      None => self.hosts.runs.lock().values().cloned().collect(),
+    };
     let mut tasks = tokio::task::JoinSet::new();
     for run in runs {
+      let mut find = find.cloned();
+      if let Some(folders) = find.as_mut().and_then(|f| f.folders.as_mut()) {
+        *folders = folders.iter().filter_map(|cwd| parse_remote_folder(cwd))
+          .filter(|f| f.alias == run.alias).map(|f| f.path).collect();
+        if folders.is_empty() { continue; }
+      }
+      // Older peers only answer plain history searches. Never broaden a content or matching constraint.
+      if let Some(options) = &find && !run.has_feature(super::FIND_FEATURE) {
+        if options.source.is_some() || options.regex || options.match_case || options.whole_word || query.contains('"') {
+          continue;
+        }
+        find = None;
+      }
       let query = query.to_owned();
       tasks.spawn(async move {
         let alias = run.alias.clone();
         let up = *run.up.borrow();
-        (alias, up, run.search(&query).await)
+        (alias, up, run.search(&query, find).await)
       });
     }
     let mut best: std::collections::HashMap<String, (SummaryRank, SessionHit)> = std::collections::HashMap::new();

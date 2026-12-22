@@ -86,7 +86,7 @@ export function useShellKeys({ desktop, sample, enabled = true, pickFolder, open
       if (imeKey(e) || e.defaultPrevented) return;
       const cur = shellKeys.current;
       const target = e.target instanceof HTMLElement ? e.target : null;
-      const inDialog = !!document.querySelector('[data-settings-dialog], [data-quick-open], [role="menu"]');
+      const inDialog = !!document.querySelector('[data-settings-dialog], [data-quick-open], [data-session-find], [role="menu"]');
       const inXterm = !!target?.closest('.xterm');
 
       if (!inDialog && cur.openSettings && hitShortcut(e, 'openShortcuts')) {
@@ -198,7 +198,7 @@ export function useShellKeys({ desktop, sample, enabled = true, pickFolder, open
   useEffect(() => {
     if (!desktop || !enabled) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented) return;
+      if (e.isComposing || e.defaultPrevented || document.querySelector('[data-session-find]')) return;
       if (hitShortcut(e, 'toggleTerminal')) keys.current.toggleTerminal();
       else if (hitShortcut(e, 'openChanges')) keys.current.openChanges();
       else if (hitShortcut(e, 'toggleBrowser')) keys.current.toggleBrowser();

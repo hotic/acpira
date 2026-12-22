@@ -336,11 +336,36 @@ pub struct ScmReply {
   pub file: Option<ScmFile>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchSource {
+  User,
+  Reply,
+  Tool,
+}
+
+/// Only the palette sends this. Legacy history requests keep their original corpus and matching rules.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SessionFindOptions {
+  pub session: Option<String>,
+  pub folders: Option<Vec<String>>,
+  pub agent: Option<AgentId>,
+  pub source: Option<SearchSource>,
+  pub match_case: bool,
+  pub whole_word: bool,
+  pub regex: bool,
+}
+
 /// A session whose conversation contains every term of a history search, with the text around the first match
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionHit {
   pub id: String,
   pub snippet: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub matched: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub scattered: Option<bool>,
   /// A remote hit need not be in the page's project subscription. Kept only for this search.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub summary: Option<SessionSummary>,
@@ -685,6 +710,12 @@ pub enum HostMsg {
     seq: i64,
     hits: Vec<SessionHit>,
   },
+  SessionMatches {
+    seq: i64,
+    hits: Vec<SessionHit>,
+    /// False for an invalid pattern.
+    filtered: bool,
+  },
   /// Reply to diffSource: the whole files behind one diff, absent when the session or the diff is gone
   DiffSource {
     seq: i64,
@@ -918,6 +949,7 @@ impl HostMsg {
       HostMsg::Files { .. } => "files",
       HostMsg::NativeSessions { .. } => "nativeSessions",
       HostMsg::SessionHits { .. } => "sessionHits",
+      HostMsg::SessionMatches { .. } => "sessionMatches",
       HostMsg::DiffSource { .. } => "diffSource",
       HostMsg::ImageBlob { .. } => "imageBlob",
       HostMsg::StagedFile { .. } => "stagedFile",
@@ -1301,6 +1333,12 @@ pub enum WebviewMsg {
   /// Full-text search over saved session conversations for the history list
   SearchSessions {
     query: String,
+    #[serde(deserialize_with = "crate::num::lenient_i64")]
+    seq: i64,
+  },
+  FindInSessions {
+    query: String,
+    find: SessionFindOptions,
     #[serde(deserialize_with = "crate::num::lenient_i64")]
     seq: i64,
   },

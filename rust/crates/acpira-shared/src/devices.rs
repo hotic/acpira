@@ -81,6 +81,7 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     | W::MarkAllRead => true,
     // Reads scoped to a session or its project, and what the composer needs
     W::SearchSessions { .. }
+    | W::FindInSessions { .. }
     | W::SearchFiles { .. }
     | W::DiffSource { .. }
     | W::SessionMarkdown { .. }
@@ -539,6 +540,7 @@ mod tests {
     assert!(!allowed(json!({ "type": "addAccountKey", "agent": "droid", "key": "fk-x" })));
     assert!(allowed(json!({ "type": "connections" })));
     assert!(allowed(json!({ "type": "usage" })));
+    assert!(allowed(json!({ "type": "findInSessions", "seq": 1, "query": "Cargo", "find": { "source": "tool" } })));
     assert!(!allowed(json!({ "type": "connectionOp", "op": { "op": "remove", "alias": "h" } })));
     assert!(!allowed(json!({ "type": "remoteDir", "alias": "h", "path": "/", "seq": 1 })));
   }

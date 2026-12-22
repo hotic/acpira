@@ -351,6 +351,7 @@ data class InitState(
   val chats: String? = null,
   val accountActions: List<AccountAction>? = null,
   val hidden: HiddenMap = emptyMap(),
+  val openDefaultApp: Boolean? = null,
 )
 
 /** Engine → page. Only what the phone reads is decoded; the rest arrives as [Unknown] */
@@ -388,6 +389,7 @@ sealed interface HostMsg {
   ) : HostMsg
   /** The answer to searchSessions with the same seq; a lower seq is stale */
   data class SessionHits(val seq: Int, val hits: List<SessionHit>) : HostMsg
+  data class SessionMatches(val seq: Int, val hits: List<SessionMatch>, val filtered: Boolean) : HostMsg
   /** One observed subagent's transcript, pushed to the viewer that asked for it; rev grows with every change */
   data class Subagent(val sessionId: String, val subagentId: String, val rev: Long, val running: Boolean, val turns: List<Turn>) : HostMsg {
     val transcript: SubagentTranscript get() = SubagentTranscript(rev, running, turns)
@@ -451,7 +453,7 @@ sealed interface HostMsg {
     /** The `type` literals this build reads */
     val types = listOf(
       "init", "agents", "sessions", "categories", "noSession", "session", "sessionPatch", "sessionEarlier", "sessionsPatch",
-      "accounts", "accountActions", "hidden", "settings", "controls", "sessionHits", "subagent", "subagentPatch", "files", "diffSource",
+      "accounts", "accountActions", "hidden", "settings", "controls", "sessionHits", "sessionMatches", "subagent", "subagentPatch", "files", "diffSource",
       "imageBlob", "stagedFile", "sessionMarkdown", "projectDir", "projectStatus", "projectFile", "sessionChanges",
       "terminalOutput", "terminalState", "editTurnResult", "deleteSessionResult", "suggestSessionTitleResult", "appearance", "connections", "localDir",
       "providers", "providerProbed", "usage", "sessionUnavailable",
@@ -495,6 +497,7 @@ sealed interface HostMsg {
           optional("shapes", shapesSerializer),
         )
         "sessionHits" -> SessionHits(seq, list("hits", SessionHit.serializer()))
+        "sessionMatches" -> SessionMatches(seq, list("hits", SessionMatch.serializer()), obj.bool("filtered") == true)
         "subagent" -> Subagent(
           obj.string("sessionId") ?: "", obj.string("subagentId") ?: "", obj.long("rev") ?: 0, obj.bool("running") ?: false,
           list("turns", Turn.serializer()),
@@ -646,6 +649,7 @@ sealed interface WebviewMsg {
   data object MarkAllRead : WebviewMsg
   /** Full-text search over saved conversations, answered with `sessionHits` echoing seq */
   data class SearchSessions(val query: String, val seq: Int) : WebviewMsg
+  data class FindInSessions(val query: String, val seq: Int, val find: SessionFindOptions) : WebviewMsg
   /** Rebind the session to this account (also the agent's default account from then on) */
   data class SelectAccount(val sessionId: String?, val id: String) : WebviewMsg
   /** An account list came into view: refresh that agent's quotas. [manual]: an explicit refresh, the only one an agent
@@ -778,6 +782,7 @@ sealed interface WebviewMsg {
       is SetSessionUnread -> "setSessionUnread"
       MarkAllRead -> "markAllRead"
       is SearchSessions -> "searchSessions"
+      is FindInSessions -> "findInSessions"
       is SelectAccount -> "selectAccount"
       is RefreshQuota -> "refreshQuota"
       is Compact -> "compact"
@@ -898,6 +903,10 @@ sealed interface WebviewMsg {
       is ArchiveSession -> { put("id", m.id); put("archived", m.archived) }
       is SetSessionUnread -> { put("id", m.id); put("unread", m.unread) }
       is SearchSessions -> { put("query", m.query); put("seq", m.seq) }
+      is FindInSessions -> {
+        put("query", m.query); put("seq", m.seq)
+        put("find", WireJson.encodeToJsonElement(SessionFindOptions.serializer(), m.find))
+      }
       is SelectAccount -> { opt("sessionId", m.sessionId); put("id", m.id) }
       is RefreshQuota -> { put("agent", m.agent); opt("sessionId", m.sessionId); m.manual?.let { put("manual", it) } }
       is Compact -> opt("sessionId", m.sessionId)
@@ -960,7 +969,7 @@ sealed interface WebviewMsg {
     val types = listOf(
       "ready", "resync", "loadEarlier", "resyncSessions", "send", "stop", "permission", "answer", "buildPlan", "setMode",
       "setConfig", "selectSession", "deselectSession", "newSession", "renameSession", "suggestSessionTitle", "deleteSession", "restoreSession", "pinSession",
-      "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "forkSession", "selectAccount", "refreshQuota",
+      "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "findInSessions", "forkSession", "selectAccount", "refreshQuota",
       "compact", "retry", "takeOverSession", "dequeue", "sendQueued", "steerQueued", "editQueued", "categoryOp",
       "moveSession", "sessionMarkdown", "addAccount", "removeAccount", "unlockCredentials", "login", "reconnect",
       "retryTurn", "editTurn", "observeSubagent", "unobserveSubagent", "cancelSubagent", "stopAsyncTask", "stopCommand", "goal",

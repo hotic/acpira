@@ -227,7 +227,7 @@ final class AppModel {
   @ObservationIgnored var incompatible = false
   /// The last history search sent to the engine: its reply echoes the seq
   @ObservationIgnored var searchSeq = 0
-  @ObservationIgnored var searchQuery = ""
+  @ObservationIgnored var searchQuery = SessionQuery("")
   /// Each account action's last state, so a repeated push does not repeat its toast
   @ObservationIgnored var actionStates: [String: AccountActionStatus] = [:]
   /// Deleted sessions the toast's undo can bring back (the demo's stand-in for the engine's trash)
@@ -340,28 +340,30 @@ final class AppModel {
     }
   }
 
-  /// The history search over saved conversations; its content hits land in `hits` (the engine answers `sessionHits`,
-  /// the demo searches its own views)
-  func search(_ query: String) {
-    let terms = searchTerms(query)
-    guard !terms.isEmpty else {
-      searchSeq += 1
-      searchQuery = ""
-      hits = nil
-      return
-    }
-    let q = terms.joined(separator: " ")
+  var supportsSessionFind: Bool { !live || engineFeatures.contains("findInSessions") }
+
+  func search(_ query: String) { search(SessionQuery(query)) }
+
+  /// The old request is still used for plain history searches and older computers.
+  func search(_ request: SessionQuery) {
+    searchSeq += 1
+    searchQuery = request
+    guard request.needsSearch else { hits = nil; return }
     if live {
-      searchSeq += 1
-      searchQuery = q
-      post(.searchSessions(query: q, seq: searchSeq))
+      if let find = request.find, supportsSessionFind {
+        post(.findInSessions(query: request.text, seq: searchSeq, find: find))
+      } else {
+        post(.searchSessions(query: request.text, seq: searchSeq))
+      }
       return
     }
     var found: [String: String] = [:]
     for (id, view) in views {
-      if let snippet = SessionSearch.snippet(view, terms: terms) { found[id] = snippet }
+      if let folders = request.find?.folders, !folders.contains(view.cwd) { continue }
+      if let agent = request.find?.agent, agent != view.agent { continue }
+      found[id] = SessionSearch.snippet(view, request: request, agent: agent(view.agent).name)
     }
-    hits = SessionHits(query: q, snippets: found)
+    hits = SessionHits(query: request.text, snippets: found, find: request.find)
   }
 
   // MARK: - Sessions
@@ -812,7 +814,7 @@ final class AppModel {
     var view = source
     view.id = forkId
     view.agent = target
-    view.title = t("session.forkTitle", ["title": source.title])
+    view.title = branch && sourceSummary?.branchOf != nil ? source.title : t("session.forkTitle", ["title": source.title])
     view.turns = Array(source.turns[...turn])
     view.running = false
     view.queued = nil

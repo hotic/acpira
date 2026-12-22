@@ -14,7 +14,7 @@ import { openTextPrompt, PromptArgs } from './Dialogs';
 
 /** `text` with a search's terms in the strong ink and weight (SessionRows.tsx Marked) */
 @Builder
-function marked(text: string, terms: string[], size: number, color: ResourceColor, lines: number) {
+function marked(text: string, terms: string[], exact: boolean, size: number, color: ResourceColor, lines: number) {
   if (terms.length === 0) {
     Text(text)
       .fontSize(size)
@@ -23,7 +23,7 @@ function marked(text: string, terms: string[], size: number, color: ResourceColo
       .textOverflow({ overflow: TextOverflow.Ellipsis })
   } else {
     Text() {
-      ForEach(searchParts(text, terms), (part: string, i: number) => {
+      ForEach(searchParts(text, terms, exact), (part: string, i: number) => {
         Span(part)
           .fontColor(i % 2 === 1 ? $r('app.color.fg_strong') : color)
           .fontWeight(i % 2 === 1 ? FontWeight.Bold : FontWeight.Normal)
@@ -49,6 +49,7 @@ export struct SessionRowItem {
   @Param time: string | undefined = undefined;
   @Param snippet: string | undefined = undefined;
   @Param terms: string[] = [];
+  @Param exact: boolean = false;
   @Param divider: boolean = false;
   @Param nested: boolean = false;
   @Param isBranch: boolean = false;
@@ -97,13 +98,8 @@ export struct SessionRowItem {
           .alignContent(Alignment.Start)
           Column({ space: ListMetrics.s0_5 }) {
             Row() {
-              marked(this.session.title, this.terms, Type.text1, $r('app.color.fg_strong'), 1)
-            }
-            .layoutWeight(1)
-            // State mark sits before the time, as on the desktop, so times stay flush with the trailing edge
-            if (this.session.state !== undefined && this.session.state.length > 0) {
-              Stack() {
-                StateMark({ state: this.session.state, unread: this.session.unread === true, motion: this.model.motion })
+              Row() {
+                marked(this.displayTitle(), this.terms, this.exact, Type.text1, $r('app.color.fg_strong'), 1)
               }
               .layoutWeight(1)
               // State mark sits before the time, as on the desktop, so times stay flush with the trailing edge
@@ -132,7 +128,20 @@ export struct SessionRowItem {
               }
             }
             .width('100%')
-            .id(`session.snippet:${this.session.id}`)
+            if (this.place !== undefined) {
+              Text(this.place)
+                .fontSize(Type.text3)
+                .fontColor($r('app.color.fg3'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            if (this.snippet !== undefined) {
+              Row() {
+                marked(this.snippet, this.terms, this.exact, Type.text3, $r('app.color.fg2'), 2)
+              }
+              .width('100%')
+              .id(`session.snippet:${this.session.id}`)
+            }
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)

@@ -283,6 +283,30 @@ public struct SessionHit: Codable, Hashable, Sendable, Identifiable {
   public var summary: SessionSummary?
 }
 
+/// Optional filters for a saved conversation search. Send the original case and pattern to the engine.
+public struct SessionFindOptions: Codable, Hashable, Sendable {
+  public enum Source: String, Codable, Sendable, CaseIterable { case user, reply, tool }
+
+  public var session: String?
+  public var folders: [String]?
+  public var agent: AgentId?
+  public var source: Source?
+  public var matchCase: Bool?
+  public var wholeWord: Bool?
+  public var regex: Bool?
+
+  public init() {}
+}
+
+/// The engine resolves regexes to literal text for the row to highlight.
+public struct SessionMatch: Codable, Hashable, Sendable, Identifiable {
+  public var id: String
+  public var snippet: String
+  public var summary: SessionSummary?
+  public var matched: String?
+  public var scattered: Bool?
+}
+
 /// How an account comes in (AddAccountVia): import the CLI's own login, log in a new one in a terminal on the engine's
 /// machine, or `auto` (import if not yet imported, else log in)
 public enum AddAccountVia: String, TolerantEnum, CaseIterable {

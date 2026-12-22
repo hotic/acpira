@@ -13,8 +13,8 @@ export function matchesTitle(title: string, agentName: string, terms: string[]):
 }
 
 // Splits text around every occurrence of the terms (longest first, case-insensitive); matches sit at the odd indices
-export function markParts(text: string, terms: string[]): string[] {
+export function markParts(text: string, terms: string[], exact = false): string[] {
   if (!terms.length) return [text];
   const pattern = [...terms].sort((a, b) => b.length - a.length).map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  return text.split(new RegExp(`(${pattern})`, 'giu'));
+  return text.split(new RegExp(`(${pattern})`, exact ? 'gu' : 'giu'));
 }

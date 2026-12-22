@@ -453,12 +453,12 @@ export function searchMatches(fields: string[], terms: string[]): boolean {
 }
 
 /** `text` split around every occurrence of the terms, longest first, case-insensitively; matches at the odd indices */
-export function searchParts(text: string, terms: string[]): string[] {
+export function searchParts(text: string, terms: string[], exact: boolean = false): string[] {
   const sorted = terms.filter((x: string) => x.length > 0).sort((a: string, b: string) => b.length - a.length);
   if (sorted.length === 0) {
     return [text];
   }
-  const lower = text.toLowerCase();
+  const lower = exact ? text : text.toLowerCase();
   const out: string[] = [];
   let plain = '';
   let i = 0;
@@ -481,36 +481,93 @@ export function searchParts(text: string, terms: string[]): string[] {
 const EXCERPT_LEAD: number = 8;
 const EXCERPT_LENGTH: number = 160;
 
-/** The text of a session's prompts and replies, one entry per message */
-function messages(view: SessionView): string[] {
+/** The complete request identifies an answer, including a change of scope with the same query. */
+export class SessionQuery {
+  text: string;
+  terms: string[];
+  find: SessionFindOptions;
+  filtered: boolean;
+  needsSearch: boolean;
+  results: boolean;
+  exact: boolean;
+  needsEngineMatch: boolean;
+  key: string;
+
+  constructor(query: string, filters: SessionFindOptions, advanced: boolean) {
+    const f: SessionFindOptions = advanced ? filters : { folders: filters.folders, agent: filters.agent };
+    this.find = f;
+    this.exact = f.matchCase === true || f.regex === true;
+    this.needsEngineMatch = this.exact || f.wholeWord === true || f.source !== undefined;
+    const scoped = f.folders !== undefined || f.agent !== undefined;
+    this.filtered = advanced && (scoped || this.needsEngineMatch);
+    const trimmed = query.trim();
+    const raw = trimmed.length > 200 ? Array.from(trimmed).slice(0, 200).join('') : trimmed;
+    this.terms = f.regex ? [] : f.matchCase && raw.length > 0 ? raw.split(/\s+/) : searchTerms(raw);
+    this.text = this.filtered ? raw : this.terms.join(' ');
+    this.needsSearch = this.text.length > 0 || f.source !== undefined;
+    this.results = this.needsSearch || scoped;
+    this.key = JSON.stringify([this.text, JSON.stringify(f), String(advanced)]);
+  }
+
+  accepts(s: SessionSummary): boolean {
+    return this.find.folders?.includes(s.cwd) !== false && (this.find.agent === undefined || s.agent === this.find.agent);
+  }
+}
+
+/** Demo fixtures only. Regex mode is engine-only, and tool search never reads output. */
+function messages(view: SessionView, source: string | undefined): string[] {
   const out: string[] = [];
+  const user = source === undefined || source === 'user';
   for (const turn of view.turns) {
     if (turn.role === 'user') {
-      out.push(turn.text ?? '');
+      if (user) out.push(turn.text ?? '');
     } else {
-      (turn.blocks ?? []).filter((b: AgentBlock) => b.type === 'text').forEach((b: AgentBlock) => out.push(b.markdown ?? ''));
+      for (const b of turn.blocks ?? []) {
+        if (b.type === 'text' && (source === undefined || source === 'reply')) {
+          out.push(b.markdown ?? '');
+        } else if (b.type === 'steer' && user) {
+          out.push(b.text ?? '');
+        } else if (b.type === 'tool_call' && source === 'tool') {
+          const tool = asBlock(b);
+          const labels: string[] = [(tool.target ?? '').split(/[\r\n]/)[0], tool.mcpServer ?? ''];
+          for (const loc of tool.locations ?? []) labels.push(loc.path);
+          const label = labels.join(' ').trim();
+          if (label.length > 0) out.push(label);
+        }
+      }
     }
   }
   return out;
 }
 
-/**
- * The demo's conversation search: every term somewhere in the prompts and replies, the snippet from the first message
- * holding any of them; undefined when the title alone matches or a term is missing
- */
-export function searchSnippet(view: SessionView, terms: string[]): string | undefined {
-  const said = messages(view);
-  const all = said.join('\n').toLowerCase();
-  if (!terms.every((term: string) => all.includes(term)) || searchMatches([view.title], terms)) {
-    return undefined;
+/** Word boundaries around a literal, including non-Latin letters. */
+function literalIndex(text: string, term: string, whole: boolean): number {
+  let pos = text.indexOf(term);
+  if (!whole) return pos;
+  const word = /[\p{L}\p{N}_]/u;
+  while (pos >= 0) {
+    if (!word.test(text.charAt(pos - 1)) && !word.test(text.charAt(pos + term.length))) return pos;
+    pos = text.indexOf(term, pos + 1);
   }
+  return -1;
+}
+
+export function searchSnippet(view: SessionView, request: SessionQuery, agent: string): string | undefined {
+  const said = messages(view, request.find.source);
+  if (request.text.length === 0) return said.length > 0 ? '' : undefined;
+  const normalize = (text: string): string => request.exact ? text : text.toLowerCase();
+  const whole = request.find.wholeWord === true;
+  const title = normalize(view.title + '\n' + agent);
+  if (request.find.source === undefined && request.terms.every((term: string) => literalIndex(title, term, whole) >= 0)) return '';
+  const all = normalize(said.join('\n'));
+  if (!request.terms.every((term: string) => literalIndex(all, term, whole) >= 0)) return undefined;
   for (const message of said) {
     const flat = message.split(/[\n\r]+/).filter((l: string) => l.length > 0).join(' ');
-    const lower = flat.toLowerCase();
+    const lower = normalize(flat);
     let from = -1;
     let length = 0;
-    for (const term of terms) {
-      const at = lower.indexOf(term);
+    for (const term of request.terms) {
+      const at = literalIndex(lower, term, whole);
       if (at >= 0 && (from < 0 || at < from)) {
         from = at;
         length = term.length;

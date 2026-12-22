@@ -96,6 +96,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   case markAllRead
   /// Full-text search over saved conversations, answered with `sessionHits` echoing seq
   case searchSessions(query: String, seq: Int)
+  case findInSessions(query: String, seq: Int, find: SessionFindOptions)
   /// A new session of the same project holding this session's turns up to and including `turnIndex` (an agent turn);
   /// agent: continue it on another agent
   case forkSession(sessionId: String, turnIndex: Int? = nil, agent: AgentId? = nil, branch: Bool? = nil)
@@ -202,7 +203,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   /// The `type` literals this build mirrors: the actions the app can send
   public static let types = [
     "ready", "loadEarlier", "resync", "resyncSessions", "send", "stop", "permission", "answer", "buildPlan", "setMode", "setConfig", "selectSession",
-    "deselectSession", "newSession", "renameSession", "suggestSessionTitle", "deleteSession", "restoreSession", "pinSession", "archiveSession", "setSessionUnread", "markAllRead", "searchSessions",
+    "deselectSession", "newSession", "renameSession", "suggestSessionTitle", "deleteSession", "restoreSession", "pinSession", "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "findInSessions",
     "forkSession", "selectAccount", "refreshQuota", "compact", "retry", "takeOverSession", "dequeue", "sendQueued",
     "steerQueued", "editQueued", "categoryOp", "moveSession", "sessionMarkdown", "addAccount", "removeAccount",
     "unlockCredentials", "login", "reconnect", "retryTurn", "editTurn", "observeSubagent", "unobserveSubagent",
@@ -244,6 +245,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case .providerProbe: "providerProbe"
     case .usage: "usage"
     case .searchSessions: "searchSessions"
+    case .findInSessions: "findInSessions"
     case .forkSession: "forkSession"
     case .selectAccount: "selectAccount"
     case .refreshQuota: "refreshQuota"
@@ -293,7 +295,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
 
   private enum Keys: String, CodingKey {
     case type, patches, listPatches, window, textAppends, subagentPatches, sessionId, text, attachments, steer, blockId, optionId, answers, images, skip, planId, model, id, configId
-    case value, agent, category, cwd, chat, settings, title, pinned, archived, unread, query, seq, turnIndex, retainedAttachments, clientId
+    case value, agent, branch, category, cwd, chat, settings, title, pinned, archived, unread, query, seq, find, turnIndex, retainedAttachments, clientId
     case file, via, methodId, requestId, edit, subagentId, taskId, action, objective, key, fresh, dir, path, base
     case toolCallId, nth, cols, rows, data, binary, chars, format, shown, probe, also, manual, local
   }
@@ -347,6 +349,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case "providerProbe": self = .providerProbe(id: try str(.id), probe: try c.decode(ProviderProbe.self, forKey: .probe))
     case "usage": self = .usage
     case "searchSessions": self = .searchSessions(query: try str(.query), seq: try c.decode(Int.self, forKey: .seq))
+    case "findInSessions": self = .findInSessions(query: try str(.query), seq: try int(.seq), find: try c.decode(SessionFindOptions.self, forKey: .find))
     case "forkSession":
       self = .forkSession(sessionId: try str(.sessionId), turnIndex: try c.decodeIfPresent(Int.self, forKey: .turnIndex),
                           agent: try opt(.agent), branch: try c.decodeIfPresent(Bool.self, forKey: .branch))
@@ -493,7 +496,11 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case let .searchSessions(query, seq):
       try c.encode(query, forKey: .query)
       try c.encode(seq, forKey: .seq)
-    case let .forkSession(sessionId, turnIndex, agent):
+    case let .findInSessions(query, seq, find):
+      try c.encode(query, forKey: .query)
+      try c.encode(seq, forKey: .seq)
+      try c.encode(find, forKey: .find)
+    case let .forkSession(sessionId, turnIndex, agent, branch):
       try c.encode(sessionId, forKey: .sessionId)
       try c.encodeIfPresent(turnIndex, forKey: .turnIndex)
       try c.encodeIfPresent(agent, forKey: .agent)
@@ -663,6 +670,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
   case controls(agent: AgentId, controls: [ConfigControl], shapes: ModelShapes? = nil, commands: [SlashCommand] = [], cwd: String? = nil)
   /// The answer to searchSessions with the same seq; a lower seq is stale
   case sessionHits(seq: Int, hits: [SessionHit])
+  case sessionMatches(seq: Int, hits: [SessionMatch], filtered: Bool)
   /// One observed subagent's transcript, pushed to the viewer that asked for it; rev grows with every change
   case subagent(sessionId: String, subagentId: String, rev: Int, running: Bool, turns: [Turn])
   /// Incremental tail update for an observed subagent; only to pages that said `subagentPatches` in ready
@@ -715,7 +723,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
   /// The `type` literals this build mirrors
   public static let types = [
     "init", "agents", "sessions", "categories", "noSession", "session", "sessionPatch", "sessionsPatch", "accounts", "accountActions",
-    "hidden", "settings", "controls", "sessionHits", "subagent", "files", "diffSource", "imageBlob", "stagedFile", "sessionMarkdown",
+    "hidden", "settings", "controls", "sessionHits", "sessionMatches", "subagent", "files", "diffSource", "imageBlob", "stagedFile", "sessionMarkdown",
     "projectDir", "projectStatus", "projectFile", "sessionChanges", "terminalOutput", "terminalState", "editTurnResult",
     "deleteSessionResult", "suggestSessionTitleResult", "appearance", "connections", "localDir", "providers", "providerProbed", "usage", "sessionUnavailable",
     "sessionEarlier", "subagentPatch",
@@ -740,6 +748,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case .settings: "settings"
     case .controls: "controls"
     case .sessionHits: "sessionHits"
+    case .sessionMatches: "sessionMatches"
     case .subagent: "subagent"
     case .subagentPatch: "subagentPatch"
     case .files: "files"
@@ -768,7 +777,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
 
   private enum Keys: String, CodingKey {
     case type, state, agents, sessions, categories, session, patch, accounts, actions, hidden, settings, locale, agent
-    case controls, shapes, commands, cwd, seq, hits
+    case controls, shapes, commands, cwd, seq, hits, filtered
     case sessionId, subagentId, rev, running, turns, files, source, blob, size, markdown, error, entries, root, marks, text
     case hunks, id, data, title, cols, rows, replay, exit, requestId, undo, appearance, connections, path, parent, view, outcome
     case reason, chunk, evicted, inbound
@@ -802,6 +811,9 @@ public enum HostMsg: Codable, Hashable, Sendable {
                        shapes: try c.decodeIfPresent(ModelShapes.self, forKey: .shapes),
                        commands: try c.decodeIfPresent([SlashCommand].self, forKey: .commands) ?? [], cwd: try opt(.cwd))
     case "sessionHits": self = .sessionHits(seq: try c.decode(Int.self, forKey: .seq), hits: try c.decode([SessionHit].self, forKey: .hits))
+    case "sessionMatches":
+      self = .sessionMatches(seq: try c.decode(Int.self, forKey: .seq), hits: try c.decode([SessionMatch].self, forKey: .hits),
+                             filtered: try c.decode(Bool.self, forKey: .filtered))
     case "subagent":
       self = .subagent(sessionId: try str(.sessionId), subagentId: try str(.subagentId), rev: try int(.rev),
                        running: try c.decode(Bool.self, forKey: .running), turns: try c.decode([Turn].self, forKey: .turns))
@@ -876,6 +888,10 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case let .sessionHits(seq, hits):
       try c.encode(seq, forKey: .seq)
       try c.encode(hits, forKey: .hits)
+    case let .sessionMatches(seq, hits, filtered):
+      try c.encode(seq, forKey: .seq)
+      try c.encode(hits, forKey: .hits)
+      try c.encode(filtered, forKey: .filtered)
     case let .subagent(sessionId, subagentId, rev, running, turns):
       try c.encode(sessionId, forKey: .sessionId)
       try c.encode(subagentId, forKey: .subagentId)

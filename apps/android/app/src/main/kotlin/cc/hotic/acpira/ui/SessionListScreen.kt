@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -24,14 +23,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.BoxWithConstraints
 import cc.hotic.acpira.design.footFade
 import cc.hotic.acpira.design.readablePadding
-import cc.hotic.acpira.design.readableWidth
 import cc.hotic.acpira.design.topFade
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -58,14 +55,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,7 +81,7 @@ import cc.hotic.acpira.logic.SessionListGroupRows
 import cc.hotic.acpira.logic.SessionListRows
 import cc.hotic.acpira.logic.flatBranchEntries
 import cc.hotic.acpira.logic.SessionSearch
-import cc.hotic.acpira.logic.searchTerms
+import cc.hotic.acpira.logic.SessionQuery
 import cc.hotic.acpira.model.SessionSection
 import cc.hotic.acpira.model.SessionState
 import cc.hotic.acpira.model.SessionSummary
@@ -126,7 +123,7 @@ private data class SessionGroup(
 @Composable
 fun SessionListScreen(model: AppModel) {
   val lists = model.lists
-  val query = lists.query
+  val request = lists.request
   val archivedOnly = lists.archivedOnly
   // The row with a swipe action open
   var swiped by remember { mutableStateOf<String?>(null) }
@@ -137,7 +134,7 @@ fun SessionListScreen(model: AppModel) {
   val drag = remember { ListDrag() }
   // Restore the list's scroll offset after leaving for a chat or folding the sidebar; switching computers starts at the top
   val listState = key(model.computer) { rememberLazyListState(lists.scrollIndex, lists.scrollOffset) }
-  val terms = searchTerms(query)
+  val shownState = if (request.results) rememberLazyListState() else listState
   // Paired remote access: the followed computer's state takes the page until it has sessions to list. The bar sits over
   // both, so the frame giving way to the list moves nothing in it
   val pairing = LocalPairing.current
@@ -161,7 +158,7 @@ fun SessionListScreen(model: AppModel) {
     }
   }
   // Listed folders alone keep the filter too: from another view its menu is the way back to them
-  val filter = !covered && terms.isEmpty() && (!model.summaries.isEmpty() || lists.listedProjects.isNotEmpty() || lists.sections.isNotEmpty())
+  val filter = !covered && !request.results && (!model.summaries.isEmpty() || lists.listedProjects.isNotEmpty() || lists.sections.isNotEmpty())
   // Standing in a wide window's sidebar (ui/Root.kt Split), and how to put it away there
   val inSidebar = model.listInSidebar
   val hide = LocalSidebarHide.current
@@ -169,10 +166,16 @@ fun SessionListScreen(model: AppModel) {
   val activeId = if (inSidebar) (model.path.lastOrNull { it is Screen.Chat } as? Screen.Chat)?.id else null
 
   // The conversation search goes out once typing pauses (SessionList.tsx SEARCH_DEBOUNCE)
-  LaunchedEffect(query) {
-    if (lists.isSearched(query)) return@LaunchedEffect
-    if (query.isNotEmpty()) delay(SEARCH_DEBOUNCE_MS)
-    lists.search(query)
+  var waiting by remember(lists, request) { mutableStateOf(false) }
+  LaunchedEffect(lists, request) {
+    if (!request.advanced) lists.filters = request.find
+    if (request == lists.searchQuery && (!request.needsSearch || lists.hits?.request == request)) return@LaunchedEffect
+    if (request.text.isNotEmpty() && request.text != lists.searchQuery?.text) delay(SEARCH_DEBOUNCE_MS)
+    lists.search(request)
+    if (request.needsSearch) {
+      delay(SEARCH_PROGRESS_MS)
+      if (lists.hits?.request != request) waiting = true
+    }
   }
   // Persist the scroll offset once scrolling settles (and on leave), avoiding per-frame allocations during flings
   LaunchedEffect(listState, lists, covered) {
@@ -194,7 +197,7 @@ fun SessionListScreen(model: AppModel) {
     }
   }
   // A scroll puts a swiped row back, as in the system's lists
-  LaunchedEffect(listState.isScrollInProgress) { if (listState.isScrollInProgress) swiped = null }
+  LaunchedEffect(shownState, shownState.isScrollInProgress) { if (shownState.isScrollInProgress) swiped = null }
 
   val listMenu = @Composable {
     ListViewMenu(
@@ -236,9 +239,7 @@ fun SessionListScreen(model: AppModel) {
       // In the sidebar the search stands under the bar, as the desktop's column has it (apps/ios SystemListBar), on
       // the page's colour as the bar is: rows leave under it through the top fade, not beside the field
       if (inSidebar && !covered) {
-        Box(Modifier.fillMaxWidth().background(Palette.bg0).padding(horizontal = Metrics.pad).padding(bottom = Metrics.s2)) {
-          SearchPill(query, { lists.query = it })
-        }
+        SessionFindBar(model, sidebar = true)
       }
       }
     },
@@ -247,7 +248,7 @@ fun SessionListScreen(model: AppModel) {
         // In the sidebar the foot holds settings and the computer; new sessions come from the page beside it
         if (inSidebar) SidebarFoot(model, pairing)
         // A new session starts in the latest project, as the iOS list's button does
-        else ListBottomBar(query, { lists.query = it }) { model.open(Screen.New(cwd = lists.projects.firstOrNull())) }
+        else SessionFindBar(model, sidebar = false)
       }
     },
   ) { padding ->
@@ -280,25 +281,30 @@ fun SessionListScreen(model: AppModel) {
     val sorted = model.sortedSummaries
     val viewMode = lists.view
     val pinPlace = lists.pinPlace
-    val hits = lists.hits
+    // A quick filter change keeps the preceding rows inert until their replacements arrive.
+    val hits = lists.hits?.takeIf {
+      it.request == request || (request.needsSearch && !waiting && !it.invalid && it.request.text == request.text)
+    }
+    val visible = hits?.request ?: request
+    val holding = visible != request
     val sections = lists.sections
     val projectMeta = lists.projectMeta
     val moreShown = lists.moreShown
     val chatRoot = model.chatRoot
-    val byProject = viewMode == SessionListView.project && terms.isEmpty() && !archivedOnly
+    val byProject = viewMode == SessionListView.project && !request.results && !archivedOnly
     val listedProjects = if (byProject) lists.listedProjects else emptyList()
     val openProjects = if (byProject) lists.openProjects else emptySet()
     val plan = remember(
-      sorted, archivedOnly, terms, hits, viewMode, pinPlace, listedProjects, sections, projectMeta, openProjects, moreShown, activeId, chatRoot, localeTag,
+      sorted, archivedOnly, visible, hits, viewMode, pinPlace, listedProjects, sections, projectMeta, openProjects, moreShown, activeId, chatRoot, localeTag,
     ) {
       buildListPlan(
-        model = model, sorted = sorted, archivedOnly = archivedOnly, terms = terms, hits = hits,
+        model = model, sorted = sorted, archivedOnly = archivedOnly, request = visible, hits = hits,
         viewMode = viewMode, pinPlace = pinPlace, listedProjects = listedProjects, openProjects = openProjects,
         moreShown = moreShown, activeId = activeId, time = ListTimeContext(model.now(), localeTag),
       )
     }
     val scene = ListScene(
-      model = model, plan = plan, drag = drag, terms = terms, activeId = activeId, swiped = swiped, moreShown = moreShown,
+      model = model, plan = plan, drag = drag, request = visible, waiting = waiting, activeId = activeId, swiped = swiped, moreShown = moreShown,
       onSwiped = { swiped = it }, onMore = lists::setMore,
       onRename = { renaming = it }, onAddFolder = { movingTo = it }, onSectionPrompt = { sectionPrompt = it },
     )
@@ -322,12 +328,14 @@ fun SessionListScreen(model: AppModel) {
     ) {
       BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyColumn(
-          state = listState,
-          modifier = Modifier.fillMaxSize().topFade({ listState.canScrollBackward }, padding.calculateTopPadding()).testTag("list.sessions")
+          state = shownState,
+          modifier = Modifier.fillMaxSize().topFade({ shownState.canScrollBackward }, padding.calculateTopPadding()).testTag("list.sessions")
+            .then(if (holding) Modifier.clearAndSetSemantics {} else Modifier)
             // A drag held near the top or bottom scrolls the list under it
             .then(if (byProject) Modifier.listDragAutoScroll(drag, listState, padding.calculateTopPadding(), padding.calculateBottomPadding()) else Modifier),
           contentPadding = readablePadding(maxWidth, top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + Metrics.msgGap),
         ) { scene.content(this) }
+        if (holding) Box(Modifier.matchParentSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
         if (byProject) ListDragLayer(drag)
       }
     }
@@ -385,7 +393,7 @@ private fun buildListPlan(
   model: AppModel,
   sorted: List<SessionSummary>,
   archivedOnly: Boolean,
-  terms: List<String>,
+  request: SessionQuery,
   hits: cc.hotic.acpira.logic.SessionHits?,
   viewMode: SessionListView,
   pinPlace: PinPlace,
@@ -395,8 +403,8 @@ private fun buildListPlan(
   activeId: String?,
   time: ListTimeContext,
 ): ListPlan {
-  val searching = terms.isNotEmpty()
-  val snippets = if (searching) hits?.takeIf { it.query == terms.joinToString(" ") }?.snippets else null
+  val searching = request.results
+  val snippets = hits?.snippets
   val byProject = viewMode == SessionListView.project && !searching && !archivedOnly
   val pinsInProject = byProject && pinPlace == PinPlace.project
 
@@ -442,7 +450,6 @@ private fun buildListPlan(
       } else {
         val pins = openPins[cwd].orEmpty()
         val sessions = openSessions[cwd].orEmpty()
-        val cut = if (sessions.size <= ListScene.PER_PROJECT + 1) sessions.size else ListScene.PER_PROJECT
         val extra = moreShown[cwd] ?: 0
         val page = SessionListGroupRows(sessions, ListScene.PER_PROJECT, extra, moreShown, activeId, model.lists::projectOf)
         buckets[cwd] = ProjectBucket(
@@ -454,7 +461,6 @@ private fun buildListPlan(
     val chatsBucket = if (!chatEnabled) null else {
       val pins = chatPins.orEmpty()
       val sessions = chatSessions.orEmpty()
-      val cut = if (sessions.size <= ListScene.PER_PROJECT + 1) sessions.size else ListScene.PER_PROJECT
       val extra = moreShown[ListScene.CHATS_KEY] ?: 0
       val page = SessionListGroupRows(sessions, ListScene.PER_PROJECT, extra, moreShown, activeId, model.lists::projectOf)
       ProjectBucket(
@@ -477,8 +483,9 @@ private fun buildListPlan(
   }
   fun consider(s: SessionSummary) {
     if ((s.archived == true) != archivedOnly) return
-    if (searching && snippets?.get(s.id) == null &&
-      !SessionSearch.matches(listOf(s.title, model.agent(s.agent).name, model.placeName(s.cwd)), terms)) return
+    if (!request.accepts(s)) return
+    if (request.needsSearch && snippets?.get(s.id) == null &&
+      (request.needsEngineMatch || !SessionSearch.matches(listOf(s.title, model.agent(s.agent).name, model.placeName(s.cwd)), request.terms))) return
     if (s.pinned == true) pinnedOut.add(s) else restOut.add(s)
   }
   for (s in sorted) consider(s)
@@ -540,7 +547,8 @@ private class ListScene(
   val model: AppModel,
   val plan: ListPlan,
   val drag: ListDrag,
-  val terms: List<String>,
+  val request: SessionQuery,
+  val waiting: Boolean,
   val activeId: String?,
   val swiped: String?,
   val moreShown: Map<String, Int>,
@@ -553,13 +561,17 @@ private class ListScene(
   val lists = model.lists
   val searching = plan.searching
   val snippets = plan.snippets
+  val answer = model.lists.hits?.takeIf { it.request == request }
   val byProject = plan.byProject
   val listedProjects = plan.listedProjects
   val time = plan.time
 
   fun content(scope: LazyListScope) = with(scope) {
     if (plan.empty) {
-      item(key = "empty", contentType = "empty") { EmptyNote(model, searching, snippets != null) }
+      val answered = !request.needsSearch || answer != null
+      if (answered || waiting) {
+        item(key = "empty", contentType = "empty") { EmptyNote(model, searching, answered, answer?.invalid == true) }
+      }
     }
     for (group in plan.groups) group(group)
     if (byProject) {
@@ -792,7 +804,7 @@ private class ListScene(
         }
       }
     }
-    if (paged && more != null) item(key = "more:$cwd", contentType = "more") {
+    if (paged) item(key = "more:$cwd", contentType = "more") {
       MoreRow(more, model::agentName, tag = "more:$cwd", modifier = zone(false, "more").dropMarks(false, tail)) {
         if (!closeSwipe()) onMore(cwd, if (more.count == 0) null else extra + MORE_PAGE)
       }
@@ -847,8 +859,8 @@ private class ListScene(
       onDelete = { lists.delete(s.id) }, modifier = modifier) {
       Box {
         SessionRow(
-          s, agentName = model.agentName(s.agent), place = place, time = time, divider = divider, nested = nested,
-          snippet = snippet, terms = terms,
+          s, agentName = model.agentName(s.agent), place = place, time = time, divider = divider, nested = nested, branchLine = branchLine,
+          snippet = snippet?.ifEmpty { null }, terms = answer?.literals?.get(s.id)?.let { listOf(it) } ?: request.terms, exact = request.exact,
           // The sidebar marks the chat open beside it (activeId is null on phones, never observing model.path)
           active = activeId == s.id,
           // A tap while a row stands swiped open only puts it back
@@ -924,9 +936,10 @@ internal fun AppModel.agentName(id: String): String = agent(id).name
 
 /** What the list says with nothing to show: still searching, no match, or none yet (and where the engine stands) */
 @Composable
-private fun EmptyNote(model: AppModel, searching: Boolean, answered: Boolean) {
+private fun EmptyNote(model: AppModel, searching: Boolean, answered: Boolean, invalid: Boolean) {
   val note = when {
     // Waiting on the conversation search, the empty list says so rather than "no match"
+    invalid -> t("session.find.invalid")
     searching -> t(if (answered) "session.noMatch" else "session.searching")
     model.connection == Connection.Connecting -> t("connections.state.connecting")
     model.connection is Connection.Closed -> t("mobile.engine.disconnected")
@@ -997,11 +1010,11 @@ internal fun sessionTimeSamples(localeTag: String): Pair<String, String> = Sessi
 
 /** [text] with a search's terms in the strong ink and weight (SessionRows.tsx Marked) */
 @Composable
-internal fun marked(text: String, terms: List<String>): AnnotatedString {
+internal fun marked(text: String, terms: List<String>, exact: Boolean): AnnotatedString {
   if (terms.isEmpty()) return AnnotatedString(text)
   val strong = SpanStyle(color = Palette.fgStrong, fontWeight = FontWeight.Bold)
   return buildAnnotatedString {
-    SessionSearch.parts(text, terms).forEachIndexed { i, part ->
+    SessionSearch.parts(text, terms, exact).forEachIndexed { i, part ->
       if (i % 2 == 1) withStyle(strong) { append(part) } else append(part)
     }
   }
@@ -1067,63 +1080,6 @@ private val VIEW_CHOICES = listOf(
   SessionListView.none to "list",
 )
 
-/** The search field and the new-session button the list keeps at the bottom */
-@Composable
-private fun ListBottomBar(query: String, onQuery: (String) -> Unit, onNew: () -> Unit) {
-  // The page colour fades up under the bar, the gesture bar's strip included, so no row shows again below it; it stays
-  // outside the handoff, which hides the bar's pieces only
-  Box(Modifier.fillMaxWidth().background(footFade())) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(Metrics.gap),
-      // Handed over to a composer across a push or pop (ui/BarHandoff.kt)
-      modifier = Modifier.handoffList(empty = query.isEmpty()).readableWidth().navigationBarsPadding().imePadding().padding(horizontal = Metrics.pad, vertical = Metrics.s2),
-    ) {
-      SearchPill(query, onQuery, Modifier.weight(1f).handoffPiece(HandoffPart.Search), face = Modifier.handoffFace(HandoffPart.Search))
-      FloatingActionButton(
-        onClick = onNew,
-        containerColor = Palette.bg1, contentColor = Palette.fg1, shape = CircleShape,
-        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = Metrics.barShadow),
-        modifier = Modifier.size(Metrics.barCtl).handoffPiece(HandoffPart.New).testTag("list.new"),
-      ) {
-        Lucide("squarePen", Palette.fg1, Modifier.handoffFace(HandoffPart.New), size = Metrics.iconCtl, contentDescription = t("session.new"))
-      }
-    }
-  }
-}
-
-/**
- * The list's search field: a capsule with the glass bar's lift, the engine searching the conversations too. [face]
- * goes on its contents (the phone bar's handoff fades them apart from the capsule)
- */
-@Composable
-private fun SearchPill(query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier, face: Modifier = Modifier) {
-  Surface(
-    color = Palette.bg1, shape = RoundedCornerShape(percent = 50), shadowElevation = Metrics.barShadow,
-    modifier = modifier.height(Metrics.barCtl),
-  ) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = face.padding(horizontal = Metrics.pad)) {
-      Lucide("search", Palette.fg1, size = Metrics.iconCtl)
-      Spacer(Modifier.width(Metrics.s2 + Metrics.s1))
-      Box(Modifier.weight(1f)) {
-        if (query.isEmpty()) Text(t("session.searchContent"), color = Palette.fg3, fontSize = Type.text1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        BasicTextField(
-          value = query, onValueChange = onQuery, singleLine = true,
-          textStyle = TextStyle(color = Palette.fg1, fontSize = Type.text1),
-          cursorBrush = SolidColor(Palette.fg1),
-          modifier = Modifier.fillMaxWidth().testTag("list.search"),
-        )
-      }
-      if (query.isNotEmpty()) {
-        Box(
-          Modifier.size(Metrics.lead).clip(CircleShape).clickable { onQuery("") }.testTag("list.search.clear"),
-          contentAlignment = Alignment.Center,
-        ) { Lucide("x", Palette.fg3, size = Metrics.icon, contentDescription = t("panel.clear")) }
-      }
-    }
-  }
-}
-
 /**
  * The sidebar's foot in a wide window, as the desktop's session column ends (apps/ios Sessions/SidebarFoot.swift):
  * settings, then the followed computer with its menu (switch computers, add one). On the phone both sit in the list's
@@ -1174,5 +1130,6 @@ private fun SidebarFoot(model: AppModel, pairing: cc.hotic.acpira.store.PairingM
 }
 
 private const val SEARCH_DEBOUNCE_MS = 180L
+private const val SEARCH_PROGRESS_MS = 150L
 internal const val CHEVRON_OPEN = 90f
 internal const val MOTION_EASE_MS = 250

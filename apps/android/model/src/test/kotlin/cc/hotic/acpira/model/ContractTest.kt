@@ -337,7 +337,7 @@ class ContractTest {
     for ((s, name) in listOf(
       FileHit.serializer() to "FileHit", ProjectEntry.serializer() to "ProjectEntry", ProjectHunk.serializer() to "ProjectHunk",
       ProjectChange.serializer() to "ProjectChange", TerminalExit.serializer() to "TerminalExit", SessionHit.serializer() to "SessionHit",
-      AccountAction.serializer() to "AccountAction",
+      SessionFindOptions.serializer() to "SessionFindOptions", AccountAction.serializer() to "AccountAction",
     )) check(s, TS.interfaceFields(protocol, name))
     check(ConnectionView.serializer(), TS.interfaceFields(shared("remote.ts"), "ConnectionView"), subset = true)
     check(InboundPeer.serializer(), TS.interfaceFields(shared("remote.ts"), "InboundPeer"))
@@ -528,7 +528,8 @@ private object Samples {
     WebviewMsg.SetSessionUnread("s1", true),
     WebviewMsg.MarkAllRead,
     WebviewMsg.SearchSessions("zebracorn", 3),
-    WebviewMsg.ForkSession("s1", 1, "codex"),
+    WebviewMsg.FindInSessions("Zebra.", 4, SessionFindOptions(folders = listOf("/w"), agent = "codex", source = "reply", regex = true)),
+    WebviewMsg.ForkSession("s1", 1, "codex", true),
     WebviewMsg.SelectAccount("s1", "acc-1"),
     WebviewMsg.RefreshQuota("claude", "s1", manual = true),
     WebviewMsg.Compact("s1"),
@@ -626,6 +627,7 @@ private object Samples {
     """{"type":"settings","settings":$settings,"locale":"zh-CN"}""",
     """{"type":"controls","agent":"claude","controls":[{"id":"model","name":"Model","category":"model","options":[{"id":"opus","name":"Opus"}],"value":"opus"}],"shapes":{"opus":[{"id":"effort","name":"Effort","options":[{"id":"high","name":"High"}],"value":"high"}]},"commands":[{"name":"review","description":"Review the diff","input":{"hint":"path"}}],"cwd":"ssh://example-host/w"}""",
     """{"type":"sessionHits","seq":3,"hits":[{"id":"s1","snippet":"… the zebracorn …"}]}""",
+    """{"type":"sessionMatches","seq":4,"filtered":true,"hits":[{"id":"s1","snippet":"Zebracorn","matched":"Zebrac"}]}""",
     """{"type":"subagent","sessionId":"s1","subagentId":"n1","rev":3,"running":true,"turns":[{"role":"user","text":"look"},{"role":"agent","blocks":[{"type":"text","markdown":"found it"}]}]}""",
     """{"type":"subagentPatch","patch":{"sessionId":"s1","subagentId":"n1","base":3,"rev":4,"running":true,"keep":1,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":1,"blocks":[{"type":"text","markdown":"next"}],"textAppend":"!","textStreaming":"sealed","textEndedAt":1000}}""",
     """{"type":"files","seq":5,"files":[{"uri":"file:///w/src/app.ts","path":"src/app.ts"}]}""",

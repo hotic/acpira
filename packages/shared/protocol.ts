@@ -242,12 +242,29 @@ export interface ScmReply {
   file?: ScmFile;
 }
 
+// The desktop session palette is independent of the history and mobile search contract.
+export interface SessionFindOptions {
+  session?: string;
+  folders?: string[];
+  agent?: AgentId;
+  source?: 'user' | 'reply' | 'tool';
+  matchCase?: boolean;
+  wholeWord?: boolean;
+  regex?: boolean;
+}
+
 // A session whose saved conversation contains every term of a history search, with the text around the first match
 export interface SessionHit {
   id: string;
   snippet: string;
   // Remote results outside the project's subscription live only for this search.
   summary?: SessionSummary;
+}
+
+export interface SessionMatch extends SessionHit {
+  // A literal matched by the engine's regex, never a pattern to run on the UI thread.
+  matched?: string;
+  scattered?: boolean;
 }
 
 // A line range of an editor document as the IDE shell reports it: 1-based inclusive lines, the selected text verbatim
@@ -457,6 +474,7 @@ export type HostMsg =
   | { type: 'nativeSessions'; agent: AgentId; sessions: NativeSessionInfo[]; error?: string }
   // Reply to searchSessions; seq echoes the request so stale replies can be dropped
   | { type: 'sessionHits'; seq: number; hits: SessionHit[] }
+  | { type: 'sessionMatches'; seq: number; hits: SessionMatch[]; filtered: boolean }
   // Reply to diffSource: the whole files behind one diff, absent when the session or the diff is gone
   | { type: 'diffSource'; seq: number; source?: FullDiffSource }
   // Reply to imageBlob: the session blob name for an image file path, absent when unreadable
@@ -583,6 +601,7 @@ export type WebviewMsg =
   | { type: 'searchFiles'; query: string; seq: number }
   // Full-text search over saved session conversations (user prompts and agent replies) for the history list
   | { type: 'searchSessions'; query: string; seq: number }
+  | { type: 'findInSessions'; query: string; seq: number; find: SessionFindOptions }
   // SSH hosts (helloOk.features has 'remote'): the current list (then pushed on every change), an edit of one host,
   // the ~/.ssh/config hosts, a folder of a host (`path` absent: its home)
   | { type: 'connections' }

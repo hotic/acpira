@@ -170,7 +170,16 @@ extension AppModel {
     case let .sessionHits(seq, list):
       // A reply to an older query is dropped rather than mixed in
       guard seq == searchSeq else { break }
-      hits = SessionHits(query: searchQuery, snippets: Dictionary(list.map { ($0.id, $0.snippet) }, uniquingKeysWith: { a, _ in a }), summaries: list.compactMap(\.summary))
+      hits = SessionHits(query: searchQuery.text, snippets: Dictionary(list.map { ($0.id, $0.snippet) }, uniquingKeysWith: { a, _ in a }), summaries: list.compactMap(\.summary))
+    case let .sessionMatches(seq, list, filtered):
+      guard seq == searchSeq, let find = searchQuery.find else { break }
+      var answer = SessionHits(query: searchQuery.text, snippets: [:], find: find, invalid: !filtered)
+      for hit in list where answer.snippets[hit.id] == nil {
+        answer.snippets[hit.id] = hit.snippet
+        answer.literals[hit.id] = hit.matched
+        if let summary = hit.summary { answer.summaries.append(summary) }
+      }
+      hits = answer
     case let .projectFile(seq, _, _, _), let .sessionChanges(seq, _), let .diffSource(seq, _), let .sessionMarkdown(seq, _, _),
          let .localDir(seq, _, _, _, _):
       answer(seq, message)

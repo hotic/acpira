@@ -1,5 +1,8 @@
 import type { ReactNode, Ref } from 'react';
 import { Search } from 'lucide-react';
+import { t } from '../i18n';
+import { useDesktop } from '../desktop';
+import { shortcutHint, useActiveKeybindings } from '../keybindings';
 import { cn } from '../ui/cn';
 
 // The left column's action rows, shared by the session column and the settings rail so both read as one list. They copy
@@ -11,6 +14,17 @@ export const NAV_LEAD = '-mr-gap-half flex size-lead shrink-0 items-center justi
 // A keyboard shortcut at the end of a nav row
 export function NavHint({ children }: { children: ReactNode }) {
   return <span className="shrink-0 text-3 text-fg-3 tabular-nums">{children}</span>;
+}
+
+// Search is a command in the session column. Settings still filters its own pages inline.
+export function SessionSearchButton({ onClick }: { onClick: () => void }) {
+  const desktop = useDesktop();
+  useActiveKeybindings();
+  return <button type="button" data-part="session-search" className={NAV_ROW} onClick={onClick} aria-haspopup="dialog">
+    <span className={NAV_LEAD}><Search className="size-icon" strokeWidth={1.5} /></span>
+    <span className="min-w-0 flex-1 truncate">{t('session.searchShort')}</span>
+    {desktop && <NavHint>{shortcutHint('searchSessions')}</NavHint>}
+  </button>;
 }
 
 // The column's search: a row like the ones around it, not a boxed field. `quiet`: until focused its placeholder reads

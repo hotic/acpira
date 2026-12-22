@@ -10,26 +10,39 @@ import SwiftUI
 /// and the computer; new sessions come from the chat's own bar beside it
 struct SystemListBar: ViewModifier {
   @Binding var query: String
+  @Binding var filters: SessionFindOptions
+  let advanced: Bool
+  // Opening the keyboard alone must not rebuild the project buckets.
+  @State private var presented = false
   /// Hide the bottom bar while `PairHeroList` covers an already-mounted list, keeping `ScrollView`'s identity intact.
   var hidden = false
   var onNew: () -> Void
   @Environment(\.listInSidebar) private var inSidebar
 
   @ViewBuilder func body(content: Content) -> some View {
+    let list = content
+      .safeAreaInset(edge: inSidebar ? .top : .bottom, spacing: 0) {
+        if presented && !hidden {
+          SessionFindBar(filters: $filters, advanced: advanced, sidebar: inSidebar)
+        }
+      }
+      .onChange(of: presented) { _, open in
+        if !open && filters != SessionFindOptions() { filters = SessionFindOptions() }
+      }
     #if os(iOS)
     if inSidebar {
-      content
+      list
         .navigationBarTitleDisplayModeInline()
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(web: t("session.searchContent")))
+        .searchable(text: $query, isPresented: $presented, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(web: t("session.find.placeholder")))
     } else {
-      phone(content)
+      phone(list)
     }
     #else
-    phone(content)
+    phone(list)
     #endif
   }
 
-  @ViewBuilder private func phone(_ content: Content) -> some View {
+  @ViewBuilder private func phone(_ content: some View) -> some View {
     if #available(iOS 26, *) {
       #if os(iOS)
       content
@@ -44,11 +57,11 @@ struct SystemListBar: ViewModifier {
         }
         .toolbarVisibility(hidden ? .hidden : .visible, for: .bottomBar)
         // The engine searches the conversations too, so the field says so
-        .searchable(text: $query, prompt: Text(web: t("session.searchContent")))
+        .searchable(text: $query, isPresented: $presented, prompt: Text(web: t("session.find.placeholder")))
       #else
       content
         .navigationBarTitleDisplayModeInline()
-        .searchable(text: $query, prompt: Text(web: t("session.searchContent")))
+        .searchable(text: $query, isPresented: $presented, prompt: Text(web: t("session.find.placeholder")))
       #endif
     } else {
       // Before iOS 26 the system search field cannot ride the bottom bar: the same field and new button are drawn
@@ -56,7 +69,7 @@ struct SystemListBar: ViewModifier {
       content
         .navigationBarTitleDisplayModeInline()
         .safeAreaInset(edge: .bottom) {
-          if !hidden { LegacyListFoot(query: $query, onNew: onNew) }
+          if !hidden { LegacyListFoot(query: $query, presented: $presented, onNew: onNew) }
         }
     }
   }
@@ -66,6 +79,7 @@ struct SystemListBar: ViewModifier {
 /// field, a glass circle beside it
 private struct LegacyListFoot: View {
   @Binding var query: String
+  @Binding var presented: Bool
   var onNew: () -> Void
   @FocusState private var focused: Bool
 
@@ -73,12 +87,13 @@ private struct LegacyListFoot: View {
     HStack(spacing: Metrics.gap) {
       HStack(spacing: Metrics.s2) {
         Image(systemName: "magnifyingglass").foregroundStyle(Palette.fg3)
-        TextField(text: $query) { Text(web: t("session.searchContent")).foregroundStyle(Palette.fg3) }
+        TextField(text: $query) { Text(web: t("session.find.placeholder")).foregroundStyle(Palette.fg3) }
           .textStyle(TypeScale.text2)
           .foregroundStyle(Palette.fg1)
           .submitLabel(.search)
           .autocorrectionDisabled()
           .focused($focused)
+          .onChange(of: focused) { _, value in if value { presented = true } }
         if !query.isEmpty {
           Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.fg3) }
             .buttonStyle(.plain)
@@ -89,15 +104,21 @@ private struct LegacyListFoot: View {
       .frame(height: Metrics.glassCtl)
       .glassSurface(GlassStyle.bar, in: Capsule())
       .onTapGesture { focused = true }
-      Button(action: onNew) {
-        Image(systemName: "square.and.pencil")
+      Button {
+        if presented {
+          focused = false
+          query = ""
+          presented = false
+        } else { onNew() }
+      } label: {
+        Image(systemName: presented ? "xmark" : "square.and.pencil")
           .font(.system(size: Metrics.glassGlyph, weight: .medium))
           .foregroundStyle(Palette.fg1)
           .frame(width: Metrics.glassCtl, height: Metrics.glassCtl)
       }
       .buttonStyle(.plain)
       .glassSurface(GlassStyle.control.interactive(), in: Circle())
-      .accessibilityLabel(Text(web: t("session.new")))
+      .accessibilityLabel(Text(web: t(presented ? "mobile.cancel" : "session.new")))
     }
     .padding(.horizontal, Metrics.pad)
     .padding(.bottom, Metrics.s2)
@@ -233,6 +254,8 @@ struct SessionRow<Items: View>: View {
   var snippet: String?
   /// A search's terms, marked in the title and the snippet
   var terms: [String] = []
+  var exact = false
+  var markTitle = true
   /// The chat open beside the sidebar
   var active = false
   var onSelect: () -> Void
@@ -252,7 +275,7 @@ struct SessionRow<Items: View>: View {
           .frame(width: Metrics.lead, alignment: .leading)
         VStack(alignment: .leading, spacing: Metrics.s0_5) {
           HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
-            Text(marked(session.title, terms: terms, size: TypeScale.field.size)).lineLimit(1).truncationMode(.tail)
+            Text(marked(branchLine != nil ? stripForkPrefix(session.title) : session.title, terms: markTitle ? terms : [], size: TypeScale.field.size, exact: exact)).lineLimit(1).truncationMode(.tail)
               .textStyle(TypeScale.field)
               .foregroundStyle(Palette.fgStrong)
               .frame(maxWidth: .infinity, alignment: .leading)
@@ -271,7 +294,7 @@ struct SessionRow<Items: View>: View {
               .foregroundStyle(Palette.fg3)
           }
           if let snippet {
-            Text(marked(snippet, terms: terms, size: TypeScale.text3.size)).lineLimit(2)
+            Text(marked(snippet, terms: terms, size: TypeScale.text3.size, exact: exact)).lineLimit(2)
               .frame(maxWidth: .infinity, alignment: .leading)
               .textStyle(TypeScale.text3)
               .foregroundStyle(Palette.fg2)

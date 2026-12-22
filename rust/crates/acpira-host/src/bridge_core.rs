@@ -304,6 +304,10 @@ impl BridgeCore {
         let hits = manager.search_sessions_for(&self.viewer, &query).await;
         self.post_now(HostMsg::SessionHits { seq, hits });
       }
+      W::FindInSessions { query, seq, find } => {
+        let result = manager.find_sessions_for(&self.viewer, &query, find).await;
+        self.post_now(HostMsg::SessionMatches { seq, filtered: result.is_some(), hits: result.unwrap_or_default() });
+      }
       // Always answered, so the page's copy never waits on a request nobody will reply to
       W::DiffSource { session_id, tool_call_id, nth, subagent_id, seq } => {
         let source = manager.diff_source(&session_id, &tool_call_id, nth, subagent_id.as_deref()).await;

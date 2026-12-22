@@ -1,5 +1,6 @@
-import { ProjectMeta, SessionSection, SessionSummary } from '../wire/Wire';
-import { GLASS_BAR, GLASS_PILL } from '../design/Glass';
+import { SessionFindBar } from '../components/SessionFindBar';
+import { ProjectMeta, SessionFindOptions, SessionSection, SessionSummary } from '../wire/Wire';
+import { GLASS_PILL } from '../design/Glass';
 import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
@@ -27,6 +28,7 @@ import { ForkBranchGuide, ProjectHeader, SectionCaptionHeader, SessionRowItem } 
 // and the new-session button ride the bottom; in a wide window's sidebar the search stands under the bar and the foot
 // holds settings and the engine.
 
+const SEARCH_PROGRESS_MS: number = 150;
 const NO_TERMS: string[] = [];
 
 /** One line of the list: what it draws and the facts it draws from */
@@ -50,6 +52,7 @@ class ListEntry {
   mark: Pressing | undefined = undefined;
   moreSummary: MoreSummary | undefined = undefined;
   terms: string[] = NO_TERMS;
+  exact: boolean = false;
 }
 
 interface RowMemo {
@@ -66,15 +69,6 @@ function rowKey(s: SessionSummary): string {
 
 const CHATS_KEY: string = ' chats';
 const TIME_GROUPS: string[] = ['today', 'yesterday', 'week', 'month', 'older'];
-
-/** The sidebar's search field: a flat fill where the phone's bar has glass */
-class SideField implements AttributeModifier<RowAttribute> {
-  applyNormalAttribute(instance: RowAttribute): void {
-    instance.backgroundColor($r('app.color.bg2'));
-  }
-}
-
-const SIDE_FIELD: SideField = new SideField();
 
 @ComponentV2
 export struct SessionList {
@@ -102,6 +96,8 @@ export struct SessionList {
     return this.model.engineAddress.length > 0 ? this.model.engineAddress : undefined;
   }
   @Local query: string = '';
+  @Local filters: SessionFindOptions = {};
+  @Local findHeight: number = ListMetrics.footH;
   @Local archivedOnly: boolean = false;
   @Local viewMenu: boolean = false;
   /** The list has moved off its top: the fade under the bar shows */
@@ -111,6 +107,8 @@ export struct SessionList {
   /** Per open project, how many sessions past its latest few are out */
   @Local moreShown: Map<string, number> = new Map<string, number>();
   private searchTimer: number = -1;
+  @Local waiting: boolean = false;
+  @Local previous: SessionQuery | undefined = undefined;
   private entrySource: LazyDataSource<ListEntry> = new LazyDataSource<ListEntry>();
   private rowMemo: WeakMap<SessionSummary, RowMemo> = new WeakMap<SessionSummary, RowMemo>();
   private rowContext: string = '';
@@ -119,7 +117,7 @@ export struct SessionList {
   aboutToAppear(): void {
     if (this.initialQuery.length > 0) {
       this.query = this.initialQuery;
-      this.model.lists.search(this.initialQuery);
+      this.submit();
     }
     this.syncEntries();
   }
@@ -133,23 +131,70 @@ export struct SessionList {
     this.entrySource.replace(this.entryList, (e: ListEntry) => e.key);
   }
 
-  /** The conversation search goes out once typing pauses */
+  aboutToDisappear(): void {
+    clearTimeout(this.searchTimer);
+  }
+
+  @Computed
+  get advanced(): boolean {
+    return !this.archivedOnly && (!this.model.live || this.model.engineFeatures.includes('findInSessions'));
+  }
+
+  @Computed
+  get request(): SessionQuery {
+    return new SessionQuery(this.query, this.filters, this.advanced);
+  }
+
+  @Monitor('advanced')
+  capabilityChanged(): void {
+    this.choose(this.request.find);
+  }
+
+  private submit(): void {
+    const request = this.request;
+    this.model.lists.search(request);
+    if (request.needsSearch && this.model.live) {
+      this.searchTimer = setTimeout(() => {
+        if (this.model.lists.hitsQuery !== request.key) this.waiting = true;
+      }, SEARCH_PROGRESS_MS);
+    }
+  }
+
+  /** Debounce typing only. Changing a filter, clearing and cancelling invalidate a pending keystroke. */
   typed(value: string): void {
+    this.waiting = false;
+    this.previous = undefined;
     this.query = value;
     clearTimeout(this.searchTimer);
     if (value.length === 0) {
-      this.model.lists.search('');
-      return;
+      this.submit();
+    } else {
+      this.searchTimer = setTimeout(() => this.submit(), ListMetrics.searchDebounceMs);
     }
-    this.searchTimer = setTimeout(() => this.model.lists.search(value), ListMetrics.searchDebounceMs);
+  }
+
+  choose(filters: SessionFindOptions): void {
+    clearTimeout(this.searchTimer);
+    this.waiting = false;
+    this.previous = this.request;
+    this.filters = filters;
+    this.submit();
   }
 
   /** Listed folders alone keep the filter too: from another view its menu is the way back to them */
   showsFilter(): boolean {
-    if (this.query.trim().length > 0) {
+    if (this.request.results) {
       return false;
     }
     return this.model.summaries.length > 0 || this.model.lists.sections.length > 0 || this.model.lists.listedProjects().length > 0;
+  }
+
+  /** Prevent taps on the previous result set during a quick filter change. */
+  @Computed
+  get holding(): boolean {
+    const lists = this.model.lists;
+    return this.request.needsSearch && !this.waiting && !lists.invalid && this.request.key !== lists.hitsQuery &&
+      this.previous?.key === lists.hitsQuery && this.previous?.needsSearch === true;
   }
 
   // The entries (cached via @Computed so scroll-only state flips like `scrolled` never rebuild the list)
@@ -160,12 +205,13 @@ export struct SessionList {
     const lists = model.lists;
     const locale: string = currentLocale();
     const time: TimeContext = new TimeContext(model.now(), locale);
-    const terms: string[] = this.query.length === 0 ? NO_TERMS : searchTerms(this.query);
-    const searching: boolean = terms.length > 0;
-    const queryKey: string = searching ? terms.join(' ') : '';
+    const request = this.holding && this.previous !== undefined ? this.previous : this.request;
+    const terms = request.terms;
+    const searching = request.results;
+    const queryKey = request.key;
     const sorted: SessionSummary[] = model.sortedSummaries;
     // Content hits count for the query they answered only
-    const snippets = searching && lists.hitsQuery === queryKey ? lists.hits : undefined;
+    const snippets = request.needsSearch && lists.hitsQuery === queryKey ? lists.hits : undefined;
     const byProject: boolean = lists.view === 'project' && !searching && !this.archivedOnly;
     const pinsInProject: boolean = byProject && lists.pinPlace === 'project';
     const activeId: string | undefined = this.sidebar ? this.openId : undefined;
@@ -196,9 +242,12 @@ export struct SessionList {
       e.time = formattedTime;
       e.divider = divider;
       e.nested = nested;
-      e.terms = terms;
-      e.snippet = snippets?.get(s.id);
-      e.key = `${group}:${rowKey(s)}:${e.place ?? ''}:${formattedTime ?? ''}:${divider}:${nested}:${active}`;
+      e.branch = branch;
+      const literal = snippets !== undefined ? lists.literals.get(s.id) : undefined;
+      e.terms = literal === undefined ? terms : [literal];
+      e.exact = request.exact;
+      e.snippet = snippets?.get(s.id) || undefined;
+      e.key = `${group}:${rowKey(s)}:${e.place ?? ''}:${formattedTime ?? ''}:${divider}:${nested}:${bSig}:${active}`;
       if (searching) {
         e.key += `:${queryKey}:${literal ?? ''}:${e.snippet ?? ''}`;
       } else if (branch === undefined) {
@@ -407,8 +456,9 @@ export struct SessionList {
       if ((s.archived === true) !== this.archivedOnly) {
         return;
       }
-      if (searching && snippets?.has(s.id) !== true &&
-        !searchMatches([s.title, model.agentName(s.agent), model.placeName(s.cwd)], terms)) {
+      if (!request.accepts(s)) return;
+      if (request.needsSearch && snippets?.has(s.id) !== true && (request.needsEngineMatch ||
+        !searchMatches([s.title, model.agentName(s.agent), model.placeName(s.cwd)], terms))) {
         return;
       }
       hasRows = true;
@@ -439,7 +489,9 @@ export struct SessionList {
     }
 
     if (!hasRows) {
-      const note = this.emptyNote(searching, snippets !== undefined);
+      if (request.needsSearch && snippets === undefined && !this.waiting) return out;
+      const note = snippets !== undefined && lists.invalid ? t('session.find.invalid') :
+        this.emptyNote(searching, !request.needsSearch || snippets !== undefined);
       simple('empty', `empty:${note}`, note);
       return out;
     }
@@ -491,8 +543,7 @@ export struct SessionList {
         }
         for (const a of agents) {
           simple('caption', `caption:agent.${a}`, model.agentName(a));
-          const list = byAgent.get(a) ?? [];
-          list.forEach((s: SessionSummary) => row(s, `agent.${a}`, true, time.sessionTime(s.updatedAt), false, false));
+          emitFlat(byAgent.get(a) ?? [], `agent.${a}`, false, false);
         }
       } else {
         for (let i: number = 0; i < TIME_GROUPS.length; i++) {
@@ -555,10 +606,7 @@ export struct SessionList {
       this.bar()
       ConnectionBanner({ model: this.model, onRetry: () => this.model.reconnect() })
       if (this.sidebar) {
-        Row() {
-          this.searchField()
-        }
-        .padding({ left: Metrics.pad, right: Metrics.pad, bottom: Metrics.s2 })
+        this.findBar()
       }
       // The list runs under the bottom bar (the sidebar's foot), whose fade lets the rows go out rather than cut them
       Stack({ alignContent: Alignment.Bottom }) {
@@ -588,7 +636,7 @@ export struct SessionList {
                       place: e.place,
                       time: e.time,
                       snippet: e.snippet,
-                      terms: e.terms,
+                      terms: e.terms, exact: e.exact,
                       divider: e.divider,
                       nested: e.nested,
                       isBranch: e.branch !== undefined,
@@ -612,10 +660,11 @@ export struct SessionList {
               }, (e: ListEntry) => e.key)
             }
             .id('list.sessions')
+            .enabled(!this.holding)
             .cachedCount(8)
             .scrollBar(BarState.Off)
             .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-            .contentEndOffset(ListMetrics.footH + Metrics.msgGap)
+            .contentEndOffset((this.sidebar ? ListMetrics.footH : this.findHeight) + Metrics.msgGap)
             .onDidScroll(() => {
               const moved = this.listScroller.currentOffset().yOffset > 0;
               if (moved !== this.scrolled) {
@@ -641,7 +690,11 @@ export struct SessionList {
         if (this.sidebar) {
           this.foot()
         } else {
-          this.bottomBar()
+          Column() {
+            this.findBar()
+          }
+          .width('100%')
+          .linearGradient(footFade())
         }
       }
       .layoutWeight(1)
@@ -928,48 +981,21 @@ export struct SessionList {
   }
 
   @Builder
-  searchField() {
-    Row({ space: Metrics.s2 + Metrics.s1 }) {
-      Lucide({ name: 'search', tint: this.sidebar ? $r('app.color.fg3') : $r('app.color.fg1'), extent: this.sidebar ? Metrics.icon : Metrics.iconCtl })
-      TextInput({ placeholder: t('session.searchContent'), text: this.query })
-        .id('list.search')
-        .fontSize(Type.text1)
-        .fontColor($r('app.color.fg1'))
-        .placeholderColor($r('app.color.fg3'))
-        .placeholderFont({ size: Type.text1 })
-        .backgroundColor(Color.Transparent)
-        .padding(0)
-        .cancelButton({ style: CancelButtonStyle.INPUT })
-        .layoutWeight(1)
-        .height('100%')
-        .onChange((v: string) => this.typed(v))
-    }
-    .width('100%')
-    .padding({ left: Metrics.pad, right: Metrics.pad })
-    .height(this.sidebar ? Metrics.ctl : Metrics.barCtl)
-    .borderRadius(this.sidebar ? Metrics.ctl / 2 : Metrics.barCtl / 2)
-    .attributeModifier(this.sidebar ? SIDE_FIELD : GLASS_BAR)
-  }
-
-  /** The phone's bottom bar: search, and a new session in the latest project */
-  @Builder
-  bottomBar() {
-    Row({ space: Metrics.gap }) {
-      Row() {
-        this.searchField()
-      }
-      .layoutWeight(1)
-      GlassButton({
-        icon: 'squarePen', tag: 'list.new', onTap: () => {
-          const projects = this.model.lists.projects();
-          this.onNew(projects.length > 0 ? projects[0] : undefined);
-        }
+  findBar() {
+    SessionFindBar({
+      model: this.model, sidebar: this.sidebar, advanced: this.advanced, query: this.query, filters: this.request.find,
+      onTyped: (value: string) => this.typed(value), onChoice: (filters: SessionFindOptions) => this.choose(filters),
+      onClose: () => {
+        this.query = '';
+        this.choose({});
+      },
+      onNew: () => this.onNew(this.model.lists.projects()[0])
+    })
+      .constraintSize({ maxWidth: Metrics.contentW })
+      .width('100%')
+      .onAreaChange((_: Area, area: Area) => {
+        if (!this.sidebar) this.findHeight = Number(area.height);
       })
-    }
-    .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s2, bottom: Metrics.s2 })
-    .constraintSize({ maxWidth: Metrics.contentW })
-    .width('100%')
-    .linearGradient(footFade())
   }
 
   /** The sidebar's foot, as the desktop's session column ends: settings, then the engine followed and its state */

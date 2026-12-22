@@ -50,7 +50,7 @@ export function useDrawer(desktop: boolean, canDock: boolean, position: string, 
     return () => window.removeEventListener('keydown', onKey);
   }, [desktop, enabled, canDock, drawerOpen, closeDrawer]);
   useEffect(() => {
-    if (drawerOpen && !canDock) sessionPanel.current?.querySelector<HTMLInputElement>('input')?.focus();
+    if (drawerOpen && !canDock) sessionPanel.current?.querySelector<HTMLElement>('[data-part="session-search"]')?.focus();
   }, [drawerOpen, canDock]);
   const toggleDrawer = useCallback(() => (drawerOpenNow.current ? closeDrawer() : openDrawer()), [closeDrawer, openDrawer]);
   return { drawerOpen, drawerMoving, openDrawer, closeDrawer, toggleDrawer };

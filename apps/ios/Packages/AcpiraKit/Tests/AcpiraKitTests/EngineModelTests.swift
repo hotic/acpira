@@ -143,6 +143,41 @@ struct EngineModelTests {
     #expect(try String(contentsOf: text.url, encoding: .utf8) == "Plain")
   }
 
+  @Test func sameTextWithNewFiltersRejectsOlderHits() async throws {
+    let (model, wire) = try await connected()
+    model.engineFeatures.insert("findInSessions")
+    var options = SessionFindOptions()
+    options.folders = ["/w", "/extra"]
+    options.source = .user
+    model.search(SessionQuery("Needle", find: options))
+    let old = model.searchSeq
+    options.source = .reply
+    options.matchCase = true
+    options.regex = true
+    let request = SessionQuery("Needle", find: options)
+    model.search(request)
+    try await until { wire.types.filter { $0 == "webviewMessage:findInSessions" }.count == 2 }
+    let sent = try #require(wire.sent.last)
+    #expect(sent.contains(#""query":"Needle""#) && sent.contains(#""source":"reply""#) && sent.contains(#""matchCase":true"#))
+    push(wire, #"{"type":"sessionMatches","seq":\#(model.searchSeq),"filtered":true,"hits":[{"id":"s1","snippet":"a Needle","matched":"Needle"}]}"#)
+    push(wire, #"{"type":"sessionMatches","seq":\#(old),"filtered":false,"hits":[]}"#)
+    push(wire, #"{"type":"sessions","sessions":[]}"#)
+    try await until { model.summaries.isEmpty }
+    #expect(model.hits?.answers(request) == true && model.hits?.invalid == false)
+    #expect(model.hits?.literals["s1"] == "Needle")
+    options.source = .tool
+    #expect(model.hits?.answers(SessionQuery("Needle", find: options)) == false)
+    model.search(SessionQuery("", find: options))
+    #expect(model.searchSeq == old + 2)
+    push(wire, #"{"type":"sessionMatches","seq":\#(model.searchSeq),"filtered":true,"hits":[{"id":"s1","snippet":""}]}"#)
+    try await until { model.hits?.query == "" }
+    #expect(model.hits?.snippets["s1"] == "")
+    model.search(SessionQuery("[", find: options))
+    push(wire, #"{"type":"sessionMatches","seq":\#(model.searchSeq),"filtered":false,"hits":[]}"#)
+    try await until { model.hits?.invalid == true }
+    #expect(model.hits?.invalid == true)
+  }
+
   @Test func remoteSearchSummariesLiveOnlyForTheCurrentQuery() async throws {
     let (model, wire) = try await connected()
     model.search("needle")

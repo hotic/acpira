@@ -245,6 +245,7 @@ dependencies = [
  "blake3",
  "chrono",
  "parking_lot",
+ "regex",
  "rusqlite",
  "same-file",
  "serde",

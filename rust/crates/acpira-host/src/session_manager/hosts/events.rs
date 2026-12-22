@@ -23,7 +23,7 @@ impl SessionManager {
         let msg = env.get("message").cloned().unwrap_or(Value::Null);
         let key = match msg.get("type").and_then(Value::as_str) {
           Some("init") if view_id.starts_with("lookup-") => Some(view_id.clone()),
-          Some("sessionHits") => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("search-{seq}")),
+          Some("sessionHits" | "sessionMatches") => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("search-{seq}")),
           Some("controls") if view_id == LIST_VIEW => msg.get("agent").and_then(Value::as_str).map(|a| format!("controls-{a}")),
           Some("sessionMarkdown") if view_id == LIST_VIEW => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("record-{seq}")),
           Some("sessionHandOver") if view_id == LIST_VIEW => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("handover-{seq}")),

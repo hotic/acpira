@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { AccountAction, AgentInstallProgress, DetectedAgent, EditTurnRequest, ExportFormat, FileHit, HostMsg, InitState, NativeSessionsState, SessionHit, WebviewMsg } from '@acpira/shared/protocol';
+import type { AccountAction, AgentInstallProgress, DetectedAgent, EditTurnRequest, ExportFormat, FileHit, HostMsg, InitState, NativeSessionsState, SessionFindOptions, SessionHit, SessionMatch, WebviewMsg } from '@acpira/shared/protocol';
 import type { AccountInfo, AgentId, AgentInfo, ConfigControl, FullDiffSource, SessionCategories, SessionControls, SessionSummary, SessionView, Turn } from '@acpira/shared/transcript';
 import type { ModelShapes } from '@acpira/shared/modelShapes';
 import type { HiddenMap, PanelScope, SettingKey, SettingsView, SshLocalMap } from '@acpira/shared/settings';
@@ -137,6 +137,8 @@ const searchFiles = (query: string) => fileRequests.ask(seq => post({ type: 'sea
 // The first conversation search reads every saved record, so it gets more time than a file lookup
 const sessionRequests = requestTable<SessionHit[]>(15000, []);
 const searchSessions = (query: string) => sessionRequests.ask(seq => post({ type: 'searchSessions', query, seq }));
+const findRequests = requestTable<{ hits: SessionMatch[]; filtered?: boolean }>(15000, { hits: [] });
+const findSessions = (query: string, find: SessionFindOptions) => findRequests.ask(seq => post({ type: 'findInSessions', query, seq, find }));
 
 // The whole files behind a diff, which page views leave out: asked for when a diff's source is copied
 const diffRequests = requestTable<FullDiffSource | undefined>(10000, undefined);
@@ -652,6 +654,7 @@ export function App() {
         case 'nativeSessions': setNativeSessions(cur => cur?.agent === m.agent ? { agent: m.agent, sessions: m.sessions, error: m.error, loading: false } : cur); break;
         case 'files': fileRequests.settle(m.seq, m.files); break;
         case 'sessionHits': sessionRequests.settle(m.seq, m.hits); break;
+        case 'sessionMatches': findRequests.settle(m.seq, m); break;
         case 'diffSource': diffRequests.settle(m.seq, m.source); break;
         case 'imageBlob': imageBlobRequests.settle(m.seq, m.blob); break;
         case 'projectDir': case 'projectStatus': case 'projectFile': case 'projectEdit': case 'sessionChanges': settleProject(m); break;
@@ -796,6 +799,7 @@ export function App() {
     send: (text, attachments, steer) => post({ type: 'send', sessionId: activeId.current, text, ...(attachments.length ? { attachments } : {}), ...(steer ? { steer } : {}) }),
     searchFiles,
     searchSessions,
+    findSessions,
     diffSource,
     stop: () => post({ type: 'stop', sessionId: activeId.current }),
     permission: (sessionId, blockId, optionId) => post({ type: 'permission', sessionId, blockId, optionId }),

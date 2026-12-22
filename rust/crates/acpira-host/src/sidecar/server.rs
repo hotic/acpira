@@ -693,6 +693,7 @@ impl Engine {
         // A peer can take over a session with the same id (`handOverSession`), carrying queued prompts across
         crate::session_manager::hosts::HANDOVER_FEATURE.into(),
         crate::session_manager::hosts::FEED_FEATURE.into(),
+        crate::session_manager::hosts::FIND_FEATURE.into(),
         // `forkSession` accepts an omitted `turnIndex` and forks from the session's last forkable agent turn
         crate::session_manager::hosts::FORK_LATEST_FEATURE.into(),
         // `forkSession` accepts `branch: true` to nest the fork under its root session in the list

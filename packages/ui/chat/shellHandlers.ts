@@ -1,5 +1,5 @@
 import type { AgentId, AgentInfo, CategoryOp, Draft, FullDiffSource, GoalAction, ImageDraft, NativeSessionInfo, QuestionAnswers } from '@acpira/shared/transcript';
-import type { AddAccountVia, EditTurnRequest, ExportFormat, FileHit, SessionHit } from '@acpira/shared/protocol';
+import type { AddAccountVia, EditTurnRequest, ExportFormat, FileHit, SessionFindOptions, SessionHit, SessionMatch } from '@acpira/shared/protocol';
 import type { MoveTarget } from './sessionTree';
 import type { SessionCopyKind } from './SessionMenu';
 
@@ -12,6 +12,7 @@ export interface ShellHandlers {
   searchFiles: (query: string) => Promise<FileHit[]>;
   // History search over saved conversations; without it the session list matches titles only
   searchSessions?: (query: string) => Promise<SessionHit[]>;
+  findSessions?: (query: string, find: SessionFindOptions) => Promise<{ hits: SessionMatch[]; filtered?: boolean }>;
   // The whole files behind the `nth` diff of a tool call: page views carry diff sources without their texts
   // subagentId: the diff sits in that subagent's transcript (the inspector), not in the session's own turns
   diffSource?: (sessionId: string, toolCallId: string, nth: number, subagentId?: string) => Promise<FullDiffSource | undefined>;

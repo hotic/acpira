@@ -605,11 +605,25 @@ export function defaultSettings(): SettingsView {
   };
 }
 
+/** protocol.ts SessionFindOptions. Missing criteria impose no restriction. */
+export interface SessionFindOptions {
+  session?: string;
+  folders?: string[];
+  agent?: string;
+  source?: string;
+  matchCase?: boolean;
+  wholeWord?: boolean;
+  regex?: boolean;
+}
+
 /** protocol.ts SessionHit: a content match and the text around it */
 export interface SessionHit {
   id: string;
   snippet: string;
   summary?: SessionSummary;
+  // Only sessionMatches carries these. A matched regex is returned as literal text.
+  matched?: string;
+  scattered?: boolean;
 }
 
 /** The list's HostMsgs: `categories`, `settings`, `sessionHits`, `sessionMarkdown`, `suggestSessionTitleResult` */
@@ -619,6 +633,7 @@ export interface ListHostMsg {
   settings?: SettingsView;
   seq?: number;
   hits?: SessionHit[];
+  filtered?: boolean;
   markdown?: string;
   requestId?: string;
   title?: string;

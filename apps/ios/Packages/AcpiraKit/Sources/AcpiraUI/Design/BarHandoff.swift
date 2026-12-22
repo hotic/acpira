@@ -158,7 +158,7 @@ struct BarHandoffLayer: View {
         .foregroundStyle(.primary)
         .frame(width: glyph.width, height: glyph.height)
         .offset(x: glyph.minX, y: glyph.minY)
-      Text(verbatim: t("session.searchContent"))
+      Text(verbatim: t("session.find.placeholder"))
         .font(.body.weight(.medium))
         .foregroundStyle(.secondary)
         .lineLimit(1)

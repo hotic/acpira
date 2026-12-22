@@ -1,4 +1,4 @@
-//! Full-text search over the saved session records, for the history list's search box. Only the conversation is
+//! Full-text search over saved session records. For legacy history and agent queries only the conversation is
 //! indexed: user prompts, steered messages and the agent's reply text; tool output, thoughts, plans and attachments stay
 //! out, so a hit reads like a line of the chat. Titles are matched by the webview itself and only join here so a
 //! multi-word query may split its terms between the title and the conversation.
@@ -23,10 +23,12 @@ use serde::de::value::{BorrowedStrDeserializer, MapAccessDeserializer, SeqAccess
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
-use acpira_shared::protocol::SessionHit;
+use acpira_shared::protocol::{SearchSource, SessionHit};
 
 use crate::session_digest::TurnCounter;
 use crate::transcript_store::TranscriptStore;
+
+mod palette;
 
 /// Context kept before the first match, in display columns (a CJK character counts two), and the whole snippet's length
 /// in characters. The history row shows about forty columns and truncates the rest, so the lead stays short enough for
@@ -171,6 +173,7 @@ struct LiteAgent {
 enum LiteBlock {
   Text(LiteReply),
   Steer(LiteSteer),
+  ToolCall(LiteTool),
   #[serde(other)]
   Other,
 }
@@ -182,6 +185,7 @@ impl IndexedVariant for LiteBlock {
     match tag {
       "text" => LiteReply::deserialize(fields).map(Self::Text),
       "steer" => LiteSteer::deserialize(fields).map(Self::Steer),
+      "tool_call" => LiteTool::deserialize(fields).map(Self::ToolCall),
       _ => IgnoredAny::deserialize(fields).map(|_| Self::Other),
     }
   }
@@ -199,6 +203,15 @@ struct LiteSteer {
   text: String,
 }
 
+// Only the identifying parts of a tool call, never its input, output, metadata or localized verb.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiteTool {
+  target: Option<String>,
+  mcp_server: Option<String>,
+  locations: Option<Vec<acpira_shared::transcript::Location>>,
+}
+
 /// What a record file looked like when it was read: a changed stamp means read it again
 type Stamp = (Option<SystemTime>, u64);
 
@@ -211,6 +224,9 @@ struct Entry {
   folded: Vec<String>,
   /// The turn each message belongs to, numbered as `read_session` numbers them
   turns: Vec<u32>,
+  sources: Vec<SearchSource>,
+  // Kept separate so tool targets cannot leak into the conversation-only APIs.
+  tools: Vec<String>,
 }
 
 /// Lower-cases one char to one char, so a match position in folded text is the same char position in the original
@@ -242,30 +258,36 @@ fn collapse(s: &str) -> String {
 }
 
 fn entry_of(stamp: Stamp, raw: &[u8]) -> Entry {
-  let mut entry = Entry { stamp, title: String::new(), messages: vec![], folded: vec![], turns: vec![] };
+  let mut entry = Entry { stamp, title: String::new(), messages: vec![], folded: vec![], turns: vec![], sources: vec![], tools: vec![] };
   let Ok(r) = serde_json::from_slice::<LiteRecord>(raw) else {
     // Remember an unreadable record as empty until its stamp changes.
     return entry;
   };
   entry.title = fold(&r.title);
-  let mut push = |turn, text: &str| {
+  let mut push = |turn, source, text: &str| {
     let message = collapse(text);
     if !message.is_empty() {
       entry.folded.push(fold(&message));
       entry.messages.push(message);
       entry.turns.push(turn);
+      entry.sources.push(source);
     }
   };
   let mut counter = TurnCounter::default();
   for Indexed(turn) in r.turns {
     match turn {
-      LiteTurn::User(user) => push(counter.user(user.auto == Some(true)), &user.text),
+      LiteTurn::User(user) => push(counter.user(user.auto == Some(true)), SearchSource::User, &user.text),
       LiteTurn::Agent(agent) => {
         let n = counter.agent();
         for Indexed(block) in agent.blocks {
           match block {
-            LiteBlock::Text(reply) => push(n, &reply.markdown),
-            LiteBlock::Steer(steer) => push(n, &steer.text),
+            LiteBlock::Text(reply) => push(n, SearchSource::Reply, &reply.markdown),
+            LiteBlock::Steer(steer) => push(n, SearchSource::User, &steer.text),
+            LiteBlock::ToolCall(tool) => {
+              if let Some(text) = tool.search_text() {
+                entry.tools.push(text);
+              }
+            }
             LiteBlock::Other => {}
           }
         }
@@ -351,7 +373,9 @@ fn numbered_hit(id: &str, e: &Entry, terms: &[String]) -> Option<(u32, SessionHi
   for ((message, folded), turn) in e.messages.iter().zip(&e.folded).zip(&e.turns) {
     let first = terms.iter().filter_map(|t| folded.find(t.as_str()).map(|pos| (pos, t))).min_by_key(|(pos, _)| *pos);
     if let Some((pos, term)) = first {
-      return Some((*turn, SessionHit { id: id.to_owned(), snippet: snippet(message, folded, pos, term), summary: None }));
+      return Some((*turn, SessionHit {
+        id: id.to_owned(), snippet: snippet(message, folded, pos, term), matched: None, scattered: None, summary: None,
+      }));
     }
   }
   None

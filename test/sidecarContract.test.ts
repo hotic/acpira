@@ -96,6 +96,15 @@ describe('sidecar session contract', () => {
     expect(hits).toEqual([{ id, snippet: 'where is the zebracorn' }]);
     expect(await search('zebracorn missing-term')).toEqual([]);
     expect(await search('')).toEqual([]);
+    const find = async (query: string, matchCase = false) => {
+      const mine = ++seq;
+      s.view('V', { type: 'findInSessions', query, seq: mine, find: { session: id, source: 'user', regex: true, matchCase } });
+      return s.hostMsg('V', 'sessionMatches', m => m.seq === mine);
+    };
+    expect((await find('ZEBRA[a-z]+')).hits).toEqual([{ id, snippet: '…is the zebracorn', matched: 'zebracorn' }]);
+    expect((await find('ZEBRA[a-z]+', true)).hits).toEqual([]);
+    expect((await find('[')).filtered).toBe(false);
+    expect(await search('ZEBRACORN where')).toEqual(hits);
   });
 
   // "Copy as Markdown": the live session renders straight away; an unknown id still answers, with the record-load message

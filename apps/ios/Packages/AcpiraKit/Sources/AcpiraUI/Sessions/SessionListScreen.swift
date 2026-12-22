@@ -30,6 +30,8 @@ struct SessionListScreen: View {
   @AppStorage(Prefs.pinPlace) private var pinPlace = PinPlace.top
   /// `-search TEXT` (the launch arguments' defaults domain) starts with a search typed, for screenshots of its hits
   @State private var query = UserDefaults.standard.string(forKey: "search") ?? ""
+  @State private var filters = SessionFindOptions()
+  @State private var waiting: SessionQuery?
   @State private var renaming: SessionSummary?
   /// The project open in the edit sheet (its primary folder)
   @State private var editingProject: EditingProject?
@@ -58,12 +60,23 @@ struct SessionListScreen: View {
   /// What one tap on "N more" brings out (SessionList.tsx MORE_PAGE): a project of hundreds never lays them all out at once
   private static let morePage = 10
 
+  // The engine's filtered corpus excludes archives. Scope and agent still work on the local archive list.
+  private var advanced: Bool { model.supportsSessionFind && !archivedOnly }
+  private var request: SessionQuery {
+    SessionQuery(query, find: advanced && filters != SessionFindOptions() ? filters : nil)
+  }
+
+  /// Merely focusing the field leaves the user's folders and their disclosure state on screen.
+  private var hasResultsList: Bool {
+    request.needsSearch || filters.folders != nil || filters.agent != nil
+  }
+
   var body: some View {
     // Paired remote access: the followed computer's state takes the page until it has sessions to list. The bar sits
     // over both, so the hero giving way to the list moves nothing in it
     let covered = pairing.map { PairHeroList.covers($0, model) } ?? false
     // Listed folders alone keep the filter too: from another view its menu is the way back to them
-    let filter = !covered && searchTerms(query).isEmpty && !(model.summaries.isEmpty && model.listedProjects.isEmpty && model.sections.isEmpty)
+    let filter = !covered && !hasResultsList && !(model.summaries.isEmpty && model.listedProjects.isEmpty && model.sections.isEmpty)
     PairListGate(pairing: pairing) { list(covered: covered) }
       .modifier(ListTopBar(filter: filter ? ListViewMenu(view: $view, pinPlace: $pinPlace,
                                                          archived: $archivedOnly,
@@ -92,11 +105,16 @@ struct SessionListScreen: View {
   }
 
   @ViewBuilder private func list(covered: Bool) -> some View {
-    let terms = searchTerms(query)
-    let searching = !terms.isEmpty
-    // Content hits count for the query they answered only
-    let snippets = model.hits?.query == terms.joined(separator: " ") ? model.hits?.snippets : nil
-    let extra: [SessionSummary] = if snippets != nil, let hitSummaries = model.hits?.summaries, !hitSummaries.isEmpty {
+    let request = request
+    let terms = request.terms
+    let searching = hasResultsList
+    let answer = request.needsSearch && model.hits?.answers(request) == true ? model.hits : nil
+    // On a quick filter change, keep the old rows inert until their replacements arrive. Slow searches show progress.
+    let pending = request.needsSearch && answer == nil
+    let holding = pending && waiting != request && model.hits?.query == request.text && model.hits?.invalid == false
+    let visible = holding ? model.hits : answer
+    let snippets = visible?.snippets
+    let extra: [SessionSummary] = if let hitSummaries = visible?.summaries, !hitSummaries.isEmpty {
       hitSummaries.filter { model.summary($0.id) == nil && ($0.archived == true) == archivedOnly }
     } else {
       []
@@ -104,7 +122,8 @@ struct SessionListScreen: View {
     // `sortedSummaries` is already ordered pinned-first, newest-first; filtering preserves that order without re-sorting
     let base = model.sortedSummaries.filter { ($0.archived == true) == archivedOnly }
     let pool = extra.isEmpty ? base : base + extra
-    let shown = searching ? filtered(pool, terms: terms, snippets: snippets) : pool
+    let shown = searching ? filtered(pool, request: request, terms: terms, snippets: snippets) : pool
+    let empty = answer?.invalid == true ? "session.find.invalid" : (pending ? "session.searching" : "session.noMatch")
     let ordered = extra.isEmpty
       ? shown
       : shown.sorted { ($0.pinned == true ? 1 : 0, $0.updatedAt) > ($1.pinned == true ? 1 : 0, $1.updatedAt) }
@@ -139,17 +158,20 @@ struct SessionListScreen: View {
         if ordered.isEmpty && !(byProject && (!listedProjects.isEmpty || !model.sections.isEmpty || model.chatRoot != nil)) {
           // Waiting on the conversation search, the empty list says so rather than "no match"
           // The whole list is empty, not one project's ("session.noneWorkspace" is the IDE's workspace-scoped list)
-          Text(web: searching ? t(snippets == nil ? "session.searching" : "session.noMatch") : t("session.none"))
+          Text(web: t(searching ? empty : "session.none"))
+            .opacity(pending && waiting != request ? 0 : 1)
             .textStyle(TypeScale.text2).foregroundStyle(Palette.fg3)
             .frame(maxWidth: .infinity, minHeight: Metrics.sheetRow)
         }
-        ForEach(groups) { group($0, terms: terms, snippets: snippets, projects: projects) }
+        ForEach(groups) { group($0, entries: groupEntries[$0.id], terms: terms, answer: visible, projects: projects) }
         if byProject, let buckets {
           projectGroups(listed: listedProjects, buckets: buckets, projects: projects)
           chatGroup(buckets: buckets, projects: projects)
         }
       }
       .padding(.bottom, Metrics.msgGap)
+      .allowsHitTesting(!holding)
+      .accessibilityHidden(holding)
       .animation(Motion.ease, value: animatedIds)
       .animation(Motion.ease, value: listedProjects)
       .animation(Motion.ease, value: model.sections)
@@ -166,7 +188,15 @@ struct SessionListScreen: View {
     }
     // Under the keyboard too, behind its rounded corners while searching (ChatScreen)
     .background(Palette.bg0.ignoresSafeArea())
-    .modifier(SystemListBar(query: $query, hidden: covered, onNew: onNew))
+    .modifier(SystemListBar(query: $query, filters: $filters, advanced: advanced, hidden: covered, onNew: onNew))
+    .onChange(of: advanced) { _, allowed in
+      if !allowed {
+        filters.source = nil
+        filters.matchCase = nil
+        filters.wholeWord = nil
+        filters.regex = nil
+      }
+    }
     // Rows fade into the page as they scroll up under the bar's glass buttons
     .topFade()
     .sheet(item: $renaming) { s in RenameSheet(id: s.id, title: s.title).environment(model) }
@@ -203,11 +233,17 @@ struct SessionListScreen: View {
       model.addProject(folder)
       model.move(s.id, to: folder)
     })
-    // The conversation search goes out once typing pauses (SessionList.tsx SEARCH_DEBOUNCE)
-    .task(id: query) {
-      if !query.isEmpty { try? await Task.sleep(for: .milliseconds(180)) }
+    // Only typing is debounced. Picking a filter should update the list in the same motion as the chip.
+    .task(id: request) {
+      waiting = nil
+      if !request.text.isEmpty && request.text != model.searchQuery.text {
+        try? await Task.sleep(for: .milliseconds(180))
+      }
       guard !Task.isCancelled else { return }
-      model.search(query)
+      model.search(request)
+      guard request.needsSearch else { return }
+      try? await Task.sleep(for: .milliseconds(150))
+      if !Task.isCancelled && model.hits?.answers(request) != true { waiting = request }
     }
   }
 
@@ -518,9 +554,10 @@ struct SessionListScreen: View {
   private func row(_ s: SessionSummary, place: String?, time: String?, divider: Bool, nested: Bool = false,
                    branchLine: BranchLine? = nil, snippet: String? = nil, terms: [String] = [], projects: [String]) -> some View {
     SessionRow(session: s, agentName: model.agent(s.agent).name, place: place, time: time, divider: divider,
-               nested: nested, snippet: snippet, terms: terms,
-               // The sidebar marks the chat open beside it
-               active: inSidebar && model.path.first == .chat(s.id),
+               nested: nested, branchLine: branchLine, snippet: snippet, terms: terms,
+               exact: filters.matchCase == true, markTitle: filters.source == nil,
+               // The sidebar marks the chat currently displayed beside it
+               active: activeId == s.id,
                // A tap while a row stands swiped open only puts it back
                onSelect: { if !closeSwipe() { show(.chat(s.id)) } }) {
       let canFork = model.canForkSession(s.id)
@@ -556,7 +593,7 @@ struct SessionListScreen: View {
   }
 
   /// The by-project view, where rows drag (the other views have no project to drop on)
-  private var filing: Bool { view == .project && searchTerms(query).isEmpty && !archivedOnly }
+  private var filing: Bool { view == .project && !hasResultsList && !archivedOnly }
 
   /// Where the held item would land over project `cwd` of `run` in `section`: a session moves into it (unless it is
   /// there already); a project goes before it over the header's upper half, after it anywhere lower in its group
@@ -650,9 +687,13 @@ struct SessionListScreen: View {
   }
 
   /// A search's rows: every term in the title, the agent or the project, or a content hit for the query
-  private func filtered(_ sessions: [SessionSummary], terms: [String], snippets: [String: String]?) -> [SessionSummary] {
-    sessions.filter {
-      snippets?[$0.id] != nil || SessionSearch.matches([$0.title, model.agent($0.agent).name, model.placeName($0.cwd)], terms: terms)
+  private func filtered(_ sessions: [SessionSummary], request: SessionQuery, terms: [String], snippets: [String: String]?) -> [SessionSummary] {
+    sessions.filter { session in
+      if let folders = filters.folders, !folders.contains(session.cwd) { return false }
+      if let agent = filters.agent, session.agent != agent { return false }
+      if !request.needsSearch || snippets?[session.id] != nil { return true }
+      guard !request.needsEngineMatch else { return false }
+      return SessionSearch.matches([session.title, model.agent(session.agent).name, model.placeName(session.cwd)], terms: terms)
     }
   }
 }
@@ -772,10 +813,10 @@ func sessionTime(_ iso: String, now: Date = Date()) -> String {
 }
 
 /// `text` with a search's terms in the strong ink and weight (SessionRows.tsx Marked)
-func marked(_ text: String, terms: [String], size: CGFloat) -> AttributedString {
+func marked(_ text: String, terms: [String], size: CGFloat, exact: Bool = false) -> AttributedString {
   if terms.isEmpty { return CJKWidth.attributed(text, size: size, paragraph: false) }
   var out = AttributedString()
-  for (i, part) in SessionSearch.parts(text, terms: terms).enumerated() where !part.isEmpty {
+  for (i, part) in SessionSearch.parts(text, terms: terms, exact: exact).enumerated() where !part.isEmpty {
     var run = CJKWidth.attributed(part, size: size, paragraph: false)
     if i % 2 == 1 {
       run.foregroundColor = Palette.fgStrong
