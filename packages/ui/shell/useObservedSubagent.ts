@@ -1,13 +1,6 @@
 import { useEffect } from 'react';
-import type { Turn } from '@acpira/shared/transcript';
 import type { ShellHandlers } from '../chat/shellHandlers';
-
-export interface ChildTranscript {
-  rev: number;
-  running: boolean;
-  turns: Turn[];
-  catchingUp?: boolean;
-}
+export type { ChildTranscript } from '../chat/subagents/sidekickInlineContext';
 
 // The selection and its summary are already local. Only the transcript waits for the host.
 export function useObservedSubagent(sessionId: string | undefined, id: string | undefined,

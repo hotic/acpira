@@ -205,24 +205,164 @@
   }
   .sidekick-back .sidekick-sheen::before { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--fg-1) 9%, transparent) 45%, transparent); }
 
-  /* The window: a fixed number of row slots. Once it overflows the rows sit on its bottom edge and the top one fades
-     out under a mask; a new row's push is played back as a slide (useSlide). The slots a round left unused close on the
-     handback's sweep curve */
+  /* The window: reserves the compact slots at all times and expands inline on a 0fr -> 1fr track so the handback
+     and following reply ride one clip. Unused compact slots still close on the handback's sweep curve */
+  .sidekick-relay {
+    --sidekick-unfold: 340ms;
+    --sidekick-tail: calc(var(--process-row) + var(--process-row-gap));
+  }
+  .sidekick-relay[data-running] { --sidekick-tail: 0px; }
   .sidekick-window {
-    display: flex;
-    flex-direction: column;
-    height: calc(var(--sidekick-slots) * var(--process-row) + (var(--sidekick-slots) - 1) * var(--process-row-gap));
-    transition: height var(--sidekick-collapse) var(--sidekick-sweep);
+    --compact: calc(var(--sidekick-slots) * var(--process-row) + (var(--sidekick-slots) - 1) * var(--process-row-gap));
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 0fr);
+    padding-bottom: var(--compact);
     overflow: hidden;
     margin-inline: calc(-1 * var(--spacing-hit));
     padding-inline: var(--spacing-hit);
+    transition:
+      grid-template-rows var(--dur-close) var(--ease-close),
+      padding-bottom var(--sidekick-collapse) var(--sidekick-sweep);
   }
-  .sidekick-window[data-more] {
+  .sidekick-relay[data-expanded="true"] .sidekick-window {
+    grid-template-rows: minmax(0, 1fr);
+    transition:
+      grid-template-rows var(--sidekick-unfold) var(--sidekick-expo),
+      padding-bottom var(--sidekick-collapse) var(--sidekick-sweep);
+  }
+  .sidekick-reveal {
+    position: relative;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
     justify-content: flex-end;
+    margin-bottom: calc(-1 * var(--compact));
+  }
+  .sidekick-detail {
+    flex: none;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: var(--spacing-gap-half) 0 calc(var(--sidekick-tail) + var(--spacing-gap-half)) var(--indent);
+    transition: padding-bottom var(--sidekick-unfold) var(--sidekick-expo);
+  }
+  .sidekick-item {
+    min-width: 0;
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    transition:
+      grid-template-rows var(--sidekick-unfold) var(--sidekick-expo),
+      opacity 155ms ease-out,
+      transform 245ms var(--sidekick-expo);
+    --delay: calc(12ms + min(var(--order, 0), 5) * 12ms);
+    transition-delay: 0s, var(--delay), var(--delay);
+  }
+  .sidekick-item-content { min-width: 0; min-height: 0; }
+  .sidekick-item + .sidekick-item > .sidekick-item-content::before { content: ''; display: block; height: var(--process-row-gap); }
+  .sidekick-inline-reply { padding: var(--spacing-gap-half) 0; }
+  .sidekick-item:first-child .sidekick-inline-reply { padding-top: 0; }
+  .sidekick-inline-steer { padding-block: var(--spacing-gap-half); white-space: pre-wrap; }
+  .sidekick-relay[data-expanded="false"] .sidekick-item {
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 146ms ease-in, transform 160ms var(--ease-close);
+  }
+  .sidekick-item[data-arrive] .sidekick-item-content { overflow: clip; overflow-clip-margin: var(--spacing-hit); }
+  @starting-style {
+    .sidekick-relay[data-expanded="true"] .sidekick-item {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    .sidekick-relay[data-expanded="true"] .sidekick-item[data-arrive] {
+      grid-template-rows: minmax(0, 0fr);
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    .sidekick-relay[data-expanded="true"] > .sidekick-rail {
+      opacity: 0;
+    }
+  }
+  .sidekick-window-list {
+    position: absolute;
+    z-index: 1;
+    inset: auto 0 0;
+    padding-inline: var(--spacing-hit);
+    height: var(--compact);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: var(--process-row-gap);
+    overflow: hidden;
+    pointer-events: none;
+    transition: height var(--sidekick-collapse) var(--sidekick-sweep);
+  }
+  .sidekick-window-list > * { flex: none; }
+  .sidekick-back { pointer-events: auto; }
+  .sidekick-window[data-more] .sidekick-window-list {
     -webkit-mask-image: linear-gradient(to bottom, transparent, #000 calc(var(--process-row) * 1.1));
     mask-image: linear-gradient(to bottom, transparent, #000 calc(var(--process-row) * 1.1));
+    -webkit-mask-size: 100% calc(100% + var(--process-row) * 1.1);
+    mask-size: 100% calc(100% + var(--process-row) * 1.1);
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    transition: mask-position 180ms ease, -webkit-mask-position 180ms ease, height var(--sidekick-collapse) var(--sidekick-sweep);
   }
-  .sidekick-window-list { display: flex; flex-direction: column; gap: var(--process-row-gap); }
+  .sidekick-relay[data-expanded="true"] .sidekick-window[data-more] .sidekick-window-list {
+    -webkit-mask-position: 0 100%;
+    mask-position: 0 100%;
+  }
+  .sidekick-step,
+  .sidekick-back-text > .truncate { transition: opacity 180ms ease-out 90ms; }
+  .sidekick-relay[data-expanded="true"] :is(.sidekick-step, .sidekick-back-text > .truncate) {
+    opacity: 0;
+    transition: opacity 100ms ease-out;
+  }
+  .sidekick-relay[data-expanded="true"] .sidekick-step[data-enter] { visibility: hidden; }
+
+  /* Inline connecting rail: holds steady muted brand ink through the middle and fades smoothly from/to transparent
+     at every icon junction; open-ended running rounds fade softly at the bottom and cross-fade on handback */
+  .sidekick-relay > .sidekick-rail {
+    --fade: min(var(--rail-fade), 35%);
+    --tail-fade: var(--fade);
+    --sidekick-rail: var(--rail-color);
+    position: absolute;
+    z-index: -1;
+    width: var(--rail-width);
+    transform: translateX(-50%);
+    pointer-events: none;
+    isolation: isolate;
+    transition: opacity var(--dur) ease-out;
+  }
+  .sidekick-relay[data-retracting] > .sidekick-rail {
+    opacity: 0;
+    transition: opacity var(--dur-close) var(--ease-close);
+  }
+  .sidekick-relay[data-tinted] > .sidekick-rail {
+    --sidekick-rail: color-mix(in srgb, var(--sidekick) 28%, var(--rail-color));
+  }
+  .sidekick-relay > .sidekick-rail::before,
+  .sidekick-relay > .sidekick-rail::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      var(--sidekick-rail) var(--fade),
+      var(--sidekick-rail) calc(100% - var(--tail-fade)),
+      transparent 100%
+    );
+    transition: opacity var(--dur-open) ease-out;
+  }
+  .sidekick-relay > .sidekick-rail::after {
+    --tail-fade: min(24px, 35%);
+    opacity: 0;
+    mix-blend-mode: plus-lighter;
+  }
+  .sidekick-relay[data-running] > .sidekick-rail::before { opacity: 0; }
+  .sidekick-relay[data-running] > .sidekick-rail::after { opacity: 1; }
 
   /* The composer's model chip while the sidekick works a round */
   /* The mark's resting tone lives here, not in a utility, so the live tint below can override it */

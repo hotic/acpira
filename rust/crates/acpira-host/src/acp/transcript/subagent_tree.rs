@@ -793,11 +793,16 @@ impl SubagentTree {
 
   /// What a viewer of node `id` reads. A summoned round shows its whole thread up to itself: every earlier round of the
   /// same native session, then this one, each led by its task as a user turn, so the reader sees what the child already
-  /// heard. A resumed Claude run (`SendMessage`) reads the same way: the agent's first run and every earlier resume. The
-  /// rev sums the shown rounds' revs, which only grows while they stream
+  /// heard. A resumed Claude run (`SendMessage`) reads the same way: the agent's first run and every earlier resume.
+  /// Sidekick rounds live inline in the main conversation at their own turn, so each returns only its own turns without
+  /// replaying earlier rounds or the lead's internal brief. The rev sums the shown rounds' revs, which only grows while
+  /// they stream
   pub fn transcript(&self, id: &str) -> Option<(Vec<Cow<'_, Turn>>, i64, bool)> {
     let n = self.nodes.iter().find(|n| n.id == id)?;
     let running = n.status == SubagentState::Running && !n.is_idle();
+    if Self::is_sidekick(n) {
+      return Some((n.state.turns.iter().map(Cow::Borrowed).collect(), n.rev, running));
+    }
     let mut rounds: Vec<&Node> = if let Some(h) = n.harness.as_ref() {
       let mut rounds: Vec<&Node> = self
         .nodes
@@ -830,6 +835,9 @@ impl SubagentTree {
   /// Indices of earlier rounds belonging to node `idx`'s thread (in display order).
   fn earlier_rounds(&self, idx: usize) -> Vec<usize> {
     let n = &self.nodes[idx];
+    if Self::is_sidekick(n) {
+      return vec![];
+    }
     if let Some(h) = n.harness.as_ref() {
       let mut rounds: Vec<usize> = self
         .nodes
@@ -845,6 +853,10 @@ impl SubagentTree {
     } else {
       vec![]
     }
+  }
+
+  pub fn is_terminal_node(&self, id: &str) -> bool {
+    self.idx(id).is_some_and(|idx| self.nodes[idx].status.is_terminal())
   }
 
   /// Compute reusable turn/block fragments (`LiveTurns`) for node `id` when its summed `rev` differs from `known_rev`.
@@ -865,7 +877,7 @@ impl SubagentTree {
     {
       return Some((live.clone(), rev, running));
     }
-    let standalone = earlier.is_empty() && self.nodes[idx].harness.is_none();
+    let standalone = Self::is_sidekick(&self.nodes[idx]) || (earlier.is_empty() && self.nodes[idx].harness.is_none());
     let live = encode_for_view(|| {
       if standalone {
         return Arc::new(self.nodes[idx].encode_own_turns().clone());

@@ -1,8 +1,8 @@
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { firstPlainLine, SIDEKICK_ID, type SubagentSummary } from '@acpira/shared/subagents';
 import type { ConfigControl, ToolCallBlock } from '@acpira/shared/transcript';
 import { composerControls, effortLabel } from '@acpira/shared/composerControls';
-import { agentBrand, brandColor, brandLayers, modelBrand, optionBrand, parseFusionName } from '@acpira/shared/models';
+import { brandColor, brandLayers, modelBrand, optionBrand, parseFusionName } from '@acpira/shared/models';
 import { t, useLocale } from '../../i18n';
 import { ChipTag } from '../../ui/Button';
 import { EntranceScopeContext, QuietEntranceContext, Row, RowEntranceContext, RowLabel, RowTarget, pageHidden, useEntranceEnd } from '../../ui/Row';
@@ -14,6 +14,8 @@ import { commandDuration } from '../commandDuration';
 import { CommandOutcome } from '../CommandOutcome';
 import { toolTarget, toolVerb } from '../folding';
 import { useToolSeconds } from '../useToolSeconds';
+import { SidekickConnector, SidekickInlineBody } from './SidekickInlineBody';
+import { SidekickInlineContext } from './sidekickInlineContext';
 import { isWaiting, resultText, stateLabel } from './subagentState';
 import { useElapsed } from './useElapsed';
 
@@ -41,10 +43,19 @@ function useStill(): () => boolean {
 // Rounds whose handoff already played: outlives a remount, which a long thread's tail window or a group changing shape
 // causes mid-round
 const handedOff = new Set<string>();
+// Inline expand state kept outside the tree so recycled exchanges restore the user's open/closed choice
+const expandedRelays = new Map<string, boolean>();
 const LEDGER_CAP = 4000;
+const DEFAULT_CLOSE_MS = 320;
+const RELEASE_SLACK_MS = 80;
 function remember(set: Set<string>, key: string) {
   if (set.size >= LEDGER_CAP) set.clear();
   set.add(key);
+}
+function rememberExpanded(key: string, open: boolean) {
+  if (expandedRelays.size >= LEDGER_CAP) expandedRelays.clear();
+  if (open) expandedRelays.set(key, true);
+  else expandedRelays.delete(key);
 }
 
 // The keyframes each entrance waits on before its flag drops
@@ -53,25 +64,50 @@ const STEP_PARTS = ['sidekick-slide'];
 const BACK_PARTS = ['sidekick-pop', 'sidekick-sheen', 'sidekick-slide', 'acp-fade-in'];
 
 // The sidekick's part of one delegation: the handoff row, a fixed-height window streaming its latest steps, and the
-// handback line taking the window's last slot. Nothing here changes height while the round runs or ends
-export function SidekickRelay({ node, onInspect }: { node: SubagentSummary; onInspect: (id: string) => void }) {
+// handback line taking the window's last slot. Clicking expands this round inline instead of opening the inspector pane
+export const SidekickRelay = memo(function SidekickRelay({ node }: { node: SubagentSummary; onInspect?: (id: string) => void }) {
   useLocale();
   const { lead, names, agent } = useContext(SidekickModelsContext);
+  const inlineEnv = useContext(SidekickInlineContext);
   const still = useStill();
   const { scope } = useContext(EntranceScopeContext);
-  const key = `${scope}\u0000${node.id}`;
+  const key = `${inlineEnv?.sessionId ?? scope}\u0000${node.id}`;
+  const detailId = useId();
   const running = node.state === 'running';
   const cli = node.harness?.agent;
   const model = node.model ? names.get(node.model) ?? (cli && names.get(`${cli}/${node.model}`)) ?? node.model : t('subagents.untitled');
   const away = cli && agent && cli !== agent ? cli : undefined;
   // Once a round is connected its model is the CLI's own label, which may name no vendor: the CLI's own stands in
-  const brand = (node.model && modelBrand(node.model)) ?? modelBrand(model) ?? (cli ? agentBrand(cli) : undefined);
+  const brand = modelBrand(node.model ?? '', model, cli);
+  const tinted = Boolean(brandColor(brand));
   const mark = <ModelMark family={model} brand={brand} colored />;
   // A CLI's own sidekick (Devin Fusion) shows nothing of its brief: its row names the model and no task
   const title = node.title;
   const elapsed = useElapsed(node);
   const waiting = isWaiting(node);
   const status = waiting ? (node.permissions?.length ? t('host.awaitingApproval') : t('host.awaitingAnswers')) : running ? stateLabel(node, t) : undefined;
+
+  const [open, setOpen] = useState(() => expandedRelays.get(key) ?? false);
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const toggle = () => {
+    setOpen(prev => {
+      const next = !prev;
+      rememberExpanded(key, next);
+      return next;
+    });
+  };
+  useEffect(() => {
+    if (open || !mounted) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = requestAnimationFrame(() => {
+      const el = rootRef.current;
+      const close = el ? cssTimeVar(el, '--dur-close', DEFAULT_CLOSE_MS) : DEFAULT_CLOSE_MS;
+      timer = setTimeout(() => setMounted(false), close + RELEASE_SLACK_MS);
+    });
+    return () => { cancelAnimationFrame(wait); clearTimeout(timer); };
+  }, [open, mounted]);
 
   // The handoff whooshes once per round, only when it happens on screen; the handback when the round ends on screen
   const [handoff, setHandoff] = useState(() => {
@@ -101,47 +137,63 @@ export function SidekickRelay({ node, onInspect }: { node: SubagentSummary; onIn
 
   // The block runs its own entrances; Row's staggered part fades would put the words ahead of the light
   return (
-    <RowEntranceContext.Provider value={false}><div className="sidekick-relay" style={brandStyle(brand)} aria-label={t('sidekick.relay', { model })}>
-      <Row
-        as="button"
-        interactive
-        ref={head}
-        className="sidekick-head"
-        data-enter={handoff ? '' : undefined}
-        title={node.task ?? title}
-        aria-label={`${t('sidekick.relay', { model })} ${t('sidekick.takes')}${title ? ` ${title}` : ''}${status ? ` ${status}` : ''} ${elapsed}`}
-        onClick={() => onInspect(node.id)}
-        lead={<Flip from={lead && <ModelMark family={lead.name} brand={lead.brand} />}
-          to={away ? <>{mark}<AgentMark id={away} className="subagent-harness-mark sidekick-cli" /></> : mark} />}
-        trailing={<>
-          {node.harness?.effort && <span className="sidekick-level flex"><ChipTag small>{effortLabel({ id: node.harness.effort, name: node.harness.effort })}</ChipTag></span>}
-          <span className="sidekick-clock whitespace-nowrap">
-            {status && <span className={cn(waiting ? 'text-warn' : 'text-fg-3')}>{status} </span>}{elapsed}
-          </span>
-        </>}
+    <RowEntranceContext.Provider value={false}>
+      <div
+        ref={rootRef}
+        className="sidekick-relay connected-rail"
+        style={brandStyle(brand)}
+        data-brand={brand}
+        data-tinted={tinted || undefined}
+        data-expanded={open ? 'true' : 'false'}
+        data-retracting={mounted && !open ? '' : undefined}
+        data-running={running || undefined}
+        aria-label={t('sidekick.relay', { model })}
       >
-        <span className="sidekick-sheen" aria-hidden />
-        {/* Under room pressure the task gives up its width first, then the model name; the verb always stays. The task
-            only takes the room left (zero basis): a shrink weight alone still took a fraction of a pixel from the name,
-            enough for its ellipsis, whenever the task was long */}
-        <span className="sidekick-label flex min-w-0 items-baseline gap-gap overflow-hidden">
-          <span className="sidekick-name min-w-0 truncate text-fg-1">{model}</span>
-          <span className="shrink-0 text-fg-2">{t('sidekick.takes')}</span>
-          {(node.harness?.round ?? 1) > 1 && <span className="shrink-0 text-3 text-fg-3">{t('subagents.round', { n: node.harness!.round })}</span>}
-          {title && <span className="min-w-0 grow basis-0 truncate text-fg-3">{title}</span>}
-        </span>
-      </Row>
-      <div className="sidekick-window" data-more={items.length > slots ? '' : undefined} style={{ '--sidekick-slots': slots } as CSSProperties}>
-        <div ref={list} className="sidekick-window-list">
-          {items.map(s => s
-            ? <Step key={s.id} block={s} mark={mark} enter={!seen.has(s.id)} still={still} />
-            : <Handback key="back" node={node} mark={mark} steps={node.toolCount} elapsed={elapsed} enter={handback}
-                onEntered={() => setHandback(false)} onInspect={onInspect} />)}
+        <Row
+          as="button"
+          interactive
+          ref={head}
+          className="sidekick-head"
+          data-enter={handoff ? '' : undefined}
+          title={node.task ?? title}
+          aria-expanded={open}
+          aria-controls={detailId}
+          aria-label={`${t('sidekick.relay', { model })} ${t('sidekick.takes')}${title ? ` ${title}` : ''}${status ? ` ${status}` : ''} ${elapsed}`}
+          onClick={toggle}
+          lead={<Flip from={lead && <ModelMark family={lead.name} brand={lead.brand} />}
+            to={away ? <>{mark}<AgentMark id={away} className="subagent-harness-mark sidekick-cli size-subagent-badge" /></> : mark} />}
+          trailing={<>
+            {node.harness?.effort && <span className="sidekick-level flex"><ChipTag small>{effortLabel({ id: node.harness.effort, name: node.harness.effort })}</ChipTag></span>}
+            <span className="sidekick-clock whitespace-nowrap">
+              {status && <span className={cn(waiting ? 'text-warn' : 'text-fg-3')}>{status} </span>}{elapsed}
+            </span>
+          </>}
+        >
+          <span className="sidekick-sheen" aria-hidden />
+          {/* Under room pressure the task gives up its width first, then the model name; the verb always stays. The task
+              only takes the room left (zero basis): a shrink weight alone still took a fraction of a pixel from the name,
+              enough for its ellipsis, whenever the task was long */}
+          <span className="sidekick-label flex min-w-0 items-baseline gap-gap overflow-hidden">
+            <span className="sidekick-name min-w-0 truncate text-fg-1">{model}</span>
+            <span className="shrink-0 text-fg-2">{t('sidekick.takes')}</span>
+            {(node.harness?.round ?? 1) > 1 && <span className="shrink-0 text-3 text-fg-3">{t('subagents.round', { n: node.harness!.round })}</span>}
+            {title && <span className="min-w-0 grow basis-0 truncate text-fg-3">{title}</span>}
+          </span>
+        </Row>
+        <div className="sidekick-window" data-more={items.length > slots ? '' : undefined} style={{ '--sidekick-slots': slots } as CSSProperties}>
+          {mounted && <SidekickInlineBody node={node} open={open} id={detailId} />}
+          <div ref={list} className="sidekick-window-list">
+            {items.map(s => s
+              ? <Step key={s.id} block={s} mark={mark} enter={!seen.has(s.id)} still={still} />
+              : <Handback key="back" node={node} mark={mark} steps={node.toolCount} elapsed={elapsed} enter={handback}
+                  open={open} detailId={detailId} onEntered={() => setHandback(false)} onToggle={toggle} />)}
+          </div>
         </div>
+        {mounted && <SidekickConnector running={running} open={open} handback={handback} />}
       </div>
-    </div></RowEntranceContext.Provider>
+    </RowEntranceContext.Provider>
   );
-}
+});
 
 // How much of each ink a colour logo's handoff light carries, and where across the band the inks sit
 const SHEEN_INK = 14;
@@ -152,12 +204,16 @@ const SHEEN_SPAN = [20, 80];
 export function brandStyle(brand: string | undefined): CSSProperties | undefined {
   const color = brandColor(brand);
   if (!color) return undefined;
-  const inks = [...brandLayers(brand) ?? []].sort((a, b) => a.from[0] - b.from[0]).map(l => l.color);
-  if (!inks.length) return { '--sidekick-brand': color } as CSSProperties;
+  const layers = brandLayers(brand);
+  if (!layers?.length) return { '--sidekick-brand': color } as CSSProperties;
+  const inks = [...layers].sort((a, b) => a.from[0] - b.from[0]).map(l => l.color);
   inks.push(color);
   const [from, to] = SHEEN_SPAN;
   const stops = inks.map((c, i) => `color-mix(in srgb, ${c} ${SHEEN_INK}%, transparent) ${from! + (to! - from!) * i / (inks.length - 1)}%`);
-  return { '--sidekick-brand': color, '--sidekick-sheen': `linear-gradient(90deg, transparent, ${stops.join(', ')}, transparent)` } as CSSProperties;
+  return {
+    '--sidekick-brand': color,
+    '--sidekick-sheen': `linear-gradient(90deg, transparent, ${stops.join(', ')}, transparent)`,
+  } as CSSProperties;
 }
 
 // The engine sends the newest few steps; the one it just dropped stays a moment longer, so the slide that brings a new
@@ -233,8 +289,8 @@ function Step({ block, mark, enter: on, still }: { block: ToolCallBlock; mark: R
 }
 
 // The round's end in the window's last slot: what came back, or how it stopped. Mark, words and light enter on one beat
-function Handback({ node, mark, steps, elapsed, enter, onEntered, onInspect }: {
-  node: SubagentSummary; mark: ReactNode; steps: number; elapsed: string; enter: boolean; onEntered: () => void; onInspect: (id: string) => void;
+function Handback({ node, mark, steps, elapsed, enter, open, detailId, onEntered, onToggle }: {
+  node: SubagentSummary; mark: ReactNode; steps: number; elapsed: string; enter: boolean; open: boolean; detailId: string; onEntered: () => void; onToggle: () => void;
 }) {
   const ok = node.state === 'completed';
   const row = useRef<HTMLButtonElement>(null);
@@ -243,7 +299,9 @@ function Handback({ node, mark, steps, elapsed, enter, onEntered, onInspect }: {
   return (
     <Row ref={row} as="button" interactive className="sidekick-back" data-enter={enter ? '' : undefined}
       title={line || undefined}
-      onClick={() => onInspect(node.id)}
+      aria-expanded={open}
+      aria-controls={detailId}
+      onClick={onToggle}
       lead={<span className="sidekick-mark">{mark}</span>}
       trailing={<span className="sidekick-back-trail whitespace-nowrap">{t('sidekick.steps', { n: steps })} {elapsed}</span>}>
       <span className="sidekick-sheen" aria-hidden />

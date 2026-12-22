@@ -173,14 +173,7 @@ impl BusPeer for SessionManager {
       st.remote_nodes.insert(key.clone(), (rev, running, turns.clone()));
     }
     for v in self.viewers_on(session, None) {
-      let fresh = {
-        let mut vs = v.state.lock();
-        let fresh = vs.observing.as_ref() == Some(&key) && vs.last_subagent_rev != Some(rev);
-        if fresh {
-          vs.last_subagent_rev = Some(rev);
-        }
-        fresh
-      };
+      let fresh = v.state.lock().record_subagent_rev(&key, rev, false, None);
       if fresh {
         v.emit(HostMsg::Subagent {
           session_id: session.to_owned(),

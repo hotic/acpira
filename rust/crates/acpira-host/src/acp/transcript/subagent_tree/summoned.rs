@@ -380,4 +380,68 @@ mod tests {
     let (turns, _, _) = tree.transcript(&first).unwrap();
     assert_eq!(turns.iter().map(|t| text(t)).collect::<Vec<_>>(), ["hello", "hi"]);
   }
+
+  #[test]
+  fn sidekick_transcript_stays_per_round_without_internal_brief() {
+    use std::borrow::Cow;
+    use std::sync::Arc;
+
+    use acpira_shared::subagents::{RelayMode, SIDEKICK_ID, SubagentHarness};
+
+    use crate::acp::transcript::normalize::ToolCtx;
+    use crate::acp::transcript::subagent_tree::RelayOpen;
+
+    let mut tree = SubagentTree::new(Arc::new(|_: &str| {}), ToolCtx::default(), None, None, false);
+    let open = |tree: &mut SubagentTree, thread: &str, round: u32, task: &str, reply: &str| {
+      let harness = SubagentHarness {
+        agent: "codex".into(),
+        persona: Some(SIDEKICK_ID.into()),
+        mode: RelayMode::Work,
+        thread: thread.into(),
+        round,
+        session_id: None,
+        effort: None,
+        group: None,
+      };
+      let id = tree.relay_open(RelayOpen {
+        parent: None,
+        turn_index: round as usize,
+        harness,
+        role: "Sidekick".into(),
+        title: task.into(),
+        task: task.into(),
+        model: None,
+      });
+      let i = tree.idx(&id).unwrap();
+      let call = AgentBlock::ToolCall(empty_tool(reply.into()));
+      match tree.nodes[i].state.turns.last_mut() {
+        Some(Turn::Agent(turn)) => turn.blocks.push(call),
+        _ => tree.nodes[i].state.turns.push(Turn::Agent(AgentTurn { blocks: vec![call], ..Default::default() })),
+      }
+      id
+    };
+    let first = open(&mut tree, "", 1, "internal brief 1", "step1");
+    let thread = tree.nodes[tree.idx(&first).unwrap()].harness.as_ref().unwrap().thread.clone();
+    let second = open(&mut tree, &thread, 2, "internal brief 2", "step2");
+    let ids = |turns: &[Cow<'_, Turn>]| -> Vec<String> {
+      turns
+        .iter()
+        .map(|t| match t.as_ref() {
+          Turn::User(u) => format!("user:{}", u.text),
+          Turn::Agent(a) => match &a.blocks[0] {
+            AgentBlock::ToolCall(tc) => tc.id.clone(),
+            _ => String::new(),
+          },
+        })
+        .collect()
+    };
+    let (t1, _, _) = tree.transcript(&first).unwrap();
+    let (t2, _, _) = tree.transcript(&second).unwrap();
+    assert_eq!(ids(&t1), ["step1"]);
+    assert_eq!(ids(&t2), ["step2"]);
+    let (live, _, _) = tree.transcript_live_if_newer(&second, None).unwrap();
+    let parsed: Vec<Turn> = serde_json::from_str(live.to_array_raw().0.get()).unwrap();
+    assert_eq!(parsed.len(), 1);
+    assert!(matches!(&parsed[0], Turn::Agent(_)));
+  }
 }

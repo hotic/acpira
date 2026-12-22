@@ -484,6 +484,11 @@ impl AcpSession {
     }))
   }
 
+  /// True when the subagent has reached a terminal state (`completed`/`failed`/`cancelled`) and will not resume.
+  pub fn is_subagent_terminal(&self, id: &str) -> bool {
+    self.core.lock().tree.is_terminal_node(id)
+  }
+
   /// Whole-transcript `HostMsg::Subagent` backed by lazy `SubagentTurnsJson` + `parts` for local viewers.
   pub fn subagent_msg_if_newer(&self, id: &str, known_rev: Option<i64>) -> Option<(HostMsg, i64)> {
     let parts = self.subagent_transcript_parts_if_newer(id, known_rev)?;

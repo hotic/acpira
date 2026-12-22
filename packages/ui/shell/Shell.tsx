@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { Archive, Check, CircleAlert, Folder, Network, Paperclip, Settings2, X } from 'lucide-react';
 import type { AgentId, ConfigControl, FailureAction, GoalAction, QuestionBlock, SessionSummary } from '@acpira/shared/transcript';
 import type { SubagentSummary } from '@acpira/shared/subagents';
@@ -58,6 +58,7 @@ import { terminalView } from '../panel/terminals';
 import { useChatPanel } from '../panel/chat';
 import type { SubagentGraph } from '../chat/subagents/SubagentGraph';
 import { SidekickModelsContext, isSidekick, type SidekickModels } from '../chat/subagents/SidekickRelay';
+import { SidekickInlineContext, SubagentTranscriptStore, type SidekickInlineEnv } from '../chat/subagents/sidekickInlineContext';
 import { breadcrumb, subagentTitle } from '../chat/subagents/subagentState';
 import { ComposerAbove } from '../plugins/ComposerAbove';
 import { PluginViewGate } from '../plugins/PluginViewGate';
@@ -157,7 +158,20 @@ export const Shell = memo(function Shell(p: ShellProps) {
     return p.subagents!.reduce((latest, n) => n.harness?.thread === thread && n.harness.round > latest.harness!.round ? n : latest, picked!);
   }, [inspect, p.subagents, p.activeSessionId]);
   useObservedSubagent(p.activeSessionId, inspectNode?.id, on);
-  const inspectTranscript = inspectNode && p.subagentTranscripts?.[`${p.activeSessionId}:${inspectNode.id}`];
+  // Per-key transcript store: uses App's direct store when present, or a local synced store for LAB previews
+  const [fallbackSubagentStore] = useState(() => new SubagentTranscriptStore());
+  const subagentStore = p.subagentStore ?? fallbackSubagentStore;
+  useLayoutEffect(() => {
+    if (!p.subagentStore) fallbackSubagentStore.sync(p.subagentTranscripts);
+  }, [p.subagentStore, fallbackSubagentStore, p.subagentTranscripts]);
+  const inspectKey = inspectNode && p.activeSessionId ? `${p.activeSessionId}:${inspectNode.id}` : undefined;
+  const subscribeInspect = useCallback((listener: () => void) => (
+    inspectKey ? subagentStore.subscribe(inspectKey, listener) : () => {}
+  ), [subagentStore, inspectKey]);
+  const getInspectSnapshot = useCallback(() => (
+    inspectKey ? subagentStore.get(inspectKey) : undefined
+  ), [subagentStore, inspectKey]);
+  const inspectTranscript = useSyncExternalStore(subscribeInspect, getInspectSnapshot, () => undefined);
   // Summoned helpers (the graph and its entry: sidekick rounds live in the transcript alone) and whether the lead's
   // sidekick holds the baton right now
   const summoned = useMemo(() => p.subagents?.filter(s => !isSidekick(s)) ?? EMPTY_SUBAGENTS, [p.subagents]);
@@ -668,7 +682,21 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const onPermission = useCallback((blockId: string, optionId: string) => {
     if (p.activeSessionId) on.permission(p.activeSessionId, blockId, optionId);
   }, [p.activeSessionId, on.permission]);
-  const { sharePayload, setSharePayload, shareSelection, turnActions } = useShellSharing(p, held.turns, isPluginView);
+  const localSshFolder = Boolean(!p.remoteAuth && p.cwd && parseRemoteFolder(p.cwd));
+  const sidekickInline = useMemo<SidekickInlineEnv>(() => ({
+    sessionId: p.activeSessionId,
+    store: subagentStore,
+    observe: on.observeSubagent,
+    unobserve: on.unobserveSubagent,
+    onPermission,
+    diffSource: p.activeSessionId && on.diffSource
+      ? (subagentId, toolCallId, nth) => on.diffSource!(p.activeSessionId!, toolCallId, nth, subagentId) : undefined,
+    stopCommand: p.activeSessionId && p.canStopCommands && on.stopCommand
+      ? (subagentId, toolCallId) => on.stopCommand!(p.activeSessionId!, toolCallId, subagentId) : undefined,
+    localSsh: localSshFolder,
+    blobUrl,
+  }), [p.activeSessionId, subagentStore, on.observeSubagent, on.unobserveSubagent, onPermission, on.diffSource, on.stopCommand, p.canStopCommands, localSshFolder, blobUrl]);
+  const { sharePayload, setSharePayload, shareSelection, turnActions } = useShellSharing(p, held.turns, isPluginView, startAgents);
 
   const openGraph = useCallback(() => setGraphOpen(true), []);
   const toolbarStart = useMemo(() => (helpers > 0 ? (
@@ -881,6 +909,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                       <WidgetPromptContext.Provider value={widgetPrompt}>
                         <TurnActionsContext.Provider value={turnActions}>
                           <SidekickModelsContext.Provider value={sidekickModels}>
+                          <SidekickInlineContext.Provider value={sidekickInline}>
                           <PromptMarksContext.Provider value={promptMarks}>
                           <Thread session={p.activeSessionId} fontSizes={p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`} turns={held.turns} running={held.running} wide={wide} replayKey={p.replayKey} catchingUp={p.catchingUp} blobUrl={blobUrl} contentRef={contentRef} commands={p.commands} summons={summons}
                             subagents={p.subagents} onInspect={onInspect} onFailureAction={failureAction}
@@ -888,6 +917,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                             onPermission={onPermission} searchBridge={searchBridge}
                             earlier={p.earlier} beforePrepend={p.beforePrepend} onLoadEarlier={viewActive && !overlayInspect ? p.onLoadEarlier : undefined} />
                           </PromptMarksContext.Provider>
+                          </SidekickInlineContext.Provider>
                           </SidekickModelsContext.Provider>
                         </TurnActionsContext.Provider>
                       </WidgetPromptContext.Provider>

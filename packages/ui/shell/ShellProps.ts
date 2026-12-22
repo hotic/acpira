@@ -13,6 +13,7 @@ import type { SettingsPage } from '../chrome/settingsPage';
 import type { ShellHandlers } from '../chat/shellHandlers';
 import type { QuickSettings } from './DesktopFrame';
 import type { ChildTranscript } from './useObservedSubagent';
+import type { SubagentTranscriptStore } from '../chat/subagents/sidekickInlineContext';
 
 export type BeforeHistoryPrepend = (chunk: SessionEarlier) => void;
 
@@ -99,6 +100,8 @@ export interface ShellProps {
   // Delegated children of this session; their transcripts arrive separately under `${sessionId}:${subagentId}`
   subagents?: SubagentSummary[];
   subagentTranscripts?: Record<string, ChildTranscript>;
+  // Per-key store pushed directly by App so subagent chunks never re-render App, Shell, or Thread
+  subagentStore?: SubagentTranscriptStore;
   on: ShellHandlers;
   // Opens the settings page (a local view swap, not a host action — hence not part of ShellHandlers), at `page` when given
   onOpenSettings?: (page?: SettingsPage) => void;

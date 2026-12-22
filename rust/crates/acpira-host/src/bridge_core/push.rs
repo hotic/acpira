@@ -92,6 +92,7 @@ impl BridgeCore {
     let mut sent = self.sent.lock();
     let options = DiffOptions { text_appends: self.text_appends.load(std::sync::atomic::Ordering::Acquire) };
     match sent.deliver_subagent(&session_id, &subagent_id, parts.as_ref(), options) {
+      SubagentDelivery::Stale => {}
       SubagentDelivery::Patch(patch) => self.emit(HostMsg::SubagentPatch { patch }),
       SubagentDelivery::Whole => self.emit(HostMsg::Subagent { session_id, subagent_id, rev, running, turns, parts }),
     }

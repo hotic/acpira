@@ -180,6 +180,18 @@ pub struct ManagerDeps {
   pub browser: Option<Arc<dyn crate::relay::hub::HostBrowser>>,
 }
 
+/// Cap concurrent subagent observations per viewer so stale clients cannot grow unboundedly.
+const MAX_OBSERVED_SUBAGENTS: usize = 32;
+
+struct ObservedSubagent {
+  session_id: String,
+  subagent_id: String,
+  epoch: u64,
+  last_rev: Option<i64>,
+  /// True once a terminal (`running == false`) snapshot has been recorded, so this slot can yield to new live observers.
+  settled: bool,
+}
+
 #[derive(Default)]
 struct ViewerState {
   active_id: Option<String>,
@@ -187,8 +199,65 @@ struct ViewerState {
   last_sessions: Option<Vec<SessionSummary>>,
   /// Opened with `InitialView::Empty`: shows nothing until a session is selected on it
   empty: bool,
-  observing: Option<(String, String)>,
-  last_subagent_rev: Option<i64>,
+  /// Currently observed subagents on this viewer, most recently added last.
+  observing: Vec<ObservedSubagent>,
+  next_observe_epoch: u64,
+}
+
+impl ViewerState {
+  fn observe(&mut self, session_id: String, subagent_id: String) -> Option<u64> {
+    // Only observe subagents of one session at a time; drop entries from any previous session.
+    self.observing.retain(|o| o.session_id == session_id && o.subagent_id != subagent_id);
+    if self.observing.len() >= MAX_OBSERVED_SUBAGENTS {
+      // Only reclaim already-settled slots; never silently evict an active observer such as a live inspector.
+      let evict = self.observing.iter().position(|o| o.settled)?;
+      self.observing.remove(evict);
+    }
+    self.next_observe_epoch = self.next_observe_epoch.wrapping_add(1);
+    let epoch = self.next_observe_epoch;
+    self.observing.push(ObservedSubagent { session_id, subagent_id, epoch, last_rev: None, settled: false });
+    Some(epoch)
+  }
+
+  fn unobserve(&mut self, session_id: &str, subagent_id: &str) -> bool {
+    let before = self.observing.len();
+    self.observing.retain(|o| !(o.session_id == session_id && o.subagent_id == subagent_id));
+    self.observing.len() != before
+  }
+
+  fn clear_observing(&mut self) {
+    self.observing.clear();
+  }
+
+  fn observed_for(&self, session_id: &str) -> Vec<(String, u64, Option<i64>)> {
+    self
+      .observing
+      .iter()
+      .filter(|o| o.session_id == session_id)
+      .map(|o| (o.subagent_id.clone(), o.epoch, o.last_rev))
+      .collect()
+  }
+
+  fn observed_keys(&self) -> Vec<(String, String)> {
+    self.observing.iter().map(|o| (o.session_id.clone(), o.subagent_id.clone())).collect()
+  }
+
+  /// Record `rev` as delivered for `key` if still observed in the matching epoch and strictly newer than `last_rev`.
+  /// `terminal` must only be true for confirmed terminal nodes (`SubagentState::is_terminal`), never for idle resumable runs.
+  fn record_subagent_rev(&mut self, key: &(String, String), rev: i64, terminal: bool, expected_epoch: Option<u64>) -> bool {
+    let Some(entry) = self.observing.iter_mut().find(|o| o.session_id == key.0 && o.subagent_id == key.1) else {
+      return false;
+    };
+    if expected_epoch.is_some_and(|e| entry.epoch != e) {
+      return false;
+    }
+    if entry.last_rev.is_some_and(|last| rev <= last) {
+      return false;
+    }
+    entry.last_rev = Some(rev);
+    entry.settled = terminal;
+    true
+  }
 }
 
 /// A mirrored session's view as its owner pushes it: rebuilt from the bus frames, then posted like a live view
@@ -878,5 +947,44 @@ fn lower_first(s: &str) -> String {
   match c.next() {
     Some(f) => f.to_lowercase().collect::<String>() + c.as_str(),
     None => String::new(),
+  }
+}
+
+#[cfg(test)]
+mod viewer_observe_tests {
+  use super::*;
+
+  #[test]
+  fn historical_burst_never_evicts_active_observer() {
+    let mut v = ViewerState::default();
+    let insp_epoch = v.observe("s1".into(), "inspector".into()).expect("inspector slot");
+    for i in 0..MAX_OBSERVED_SUBAGENTS {
+      let _ = v.observe("s1".into(), format!("hist-{i}"));
+    }
+    for i in 0..MAX_OBSERVED_SUBAGENTS {
+      v.unobserve("s1", &format!("hist-{i}"));
+    }
+    assert_eq!(v.observed_keys(), vec![("s1".into(), "inspector".into())]);
+    assert!(v.record_subagent_rev(&("s1".into(), "inspector".into()), 2, false, Some(insp_epoch)));
+  }
+
+  #[test]
+  fn settled_entry_yields_slot_when_cap_is_full_unless_resumed() {
+    let mut v = ViewerState::default();
+    let first = v.observe("s1".into(), "node-0".into()).unwrap();
+    // Terminal marks it reclaimable, while a subsequent non-terminal update clears settled and protects it again.
+    assert!(v.record_subagent_rev(&("s1".into(), "node-0".into()), 1, true, Some(first)));
+    assert!(v.record_subagent_rev(&("s1".into(), "node-0".into()), 2, false, Some(first)));
+    for i in 1..MAX_OBSERVED_SUBAGENTS {
+      assert!(v.observe("s1".into(), format!("live-{i}")).is_some());
+    }
+    assert!(v.observe("s1".into(), "overflow".into()).is_none());
+    assert!(v.observed_keys().iter().any(|(_, id)| id == "node-0"));
+    assert!(v.record_subagent_rev(&("s1".into(), "node-0".into()), 3, true, Some(first)));
+    // Once terminal again, the slot yields to the next live observer.
+    assert!(v.observe("s1".into(), "live-extra".into()).is_some());
+    let keys = v.observed_keys();
+    assert!(!keys.iter().any(|(_, id)| id == "node-0"));
+    assert!(keys.iter().any(|(_, id)| id == "live-extra"));
   }
 }

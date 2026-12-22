@@ -103,9 +103,9 @@ export interface ShellHandlers {
   // History list's import popover: read the agent's own sessions / import one as a local record
   listNativeSessions?: (agent: AgentInfo['id']) => void;
   importNativeSession?: (agent: AgentInfo['id'], s: NativeSessionInfo) => void;
-  // Subagent observation: the inspector subscribes to one child's transcript stream at a time
-  observeSubagent?: (sessionId: string, subagentId: string) => void;
-  unobserveSubagent?: (sessionId: string, subagentId: string) => void;
+  // Subagent observation: live consumers stream updates; `settled` requests a bounded one-shot historical snapshot.
+  observeSubagent?: (sessionId: string, subagentId: string, options?: { settled?: boolean }) => void;
+  unobserveSubagent?: (sessionId: string, subagentId: string, options?: { settled?: boolean }) => void;
   cancelSubagent?: (sessionId: string, subagentId: string) => void;
   // Ask the adapter to stop one AIR async task on this session (host resolves the owning peer session)
   stopAsyncTask?: (sessionId: string, taskId: string) => void;

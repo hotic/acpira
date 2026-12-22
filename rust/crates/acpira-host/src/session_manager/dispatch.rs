@@ -489,44 +489,69 @@ impl SessionManager {
       W::MoveSession { id, cwd, category } => self.move_session(Some(v), &id, cwd, category).await?,
       W::ForkSession { session_id, turn_index, agent, branch } => self.fork_session(v, &session_id, turn_index, agent, branch.unwrap_or(false)).await?,
       W::ObserveSubagent { session_id, subagent_id } => {
-        {
-          let mut vs = v.state.lock();
-          vs.observing = Some((session_id.clone(), subagent_id.clone()));
-          vs.last_subagent_rev = None;
-        }
         if let Some(s) = self.live(&session_id) {
           // A restored Claude workflow agent without a process reads its sidechain log once (`workflow_logs.rs`)
           s.observe_subagent(&subagent_id);
+          // Confirmed terminal rounds never resume; answer with the snapshot without taking a live observe slot.
+          if s.is_subagent_terminal(&subagent_id)
+            && let Some((msg, _)) = s.subagent_msg_if_newer(&subagent_id, None)
+          {
+            if v.state.lock().unobserve(&session_id, &subagent_id) {
+              self.sync_node_subs();
+            }
+            v.emit(msg);
+            return Ok(());
+          }
+        } else if self.feed_msg(&session_id).is_none()
+          && !self.state.lock().remote.get(&session_id).is_some_and(|r| r.parts.is_some())
+          && let Some(m) = self.mirror_of(&session_id)
+          && m.is_subagent_terminal(&subagent_id)
+          && let Some((msg, _)) = m.subagent_msg_if_newer(&subagent_id, None)
+        {
+          if v.state.lock().unobserve(&session_id, &subagent_id) {
+            self.sync_node_subs();
+          }
+          v.emit(msg);
+          return Ok(());
         }
+        // Register the observer BEFORE reading the initial snapshot so no concurrent update between read and register is missed.
+        let epoch = v.state.lock().observe(session_id.clone(), subagent_id.clone());
         // Run by another engine: its owner pushes the transcript (`bus_node_view`)
         self.sync_node_subs();
-        let current = match self.live(&session_id) {
-          Some(s) => s.subagent_msg_if_newer(&subagent_id, None),
+        let (current, terminal) = match self.live(&session_id) {
+          Some(s) => (s.subagent_msg_if_newer(&subagent_id, None), s.is_subagent_terminal(&subagent_id)),
           // What the owner pushed already. The read-only copy's only when the owner does not push (off the bus): restored
           // from the record, it shows running work as cancelled under the live transcript's rev, which the page would
           // then keep over the owner's
-          None if self.feed_msg(&session_id).is_some() => None,
-          None if self.state.lock().remote.get(&session_id).is_some_and(|r| r.parts.is_some()) => self
-            .pushed_node(&session_id, &subagent_id)
-            .map(|(turns, rev, running)| {
+          None if self.feed_msg(&session_id).is_some() => (None, false),
+          None if self.state.lock().remote.get(&session_id).is_some_and(|r| r.parts.is_some()) => (
+            self.pushed_node(&session_id, &subagent_id).map(|(turns, rev, running)| {
               (HostMsg::Subagent { session_id: session_id.clone(), subagent_id: subagent_id.clone(), rev, running, turns: turns.into(), parts: None }, rev)
             }),
-          None => self.mirror_of(&session_id).and_then(|m| m.subagent_msg_if_newer(&subagent_id, None)),
+            false,
+          ),
+          None => match self.mirror_of(&session_id) {
+            Some(m) => (m.subagent_msg_if_newer(&subagent_id, None), m.is_subagent_terminal(&subagent_id)),
+            None => (None, false),
+          },
         };
         if let Some((msg, rev)) = current {
-          v.state.lock().last_subagent_rev = Some(rev);
-          v.emit(msg);
+          let key = (session_id, subagent_id);
+          match epoch {
+            Some(ep) => {
+              if v.state.lock().record_subagent_rev(&key, rev, terminal, Some(ep)) {
+                v.emit(msg);
+              }
+            }
+            // Active observe slots are full: still answer with the current snapshot without evicting live observers.
+            None => v.emit(msg),
+          }
         }
       }
       W::UnobserveSubagent { session_id, subagent_id } => {
-        {
-          let mut vs = v.state.lock();
-          if vs.observing.as_ref() == Some(&(session_id, subagent_id)) {
-            vs.observing = None;
-            vs.last_subagent_rev = None;
-          }
+        if v.state.lock().unobserve(&session_id, &subagent_id) {
+          self.sync_node_subs();
         }
-        self.sync_node_subs();
       }
       W::CancelSubagent { session_id, subagent_id } => {
         if valid(&session_id)

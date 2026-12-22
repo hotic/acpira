@@ -198,21 +198,24 @@ pub fn subagent_patch(prev: &SubagentParts, next: &SubagentParts, options: DiffO
 
 /// How one subagent transcript update goes to a page.
 pub enum SubagentDelivery {
+  Stale,
   Whole,
   Patch(RawJson),
 }
 
-/// Tracks the last sent subagent transcript revision per viewer so subsequent pushes diff against it.
+/// Maximum simultaneously tracked subagent patch bases per viewer (e.g. inline sidekick relays + an open inspector).
+const MAX_SENT_SUBAGENTS: usize = 32;
+
+/// Tracks the last sent subagent transcript revision per observed node on a viewer so subsequent pushes diff against it.
 #[derive(Default)]
 pub struct SentSubagents {
-  current: Option<Arc<SubagentParts>>,
+  /// Most recently delivered last.
+  entries: Vec<Arc<SubagentParts>>,
 }
 
 impl SentSubagents {
   pub fn forget(&mut self, session_id: &str, subagent_id: &str) {
-    if self.current.as_ref().is_some_and(|c| c.session_id == session_id && c.subagent_id == subagent_id) {
-      self.current = None;
-    }
+    self.entries.retain(|c| !(c.session_id == session_id && c.subagent_id == subagent_id));
   }
 
   pub fn deliver(
@@ -226,8 +229,23 @@ impl SentSubagents {
       self.forget(session_id, subagent_id);
       return SubagentDelivery::Whole;
     };
-    let patch = self.current.as_ref().and_then(|prev| subagent_patch(prev, next, options));
-    self.current = Some(next.clone());
+    let prev = self
+      .entries
+      .iter()
+      .position(|c| c.session_id == session_id && c.subagent_id == subagent_id)
+      .map(|i| self.entries.remove(i));
+    // Drop stale or duplicate deliveries under the send lock so an out-of-order older snapshot never replaces a newer base.
+    if let Some(p) = &prev
+      && next.rev <= p.rev
+    {
+      self.entries.push(p.clone());
+      return SubagentDelivery::Stale;
+    }
+    let patch = prev.as_ref().and_then(|p| subagent_patch(p, next, options));
+    if self.entries.len() >= MAX_SENT_SUBAGENTS {
+      self.entries.remove(0);
+    }
+    self.entries.push(next.clone());
     patch.map_or(SubagentDelivery::Whole, SubagentDelivery::Patch)
   }
 }
@@ -306,5 +324,64 @@ mod tests {
     // Forget resets to whole delivery (used on re-observe / resync)
     sent.forget("s1", "n2");
     assert!(matches!(sent.deliver("s1", "n2", Some(&p2), DiffOptions { text_appends: true }), SubagentDelivery::Whole));
+  }
+
+  #[test]
+  fn interleaved_nodes_patch_independently_and_forget_keeps_siblings() {
+    let opts = DiffOptions { text_appends: true };
+    let mut sent = SentSubagents::default();
+    let mut ra = Reuse::default();
+    let mut rb = Reuse::default();
+    let make = |r: &mut Reuse, id: &str, rev: i64, running: bool, text: &str| {
+      let mut turns = [agent(&[json!({ "type": "text", "markdown": text, "streaming": running })])];
+      let live = r.encode(&[], turns.last_mut());
+      r.keep_turns(live.clone());
+      Arc::new(SubagentParts { session_id: "s1".into(), subagent_id: id.into(), rev, running, turns: Arc::new(live) })
+    };
+    let a1 = make(&mut ra, "a", 1, true, "a1");
+    let b1 = make(&mut rb, "b", 1, true, "b1");
+    assert!(matches!(sent.deliver("s1", "a", Some(&a1), opts), SubagentDelivery::Whole));
+    assert!(matches!(sent.deliver("s1", "b", Some(&b1), opts), SubagentDelivery::Whole));
+
+    let a2 = make(&mut ra, "a", 2, true, "a1+more");
+    let b2 = make(&mut rb, "b", 2, false, "b1+done");
+    assert!(matches!(sent.deliver("s1", "a", Some(&a2), opts), SubagentDelivery::Patch(_)));
+    assert!(matches!(sent.deliver("s1", "b", Some(&b2), opts), SubagentDelivery::Patch(_)));
+
+    // Forgetting node A resets A to Whole while node B continues patching against its kept base.
+    sent.forget("s1", "a");
+    let b3 = make(&mut rb, "b", 3, false, "b1+done!");
+    assert!(matches!(sent.deliver("s1", "a", Some(&a2), opts), SubagentDelivery::Whole));
+    assert!(matches!(sent.deliver("s1", "b", Some(&b3), opts), SubagentDelivery::Patch(_)));
+  }
+
+  #[test]
+  fn stale_out_of_order_delivery_is_dropped_and_keeps_newer_base() {
+    let opts = DiffOptions { text_appends: true };
+    let mut sent = SentSubagents::default();
+    let mut r = Reuse::default();
+    let make = |r: &mut Reuse, rev: i64, text: &str| {
+      let mut turns = [agent(&[json!({ "type": "text", "markdown": text, "streaming": true })])];
+      let live = r.encode(&[], turns.last_mut());
+      r.keep_turns(live.clone());
+      Arc::new(SubagentParts { session_id: "s1".into(), subagent_id: "n1".into(), rev, running: true, turns: Arc::new(live) })
+    };
+    let r10 = make(&mut r, 10, "hello");
+    let r11 = make(&mut r, 11, "hello world");
+    let r12 = make(&mut r, 12, "hello world!");
+
+    // 11 arrives first, then a stale 10 arrives out of order and must be dropped without overwriting the rev-11 base.
+    assert!(matches!(sent.deliver("s1", "n1", Some(&r11), opts), SubagentDelivery::Whole));
+    assert!(matches!(sent.deliver("s1", "n1", Some(&r10), opts), SubagentDelivery::Stale));
+    // Equal rev without an explicit forget is also stale.
+    assert!(matches!(sent.deliver("s1", "n1", Some(&r11), opts), SubagentDelivery::Stale));
+    // 12 patches cleanly against the preserved rev-11 base.
+    let SubagentDelivery::Patch(patch) = sent.deliver("s1", "n1", Some(&r12), opts) else {
+      panic!("expected incremental patch from preserved rev 11 to 12");
+    };
+    let v: Value = serde_json::from_str(patch.get()).unwrap();
+    assert_eq!(v["base"], 11);
+    assert_eq!(v["rev"], 12);
+    assert_eq!(v["textAppend"], "!");
   }
 }

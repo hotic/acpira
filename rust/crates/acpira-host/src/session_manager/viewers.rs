@@ -279,23 +279,14 @@ impl SessionManager {
         continue;
       }
       v.emit(view.get_or_insert_with(|| s.view_msg()).clone());
-      let Some((sid, sub, last_rev)) = ({
-        let vs = v.state.lock();
-        vs.observing.as_ref().filter(|(sid, _)| *sid == s.id).map(|(sid, sub)| (sid.clone(), sub.clone(), vs.last_subagent_rev))
-      }) else {
-        continue;
-      };
-      if let Some((msg, rev)) = s.subagent_msg_if_newer(&sub, last_rev) {
-        let fresh = {
-          let mut vs = v.state.lock();
-          let fresh = vs.observing.as_ref().is_some_and(|(osid, osub)| *osid == sid && *osub == sub) && vs.last_subagent_rev != Some(rev);
-          if fresh {
-            vs.last_subagent_rev = Some(rev);
+      let observed = v.state.lock().observed_for(&s.id);
+      for (sub, epoch, last_rev) in observed {
+        if let Some((msg, rev)) = s.subagent_msg_if_newer(&sub, last_rev) {
+          let terminal = s.is_subagent_terminal(&sub);
+          let key = (s.id.clone(), sub);
+          if v.state.lock().record_subagent_rev(&key, rev, terminal, Some(epoch)) {
+            v.emit(msg);
           }
-          fresh
-        };
-        if fresh {
-          v.emit(msg);
         }
       }
     }
@@ -335,7 +326,8 @@ impl SessionManager {
 
   /// The subagents this engine's pages observe on sessions another engine owns and pushes
   pub(super) fn wanted_nodes(&self) -> HashSet<(String, String)> {
-    let observed: Vec<(String, String)> = self.viewers().iter().filter_map(|v| v.state.lock().observing.clone()).collect();
+    let observed: Vec<(String, String)> =
+      self.viewers().iter().flat_map(|v| v.state.lock().observed_keys()).collect();
     let st = self.state.lock();
     observed.into_iter().filter(|(sid, _)| !st.live.contains_key(sid) && st.mirrors.contains_key(sid)).collect()
   }
@@ -478,8 +470,7 @@ impl SessionManager {
     let left = {
       let mut st = v.state.lock();
       let left = if st.active_id != id {
-        st.observing = None;
-        st.last_subagent_rev = None;
+        st.clear_observing();
         st.active_id.take()
       } else {
         None

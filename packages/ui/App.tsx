@@ -7,8 +7,8 @@ import type { HiddenMap, PanelScope, SettingKey, SettingsView, SshLocalMap } fro
 import { parseRemoteFolder, runsHereOnSsh, setSshLocal } from '@acpira/shared/remote';
 import type { AgentInventory } from '@acpira/shared/inventory';
 import { isLocale, resolveLocale, type Locale } from '@acpira/shared/i18n/core';
-import { reuse, reuseById } from '@acpira/shared/reuse';
-import { applySessionsPatch, applySubagentPatch } from '@acpira/shared/sessionPatch';
+import { reuseById } from '@acpira/shared/reuse';
+import { applySessionsPatch } from '@acpira/shared/sessionPatch';
 import { effortLabel } from '@acpira/shared/composerControls';
 import { EarlierRequests, isPureTextStreamPatch, SessionViews } from './sessionViews';
 import { restoredStreamText } from './markdown/streamMotion';
@@ -17,13 +17,14 @@ import { BASE_APPEARANCE, type Appearance } from './appearance';
 import { LocaleContext, setLocale, t, whenLocale } from './i18n';
 import { loadLocale } from '@acpira/shared/i18n/load';
 import { Shell, type ShellHandlers } from './shell/Shell';
+import { SubagentObserverController, SubagentTranscriptStore } from './chat/subagents/sidekickInlineContext';
 import { setAgentMarks } from './chat/AgentMark';
 import { setProviderMarks } from './chrome/marks';
 import { setProviderBrands } from '@acpira/shared/models';
 import { lookFromSettings, resolveTheme } from './look';
 import { useVsCodeTheme } from './useVsCodeTheme';
 import { settleProject, settleScm } from './panel/api';
-import { replyBytes, settleContext } from './context/api';
+import { settleContext } from './context/api';
 import { deliverToBrowserTab, installBrowserTabs, setRecentPages } from './panel/browserTabs';
 import { panel, panelState } from './panel/store';
 import { deliverTerminal, startTerminals, terminalsConnected } from './panel/terminals';
@@ -161,28 +162,6 @@ const sessionMarkdown = async (id: string, format: ExportFormat = 'markdown') =>
 type InitEnv = Pick<InitState, 'host' | 'home' | 'cwd' | 'blobBase' | 'chats' | 'openDefaultApp'>;
 
 const EMPTY_TURNS: Turn[] = [];
-type NodeTranscript = { rev: number; running: boolean; turns: Turn[]; catchingUp?: boolean; bytes?: number };
-type NodeTranscripts = Record<string, NodeTranscript>;
-const INACTIVE_NODE_BYTES = 8 * 1024 * 1024;
-
-// Only closing a node prices its transcript. Streaming the pinned node never walks history for cache accounting.
-function parkTranscript(current: NodeTranscripts, key: string): NodeTranscripts {
-  const closed = current[key];
-  if (!closed) return current;
-  const bytes = closed.bytes ?? 128 + 2 * key.length + replyBytes(closed.turns);
-  const next = { ...current };
-  delete next[key];
-  if (bytes > INACTIVE_NODE_BYTES) return next;
-  // Keys include the parent and a colon, so object insertion order is the order of last use.
-  next[key] = { ...closed, bytes, catchingUp: true };
-  let total = Object.values(next).reduce((sum, node) => sum + (node.bytes ?? 0), 0);
-  for (const id of Object.keys(next)) {
-    if (total <= INACTIVE_NODE_BYTES) break;
-    total -= next[id]!.bytes ?? 0;
-    delete next[id];
-  }
-  return next;
-}
 const EMPTY_CONTROLS: SessionControls = { modes: [], options: [] };
 
 function syncPanelScope(incoming: SettingsView): SettingsView {
@@ -309,11 +288,13 @@ export function App() {
   // The desktop shell's folder / file dialogs under way, settled by pickedFolder / pickedFile (a newer request settles the older one empty)
   const folderPick = useRef<(path?: string) => void>(undefined);
   const filePick = useRef<(path?: string) => void>(undefined);
-  // Observed subagent transcripts keyed `${sessionId}:${subagentId}`; the inspector subscribes to one at a time
-  const [subagentTranscripts, setSubagentTranscripts] = useState<NodeTranscripts>({});
-  const wireSubagentsRef = useRef<NodeTranscripts>({});
-  const subagentResyncRef = useRef<string | undefined>(undefined);
-  const observed = useRef<{ sessionId: string; subagentId: string }>(undefined);
+  // Observed subagent transcripts keyed `${sessionId}:${subagentId}`; pushed into a per-key store so chunks never re-render App or Shell
+  const [subagentStore] = useState(() => new SubagentTranscriptStore());
+  const [subagentObserver] = useState(() => new SubagentObserverController(
+    subagentStore,
+    (sessionId, subagentId) => post({ type: 'observeSubagent', sessionId, subagentId }),
+    (sessionId, subagentId) => post({ type: 'unobserveSubagent', sessionId, subagentId }),
+  ));
   const observationEpoch = useRef(0);
   // The session the view is showing right now, readable inside the stable handler object: every session action
   // carries it so a click rendered for one conversation can never be applied to another after a fast switch
@@ -460,11 +441,8 @@ export function App() {
         case 'init': {
           const s = m.state;
           earlierRequests.clear();
-          observed.current = undefined;
           observationEpoch.current++;
-          wireSubagentsRef.current = {};
-          subagentResyncRef.current = undefined;
-          setSubagentTranscripts({});
+          subagentObserver.reset();
           controlsAsked.clear();
           setInit({ host: s.host, home: s.home, cwd: s.cwd, blobBase: s.blobBase, chats: s.chats, openDefaultApp: s.openDefaultApp });
           setAppearance(s.appearance);
@@ -588,40 +566,8 @@ export function App() {
           if (!resyncAsked.current) { resyncAsked.current = true; queueMicrotask(() => post({ type: 'resync' })); }
           break;
         }
-        case 'subagent': {
-          const subscription = observed.current;
-          if (subscription?.sessionId !== m.sessionId || subscription.subagentId !== m.subagentId) break;
-          const key = `${m.sessionId}:${m.subagentId}`;
-          if (subagentResyncRef.current === key) subagentResyncRef.current = undefined;
-          const prev = wireSubagentsRef.current[key];
-          if (prev !== undefined && m.rev < prev.rev) break;
-          // observeSubagent always replies, even at the cached revision. That reply ends the quiet catch-up window.
-          if (prev !== undefined && m.rev === prev.rev && !prev.catchingUp) break;
-          const entry: NodeTranscript = { rev: m.rev, running: m.running, turns: prev !== undefined ? reuse(prev.turns, m.turns) : m.turns };
-          wireSubagentsRef.current = { ...wireSubagentsRef.current, [key]: entry };
-          setSubagentTranscripts(current => (observed.current === subscription ? { ...current, [key]: entry } : current));
-          break;
-        }
-        case 'subagentPatch': {
-          const p = m.patch;
-          const subscription = observed.current;
-          if (subscription?.sessionId !== p.sessionId || subscription.subagentId !== p.subagentId) break;
-          const key = `${p.sessionId}:${p.subagentId}`;
-          const prev = wireSubagentsRef.current[key];
-          const next = applySubagentPatch(prev, p);
-          if (next) {
-            if (subagentResyncRef.current === key) subagentResyncRef.current = undefined;
-            wireSubagentsRef.current = { ...wireSubagentsRef.current, [key]: next };
-            setSubagentTranscripts(current => (observed.current === subscription ? { ...current, [key]: next } : current));
-            break;
-          }
-          if (prev !== undefined && prev.rev >= p.rev) break;
-          if (subagentResyncRef.current !== key) {
-            subagentResyncRef.current = key;
-            queueMicrotask(() => post({ type: 'observeSubagent', sessionId: p.sessionId, subagentId: p.subagentId }));
-          }
-          break;
-        }
+        case 'subagent': subagentObserver.receiveWhole(m); break;
+        case 'subagentPatch': subagentObserver.receivePatch(m.patch); break;
         // Nothing renders before settings, so holding them for the dictionary's read shows no en first
         case 'settings': whenLocale(m.locale, () => { setSettings(syncPanelScope(m.settings)); setLocale(m.locale); setLoc(m.locale); }); break;
         case 'inventory': setInventories(inv => ({ ...inv, [m.agent]: m.inventory })); break;
@@ -719,11 +665,8 @@ export function App() {
   // Observed transcripts belong to the session they streamed from
   const sessionId = session?.id;
   useLayoutEffect(() => {
-    observed.current = undefined;
-    wireSubagentsRef.current = {};
-    subagentResyncRef.current = undefined;
-    setSubagentTranscripts({});
-  }, [sessionId]);
+    subagentObserver.reset();
+  }, [sessionId, subagentObserver]);
 
   // The model lists of an agent page come from the configOptions of its latest session (the built-in agent's from its
   // settings, pushed again on every save). The personas' CLIs are asked for wherever the view is: the subagents page
@@ -783,17 +726,13 @@ export function App() {
 
   // A new engine must get a fresh observe even if the inspector stays open on exactly the same node.
   const epoch = observationEpoch.current;
-  const observeSubagent = useCallback((sessionId: string, subagentId: string) => {
+  const observeSubagent = useCallback((sessionId: string, subagentId: string, options?: { settled?: boolean }) => {
     if (epoch !== observationEpoch.current) return;
-    observed.current = { sessionId, subagentId };
-    const key = `${sessionId}:${subagentId}`;
-    subagentResyncRef.current = undefined;
-    if (wireSubagentsRef.current[key]) {
-      wireSubagentsRef.current = { ...wireSubagentsRef.current, [key]: { ...wireSubagentsRef.current[key], catchingUp: true } };
-    }
-    setSubagentTranscripts(current => current[key] ? { ...current, [key]: { ...current[key], catchingUp: true } } : current);
-    post({ type: 'observeSubagent', sessionId, subagentId });
-  }, [epoch]);
+    subagentObserver.observe(sessionId, subagentId, options);
+  }, [epoch, subagentObserver]);
+  const unobserveSubagent = useCallback((sessionId: string, subagentId: string, options?: { settled?: boolean }) => {
+    subagentObserver.unobserve(sessionId, subagentId, options);
+  }, [subagentObserver]);
   const on = useMemo<ShellHandlers>(() => ({
     editTurn,
     send: (text, attachments, steer) => post({ type: 'send', sessionId: activeId.current, text, ...(attachments.length ? { attachments } : {}), ...(steer ? { steer } : {}) }),
@@ -876,16 +815,7 @@ export function App() {
     listNativeSessions: agent => { setNativeSessions({ agent, loading: true, sessions: [] }); post({ type: 'listNativeSessions', agent }); },
     importNativeSession: (agent, s) => post({ type: 'importNativeSession', agent, sessionId: s.sessionId, cwd: s.cwd, title: s.title, updatedAt: s.updatedAt }),
     observeSubagent,
-    unobserveSubagent: (sessionId, subagentId) => {
-      if (observed.current?.sessionId === sessionId && observed.current.subagentId === subagentId) {
-        observed.current = undefined;
-        const key = `${sessionId}:${subagentId}`;
-        if (subagentResyncRef.current === key) subagentResyncRef.current = undefined;
-        wireSubagentsRef.current = parkTranscript(wireSubagentsRef.current, key);
-        setSubagentTranscripts(current => parkTranscript(current, key));
-      }
-      post({ type: 'unobserveSubagent', sessionId, subagentId });
-    },
+    unobserveSubagent,
     cancelSubagent: (sessionId, subagentId) => post({ type: 'cancelSubagent', sessionId, subagentId }),
     stopAsyncTask: (sessionId, taskId) => post({ type: 'stopAsyncTask', sessionId, taskId }),
     stopCommand: (sessionId, toolCallId, subagentId) => post({ type: 'stopCommand', sessionId, toolCallId, ...(subagentId !== undefined ? { subagentId } : {}) }),
@@ -898,7 +828,7 @@ export function App() {
       folderPick.current = resolve;
       post({ type: 'pickFolder' });
     }) : undefined,
-  }), [observeSubagent, beginSwap, selectSession, init?.openDefaultApp]);
+  }), [observeSubagent, unobserveSubagent, beginSwap, selectSession, init?.openDefaultApp]);
 
   const settingsOn = useMemo<SettingsHandlers>(() => ({
     setSetting: (key, value) => {
@@ -1143,7 +1073,7 @@ export function App() {
       nativeSessions={nativeSessions}
       blobBase={init.blobBase}
       subagents={session?.subagents}
-      subagentTranscripts={subagentTranscripts}
+      subagentStore={subagentStore}
       on={on}
       replayKey={session?.id}
       catchingUp={!!session && catchingUp === session.id}
