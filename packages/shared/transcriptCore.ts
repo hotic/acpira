@@ -618,6 +618,8 @@ export interface TurnUsage {
 
 export interface AgentTurn {
   role: 'agent';
+  // Native message addresses belong to one ACP thread. The engine validates them before a fork.
+  acpForkPoint?: { sessionId: string; messageId: string };
   // External execution state cannot currently be established.
   observation?: 'unknown';
   blocks: AgentBlock[];

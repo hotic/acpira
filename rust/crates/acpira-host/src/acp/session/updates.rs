@@ -357,6 +357,20 @@ impl AcpSession {
     if !apply_update(&mut c.state, &u) {
       return;
     }
+    // Only the root reply can anchor a fork. A subsequent tool or unaddressed reply invalidates an earlier message.
+    if matches!(self.vendor, Vendor::Claude | Vendor::Codex | Vendor::Antigravity)
+      && matches!(kind.as_str(), "agent_message_chunk" | "tool_call" | "agent_thought_chunk")
+      && let Some(Turn::Agent(a)) = c.state.turns.last_mut()
+    {
+      let id = u.get("messageId").and_then(Value::as_str).filter(|id| !id.trim().is_empty());
+      if kind != "agent_message_chunk" || id.is_none() {
+        a.acp_fork_point = None;
+      } else if let Some(id) = id
+        && !a.acp_fork_point.as_ref().is_some_and(|p| p.message_id == id && p.session_id == session_id)
+      {
+        a.acp_fork_point = Some(AcpForkPoint { session_id: session_id.clone(), message_id: id.to_owned() });
+      }
+    }
     // If Droid emitted its 250k compaction cap before advertising the model select, correct it once the model is known.
     if self.vendor == Vendor::Droid
       && kind == "config_option_update"

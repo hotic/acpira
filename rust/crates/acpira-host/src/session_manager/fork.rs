@@ -223,6 +223,7 @@ impl SessionManager {
     // Live-only state does not travel
     for turn in turns.iter_mut().filter_map(Turn::as_agent_mut) {
       turn.activity = None;
+      turn.acp_fork_point = None;
       for b in &mut turn.blocks {
         match b {
           AgentBlock::Text(x) if x.streaming == Some(true) => x.streaming = Some(false),
@@ -357,7 +358,11 @@ impl SessionManager {
     self.state.lock().live.insert(s.id.clone(), s.clone());
     self.set_active(v, Some(s.id.clone()));
     self.process_change(&s.id);
-    s.start().await;
+    if host.is_none() && target.is_none() && !running {
+      s.start_fork(&source, idx).await;
+    } else {
+      s.start().await;
+    }
     self.note_session_controls(&s);
     match &target {
       Some(_) => {

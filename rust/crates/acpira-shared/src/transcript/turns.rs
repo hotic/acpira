@@ -309,9 +309,20 @@ pub struct CommandReceipt {
   pub options: Option<Vec<CommandOption>>,
 }
 
+/// A message id is only meaningful in the native thread that emitted it. A rebind can replace that
+/// thread while keeping every visible turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpForkPoint {
+  pub session_id: String,
+  pub message_id: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentTurn {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub acp_fork_point: Option<AcpForkPoint>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub observation: Option<Observation>,
   #[serde(default)]

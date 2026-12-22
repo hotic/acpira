@@ -1,6 +1,7 @@
 //! The session lifecycle: spawn or borrow the agent process, initialize, hand the account credential over, then resume /
 //! load / create the native session; retry, rebind, reconnect and take over rebuild it, close ends it
 
+mod fork;
 mod request;
 
 use std::sync::Arc;
@@ -105,6 +106,10 @@ impl AcpSession {
 
   /// Spawn the process + initialize + create / resume the session
   pub fn start(self: &Arc<Self>) -> BoxFuture<()> {
+    self.start_inner(None)
+  }
+
+  fn start_inner(self: &Arc<Self>, fork: Option<fork::NativeFork>) -> BoxFuture<()> {
     let me = self.clone();
     Box::pin(async move {
       let closing = {
@@ -125,7 +130,7 @@ impl AcpSession {
           f.await;
         }
         me.connect(allow_warm).await?;
-        me.open_session().await?;
+        me.open_session(fork).await?;
         // The value the agent started with may be one the catalogue narrowed away
         if let Err(e) = me.sync_thought().await {
           me.log(&format!("effort correction refused: {e}"));
@@ -353,14 +358,15 @@ impl AcpSession {
     }
   }
 
-  async fn open_session(self: &Arc<Self>) -> Result<()> {
+  async fn open_session(self: &Arc<Self>, fork: Option<fork::NativeFork>) -> Result<()> {
     let (proc, acp_id, importing) = {
       let c = self.core.lock();
       (c.proc.clone().ok_or_else(|| anyhow!("no process"))?, c.acp_session_id.clone(), c.lineage.import_pending)
     };
     let caps = proc.caps().clone();
     if let Some(acp_id) = acp_id {
-      let req = self.session_request(&proc, Some(&acp_id)).await;
+      let mut req = self.session_request(&proc, Some(&acp_id)).await;
+      self.with_claude_fork_model(&proc.init, &mut req);
       let (mut gone, mut failed, mut locked, mut unresumable): (bool, Option<anyhow::Error>, bool, bool) = (false, None, false, false);
       let mut holder: Option<u32> = None;
       let attempts: [&str; 2] = if importing { ["load", "resume"] } else { ["resume", "load"] };
@@ -510,7 +516,16 @@ impl AcpSession {
     self.core.lock().state.commands = vec![];
     // Ordered: pi-acp re-sends the startup banner as a chunk right after this response, which must meet the recorded banner
     let req = self.session_request(&proc, None).await;
-    let (r, handoff) = match self.request_open(&proc, "session/new", req.clone()).await? {
+    let native = match fork {
+      Some(fork) => self.try_native_fork(&proc, &req, fork).await?,
+      None => None,
+    };
+    let forked = native.is_some();
+    let opened = match native {
+      Some(answer) => Ok(answer),
+      None => self.request_open(&proc, "session/new", req.clone()).await?,
+    };
+    let (r, handoff) = match opened {
       // An agent that cannot start Acpira's MCP server must still get a session: retry once without it, and leave it out
       // of this agent's later requests for the life of the sidecar
       Err(e) if acpira_shared::host_tools::has_server(&req) && !is_auth(&anyhow::Error::new(e.clone())) => {
@@ -527,7 +542,12 @@ impl AcpSession {
     let mut c = self.core.lock();
     let sid = r.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
     c.acp_session_id = Some(sid.clone());
-    c.unprompted = true;
+    c.unprompted = !forked;
+    if forked {
+      c.lineage.history_pending = false;
+    } else {
+      c.lineage.agy_anchors.clear();
+    }
     Self::note_startup_banner(&mut c, r.get("_meta"));
     self.apply_controls(&mut c, r.get("modes"), r.get("configOptions"));
     c.status = SessionStatus::Ready;
@@ -535,8 +555,9 @@ impl AcpSession {
     let gen_id = c.proc_gen;
     let opts: Vec<String> = c.state.controls.options.iter().map(|o| format!("{}({})", o.id, o.options.len())).collect();
     let suffix = if missing { " (no model options; will refresh)" } else { "" };
+    let method = if forked { "session/fork" } else { "session/new" };
     let line = format!(
-      "session/new ok: {sid} · modes {} · options {}{suffix}",
+      "{method} ok: {sid} · modes {} · options {}{suffix}",
       c.state.controls.modes.len(),
       if opts.is_empty() { "-".into() } else { opts.join(" ") }
     );
@@ -629,7 +650,7 @@ impl AcpSession {
     }
     let result: Result<()> = async {
       self.handoff().await?;
-      self.open_session().await?;
+      self.open_session(None).await?;
       self.refresh_context_usage().await;
       Ok(())
     }
@@ -1070,7 +1091,7 @@ mod tests {
     let (_dir, s) = make_session(hermes_record("old-sid"));
     s.core.lock().status = SessionStatus::Starting;
     let (_proc, _peer) = attach_duplex(&s, caps_init());
-    let err = s.open_session().await.unwrap_err();
+    let err = s.open_session(None).await.unwrap_err();
     assert!(err.to_string().contains("90"), "{err}");
     assert!(!s.core.lock().replaying);
   }
@@ -1105,7 +1126,7 @@ mod tests {
       }
       methods
     });
-    s.open_session().await.unwrap();
+    s.open_session(None).await.unwrap();
     let methods = server.await.unwrap();
     assert_eq!(methods, vec!["session/resume", "session/new"]);
     let c = s.core.lock();
@@ -1158,7 +1179,7 @@ mod tests {
       }
       methods
     });
-    s.open_session().await.unwrap();
+    s.open_session(None).await.unwrap();
     let methods = server.await.unwrap();
     assert_eq!(methods, vec!["session/resume", "session/new"]);
     let c = s.core.lock();

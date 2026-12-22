@@ -784,6 +784,11 @@ public struct TurnCommand: Codable, Hashable, Sendable {
 }
 
 public struct AgentTurn: Codable, Hashable, Sendable {
+  public struct AcpForkPoint: Codable, Hashable, Sendable {
+    public var sessionId: String
+    public var messageId: String
+  }
+  public var acpForkPoint: AcpForkPoint?
   /// The turn's execution state can no longer be established
   public var observation: ObservationState?
   public var blocks: [AgentBlock]

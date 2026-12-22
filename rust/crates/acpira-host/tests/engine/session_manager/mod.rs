@@ -27,6 +27,7 @@ mod viewers;
 mod prefs;
 mod windows;
 mod fork;
+mod native_fork;
 mod native;
 mod categories;
 mod projects;

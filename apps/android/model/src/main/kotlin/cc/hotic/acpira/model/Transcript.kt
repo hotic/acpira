@@ -629,6 +629,9 @@ data class TurnCommand(val name: String = "", val mode: String? = null, val opti
 }
 
 @Serializable
+data class AcpForkPoint(val sessionId: String, val messageId: String)
+
+@Serializable
 data class AgentTurn(
   val observation: String? = null,
   val blocks: List<AgentBlock> = emptyList(),
@@ -642,6 +645,7 @@ data class AgentTurn(
   val error: TurnError? = null,
   val command: TurnCommand? = null,
   val retry: TurnRetry? = null,
+  val acpForkPoint: AcpForkPoint? = null,
 ) : Turn
 
 /** One turn of a transcript, tagged by `role` */
