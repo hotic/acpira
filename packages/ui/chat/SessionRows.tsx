@@ -12,6 +12,7 @@ import { AgentMark } from './AgentMark';
 import { ModelMark } from './ModelMark';
 import { SessionContextMenu, type MoveProject, type SessionCopyKind, type SessionMenuItemsProps } from './SessionMenu';
 import { markParts } from './sessionSearch';
+import { stripForkPrefix } from './forkBranches';
 import { draggable, type MoveTarget } from './sessionTree';
 import { rowDone, rowState } from '../chrome/styleClock';
 import { ROW_INDENT_CLASS, StateMark, type Mark, type RowIndent } from '../ui/StateMark';
@@ -76,6 +77,8 @@ interface ItemProps {
   model?: string;
   // Leading inset in the session tree: under a project (`project`), under a category (`category`), or both (`nested`)
   indent?: RowIndent;
+  // Rendered inside a single-level `.fork-tree` child list under its root session
+  branchChild?: boolean;
   editing: boolean;
   // What the row's controls do; the flags below say which of them it offers. A ref and plain flags, so the memo holds
   // across pushes
@@ -114,7 +117,7 @@ export interface RowActions {
   pin: (s: SessionSummary) => void;
   archive: (s: SessionSummary, archived: boolean) => void;
   unread: (s: SessionSummary, unread: boolean) => void;
-  fork?: (s: SessionSummary, agent?: AgentId) => void;
+  fork?: (s: SessionSummary, agent?: AgentId, branch?: boolean) => void;
   forkTargets?: (s: SessionSummary) => AgentInfo[];
   // No target: into this window's workspace ("move here")
   move: (s: SessionSummary, to?: MoveTarget) => void;
@@ -137,7 +140,7 @@ export interface RowActions {
 // (`mark-flip`, motion.css), so a pointer sweeping down the list flips nothing.
 // Memoized: a push re-renders only the rows whose summary (kept by reference while unchanged, App's reuseById) or
 // place-dependent props changed
-export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, forkable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
+export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, branchChild, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, forkable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
   // Memo / a cached parent can skip this on a language switch: subscribe so the strings follow the new locale
   useLocale();
   // Unrelated pushes and replies to earlier renames must not replace the latest submitted title.
@@ -160,7 +163,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     onRename: () => actions.current.edit(s),
     onPin: () => actions.current.pin(s),
     onUnread: markable ? unread => actions.current.unread(s, unread) : undefined,
-    onFork: forkable ? agent => actions.current.fork?.(s, agent) : undefined,
+    onFork: forkable ? (agent, branch) => actions.current.fork?.(s, agent, branch) : undefined,
     forkTargets: forkable ? () => actions.current.forkTargets?.(s) ?? [] : undefined,
     onArchive: archivable ? archived => actions.current.archive(s, archived) : undefined,
     onMove: moveHere ? () => actions.current.move(s) : undefined,
@@ -251,8 +254,8 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
       className={cn(
         // A reordered session (especially the focused row on pin) must not pull the sidebar's scroll anchor with it.
         // The row whose context menu is open keeps the hover fill: the popup under the pointer ends the row's :hover
-        'group flex min-h-row cursor-pointer items-center gap-gap rounded-md px-2 text-2 text-fg-2 transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover data-[menu-open]:bg-hover data-[menu-open]:text-fg-1 [overflow-anchor:none]',
-        indent && ROW_INDENT_CLASS[indent],
+        'group flex min-h-row cursor-pointer items-center gap-gap rounded-md text-2 text-fg-2 transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover data-[menu-open]:bg-hover data-[menu-open]:text-fg-1 [overflow-anchor:none]',
+        branchChild ? 'fork-tree-child-row' : cn('px-2', indent && ROW_INDENT_CLASS[indent]),
         snippet && !editing && 'py-1',
         // Renaming keeps the fill too: the menu that started it has closed and the focused input is not the row's focus-visible
         // select-none as on ui/Row: a drag or double click selected titles, and WebKit keeps a selection when the next click
@@ -287,7 +290,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
           }} />
         : (
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate"><Marked text={s.title} terms={terms} /></span>
+            <span className="truncate"><Marked text={branchChild ? stripForkPrefix(s.title) : s.title} terms={terms} /></span>
             {snippet && <span className="truncate text-3 text-fg-3"><Marked text={snippet} terms={terms} /></span>}
           </span>
         )}

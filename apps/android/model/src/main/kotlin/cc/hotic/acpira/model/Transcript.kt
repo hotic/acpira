@@ -680,6 +680,8 @@ data class SessionSummary(
   val pinned: Boolean? = null,
   val archived: Boolean? = null,
   val category: String? = null,
+  /** Root session id when this fork lives as a single-level sub-branch under it in the list; absent for sibling and legacy forks */
+  val branchOf: String? = null,
   val state: SessionState? = null,
   /** Only beside `background`: a turn ended there that nobody has looked at yet */
   val unread: Boolean? = null,

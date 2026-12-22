@@ -37,6 +37,7 @@ import { startOfDay, projectName, timeWidth, fmtTime } from './sessionTime';
 import { attachActiveScroll, Fold, LEAD_ROWS, CHUNK_ROWS, MorePageFold, RowChunk, FlipRows, useMorePages } from './SessionListMotion';
 import { aggregate, Item, RenameInput, RowActions } from './SessionRows';
 import { forkTargets } from './turnActionHelpers';
+import { renderFlatForkGroups, renderGroupedCut } from './ForkBranchTree';
 import { RowIndent, ROW_INDENT_CLASS } from '../ui/StateMark';
 import { carryDrafts } from './pageDrag';
 import { PinDivider, SECTION_ACT, ROW_ACT, Section, FOLDED_KEY, storedFolds, SectionLabel, SectionActions, EmptyProjectRow, MoreRow, GroupHeader, MORE_MARKS, MORE_PAGE } from './SessionListSections';
@@ -55,11 +56,13 @@ const isLive = (s: SessionSummary) => s.state === 'working' || s.state === 'back
 
 // What decides where every row sits; FlipRows measures only when it changed
 function layoutOf(tree: SessionTree, folded: string[], more: Map<string, number>, active?: string): string {
-  const ids = (list: SessionSummary[]) => list.map(s => s.id).join();
+  const ids = (list: SessionSummary[]) => list.map(s => s.branchOf ? `${s.id}^${s.branchOf}` : s.id).join();
+  const branchMore = [...more.entries()].filter(([k, v]) => k.startsWith('branch:') && v > 0).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join(',');
   // Attention and pure live work have different caps; changing either can move rows across "more" (cutRows).
   const live = (list: SessionSummary[]) => list.filter(s => isLive(s) || needsAttention(s)).map(s => `${s.id}:${needsAttention(s) ? 'attention' : 'live'}`).join();
   return [
     folded.join(),
+    branchMore,
     live(tree.chats),
     ...tree.projects.map(p => `${live(p.loose)};${p.categories.map(n => live(n.sessions)).join(',')}`),
     active,
@@ -100,7 +103,7 @@ export interface SessionListProps {
   // The row menu's "archive" (beside delete), "mark as unread" and "fork"; absent where the host does not offer them
   onArchive?: (id: string, archived: boolean) => void;
   onUnread?: (id: string, unread: boolean) => void;
-  onFork?: (id: string, agent?: AgentId) => void;
+  onFork?: (id: string, agent?: AgentId, branch?: boolean) => void;
   // Re-home a session: into this window's workspace (no target: the "move here" action) or, dragged onto another project's
   // group under "all", into that project (and its category when dropped on one)
   onMove?: (id: string, to?: MoveTarget) => void;
@@ -145,6 +148,8 @@ export interface SessionListProps {
   chats?: string;
   // Desktop: the chats section's pen, a new chat on the start page
   onNewChat?: () => void;
+  // Folder-aware agent resolver (SSH host offers + sshLocalAgents) so row fork menus match the chat header
+  forkAgentsFor?: (cwd: string) => AgentInfo[];
 }
 
 // The drag payload's type: WebKit starts no drag without data. Telling a row's drag goes by `held`, not by this type
@@ -625,8 +630,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     pin: s => { onPin(s.id, !s.pinned); patchSearch(s.id, { pinned: !s.pinned }); },
     archive: (s, archived) => { onArchive?.(s.id, archived); patchSearch(s.id, { archived }); },
     unread: (s, unread) => { onUnread?.(s.id, unread); patchSearch(s.id, { state: unread ? 'unread' : undefined, unread }); },
-    fork: onFork ? (s, agent) => onFork(s.id, agent) : undefined,
-    forkTargets: onFork ? s => forkTargets(agents, s.agent) : undefined,
+    fork: onFork ? (s, agent, branch) => onFork(s.id, agent, branch) : undefined,
+    forkTargets: onFork ? s => forkTargets(forkAgentsFor ? forkAgentsFor(s.cwd) : agents, s.agent) : undefined,
     move: (s, to) => onMove?.(s.id, to),
     export: (s, format) => onExport?.(s.id, format),
     copy: (s, what) => onCopy?.(s.id, what),
@@ -643,7 +648,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     },
     dragEnd: () => { holdSession(undefined); end(); },
   };
-  const renderItem = (s: SessionSummary, inCategory = false) => {
+  const renderItem = (s: SessionSummary, inCategory = false, branchChild = false) => {
     const cwd = projectOf(s.cwd);
     const chat = isChat(s.cwd);
     const rowIndent: RowIndent | undefined = flat || chat || (s.pinned && !pinnedHere(s))
@@ -667,6 +672,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         project={chat ? (flat ? t('session.group.chats') : undefined) : flat ? (desktop || !here(s) ? nameOfProject(cwd) : undefined) : desktop || here(s) || (grouped && (!s.pinned || pinnedHere(s))) ? undefined : nameOfProject(cwd)}
         model={view.model ? s.model?.name : undefined}
         indent={rowIndent}
+        branchChild={branchChild}
         editing={editing === s.id}
         dragging={dragged === s.id}
         actions={rowActions}
@@ -687,6 +693,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     );
   };
 
+  const keepSession = (x: SessionSummary) => x.id === editing || x.id === dragged || (held?.kind === 'session' && x.id === held.id);
   // The rows of one run, a long one by chunk (RowChunk). `run` names the run among its siblings' keys
   const rowsOf = (list: SessionSummary[], run = 'chunk', inCategory = false) => {
     const draw = (s: SessionSummary) => renderItem(s, inCategory);
@@ -695,7 +702,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     for (let at = LEAD_ROWS, n = 0; at < list.length; at += CHUNK_ROWS, n++) {
       const part = list.slice(at, at + CHUNK_ROWS);
       rows.push(
-        <RowChunk key={`${run}:${n}`} count={part.length} first={n === 0} keep={part.some(x => x.id === editing || x.id === dragged || (held?.kind === 'session' && x.id === held.id))}>
+        <RowChunk key={`${run}:${n}`} count={part.length} first={n === 0} keep={part.some(keepSession)}>
           {() => part.map(draw)}
         </RowChunk>,
       );
@@ -745,15 +752,22 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     );
   };
 
+  const forkCutOpts = (key: string, list: SessionSummary[], indent?: RowIndent) => ({
+    key, list, indent, desktop, per: view.per, activeId, editingId: editing, keepSession, projectOf,
+    more, closingMore, liveKeep: LIVE_KEEP, needsAttention, isLive, nameOf, stepMore, renderItem,
+  });
+
   // A project's body: its loose sessions (the zone that takes a session out of its category), then its categories.
   // Desktop: the latest few of `list`, the active one when it is older than those, the rest folded behind one row whose
   // page count `key` keeps; a search lists every match, while the view menu's filters keep the cut
   const cutRows = (key: string, list: SessionSummary[], indent?: RowIndent) => {
+    if (!q && !flat && list.some(s => s.branchOf)) {
+      const groupedRows = renderGroupedCut(forkCutOpts(key, list, indent));
+      if (groupedRows) return groupedRows;
+    }
     const inCategory = indent === 'category' || indent === 'nested';
     const cut = desktop && !q && view.per ? view.per : list.length;
     const extra = more.get(key) ?? 0;
-    // Keep attention and the active session outside "more", in list order, without opening all rows before them.
-    // Only pure running / background work is capped; unread replies still surface while background work continues.
     const beyond = list.slice(cut + extra);
     const live = beyond.filter(s => isLive(s) && !needsAttention(s));
     const kept = new Set(beyond.filter(needsAttention));
@@ -775,11 +789,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         </MorePageFold>,
       );
     }
-    // A flat keyed array, not a fragment: a project's pinned rows are its siblings, so a row pinned or unpinned in place
-    // keeps its element (renderBody)
     return [
       ...rowsOf(list.slice(0, cut), key, inCategory),
-      // Mount only opened pages (and briefly those collapsing) rather than pre-creating closed folds for all hidden history.
       ...foldPages,
       ...late.map(s => renderItem(s, inCategory)),
       rest.length > 0 && <MoreRow key="more" group={key} indent={indent} open={shown >= rest.length} rest={rest} offset={shown} nameOf={nameOf} onToggle={() => stepMore(key, rest.length)} />,
@@ -935,7 +946,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     ? flatGroups.map((g, i) => (
       <div key={g.key || 'all'} role="group" aria-label={flatLabel(g) || undefined} className={cn('flex flex-col', i > 0 && 'mt-gap')}>
         {flatLabel(g) && <div className="flex min-h-row items-center gap-gap px-2 text-3 text-fg-3"><span className="min-w-0 truncate">{flatLabel(g)}</span></div>}
-        {rowsOf(g.sessions)}
+        {(!q && renderFlatForkGroups(forkCutOpts(g.key || 'all', g.sessions))) || rowsOf(g.sessions, g.key || 'all')}
       </div>
     ))
     : tree.grouped ? unsectioned.map(renderProject) : tree.projects.map(p => <Fragment key={p.cwd}>{renderBody(p)}</Fragment>));
@@ -959,7 +970,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   const layoutActive = desktop ? activeId : undefined;
   const layout = useMemo(() => [
     layoutOf(tree, folded, more, layoutActive), group, order, view.per,
-    flatGroups.map(g => `${g.key}:${g.sessions.map(s => s.id).join()}`).join(';'),
+    flatGroups.map(g => `${g.key}:${g.sessions.map(s => s.branchOf ? `${s.id}^${s.branchOf}` : s.id).join()}`).join(';'),
     sectionNodes.map(n => `${n.section.id}${n.section.collapsed ?? ''}:${n.projects.map(p => p.cwd).join()}`).join(';'),
     pluginRowsSignature(pluginRowGroups),
   ].join('|'), [tree, folded, more, layoutActive, group, order, view.per, flatGroups, sectionNodes, pluginRowGroups]);

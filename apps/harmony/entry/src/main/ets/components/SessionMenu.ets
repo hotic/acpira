@@ -27,6 +27,8 @@ export class ChatEntries {
 }
 
 const FORK: string = 'fork';
+const FORK_BRANCH: string = 'forkBranch';
+const FORK_SIBLING: string = 'forkSibling';
 const COPY: string = 'copy';
 const EXPORT: string = 'export';
 const MOVE: string = 'move';
@@ -149,6 +151,8 @@ export struct SessionMenu {
         this.top()
       } else if (this.level === FORK) {
         this.forkLevel()
+      } else if (this.level === FORK_BRANCH || this.level === FORK_SIBLING) {
+        this.forkAgentsLevel(this.level === FORK_BRANCH)
       } else if (this.level === COPY) {
         this.copyLevel()
       } else if (this.level === EXPORT) {
@@ -199,13 +203,17 @@ export struct SessionMenu {
     })
     MenuRow({ text: t('common.rename'), icon: 'pencil', tag: 'menu.rename', onTap: () => this.rename() })
     if (this.canFork()) {
-      if (this.forkTargets().length > 1) {
+      if (this.model.chat.supportsForkBranch() || this.forkTargets().length > 1) {
         MenuRow({ text: t('session.fork'), icon: 'chevronRight', tag: 'menu.fork', onTap: () => { this.level = FORK; } })
-      } else {
+      } else if (this.forkTargets().length === 1) {
         MenuRow({
           text: t('session.fork'), icon: 'gitBranch', tag: 'menu.fork',
+          subtitle: this.forkTargets()[0].available === false ? t('agent.notInstalled') : undefined,
           selectable: this.forkTargets()[0].available !== false,
-          onTap: () => this.pick(() => this.model.chat.forkSession(this.sessionId, this.forkTargets()[0].id))
+          onTap: () => {
+            const only = this.forkTargets()[0];
+            if (only !== undefined) this.pick(() => this.model.chat.forkSession(this.sessionId, only.id, false));
+          }
         })
       }
     }
@@ -254,6 +262,45 @@ export struct SessionMenu {
   forkLevel() {
     MenuBack({ title: t('session.fork'), onTap: () => { this.level = ''; } })
     MenuGap()
+    if (!this.model.chat.supportsForkBranch()) {
+      ForEach(this.forkTargets(), (agent: AgentInfo) => {
+        MenuRow({
+          text: agent.name,
+          subtitle: agent.available === false ? t('agent.notInstalled') : undefined,
+          agent: agent.id,
+          agentName: agent.name,
+          selectable: agent.available !== false,
+          tag: `menu.fork.${agent.id}`,
+          onTap: () => this.pick(() => this.model.chat.forkSession(this.sessionId, agent.id, false))
+        })
+      }, (agent: AgentInfo) => agent.id)
+    } else if (this.forkTargets().length > 1) {
+      MenuRow({ text: t('session.fork.branch'), icon: 'chevronRight', tag: 'menu.fork.branch', onTap: () => { this.level = FORK_BRANCH; } })
+      MenuRow({ text: t('session.fork.sibling'), icon: 'chevronRight', tag: 'menu.fork.sibling', onTap: () => { this.level = FORK_SIBLING; } })
+    } else if (this.forkTargets().length === 1) {
+      MenuRow({
+        text: t('session.fork.branch'), icon: 'gitBranch', tag: 'menu.fork.branch',
+        selectable: this.forkTargets()[0].available !== false,
+        onTap: () => {
+          const only = this.forkTargets()[0];
+          if (only !== undefined) this.pick(() => this.model.chat.forkSession(this.sessionId, only.id, true));
+        }
+      })
+      MenuRow({
+        text: t('session.fork.sibling'), icon: 'gitBranch', tag: 'menu.fork.sibling',
+        selectable: this.forkTargets()[0].available !== false,
+        onTap: () => {
+          const only = this.forkTargets()[0];
+          if (only !== undefined) this.pick(() => this.model.chat.forkSession(this.sessionId, only.id, false));
+        }
+      })
+    }
+  }
+
+  @Builder
+  forkAgentsLevel(branch: boolean) {
+    MenuBack({ title: t(branch ? 'session.fork.branch' : 'session.fork.sibling'), onTap: () => { this.level = FORK; } })
+    MenuGap()
     ForEach(this.forkTargets(), (agent: AgentInfo) => {
       MenuRow({
         text: agent.name,
@@ -262,7 +309,7 @@ export struct SessionMenu {
         agentName: agent.name,
         selectable: agent.available !== false,
         tag: `menu.fork.${agent.id}`,
-        onTap: () => this.pick(() => this.model.chat.forkSession(this.sessionId, agent.id))
+        onTap: () => this.pick(() => this.model.chat.forkSession(this.sessionId, agent.id, branch))
       })
     }, (agent: AgentInfo) => agent.id)
   }

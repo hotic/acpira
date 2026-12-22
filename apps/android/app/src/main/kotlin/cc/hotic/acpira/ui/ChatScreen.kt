@@ -251,7 +251,7 @@ fun ChatScreen(model: AppModel, id: String) {
   val turnActions = remember(id) {
     TurnHandlers(
       retry = { model.retryTurn(id) },
-      fork = { turn, agent -> model.fork(id, turn, agent) },
+      fork = { turn, agent, branch -> model.fork(id, turn, agent, branch = branch) },
       toast = model::showToast,
     )
   }

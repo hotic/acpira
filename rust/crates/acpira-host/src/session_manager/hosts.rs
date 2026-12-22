@@ -46,6 +46,8 @@ use self::takeover::TakeOverOutcome;
 pub const HANDOVER_FEATURE: &str = "sessionHandOver";
 /// Feature name advertised by `helloOk` when `forkSession` accepts an omitted `turnIndex` (last forkable reply)
 pub const FORK_LATEST_FEATURE: &str = "forkLatest";
+/// Feature name advertised by `helloOk` when `forkSession` accepts `branch: true` to nest a sub-branch under its root
+pub const FORK_BRANCH_FEATURE: &str = "forkBranch";
 
 use self::blobs::without_blobs;
 

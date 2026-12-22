@@ -174,6 +174,8 @@ class AppModel(
   val supportsUsage: Boolean get() = !live || "usage" in engineFeatures
   /** The engine accepts `forkSession` without `turnIndex` and forks from the last forkable reply */
   val supportsForkLatest: Boolean get() = !live || "forkLatest" in engineFeatures
+  /** The engine accepts `branch: true` on `forkSession` to nest a sub-branch under its root */
+  val supportsForkBranch: Boolean get() = !live || "forkBranch" in engineFeatures
   /** Whether a session row's menu can offer Fork (any session on a current engine / demo, else cached view with a forkable turn) */
   fun canForkSession(id: String): Boolean = supportsForkLatest || views[id]?.let(::lastForkableTurn) != null
 
@@ -623,13 +625,17 @@ class AppModel(
    * transcript through that turn (apps/ios AppModel `fork` / `engineFork`). [turnIndex] counts from the session's first
    * turn (`turnsBefore` in for a windowed view). [agent] is explicit when the fork picker was used.
    */
-  fun fork(sessionId: String, turnIndex: Int? = null, agent: String? = null, fromList: Boolean = false) {
+  fun fork(sessionId: String, turnIndex: Int? = null, agent: String? = null, branch: Boolean = false, fromList: Boolean = false) {
     val opened: (String) -> Unit = { id ->
       if (fromList && listInSidebar) path.clear()
       path.add(Screen.Chat(id))
       showToast(t("mobile.forked"))
     }
     if (live) {
+      if (branch && !supportsForkBranch) {
+        showToast(t("host.forkBranchUnsupported", "host" to (computer ?: t("host.sessionCopyAnother"))))
+        return
+      }
       val wireTurn = when {
         turnIndex != null -> {
           val source = views[sessionId] ?: return
@@ -643,14 +649,16 @@ class AppModel(
         }
       }
       awaiting = (feed.views.kept + listOfNotNull(feed.views.current?.id, sessionId)).toSet() to opened
-      post(WebviewMsg.ForkSession(sessionId, wireTurn, agent))
+      post(WebviewMsg.ForkSession(sessionId, wireTurn, agent, if (branch) true else null))
       return
     }
     val source = views[sessionId] ?: run { showToast(t("host.forkEmpty")); return }
     val resolved = turnIndex ?: lastForkableTurn(source) ?: run { showToast(t(if (source.running) "host.forkRunning" else "host.forkEmpty")); return }
     val at = resolved - source.turnsBefore
     if (at !in source.turns.indices) return
-    val (forkView, summary) = demoFork(source, at, "demo-${++demoSeq}", now().toString(), agent)
+    val sourceSummary = summaries.firstOrNull { it.id == sessionId }
+    val branchOf = if (branch) sourceSummary?.branchOf ?: sessionId else null
+    val (forkView, summary) = demoFork(source, at, "demo-${++demoSeq}", now().toString(), agent, branchOf, branch && sourceSummary?.branchOf != null)
     views[forkView.id] = forkView
     summaries = listOf(summary) + summaries
     opened(forkView.id)
@@ -1116,12 +1124,12 @@ private fun sessionOf(action: WebviewMsg): String? = when (action) {
 /** Where [AppModel.hostControls] keeps an agent's answer for a folder on an SSH host (`ssh://<alias>/<path>`); null otherwise */
 fun hostControlsKey(agent: String, cwd: String?): String? = cwd?.takeIf { it.startsWith("ssh://") }?.let { "$it\n$agent" }
 
-private fun demoFork(source: SessionView, at: Int, id: String, stamp: String, agent: String?): Pair<SessionView, SessionSummary> {
+private fun demoFork(source: SessionView, at: Int, id: String, stamp: String, agent: String?, branchOf: String?, keepTitle: Boolean): Pair<SessionView, SessionSummary> {
   val target = agent ?: source.agent
-  val title = t("session.forkTitle", "title" to source.title)
+  val title = if (keepTitle) source.title else t("session.forkTitle", "title" to source.title)
   val view = source.copy(
     id = id, agent = target, title = title, turns = source.turns.take(at + 1), running = false, queued = null, createdAt = stamp, updatedAt = stamp,
   )
-  val summary = SessionSummary(id = id, title = title, agent = target, cwd = source.cwd, updatedAt = stamp, accountId = source.accountId)
+  val summary = SessionSummary(id = id, title = title, agent = target, cwd = source.cwd, updatedAt = stamp, accountId = source.accountId, branchOf = branchOf)
   return view to summary
 }

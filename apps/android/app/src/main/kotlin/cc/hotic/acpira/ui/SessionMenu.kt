@@ -107,14 +107,21 @@ fun SessionMenu(
       )?.takeIf { it.canTakeOverLocal }
     } else null
     val forkAgents = model.forkTargets(sessionAgent)
+    val supportsForkBranch = model.supportsForkBranch
     val canFork = forkAgents.isNotEmpty() && if (chat != null) {
       val hasTurn = view != null && lastForkableTurn(view) != null
       hasTurn || (view?.earlier != null && model.supportsForkLatest)
     } else {
       model.canForkSession(id)
     }
+    // Reset stale fork submenu levels if agent targets disappear or feature capability changes while the menu is open
+    val activeLevel = when (level) {
+      FORK -> if (canFork && (supportsForkBranch || forkAgents.size > 1)) FORK else null
+      FORK_BRANCH, FORK_SIBLING -> if (canFork && supportsForkBranch && forkAgents.size > 1) level else null
+      else -> level
+    }
     val pick = { action: () -> Unit -> close(); action() }
-    when (val at = level) {
+    when (val at = activeLevel) {
       null -> {
         if (chat?.account != null || chat?.changes != null) {
           chat.account?.let { AppMenuItem(t("common.account"), onClick = { pick(it) }, icon = { MenuGlyph("userRound") }) }
@@ -137,15 +144,20 @@ fun SessionMenu(
         )
         AppMenuItem(t("common.rename"), onClick = { pick(onRename) }, icon = { MenuGlyph("pencil") }, modifier = Modifier.testTag("menu.rename"))
         if (canFork) {
-          if (forkAgents.size > 1) {
+          if (supportsForkBranch || forkAgents.size > 1) {
             AppMenuItem(t("session.fork"), onClick = { level = FORK }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.fork"))
           } else {
-            val only = forkAgents.first()
-            AppMenuItem(
-              t("session.fork"), enabled = only.available != false,
-              onClick = { pick { model.fork(id, agent = only.id, fromList = chat == null) } },
-              icon = { MenuGlyph("gitBranch") }, modifier = Modifier.testTag("menu.fork"),
-            )
+            val only = forkAgents.firstOrNull()
+            if (only != null) {
+              AppMenuItem(
+                t("session.fork"),
+                subtitle = if (only.available == false) t("agent.notInstalled") else null,
+                onClick = { pick { model.fork(id, agent = only.id, branch = false, fromList = chat == null) } },
+                enabled = only.available != false,
+                icon = { MenuGlyph("gitBranch") },
+                modifier = Modifier.testTag("menu.fork"),
+              )
+            }
           }
         }
         AppMenuItem(t("session.copy"), onClick = { level = COPY }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.copy"))
@@ -176,11 +188,46 @@ fun SessionMenu(
       FORK -> {
         AppMenuBack(t("session.fork"), onClick = { level = null })
         AppMenuGap()
+        if (supportsForkBranch) {
+          val kindItem: @Composable (Boolean, String, String) -> Unit = { branch, label, targetLevel ->
+            if (forkAgents.size > 1) {
+              AppMenuItem(label, onClick = { level = targetLevel }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.fork.$targetLevel"))
+            } else {
+              val only = forkAgents.firstOrNull()
+              AppMenuItem(
+                label,
+                subtitle = if (only?.available == false) t("agent.notInstalled") else null,
+                onClick = { if (only != null) pick { model.fork(id, agent = only.id, branch = branch, fromList = chat == null) } },
+                enabled = only != null && only.available != false,
+                icon = { MenuGlyph("gitBranch") },
+                modifier = Modifier.testTag("menu.fork.$targetLevel"),
+              )
+            }
+          }
+          kindItem(true, t("session.fork.branch"), FORK_BRANCH)
+          kindItem(false, t("session.fork.sibling"), FORK_SIBLING)
+        } else {
+          for (target in forkAgents) {
+            AppMenuItem(
+              target.name,
+              subtitle = if (target.available == false) t("agent.notInstalled") else null,
+              onClick = { pick { model.fork(id, agent = target.id, branch = false, fromList = chat == null) } },
+              enabled = target.available != false,
+              icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
+              modifier = Modifier.testTag("menu.fork.${target.id}"),
+            )
+          }
+        }
+      }
+      FORK_BRANCH, FORK_SIBLING -> {
+        val branch = level == FORK_BRANCH
+        AppMenuBack(t(if (branch) "session.fork.branch" else "session.fork.sibling"), onClick = { level = FORK })
+        AppMenuGap()
         for (target in forkAgents) {
           AppMenuItem(
             target.name,
             subtitle = if (target.available == false) t("agent.notInstalled") else null,
-            onClick = { pick { model.fork(id, agent = target.id, fromList = chat == null) } },
+            onClick = { pick { model.fork(id, agent = target.id, branch = branch, fromList = chat == null) } },
             enabled = target.available != false,
             icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
             modifier = Modifier.testTag("menu.fork.${target.id}"),
@@ -442,6 +489,8 @@ fun SectionPromptDialog(dialogTitle: String, initial: String, allowBlank: Boolea
 }
 
 private const val FORK = "fork"
+private const val FORK_BRANCH = "forkBranch"
+private const val FORK_SIBLING = "forkSibling"
 private const val COPY = "copy"
 private const val EXPORT = "export"
 private const val MOVE = "move"

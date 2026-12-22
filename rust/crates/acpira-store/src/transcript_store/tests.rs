@@ -840,6 +840,7 @@ async fn load_lineage_head_reads_listed_records_and_skips_trashed_or_invalid() {
     turn_index: 3,
     agent: None,
     model: None,
+    branch_of: None,
   });
   s.flush(Arc::new(child)).await.unwrap();
 
@@ -888,6 +889,7 @@ async fn load_lineage_head_respects_newer_whole_file_and_rewritten_stub() {
     turn_index: 1,
     agent: None,
     model: None,
+    branch_of: None,
   });
   std::fs::write(&path, serde_json::to_vec(&newer).unwrap()).unwrap();
   let fresh = store(dir.path());

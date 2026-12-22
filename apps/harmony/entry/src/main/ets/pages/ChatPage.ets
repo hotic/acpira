@@ -9,7 +9,7 @@ import { canEditPrompts, dockPlan, goalHeadActions, openQuestion, pendingPlanRev
 import { ModelChoices } from '../logic/ModelChoices';
 import { MentionPersona, SlashCommands } from '../logic/SlashCommands';
 import { Lucide } from '../components/Glyphs';
-import { MenuCard, MenuCaption, MenuRow, menuOptions } from '../components/Menu';
+import { MenuBack, MenuCard, MenuCaption, MenuGap, MenuRow, menuOptions } from '../components/Menu';
 import {
   AgentHeadItem, AgentMessage, AgentReplyPieceItem, AgentTailItem, buildThreadRows, ThreadRow, UserBubble
 } from '../components/TurnViews';
@@ -91,6 +91,7 @@ export struct ChatPage {
   @Local scrolled: boolean = false;
   @Local accountOpen: boolean = false;
   @Local forkOpen: boolean = false;
+  @Local forkKind: string = '';
   @Local forkIndex: number = 0;
   private scroller: Scroller = new Scroller();
   private atEnd: boolean = true;
@@ -357,7 +358,7 @@ export struct ChatPage {
         Row()
           .width(Metrics.hairline)
           .height(Metrics.hairline)
-          .bindMenu(this.forkOpen, this.forkAgentMenu(), menuOptions(() => { this.forkOpen = false; }, Placement.BottomRight))
+          .bindMenu(this.forkOpen, this.forkAgentMenu(), menuOptions(() => { this.forkOpen = false; this.forkKind = ''; }, Placement.BottomRight))
       }
 
       if (this.model.view === undefined && this.model.unavailable !== undefined) {
@@ -686,7 +687,9 @@ export struct ChatPage {
   }
 
   private openForkPicker(index: number): void {
+    if (this.forkAgentTargets().length === 0) return;
     this.forkIndex = index;
+    this.forkKind = '';
     this.forkOpen = true;
   }
 
@@ -701,17 +704,62 @@ export struct ChatPage {
   @Builder
   forkAgentMenu() {
     MenuCard() {
-      MenuCaption({ title: t('common.agent') })
-      ForEach(this.forkAgentTargets(), (agent: AgentInfo) => {
-        MenuRow({
-          text: agent.name, agent: agent.id, agentName: agent.name,
-          selectable: agent.available !== false,
-          onTap: () => {
-            this.forkOpen = false;
-            this.model.chat.fork(this.forkIndex, agent.id);
-          }
-        })
-      }, (agent: AgentInfo) => agent.id)
+      if (!this.model.chat.supportsForkBranch()) {
+        MenuCaption({ title: t('turn.fork') })
+        ForEach(this.forkAgentTargets(), (agent: AgentInfo) => {
+          MenuRow({
+            text: agent.name, agent: agent.id, agentName: agent.name,
+            selectable: agent.available !== false,
+            onTap: () => {
+              this.forkOpen = false;
+              this.forkKind = '';
+              this.model.chat.fork(this.forkIndex, agent.id, false);
+            }
+          })
+        }, (agent: AgentInfo) => agent.id)
+      } else if (this.forkKind === '') {
+        MenuCaption({ title: t('turn.fork') })
+        if (this.forkAgentTargets().length > 1) {
+          MenuRow({ text: t('session.fork.branch'), icon: 'chevronRight', onTap: () => { this.forkKind = 'branch'; } })
+          MenuRow({ text: t('session.fork.sibling'), icon: 'chevronRight', onTap: () => { this.forkKind = 'sibling'; } })
+        } else if (this.forkAgentTargets().length === 1) {
+          MenuRow({
+            text: t('session.fork.branch'), icon: 'gitBranch',
+            selectable: this.forkAgentTargets()[0].available !== false,
+            onTap: () => {
+              const only = this.forkAgentTargets()[0];
+              this.forkOpen = false;
+              this.forkKind = '';
+              if (only !== undefined) this.model.chat.fork(this.forkIndex, only.id, true);
+            }
+          })
+          MenuRow({
+            text: t('session.fork.sibling'), icon: 'gitBranch',
+            selectable: this.forkAgentTargets()[0].available !== false,
+            onTap: () => {
+              const only = this.forkAgentTargets()[0];
+              this.forkOpen = false;
+              this.forkKind = '';
+              if (only !== undefined) this.model.chat.fork(this.forkIndex, only.id, false);
+            }
+          })
+        }
+      } else {
+        MenuBack({ title: t(this.forkKind === 'branch' ? 'session.fork.branch' : 'session.fork.sibling'), onTap: () => { this.forkKind = ''; } })
+        MenuGap()
+        ForEach(this.forkAgentTargets(), (agent: AgentInfo) => {
+          MenuRow({
+            text: agent.name, agent: agent.id, agentName: agent.name,
+            selectable: agent.available !== false,
+            onTap: () => {
+              const branch = this.forkKind === 'branch';
+              this.forkOpen = false;
+              this.forkKind = '';
+              this.model.chat.fork(this.forkIndex, agent.id, branch);
+            }
+          })
+        }, (agent: AgentInfo) => agent.id)
+      }
     }
   }
 

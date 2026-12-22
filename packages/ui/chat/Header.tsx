@@ -74,13 +74,15 @@ export interface HeaderProps {
   narrow?: boolean;
   // Metadata of a plugin-hosted virtual view (`plugin:<plugin>:<id>`): adds lead / subtitle and hides local session controls
   pluginView?: PluginSessionView;
+  // Folder-aware agent resolver handed to the history popover's SessionList so SSH fork menus match Header
+  forkAgentsFor?: (cwd: string) => AgentInfo[];
 }
 
 // Header: a plain text title on the left (sharing the conversation flow's left edge), account / session history / new session icons on the right
 // A narrow session panel gets a drawer toggle; collapsed navigation uses the history popover.
 // The person icon is the account layer's home (login state, switching, adding) for the current agent only; agents without accounts have no person icon.
 // The plus menu lists the enabled agents in the configured order (acpira.agentOrder / acpira.disabledAgents)
-export const Header = memo(function Header({ title, sessions, activeSession, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, runDevice, canTakeOverLocal, canFork, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView }: HeaderProps) {
+export const Header = memo(function Header({ title, sessions, activeSession, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, runDevice, canTakeOverLocal, canFork, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView, forkAgentsFor }: HeaderProps) {
   useLocale();
   const desktop = useDesktop();
   const narrowDesk = desktop && !!narrow;
@@ -264,9 +266,9 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
         {sessionPanel === 'hidden' && <Popover.Root open={historyOpen} onOpenChange={setHistoryOpen}>
           <Popover.Trigger render={<IconButton data-part="header-history" title={t('session.history')} aria-label={t('session.history')}><History strokeWidth={1.5} /></IconButton>} />
           <Popover.Portal><Popover.Positioner side="bottom" align="end" width="xl"><Popover.Popup initialFocus={interaction => interaction === 'keyboard'}>
-            <SessionList sessions={sessions} agents={agents} activeId={activeSessionId} workspace={workspace} scope={sessionScope}
+            <SessionList sessions={sessions} agents={agents} forkAgentsFor={forkAgentsFor} activeId={activeSessionId} workspace={workspace} scope={sessionScope}
               onSelect={id => { on.selectSession(id); setHistoryOpen(false); }}
-              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onFork={on.forkSession ? (id, a) => { on.forkSession!(id, undefined, a); setHistoryOpen(false); } : undefined} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession} onTakeOverLocal={on.takeOverLocal}
+              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onFork={on.forkSession ? (id, a, b) => { on.forkSession!(id, undefined, a, b); setHistoryOpen(false); } : undefined} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession} onTakeOverLocal={on.takeOverLocal}
               activeAgent={agent.id} nativeSessions={nativeSessions} onListNative={on.listNativeSessions} onImportNative={on.importNativeSession}
               onSearch={on.searchSessions}
               categories={categories} onFile={on.setSessionCategory} onCategoryOp={on.categoryOp} onMarkAllRead={on.markAllRead}
@@ -285,7 +287,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
             onTakeOverLocal={takeOverHere}
             onPin={() => on.pinSession(activeSessionId, !(activeSummary?.pinned))}
             onUnread={on.setSessionUnread ? unread => on.setSessionUnread!(activeSessionId, unread) : undefined}
-            onFork={canFork && on.forkSession ? a => on.forkSession!(activeSessionId, undefined, a) : undefined}
+            onFork={canFork && on.forkSession ? (a, b) => on.forkSession!(activeSessionId, undefined, a, b) : undefined}
             forkTargets={canFork && on.forkSession ? () => forkTargets(agents, activeSummary?.agent ?? agent.id) : undefined}
             onArchive={on.archiveSession ? archived => on.archiveSession!(activeSessionId, archived) : undefined}
             onExport={on.exportSession ? format => on.exportSession!(activeSessionId, format) : undefined}

@@ -1,5 +1,5 @@
 import {
-  AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, SessionView, Turn, viewWithTurns
+  AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, SessionSummary, SessionView, Turn, viewWithTurns
 } from '../wire/Wire';
 import { WebviewMsg } from '../wire/EngineClient';
 import { ProjectFile } from './ProjectFile';
@@ -57,10 +57,11 @@ export interface ChatHost {
 /** A fork also moves the chat page to the session it makes */
 export interface ChatActionsHost extends ChatHost {
   readonly engineFeatures: string[];
+  readonly summaries: SessionSummary[];
   toast: string | undefined;
   heldView(id: string): SessionView | undefined;
-  requestFork(id: string, turnIndex?: number, agent?: string): void;
-  openDemoFork(fork: SessionView): void;
+  requestFork(id: string, turnIndex?: number, agent?: string, branch?: boolean): void;
+  openDemoFork(fork: SessionView, branchOf?: string): void;
 }
 
 /** What the open chat's cards, docks and stop button ask of its session. */
@@ -211,6 +212,10 @@ export class ChatActions {
     return !this.host.live || this.host.engineFeatures.includes('forkLatest');
   }
 
+  supportsForkBranch(): boolean {
+    return !this.host.live || this.host.engineFeatures.includes('forkBranch');
+  }
+
   canForkSession(id: string): boolean {
     if (this.supportsForkLatest()) return true;
     const view = this.host.heldView(id);
@@ -232,10 +237,14 @@ export class ChatActions {
   }
 
   /** Fork `id` from its last forkable reply (used by session list long-press and chat header menus). */
-  forkSession(id: string, agent?: string): void {
+  forkSession(id: string, agent?: string, branch?: boolean): void {
     if (this.host.live) {
+      if (branch === true && !this.supportsForkBranch()) {
+        this.host.toast = t('host.forkBranchUnsupported', new Map<string, string>([['host', t('host.sessionCopyAnother')]]));
+        return;
+      }
       if (this.supportsForkLatest()) {
-        this.host.requestFork(id, undefined, agent);
+        this.host.requestFork(id, undefined, agent, branch);
         return;
       }
       const view = this.host.heldView(id);
@@ -248,7 +257,7 @@ export class ChatActions {
         this.host.toast = t(view.running ? 'host.forkRunning' : 'host.forkEmpty');
         return;
       }
-      this.host.requestFork(id, index, agent);
+      this.host.requestFork(id, index, agent, branch);
       return;
     }
     const view = this.host.heldView(id);
@@ -261,34 +270,42 @@ export class ChatActions {
       this.host.toast = t(view.running ? 'host.forkRunning' : 'host.forkEmpty');
       return;
     }
-    this.finishDemoFork(view, index - earlierTurns(view), agent);
+    this.finishDemoFork(view, index - earlierTurns(view), agent, branch);
   }
 
   /**
    * Fork from a turn (`turnIndex` counted from the session's first turn): a new session holding the transcript up to
    * and including it, opened in place of this one
    */
-  fork(turnIndex: number, agent?: string): void {
+  fork(turnIndex: number, agent?: string, branch?: boolean): void {
     const view = this.host.view;
     const at = turnIndex - earlierTurns(view);
     if (view === undefined || at < 0 || at >= view.turns.length) {
       return;
     }
     if (this.host.live) {
+      if (branch === true && !this.supportsForkBranch()) {
+        this.host.toast = t('host.forkBranchUnsupported', new Map<string, string>([['host', t('host.sessionCopyAnother')]]));
+        return;
+      }
       // The engine shows the fork it made: the chat opens on it (`session`, as a new session's)
-      this.host.requestFork(view.id, turnIndex, agent);
+      this.host.requestFork(view.id, turnIndex, agent, branch);
       return;
     }
-    this.finishDemoFork(view, at, agent);
+    this.finishDemoFork(view, at, agent, branch);
   }
 
-  private finishDemoFork(view: SessionView, at: number, agent?: string): void {
+  private finishDemoFork(view: SessionView, at: number, agent?: string, branch?: boolean): void {
     const fork = viewWithTurns(view, view.turns.slice(0, at + 1));
+    const source = this.host.summaries.find((s: SessionSummary) => s.id === view.id);
+    const branchOf = branch === true ? (source?.branchOf ?? view.id) : undefined;
     fork.id = `demo-fork-${++this.forkSeq}`;
     fork.agent = agent ?? view.agent;
-    fork.title = t('session.forkTitle', new Map<string, string>([['title', view.title]]));
+    fork.title = branch === true && source?.branchOf !== undefined
+      ? view.title
+      : t('session.forkTitle', new Map<string, string>([['title', view.title]]));
     fork.running = false;
     fork.queued = undefined;
-    this.host.openDemoFork(fork);
+    this.host.openDemoFork(fork, branchOf);
   }
 }

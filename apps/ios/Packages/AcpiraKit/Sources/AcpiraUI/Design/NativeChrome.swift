@@ -116,16 +116,35 @@ struct NativeSessionMenu: View {
     edit.append(.action(t("common.rename"), "pencil", perform: actions.rename))
     if let fork = actions.fork {
       let targets = actions.forkAgents
-      if targets.count > 1 {
-        edit.append(.menu(t("session.fork"), "arrow.triangle.branch") {
-          targets.map { target in
-            .agent(target) { fork(target.id) }
+      if !targets.isEmpty {
+        if actions.supportsForkBranch {
+          let kindEntry: (Bool, String, String) -> SessionMenuEntry = { branch, title, symbol in
+            if targets.count > 1 {
+              return .menu(title, symbol) {
+                targets.map { target in .agent(target) { fork(target.id, branch) } }
+              }
+            }
+            let only = targets[0]
+            return .action(title, symbol,
+                           subtitle: only.available == false ? t("agent.notInstalled") : nil,
+                           disabled: only.available == false) { fork(only.id, branch) }
           }
-        })
-      } else if let only = targets.first {
-        edit.append(.action(t("session.fork"), "arrow.triangle.branch",
-                            subtitle: only.available == false ? t("agent.notInstalled") : nil,
-                            disabled: only.available == false) { fork(only.id) })
+          edit.append(.menu(t("session.fork"), "arrow.triangle.branch") {
+            [
+              kindEntry(true, t("session.fork.branch"), "arrow.turn.down.right"),
+              kindEntry(false, t("session.fork.sibling"), "arrow.triangle.branch"),
+            ]
+          })
+        } else if targets.count > 1 {
+          edit.append(.menu(t("session.fork"), "arrow.triangle.branch") {
+            targets.map { target in .agent(target) { fork(target.id, false) } }
+          })
+        } else {
+          let only = targets[0]
+          edit.append(.action(t("session.fork"), "arrow.triangle.branch",
+                              subtitle: only.available == false ? t("agent.notInstalled") : nil,
+                              disabled: only.available == false) { fork(only.id, false) })
+        }
       }
     }
     edit.append(.menu(t("session.copy"), "doc.on.doc") {

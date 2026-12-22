@@ -87,6 +87,7 @@ struct ProtocolTests {
     try roundTrip(WebviewMsg.forkSession(sessionId: id, turnIndex: 1), #"{"type":"forkSession","sessionId":"\#(id)","turnIndex":1}"#)
     try roundTrip(WebviewMsg.forkSession(sessionId: id), #"{"type":"forkSession","sessionId":"\#(id)"}"#)
     try roundTrip(WebviewMsg.forkSession(sessionId: id, agent: "codex"), #"{"type":"forkSession","sessionId":"\#(id)","agent":"codex"}"#)
+    try roundTrip(WebviewMsg.forkSession(sessionId: id, turnIndex: 1, agent: "codex", branch: true), #"{"type":"forkSession","sessionId":"\#(id)","turnIndex":1,"agent":"codex","branch":true}"#)
     try roundTrip(WebviewMsg.deleteSession(id: id), #"{"type":"deleteSession","id":"\#(id)"}"#)
     try roundTrip(WebviewMsg.restoreSession(id: id), #"{"type":"restoreSession","id":"\#(id)"}"#)
   }

@@ -62,6 +62,7 @@ export interface WebviewMsg {
   answers?: Record<string, QuestionAnswer>;
   skip?: boolean;
   turnIndex?: number;
+  branch?: boolean;
   action?: string;
   objective?: string;
   retainedAttachments?: number[];

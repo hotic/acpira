@@ -46,6 +46,9 @@ pub struct SessionSummary {
   /// category carries any more (deleted in some window) reads as unfiled
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub category: Option<String>,
+  /// Root session id when this fork lives as a single-level sub-branch under it in the list; absent for sibling and legacy forks
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub branch_of: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub state: Option<SummaryState>,
   /// Only beside `Background`: a turn ended there that nobody has looked at yet (`Unread` itself would read as finished)

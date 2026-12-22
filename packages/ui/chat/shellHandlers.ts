@@ -89,8 +89,8 @@ export interface ShellHandlers {
   steerQueued?: (sessionId: string, id: string) => void;
   editQueued?: (sessionId: string, id: string, text: string, retainedAttachments: number[], attachments: Draft[]) => void;
   // Start a new session whose transcript is this session's turns through the given agent turn (absent: the last forkable
-  // reply). `agent`: the agent the fork continues on (the session's own for a plain fork)
-  forkSession?: (sessionId: string, turnIndex?: number, agent?: AgentId) => void;
+  // reply). `agent`: the agent the fork continues on (the session's own for a plain fork). `branch`: true nests under root
+  forkSession?: (sessionId: string, turnIndex?: number, agent?: AgentId, branch?: boolean) => void;
   // Write the session under the data dir's exports/; the toast that follows offers to open it
   exportSession?: (id: string, format: ExportFormat) => void;
   // The session in an export format (Markdown by default), without writing a file; rejects if it could not be read

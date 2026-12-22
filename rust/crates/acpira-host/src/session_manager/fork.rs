@@ -173,7 +173,7 @@ impl SessionManager {
   /// Fork from an agent turn (or the last forkable agent turn when `turn_index` is absent): a fresh session whose
   /// transcript is the source's turns up to that reply. `agent` moves the fork onto another agent, which starts the way
   /// a new session of it does (default account, remembered settings)
-  pub async fn fork_session(self: &Arc<Self>, v: &Arc<Viewer>, source_id: &str, turn_index: Option<i64>, agent: Option<String>) -> Result<()> {
+  pub async fn fork_session(self: &Arc<Self>, v: &Arc<Viewer>, source_id: &str, turn_index: Option<i64>, agent: Option<String>, branch: bool) -> Result<()> {
     if !is_session_id(source_id) {
       return Ok(());
     }
@@ -193,7 +193,7 @@ impl SessionManager {
         .values()
         .flatten()
         .any(|s| s.id == source_id && matches!(s.state, Some(SummaryState::Working | SummaryState::Waiting)));
-    self.fork_record(v, source, running, None, turn_index, agent).await
+    self.fork_record(v, source, running, None, turn_index, agent, branch).await
   }
 
   /// `fork_session` from the source's record. `host`: the source is a session of that SSH host's engine forked onto this
@@ -207,6 +207,7 @@ impl SessionManager {
     host: Option<&Arc<super::hosts::HostRun>>,
     turn_index: Option<i64>,
     agent: Option<String>,
+    branch: bool,
   ) -> Result<()> {
     let source_id = source.id.as_str();
     let idx = resolve_fork_turn(&source.turns, running, turn_index)?;
@@ -261,13 +262,27 @@ impl SessionManager {
       Some(_) => self.categories().host_filed.get(source_id).cloned(),
       None => source.category.clone(),
     };
+    // A sub-branch always attaches to the single top-level root (at most 1 level deep), even when forked from another sub-branch
+    let branch_of = branch.then(|| {
+      source
+        .forked_from
+        .as_ref()
+        .and_then(|f| f.branch_of.clone())
+        .unwrap_or_else(|| source.id.clone())
+    });
+    // Avoid stacking repeated "Fork: " prefixes when creating another sub-branch from an existing sub-branch
+    let title = if branch && source.forked_from.as_ref().and_then(|f| f.branch_of.as_ref()).is_some() {
+      clip(&source.title, RENAME_MAX)
+    } else {
+      clip(&tp("session.forkTitle", &[("title", &source.title)]), RENAME_MAX)
+    };
     let mut record = SessionRecord {
       id: random_uuid(),
       agent: agent_id,
       account_id,
       acp_session_id: None,
       cwd: source.cwd.clone(),
-      title: clip(&tp("session.forkTitle", &[("title", &source.title)]), RENAME_MAX),
+      title,
       created_at: now.clone(),
       updated_at: now,
       turns,
@@ -280,7 +295,13 @@ impl SessionManager {
       renamed: false,
       history_pending: true,
       history_context: true,
-      forked_from: Some(ForkedFrom { session_id: source.id.clone(), turn_index, agent: target.as_ref().map(|_| source.agent.clone()), model }),
+      forked_from: Some(ForkedFrom {
+        session_id: source.id.clone(),
+        turn_index,
+        agent: target.as_ref().map(|_| source.agent.clone()),
+        model,
+        branch_of,
+      }),
       import_pending: false,
       imported_from: None,
       subagents: (!subagents.is_empty()).then_some(subagents),

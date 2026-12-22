@@ -487,7 +487,7 @@ impl SessionManager {
         self.emit_sessions();
       }
       W::MoveSession { id, cwd, category } => self.move_session(Some(v), &id, cwd, category).await?,
-      W::ForkSession { session_id, turn_index, agent } => self.fork_session(v, &session_id, turn_index, agent).await?,
+      W::ForkSession { session_id, turn_index, agent, branch } => self.fork_session(v, &session_id, turn_index, agent, branch.unwrap_or(false)).await?,
       W::ObserveSubagent { session_id, subagent_id } => {
         {
           let mut vs = v.state.lock();

@@ -2,7 +2,7 @@ import { SessionSection, SessionSummary } from '../wire/Wire';
 import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
-import { Pressing, remoteAlias, searchParts, sessionTimeSample } from '../store/SessionLogic';
+import { Pressing, remoteAlias, searchParts, sessionTimeSample, stripForkPrefix } from '../store/SessionLogic';
 import { AgentMark, Lucide } from './Glyphs';
 import { StateMark } from './StateMark';
 import { SessionMenu } from './SessionMenu';
@@ -51,6 +51,10 @@ export struct SessionRowItem {
   @Param terms: string[] = [];
   @Param divider: boolean = false;
   @Param nested: boolean = false;
+  @Param isBranch: boolean = false;
+  @Param branchFirst: boolean = false;
+  @Param branchLast: boolean = false;
+  @Param branchParentTall: boolean = false;
   @Param active: boolean = false;
 
   /** A finger is down on the row */
@@ -66,17 +70,32 @@ export struct SessionRowItem {
     })
   }
 
+  private displayTitle(): string {
+    if (!this.isBranch) {
+      return this.session.title;
+    }
+    return stripForkPrefix(this.session.title, t('session.forkTitle', new Map<string, string>([['title', '']])));
+  }
+
   build() {
-    Column() {
-      Row({ space: Metrics.gap }) {
-        // The bare mark; its column starts the slot, so the ink stands on the title's and captions' edge
-        Stack() {
-          AgentMark({ agent: this.session.agent, name: this.model.agentName(this.session.agent), tint: $r('app.color.fg2'), extent: Metrics.rowMark })
-        }
-        .width(Metrics.lead)
-        .alignContent(Alignment.Start)
-        Column({ space: ListMetrics.s0_5 }) {
-          Row() {
+    Stack({ alignContent: Alignment.Start }) {
+      if (this.isBranch) {
+        ForkBranchGuide({
+          baseLeading: Metrics.pad + (this.nested ? ListMetrics.nest : 0),
+          first: this.branchFirst,
+          last: this.branchLast,
+          parentTall: this.branchParentTall
+        })
+      }
+      Column() {
+        Row({ space: Metrics.gap }) {
+          // The bare mark; its column starts the slot, so the ink stands on the title's and captions' edge
+          Stack() {
+            AgentMark({ agent: this.session.agent, name: this.model.agentName(this.session.agent), tint: $r('app.color.fg2'), extent: Metrics.rowMark })
+          }
+          .width(Metrics.lead)
+          .alignContent(Alignment.Start)
+          Column({ space: ListMetrics.s0_5 }) {
             Row() {
               marked(this.session.title, this.terms, Type.text1, $r('app.color.fg_strong'), 1)
             }
@@ -86,57 +105,53 @@ export struct SessionRowItem {
               Stack() {
                 StateMark({ state: this.session.state, unread: this.session.unread === true, motion: this.model.motion })
               }
-              .width(ListMetrics.stateSlot)
-              .height(ListMetrics.stateSlot)
-              .margin({ left: Metrics.s2 })
-            }
-            if (this.time !== undefined) {
-              // Reserves the locale's widest short time / month-day width so leading state marks sit on one vertical rail
-              Stack({ alignContent: Alignment.End }) {
-                Text(sessionTimeSample(currentLocale(), true))
-                  .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
-                Text(sessionTimeSample(currentLocale(), false))
-                  .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
-                Text(this.time)
-                  .fontSize(Type.text3)
-                  .fontColor($r('app.color.fg3'))
-                  .fontFeature('"tnum" on')
-                  .maxLines(1)
+              .layoutWeight(1)
+              // State mark sits before the time, as on the desktop, so times stay flush with the trailing edge
+              if (this.session.state !== undefined && this.session.state.length > 0) {
+                Stack() {
+                  StateMark({ state: this.session.state, unread: this.session.unread === true, motion: this.model.motion })
+                }
+                .width(ListMetrics.stateSlot)
+                .height(ListMetrics.stateSlot)
+                .margin({ left: Metrics.s2 })
               }
-              .margin({ left: Metrics.s2 })
-            }
-          }
-          .width('100%')
-          if (this.place !== undefined) {
-            Text(this.place)
-              .fontSize(Type.text3)
-              .fontColor($r('app.color.fg3'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          if (this.snippet !== undefined) {
-            Row() {
-              marked(this.snippet, this.terms, Type.text3, $r('app.color.fg2'), 2)
+              if (this.time !== undefined) {
+                // Reserves the locale's widest short time / month-day width so leading state marks sit on one vertical rail
+                Stack({ alignContent: Alignment.End }) {
+                  Text(sessionTimeSample(currentLocale(), true))
+                    .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+                  Text(sessionTimeSample(currentLocale(), false))
+                    .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+                  Text(this.time)
+                    .fontSize(Type.text3)
+                    .fontColor($r('app.color.fg3'))
+                    .fontFeature('"tnum" on')
+                    .maxLines(1)
+                }
+                .margin({ left: Metrics.s2 })
+              }
             }
             .width('100%')
             .id(`session.snippet:${this.session.id}`)
           }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
         }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+        .constraintSize({ minHeight: this.isBranch ? 40 : (this.place === undefined && this.snippet === undefined ? ListMetrics.sheetRow : ListMetrics.sessionRow) })
+        .padding({
+          left: Metrics.pad - Metrics.s2 + (this.nested ? ListMetrics.nest : 0) + (this.isBranch ? Metrics.lead + Metrics.gap : 0),
+          right: Metrics.pad - Metrics.s2,
+          top: this.snippet === undefined ? 0 : Metrics.s2, bottom: this.snippet === undefined ? 0 : Metrics.s2
+        })
+        .width('100%')
+        // The sidebar's open chat: the desktop column's fill, rounded and held in from both edges
+        .borderRadius(Metrics.rLg)
+        .backgroundColor(this.active ? $r('app.color.active') : Color.Transparent)
       }
-      .constraintSize({ minHeight: this.place === undefined && this.snippet === undefined ? ListMetrics.sheetRow : ListMetrics.sessionRow })
-      .padding({
-        left: Metrics.pad - Metrics.s2 + (this.nested ? ListMetrics.nest : 0), right: Metrics.pad - Metrics.s2,
-        top: this.snippet === undefined ? 0 : Metrics.s2, bottom: this.snippet === undefined ? 0 : Metrics.s2
-      })
+      .padding({ left: Metrics.s2, right: Metrics.s2 })
       .width('100%')
-      // The sidebar's open chat: the desktop column's fill, rounded and held in from both edges
-      .borderRadius(Metrics.rLg)
-      .backgroundColor(this.active ? $r('app.color.active') : Color.Transparent)
     }
     .id(`session:${this.session.id}`)
-    .padding({ left: Metrics.s2, right: Metrics.s2 })
     .width('100%')
     // A press lights the whole row. Kept by hand: a pressed state style stayed on after the tap opened the chat
     .backgroundColor(this.pressed ? $r('app.color.active') : $r('app.color.bg0'))
@@ -417,5 +432,72 @@ export struct SectionCaptionHeader {
     .bindContextMenu(this.menu(), ResponseType.LongPress, {
       preview: MenuPreviewMode.NONE, enableArrow: false, backgroundColor: Color.Transparent, backgroundBlurStyle: BlurStyle.NONE
     })
+  }
+}
+
+/**
+ * Single-level rounded L-shaped trunk and fading elbow matching desktop `.branch-tree.fork-tree`.
+ * Drawn with ArkUI layout primitives so dark and light themes read `$r('app.color.line_strong')` directly.
+ */
+@ComponentV2
+export struct ForkBranchGuide {
+  @Param baseLeading: number = Metrics.pad;
+  @Param first: boolean = false;
+  @Param last: boolean = false;
+  @Param parentTall: boolean = false;
+
+  private topReach(): number {
+    if (!this.first) return 0;
+    const parentH = this.parentTall ? ListMetrics.sessionRow : ListMetrics.sheetRow;
+    return Math.max(0, (parentH - Metrics.rowMark) / 2 - 4);
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      // Quiet 2vp vertical thread rail dropping from right beneath the parent mark, fading in at top and softly out at tail
+      Stack({ alignContent: Alignment.TopStart }) {
+        Column()
+          .width(2)
+          .height('100%')
+          .borderRadius(1)
+          .backgroundColor($r('app.color.line_strong'))
+        if (this.first && this.last) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              angle: 180,
+              colors: [[Color.Transparent, 0.0], [Color.Black, 0.28], [Color.Black, 0.68], [Color.Transparent, 1.0]]
+            })
+            .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
+        } else if (this.first) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              angle: 180,
+              colors: [[Color.Transparent, 0.0], [Color.Black, 0.3], [Color.Black, 1.0]]
+            })
+            .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
+        } else if (this.last) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .linearGradient({
+              angle: 180,
+              colors: [[Color.Black, 0.0], [Color.Black, 0.58], [Color.Transparent, 1.0]]
+            })
+            .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
+        }
+      }
+      .width(2)
+      .height(this.last ? (38 + this.topReach()) : (40 + this.topReach()))
+      .position({ x: this.baseLeading + Metrics.rowMark / 2 - 1, y: -this.topReach() })
+      .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+    }
+    .width(this.baseLeading + Metrics.lead + Metrics.gap)
+    .height('100%')
+    .clip(false)
+    .hitTestBehavior(HitTestMode.None)
   }
 }

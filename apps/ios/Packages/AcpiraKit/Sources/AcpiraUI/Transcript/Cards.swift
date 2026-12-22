@@ -602,20 +602,26 @@ struct TurnActions: View {
   private var forkMenu: some View {
     let current = agent?.id ?? ""
     let targets = forkTargets(model?.agents ?? [], current: current)
+    let supportsBranch = model?.supportsForkBranch ?? true
     return PopupMenu {
       Section(t("turn.fork")) {
-        ForEach(targets) { target in
-          Button {
-            sessionActions.fork(index, target.id)
-          } label: {
-            Label {
-              Text(verbatim: target.name)
-              if target.available == false { Text(verbatim: t("agent.notInstalled")) }
-            } icon: {
-              MenuSymbols.agentMark(target, scale: displayScale)
+        if supportsBranch {
+          forkKindEntry(branch: true, title: t("session.fork.branch"), symbol: "arrow.turn.down.right", targets: targets)
+          forkKindEntry(branch: false, title: t("session.fork.sibling"), symbol: "arrow.triangle.branch", targets: targets)
+        } else {
+          ForEach(targets) { target in
+            Button {
+              sessionActions.fork(index, target.id, false)
+            } label: {
+              Label {
+                Text(verbatim: target.name)
+                if target.available == false { Text(verbatim: t("agent.notInstalled")) }
+              } icon: {
+                MenuSymbols.agentMark(target, scale: displayScale)
+              }
             }
+            .disabled(target.available == false)
           }
-          .disabled(target.available == false)
         }
       }
     } label: {
@@ -626,6 +632,41 @@ struct TurnActions: View {
     .buttonStyle(IconButtonStyle(side: WebMetrics.ctlSm))
     .disabled(targets.isEmpty)
     .accessibilityLabel(Text(web: t("turn.fork")))
+  }
+
+  @ViewBuilder
+  private func forkKindEntry(branch: Bool, title: String, symbol: String, targets: [AgentInfo]) -> some View {
+    if targets.count > 1 {
+      Menu {
+        ForEach(targets) { target in
+          Button {
+            sessionActions.fork(index, target.id, branch)
+          } label: {
+            Label {
+              Text(verbatim: target.name)
+              if target.available == false { Text(verbatim: t("agent.notInstalled")) }
+            } icon: {
+              MenuSymbols.agentMark(target, scale: displayScale)
+            }
+          }
+          .disabled(target.available == false)
+        }
+      } label: {
+        Label(title, systemImage: symbol)
+      }
+    } else if let only = targets.first {
+      Button {
+        sessionActions.fork(index, only.id, branch)
+      } label: {
+        Label {
+          Text(verbatim: title)
+          if only.available == false { Text(verbatim: t("agent.notInstalled")) }
+        } icon: {
+          Image(systemName: symbol)
+        }
+      }
+      .disabled(only.available == false)
+    }
   }
 
   /// The reply as a watermarked picture at the desktop reading width, opened framed in the chat's Lightbox

@@ -3,6 +3,7 @@ import type { SessionCategories, SessionSection, SessionSummary } from '@acpira/
 import { getLocale } from '../i18n';
 import { webviewState } from '../vscodeApi';
 import { buildSessionTree, isChatFolder, projectOf as projectOfMeta, projectSessions, type ProjectNode } from './sessionTree';
+import { flattenForkGroups, groupForkBranches } from './forkBranches';
 import { filterCount, groupSessions, passes, readView, sortSessions, VIEW_KEY } from './sessionView';
 
 export const needsAttention = (s: SessionSummary): boolean =>
@@ -38,8 +39,9 @@ export function orderedSessions({ sessions, categories: categoryState, activeId,
   if (group !== 'project') {
     const pinned = shown.filter(s => s.pinned);
     const unpinned = group === 'none'
-      ? shown.filter(s => !s.pinned)
-      : groupSessions(shown.filter(s => !s.pinned), group, view.order, at).flatMap(g => g.sessions);
+      ? flattenForkGroups(groupForkBranches(shown.filter(s => !s.pinned), { projectOf }))
+      : groupSessions(shown.filter(s => !s.pinned), group, view.order, at)
+        .flatMap(g => flattenForkGroups(groupForkBranches(g.sessions, { projectOf })));
     return [...pinned, ...unpinned];
   }
 
@@ -53,8 +55,8 @@ export function orderedSessions({ sessions, categories: categoryState, activeId,
 
   const projectRows = (p: ProjectNode): SessionSummary[] => [
     ...p.pinned,
-    ...p.loose,
-    ...p.categories.flatMap(c => c.sessions),
+    ...flattenForkGroups(groupForkBranches(p.loose, { projectOf })),
+    ...p.categories.flatMap(c => flattenForkGroups(groupForkBranches(c.sessions, { projectOf }))),
   ];
 
   const sections: SessionSection[] = desktop ? categoryState?.sections ?? [] : [];
@@ -63,7 +65,9 @@ export function orderedSessions({ sessions, categories: categoryState, activeId,
     section.projects.map(cwd => tree.projects.find(p => p.cwd === cwd)).filter((p): p is ProjectNode => !!p).flatMap(projectRows),
   );
   const unsectioned = (sections.length ? tree.projects.filter(p => !sectionOf(p.cwd)) : tree.projects).flatMap(projectRows);
-  return [...tree.pinned, ...sectioned, ...unsectioned, ...tree.chats];
+  const chatPins = tree.chats.filter(s => s.pinned);
+  const chatLoose = flattenForkGroups(groupForkBranches(tree.chats.filter(s => !s.pinned), { projectOf }));
+  return [...tree.pinned, ...sectioned, ...unsectioned, ...chatPins, ...chatLoose];
 }
 
 // Steps forward (+1) or backward (-1) around `list` from `activeId`

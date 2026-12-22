@@ -413,7 +413,7 @@ impl SessionManager {
     // A fork is a new session of the machine it is asked on, wherever its source runs: started here whenever a new
     // session of its agent in that folder would be (`runs_here_on_ssh`), on this machine's login. Only an agent that
     // runs on the host alone is forked there
-    if let W::ForkSession { session_id, turn_index, agent } = m {
+    if let W::ForkSession { session_id, turn_index, agent, branch } = m {
       let run = match self.host_of(session_id) {
         Some(run) => Some(run),
         None if !v.has_list_scope() => self.find_host(session_id).await,
@@ -427,9 +427,9 @@ impl SessionManager {
         if let Some(target) = target.as_deref()
           && self.runs_here_on_ssh(target, &run.alias).await
         {
-          return Some(self.fork_host_session(v, &run, session_id, *turn_index, agent.clone()).await);
+          return Some(self.fork_host_session(v, &run, session_id, *turn_index, agent.clone(), branch.unwrap_or(false)).await);
         }
-        return Some(self.fork_on_host(v, &run, session_id, *turn_index, agent.clone(), target).await);
+        return Some(self.fork_on_host(v, &run, session_id, *turn_index, agent.clone(), *branch, target).await);
       }
     }
     // Same-id local takeover:
@@ -544,15 +544,24 @@ impl SessionManager {
 
   /// Fork a host session onto this machine (`host_action`): the host's engine is asked for the record only, and the
   /// fork is this machine's own session in the host's folder
-  async fn fork_host_session(self: &Arc<Self>, v: &Arc<Viewer>, run: &Arc<HostRun>, id: &str, turn_index: Option<i64>, agent: Option<String>) -> Result<()> {
+  async fn fork_host_session(
+    self: &Arc<Self>,
+    v: &Arc<Viewer>,
+    run: &Arc<HostRun>,
+    id: &str,
+    turn_index: Option<i64>,
+    agent: Option<String>,
+    branch: bool,
+  ) -> Result<()> {
     let source = run.record(id).await?;
     let running = self.host_running(run, id);
-    self.fork_record(v, source, running, Some(run), turn_index, agent).await
+    self.fork_record(v, source, running, Some(run), turn_index, agent, branch).await
   }
 
   /// Fork a host session on its own SSH host (for an agent that does not run locally). Opens a dedicated host view
   /// tracked in `run.asked` so forking an unopened session from the list lands on `v` without disturbing any existing
-  /// viewers of the source, and resolves `turn_index` locally when talking to an older host engine without `forkLatest`.
+  /// viewers of the source, resolves `turn_index` locally when talking to an older host engine without `forkLatest`,
+  /// and rejects `branch: true` rather than silently downgrading to a sibling when the host lacks `forkBranch`.
   async fn fork_on_host(
     self: &Arc<Self>,
     v: &Arc<Viewer>,
@@ -560,8 +569,13 @@ impl SessionManager {
     id: &str,
     turn_index: Option<i64>,
     agent: Option<String>,
+    branch: Option<bool>,
     target_agent: Option<String>,
   ) -> Result<()> {
+    let supports_branch = run.has_feature(super::FORK_BRANCH_FEATURE);
+    if branch == Some(true) && !supports_branch {
+      return Err(anyhow!(crate::i18n::tp("host.forkBranchUnsupported", &[("host", &run.alias)])));
+    }
     let resolved_turn = match turn_index {
       Some(t) => Some(t),
       None if run.has_feature(super::FORK_LATEST_FEATURE) => None,
@@ -575,6 +589,7 @@ impl SessionManager {
       session_id: id.to_owned(),
       turn_index: resolved_turn,
       agent,
+      branch: if supports_branch { branch } else { None },
     })?;
     let category = self.categories().host_filed.get(id).cloned();
     let cwd = run.items.lock().iter().find(|s| s.id == id).map(|s| s.cwd.clone()).unwrap_or_default();

@@ -221,6 +221,7 @@ struct ChatScreen: View {
     let canFork = (session.earlier != nil && model.supportsForkLatest) || lastForkableTurn(in: session) != nil
     if canFork {
       actions.forkAgents = forkTargets(model.agents, current: session.agent)
+      actions.supportsForkBranch = model.supportsForkBranch
     } else {
       actions.fork = nil
     }
@@ -258,7 +259,7 @@ struct ChatScreen: View {
         if archived && !model.path.isEmpty { model.path.removeLast() }
       },
       rename: { if model.views[id] != nil { renaming = true } },
-      fork: { model.fork(id, agent: $0) },
+      fork: { model.fork(id, agent: $0, branch: $1) },
       export: { model.export(id, format: $0) },
       terminal: { if let cwd = model.views[id]?.cwd { model.openTerminal(cwd) } },
       subagents: { model.push(.subagents(session: id)) },
@@ -279,7 +280,7 @@ struct ChatScreen: View {
       stop: { model.stop(id) },
       permission: { model.choosePermission(id, block: $0, option: $1) },
       answer: { model.answer(id, question: $0, answers: $1, skipped: $2) },
-      fork: { model.fork(id, through: $0, agent: $1) },
+      fork: { model.fork(id, through: $0, agent: $1, branch: $2) },
       toast: { model.show($0, icon: $1) },
       sendQueued: { model.sendQueued(id, item: $0) },
       editQueued: { item in
@@ -334,8 +335,9 @@ struct HeaderActions {
   var archive: ((Bool) -> Void)?
   var rename: () -> Void = {}
   /// Fork from the session's last forkable reply; nil when not offered
-  var fork: ((AgentId) -> Void)?
+  var fork: ((AgentId, Bool) -> Void)?
   var forkAgents: [AgentInfo] = []
+  var supportsForkBranch = true
   var export: (ExportFormat) -> Void = { _ in }
   /// JSON export is offered: it is built from the view the phone holds, which a list row's session may not have, and
   /// which holds only the tail of a long session until the thread loaded the rest (`SessionView.earlier`)

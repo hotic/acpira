@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentId, Turn } from '@acpira/shared/transcript';
+import type { AgentId, AgentInfo, Turn } from '@acpira/shared/transcript';
 import type { SharePayload } from '../chat/SharePreview';
 import { turnShareMeta } from '../chat/turnActionHelpers';
 import { isContinue } from './Thread';
@@ -26,7 +26,7 @@ export function shareMetaAt({ title, agent, controls, turns, turnOffset, modelSh
 }
 
 // What a turn's action row and a text selection share: the capture, and the fork and share actions.
-export function useShellSharing(p: SharingProps, turns: Turn[], isPluginView: boolean) {
+export function useShellSharing(p: SharingProps, turns: Turn[], isPluginView: boolean, forkAgents?: AgentInfo[]) {
   const { on } = p;
   // Per-turn actions (copy / fork / share / stats): memoized like the other contexts so a stream push does not re-render consumers
   const [sharePayload, setSharePayload] = useState<SharePayload>();
@@ -60,15 +60,15 @@ export function useShellSharing(p: SharingProps, turns: Turn[], isPluginView: bo
 
   // Expose live `controls` and `agents` via getters backed by a ref so model/mode switches never invalidate
   // TurnActionsContext and re-render Thread + every mounted TurnActions across the transcript.
-  const turnActionsLive = useRef({ controls: p.controls, agents: p.agents });
-  turnActionsLive.current = { controls: p.controls, agents: p.agents };
+  const turnActionsLive = useRef({ controls: p.controls, agents: forkAgents ?? p.agents });
+  turnActionsLive.current = { controls: p.controls, agents: forkAgents ?? p.agents };
   const turnActions = useMemo(() => p.activeSessionId ? {
     sessionId: p.activeSessionId,
     get controls() { return turnActionsLive.current.controls; },
     get agents() { return turnActionsLive.current.agents; },
     agentId: p.agent.id,
     fork: !isPluginView && on.forkSession
-      ? (turnIndex: number, agent: AgentId) => on.forkSession!(p.activeSessionId!, turnIndex, agent === p.agent.id ? undefined : agent) : undefined,
+      ? (turnIndex: number, agent: AgentId, branch?: boolean) => on.forkSession!(p.activeSessionId!, turnIndex, agent === p.agent.id ? undefined : agent, branch) : undefined,
     share: shareTurn,
   } : undefined, [isPluginView, p.activeSessionId, p.agent.id, on.forkSession, shareTurn]);
   return { sharePayload, setSharePayload, shareSelection, turnActions };

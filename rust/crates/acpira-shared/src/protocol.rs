@@ -1431,12 +1431,15 @@ pub enum WebviewMsg {
   },
   /// `turn_index`: absent forks from the session's last forkable agent turn
   /// `agent`: continue the fork on another agent (absent: the source's own)
+  /// `branch`: true nests the fork as a single-level sub-branch under the root session in the list; absent / false keeps it sibling
   ForkSession {
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::num::lenient_opt_i64")]
     turn_index: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<bool>,
   },
   ExportSession {
     id: String,

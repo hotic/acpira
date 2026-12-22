@@ -846,6 +846,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   /// Left out of the list until its archived filter is on
   public var archived: Bool?
   public var category: String?
+  /// Root session id when this fork lives as a single-level sub-branch under it in the list; absent for sibling and legacy forks
+  public var branchOf: String? = nil
   public var state: SessionState?
   /// Only beside `.background`: a turn ended there that nobody has looked at yet
   public var unread: Bool?

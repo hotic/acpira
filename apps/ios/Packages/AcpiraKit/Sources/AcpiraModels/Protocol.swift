@@ -98,7 +98,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   case searchSessions(query: String, seq: Int)
   /// A new session of the same project holding this session's turns up to and including `turnIndex` (an agent turn);
   /// agent: continue it on another agent
-  case forkSession(sessionId: String, turnIndex: Int? = nil, agent: AgentId? = nil)
+  case forkSession(sessionId: String, turnIndex: Int? = nil, agent: AgentId? = nil, branch: Bool? = nil)
   /// Rebind the session to this account (also the agent's default account from then on)
   case selectAccount(sessionId: String?, id: String)
   /// An account list came into view: refresh that agent's quotas. `manual`: an explicit refresh, the only one an agent with
@@ -348,7 +348,8 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case "usage": self = .usage
     case "searchSessions": self = .searchSessions(query: try str(.query), seq: try c.decode(Int.self, forKey: .seq))
     case "forkSession":
-      self = .forkSession(sessionId: try str(.sessionId), turnIndex: try c.decodeIfPresent(Int.self, forKey: .turnIndex), agent: try opt(.agent))
+      self = .forkSession(sessionId: try str(.sessionId), turnIndex: try c.decodeIfPresent(Int.self, forKey: .turnIndex),
+                          agent: try opt(.agent), branch: try c.decodeIfPresent(Bool.self, forKey: .branch))
     case "selectAccount": self = .selectAccount(sessionId: try opt(.sessionId), id: try str(.id))
     case "refreshQuota":
       self = .refreshQuota(agent: try str(.agent), sessionId: try opt(.sessionId), manual: try c.decodeIfPresent(Bool.self, forKey: .manual))
@@ -496,6 +497,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
       try c.encode(sessionId, forKey: .sessionId)
       try c.encodeIfPresent(turnIndex, forKey: .turnIndex)
       try c.encodeIfPresent(agent, forKey: .agent)
+      try c.encodeIfPresent(branch, forKey: .branch)
     case let .refreshQuota(agent, sessionId, manual):
       try c.encode(agent, forKey: .agent)
       try c.encodeIfPresent(sessionId, forKey: .sessionId)

@@ -5,6 +5,6 @@ import type { AgentId, AgentInfo, SessionControls } from '@acpira/shared/transcr
 // name, and the fork action with the agents it can continue on — absent in hosts that do not wire it (LAB)
 export const TurnActionsContext = createContext<{
   sessionId: string; controls: SessionControls;
-  fork?: (turnIndex: number, agent: AgentId) => void; agents?: AgentInfo[]; agentId?: AgentId;
+  fork?: (turnIndex: number, agent: AgentId, branch?: boolean) => void; agents?: AgentInfo[]; agentId?: AgentId;
   share?: (turnIndex: number, messageEl: HTMLElement) => void;
 } | undefined>(undefined);

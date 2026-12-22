@@ -200,6 +200,7 @@ impl TranscriptStore {
     base.archived = fresh.archived;
     base.category = fresh.category;
     base.model = fresh.model;
+    base.branch_of = fresh.branch_of;
     Some(base)
   }
 

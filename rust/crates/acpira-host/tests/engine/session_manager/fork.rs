@@ -304,3 +304,65 @@ async fn a_session_exports_as_markdown_json_and_text_under_the_sibling_exports_d
   assert!(m.m.export_session("missing-id", ExportFormat::Json).await.is_err());
   m.dispose().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fork_branch_flattens_to_single_root_and_sibling_stays_independent() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  let root = m.active_id().unwrap();
+  m.handle(json!({ "type": "send", "text": "root prompt" })).await;
+
+  let latest_pushed_sessions = || -> Vec<Value> {
+    m.events
+      .lock()
+      .unwrap()
+      .iter()
+      .rev()
+      .find(|e| e["type"] == "sessions")
+      .and_then(|e| e["sessions"].as_array())
+      .cloned()
+      .unwrap_or_default()
+  };
+
+  // Sub-branch from root attaches directly under root in both the stored record and pushed summaries
+  m.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": true })).await;
+  let b1 = m.active_id().unwrap();
+  assert_ne!(b1, root);
+  let store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);
+  let r1 = store.load(&b1).await.unwrap();
+  assert_eq!(r1.forked_from.as_ref().and_then(|f| f.branch_of.as_deref()), Some(root.as_str()));
+  assert_eq!(r1.summary().branch_of.as_deref(), Some(root.as_str()));
+  let pushed_b1 = latest_pushed_sessions().into_iter().find(|s| s["id"] == b1.as_str()).expect("b1 in pushed sessions");
+  assert_eq!(pushed_b1["branchOf"].as_str(), Some(root.as_str()));
+
+  // Sub-branching again from a sub-branch keeps branch_of pinned to the single top-level root (at most 1 level deep)
+  m.handle(json!({ "type": "forkSession", "sessionId": b1, "turnIndex": 1, "branch": true })).await;
+  let b2 = m.active_id().unwrap();
+  let r2 = store.load(&b2).await.unwrap();
+  assert_eq!(r2.forked_from.as_ref().map(|f| f.session_id.as_str()), Some(b1.as_str()));
+  assert_eq!(r2.forked_from.as_ref().and_then(|f| f.branch_of.as_deref()), Some(root.as_str()));
+  assert_eq!(r2.title, r1.title, "nested sub-branch must not stack repeated Fork: prefixes");
+  let pushed_b2 = latest_pushed_sessions().into_iter().find(|s| s["id"] == b2.as_str()).expect("b2 in pushed sessions");
+  assert_eq!(pushed_b2["branchOf"].as_str(), Some(root.as_str()));
+
+  // Choosing a parallel sibling session from inside a sub-branch detaches cleanly (branch_of is None)
+  m.handle(json!({ "type": "forkSession", "sessionId": b2, "turnIndex": 1, "branch": false })).await;
+  let sibling = m.active_id().unwrap();
+  let rs = store.load(&sibling).await.unwrap();
+  assert_eq!(rs.forked_from.as_ref().map(|f| f.session_id.as_str()), Some(b2.as_str()));
+  assert_eq!(rs.forked_from.as_ref().and_then(|f| f.branch_of.as_deref()), None);
+  assert_eq!(rs.summary().branch_of, None);
+  let pushed_sib = latest_pushed_sessions().into_iter().find(|s| s["id"] == sibling.as_str()).expect("sibling in pushed sessions");
+  assert!(pushed_sib.get("branchOf").is_none());
+
+  // Reloading summaries via a fresh store index preserves branch_of accurately
+  let fresh_store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);
+  let reloaded = fresh_store.load_index().await.unwrap();
+  assert_eq!(reloaded.iter().find(|s| s.id == b1).and_then(|s| s.branch_of.as_deref()), Some(root.as_str()));
+  assert_eq!(reloaded.iter().find(|s| s.id == b2).and_then(|s| s.branch_of.as_deref()), Some(root.as_str()));
+  assert_eq!(reloaded.iter().find(|s| s.id == sibling).and_then(|s| s.branch_of.as_deref()), None);
+  m.dispose().await;
+}

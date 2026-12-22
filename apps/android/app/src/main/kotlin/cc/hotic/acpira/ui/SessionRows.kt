@@ -39,6 +39,11 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -58,6 +63,8 @@ import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
+import cc.hotic.acpira.logic.BranchLine
+import cc.hotic.acpira.logic.stripForkPrefix
 import cc.hotic.acpira.model.ConnectionState
 import cc.hotic.acpira.model.ConnectionView
 import cc.hotic.acpira.model.SessionSection
@@ -88,6 +95,7 @@ internal fun SessionRow(
   time: String?,
   divider: Boolean,
   nested: Boolean,
+  branchLine: BranchLine? = null,
   snippet: String?,
   terms: List<String>,
   active: Boolean,
@@ -95,17 +103,21 @@ internal fun SessionRow(
   press: Modifier,
 ) {
   val line = Palette.line
+  val trunkColor = Palette.lineStrong
   val fill = Palette.active
   val density = LocalDensity.current
-  val ruleStart = with(density) { (Metrics.pad + (if (nested) Metrics.nest else Metrics.s0) + Metrics.lead + Metrics.gap).toPx() }
+  val baseLeading = Metrics.pad + if (nested) Metrics.nest else Metrics.s0
+  val branchOffset = if (branchLine != null) Metrics.lead + Metrics.gap else Metrics.s0
+  val ruleStart = with(density) { (baseLeading + branchOffset + Metrics.lead + Metrics.gap).toPx() }
   val hair = with(density) { Metrics.hairline.toPx() }
+  val title = if (branchLine != null) stripForkPrefix(session.title, t("session.forkTitle", "title" to "")) else session.title
   Row(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(Metrics.gap),
     modifier = Modifier
       .fillMaxWidth()
-      // One line stands as tall as a project's header
-      .heightIn(min = if (place == null && snippet == null) Metrics.sheetRow else Metrics.sessionRow)
+      // Branch children sit tighter (40dp) under their root so the whole tree reads as one compact unit
+      .heightIn(min = if (branchLine != null) Dp(BRANCH_ROW_DP) else if (place == null && snippet == null) Metrics.sheetRow else Metrics.sessionRow)
       .background(Palette.bg0)
       // The sidebar's open chat: the desktop column's fill, rounded and held in from both edges (a square one ran into
       // the column's edge)
@@ -115,11 +127,14 @@ internal fun SessionRow(
           val r = Metrics.rLg.toPx()
           drawRoundRect(fill, Offset(inset, 0f), androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height), androidx.compose.ui.geometry.CornerRadius(r, r))
         }
+        if (branchLine != null) {
+          drawBranchGuide(branchLine, baseLeading, trunkColor)
+        }
       }
       .drawBehind { if (divider) drawRect(line, Offset(ruleStart, size.height - hair), androidx.compose.ui.geometry.Size(size.width - ruleStart, hair)) }
       .clickable(onClick = onSelect)
       .then(press)
-      .padding(start = if (nested) Metrics.nest else Metrics.s0)
+      .padding(start = (if (nested) Metrics.nest else Metrics.s0) + branchOffset)
       .padding(horizontal = Metrics.pad, vertical = if (snippet == null) Metrics.s0 else Metrics.s2)
       .testTag("session:${session.id}"),
   ) {
@@ -131,7 +146,7 @@ internal fun SessionRow(
       Row(verticalAlignment = Alignment.CenterVertically) {
         if (terms.isEmpty()) {
           Text(
-            session.title, color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine,
+            title, color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
           )
         } else {
@@ -383,16 +398,22 @@ private fun Breathing(on: Boolean, content: @Composable () -> Unit) {
  * the chevron turned over, and a tap folds them away
  */
 @Composable
-internal fun MoreRow(summary: MoreSummary, nameOf: (String) -> String, tag: String, modifier: Modifier = Modifier, nested: Boolean = true, onClick: () -> Unit) {
+internal fun MoreRow(summary: MoreSummary, nameOf: (String) -> String, tag: String, modifier: Modifier = Modifier, nested: Boolean = true, branchLine: BranchLine? = null, onClick: () -> Unit) {
   val all = summary.count == 0
+  val trunkColor = Palette.lineStrong
+  val baseLeading = Metrics.pad + if (nested) Metrics.nest else Metrics.s0
+  val branchOffset = if (branchLine != null) Metrics.lead + Metrics.gap else Metrics.s0
   Row(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(Metrics.gap),
     modifier = modifier
       .fillMaxWidth()
-      .heightIn(min = Metrics.sheetRow)
+      .heightIn(min = if (branchLine != null) Dp(BRANCH_ROW_DP) else Metrics.sheetRow)
+      .drawBehind {
+        if (branchLine != null) drawBranchGuide(branchLine, baseLeading, trunkColor)
+      }
       .clickable(onClick = onClick)
-      .padding(start = if (nested) Metrics.nest else Metrics.s0)
+      .padding(start = (if (nested) Metrics.nest else Metrics.s0) + branchOffset)
       .padding(horizontal = Metrics.pad)
       .testTag(tag),
   ) {
@@ -586,3 +607,47 @@ private const val HALO_ALPHA = 0.6f
 private const val ORBIT_MS = 3600
 private const val ORBIT_R = 10f
 private const val LUCIDE_BOX = 24f
+private const val BRANCH_ROW_DP = 40f
+private const val BRANCH_LINE_DP = 2f
+private const val BRANCH_FADE_IN_DP = 10f
+private const val BRANCH_FADE_OUT_DP = 16f
+private const val BRANCH_TAIL_PAD_DP = 2f
+
+/**
+ * Single-level vertical thread rail under the root row's agent mark: a quiet 2dp hairline dropping from right beneath
+ * the parent mark, fading in at the top and extending toward the last branch row's bottom with a soft tail fade
+ */
+private fun DrawScope.drawBranchGuide(line: BranchLine, baseLeading: Dp, color: Color) {
+  val trunkX = (baseLeading + Metrics.rowMark / 2).toPx()
+  val parentH = if (line.parentTall) Metrics.sessionRow else Metrics.sheetRow
+  val reach = if (line.first) maxOf(0f, ((parentH - Metrics.rowMark) / 2 - Metrics.s1).toPx()) else 0f
+  val topY = -reach
+  val bottomY = if (line.last) maxOf(topY + 12f * density, size.height - BRANCH_TAIL_PAD_DP * density) else size.height
+  val stroke = Stroke(width = BRANCH_LINE_DP * density, cap = StrokeCap.Round)
+  val brush = when {
+    line.first && line.last -> Brush.verticalGradient(
+      0f to color.copy(alpha = 0f),
+      0.28f to color,
+      0.68f to color,
+      1f to color.copy(alpha = 0f),
+      startY = topY,
+      endY = bottomY,
+    )
+    line.first -> Brush.verticalGradient(
+      colors = listOf(color.copy(alpha = 0f), color),
+      startY = topY,
+      endY = minOf(bottomY, topY + BRANCH_FADE_IN_DP * density),
+    )
+    line.last -> Brush.verticalGradient(
+      colors = listOf(color, color.copy(alpha = 0f)),
+      startY = maxOf(topY, bottomY - BRANCH_FADE_OUT_DP * density),
+      endY = bottomY,
+    )
+    else -> Brush.verticalGradient(colors = listOf(color, color), startY = topY, endY = bottomY)
+  }
+  val rail = Path().apply {
+    moveTo(trunkX, topY)
+    lineTo(trunkX, bottomY)
+  }
+  drawPath(rail, brush = brush, style = stroke)
+}

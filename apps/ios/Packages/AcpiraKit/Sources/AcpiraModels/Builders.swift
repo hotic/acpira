@@ -60,9 +60,9 @@ extension SteerBlock {
 
 extension SessionSummary {
   public init(id: String, title: String, agent: AgentId, cwd: String, updatedAt: String, accountId: String? = nil,
-              pinned: Bool? = nil, state: SessionState? = nil, unread: Bool? = nil) {
+              pinned: Bool? = nil, branchOf: String? = nil, state: SessionState? = nil, unread: Bool? = nil) {
     self.id = id; self.title = title; self.agent = agent; self.cwd = cwd; self.updatedAt = updatedAt
-    self.accountId = accountId; self.pinned = pinned; self.state = state; self.unread = unread
+    self.accountId = accountId; self.pinned = pinned; self.branchOf = branchOf; self.state = state; self.unread = unread
   }
 }
 

@@ -695,6 +695,8 @@ impl Engine {
         crate::session_manager::hosts::FEED_FEATURE.into(),
         // `forkSession` accepts an omitted `turnIndex` and forks from the session's last forkable agent turn
         crate::session_manager::hosts::FORK_LATEST_FEATURE.into(),
+        // `forkSession` accepts `branch: true` to nest the fork under its root session in the list
+        crate::session_manager::hosts::FORK_BRANCH_FEATURE.into(),
       ],
       safe_mode: rt.plugins.loaded().safe_mode,
     }

@@ -1,5 +1,5 @@
 import { Fragment, memo, useContext, useMemo, useState, type ReactNode } from 'react';
-import { ChartNoAxesColumn, Check, Copy, GitBranch, ImageIcon } from 'lucide-react';
+import { ChartNoAxesColumn, Check, ChevronRight, Copy, CornerDownRight, GitBranch, ImageIcon } from 'lucide-react';
 import type { AgentTurn, TurnSettings } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
@@ -65,27 +65,56 @@ export const TurnActions = memo(function TurnActions({ turn, turnIndex, settings
           <ImageIcon strokeWidth={1.5} />
         </IconButton>
       )}
-      {ctx?.fork && ctx.agentId && (
-        <DropdownMenu.Root open={forkOpen} onOpenChange={setForkOpen}>
-          <DropdownMenu.Trigger render={
-            <IconButton size="sm" data-part="turn-fork" data-open={forkOpen || undefined} title={t('turn.fork')} aria-label={t('turn.fork')} aria-expanded={forkOpen}>
-              <GitBranch strokeWidth={1.5} />
-            </IconButton>
-          } />
-          <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="md"><DropdownMenu.Popup>
-            {forkOpen && (
-              <div className="scroll-none flex max-h-pop flex-col overflow-y-auto">
-                {forkTargets(ctx.agents ?? [], ctx.agentId).map(a => (
-                  <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined}
-                    onClick={() => ctx.fork!(turnIndex, a.id)}>
-                    <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
-                  </DropdownMenu.Item>
-                ))}
-              </div>
-            )}
-          </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
-        </DropdownMenu.Root>
-      )}
+      {ctx?.fork && ctx.agentId && (() => {
+        const targets = forkTargets(ctx.agents ?? [], ctx.agentId);
+        const renderKind = (branch: boolean, label: string, icon: ReactNode) => {
+          if (targets.length <= 1) {
+            const only = targets[0];
+            return (
+              <DropdownMenu.Item key={branch ? 'branch' : 'sibling'} disabled={!only || only.available === false}
+                title={only?.available === false ? t('agent.notInstalled') : undefined}
+                onClick={() => only && ctx.fork!(turnIndex, only.id, branch)}>
+                <OptionContent icon={icon}>{label}</OptionContent>
+              </DropdownMenu.Item>
+            );
+          }
+          return (
+            <DropdownMenu.SubmenuRoot key={branch ? 'branch' : 'sibling'}>
+              <DropdownMenu.SubmenuTrigger>
+                <OptionContent icon={icon}>{label}</OptionContent>
+                <ChevronRight className="size-3 shrink-0 text-fg-3" strokeWidth={1.5} />
+              </DropdownMenu.SubmenuTrigger>
+              <DropdownMenu.Portal><DropdownMenu.Positioner side="inline-start" align="start" width="md"><DropdownMenu.Popup>
+                <div className="scroll-none flex max-h-pop flex-col overflow-y-auto">
+                  {targets.map(a => (
+                    <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined}
+                      onClick={() => ctx.fork!(turnIndex, a.id, branch)}>
+                      <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
+                    </DropdownMenu.Item>
+                  ))}
+                </div>
+              </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
+            </DropdownMenu.SubmenuRoot>
+          );
+        };
+        return (
+          <DropdownMenu.Root open={forkOpen} onOpenChange={setForkOpen}>
+            <DropdownMenu.Trigger render={
+              <IconButton size="sm" data-part="turn-fork" data-open={forkOpen || undefined} title={t('turn.fork')} aria-label={t('turn.fork')} aria-expanded={forkOpen}>
+                <GitBranch strokeWidth={1.5} />
+              </IconButton>
+            } />
+            <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="sm"><DropdownMenu.Popup>
+              {forkOpen && (
+                <div className="scroll-none flex max-h-pop flex-col overflow-y-auto">
+                  {renderKind(true, t('session.fork.branch'), <CornerDownRight strokeWidth={1.5} />)}
+                  {renderKind(false, t('session.fork.sibling'), <GitBranch strokeWidth={1.5} />)}
+                </div>
+              )}
+            </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        );
+      })()}
       {stats && <Popover.Root open={statsOpen} onOpenChange={setStatsOpen}>
         <Popover.Trigger render={
           <IconButton size="sm" data-part="turn-stats" data-open={statsOpen || undefined} title={t('turn.stats')} aria-label={t('turn.stats')} aria-expanded={statsOpen}>

@@ -118,8 +118,18 @@ struct SessionListScreen: View {
     // The folders the rows' menus move a session to, cached on AppModel
     let projects = model.projects
     let onNew = { show(.new(agent: nil, cwd: projects.first ?? "")) }
+    let groupEntries: [String: [ProjectListEntry]] = (!byProject && !searching && !archivedOnly)
+      ? Dictionary(uniqueKeysWithValues: groups.map { g in
+          let items: [ProjectListEntry] = g.id == "pinned"
+            ? g.sessions.map { .session($0, branch: nil) }
+            : flatBranchEntries(g.sessions, branchExtra: moreShown, activeId: activeId, sending: sending, projectOf: model.projectOf)
+          return (g.id, items)
+        })
+      : [:]
     let animatedIds: [String] = if byProject, let buckets {
       visibleProjectRowIds(groups: groups, listedProjects: listedProjects, buckets: buckets)
+    } else if !groupEntries.isEmpty {
+      groups.flatMap { groupEntries[$0.id] ?? [] }.map(\.id)
     } else {
       ordered.map(\.id)
     }
@@ -202,18 +212,42 @@ struct SessionListScreen: View {
   }
 
   @ViewBuilder
-  private func group(_ group: SessionGroup, terms: [String], snippets: [String: String]?, projects: [String]) -> some View {
+  private func group(_ group: SessionGroup, entries: [ProjectListEntry]?, terms: [String], answer: SessionHits?, projects: [String]) -> some View {
     if let caption = group.caption { Caption(text: caption) }
-    ForEach(Array(group.sessions.enumerated()), id: \.element.id) { i, s in
-      // A caption already says "pinned"; one run without captions (a search) ends its leading pins at the pin rule
-      let pinEnd = group.caption == nil && s.pinned == true && group.sessions[safe: i + 1].map { $0.pinned != true } == true
-      row(s, place: model.placeName(s.cwd),
-          // A day caption already says when; pinned rows and search hits have none, so they keep the time
-          time: group.dated ? nil : sessionTime(s.updatedAt, now: now),
-          // Captions part the runs and rows sit on space alone; one run without captions parts by hairlines
-          divider: i < group.sessions.count - 1 && group.caption == nil && !pinEnd,
-          snippet: snippets?[s.id], terms: terms, projects: projects)
-      if pinEnd { PinRule() }
+    if let entries {
+      ForEach(Array(entries.enumerated()), id: \.element.id) { i, entry in
+        switch entry {
+        case .session(let s, let branch):
+          let nextSession: SessionSummary? = if case .session(let next, _)? = entries[safe: i + 1] { next } else { nil }
+          let pinEnd = group.caption == nil && s.pinned == true && nextSession.map { $0.pinned != true } == true
+          let nextIsBranch: Bool = if case .session(_, let nextBranch)? = entries[safe: i + 1] { nextBranch != nil } else if case .branchMore? = entries[safe: i + 1] { true } else { false }
+          row(s, place: branch == nil ? model.placeName(s.cwd) : nil,
+              time: group.dated ? nil : sessionTime(s.updatedAt, now: now),
+              divider: i < entries.count - 1 && group.caption == nil && !pinEnd && branch == nil && !nextIsBranch,
+              branchLine: branch, projects: projects)
+          if pinEnd { PinRule() }
+        case .branchMore(let rootId, let more, let line):
+          let bKey = "branch:\(rootId)"
+          MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false, branchLine: line) {
+            if closeSwipe() { return }
+            withAnimation(Motion.ease) { moreShown[bKey] = more.count == 0 ? nil : (moreShown[bKey] ?? 0) + Self.morePage }
+          }
+        }
+      }
+    } else {
+      ForEach(Array(group.sessions.enumerated()), id: \.element.id) { i, s in
+        // A caption already says "pinned"; one run without captions (a search) ends its leading pins at the pin rule
+        let pinEnd = group.caption == nil && s.pinned == true && group.sessions[safe: i + 1].map { $0.pinned != true } == true
+        let snippet = answer?.snippets[s.id]
+        row(s, place: model.placeName(s.cwd),
+            // A day caption already says when; pinned rows and search hits have none, so they keep the time
+            time: group.dated ? nil : sessionTime(s.updatedAt, now: now),
+            // Captions part the runs and rows sit on space alone; one run without captions parts by hairlines
+            divider: i < group.sessions.count - 1 && group.caption == nil && !pinEnd,
+            snippet: snippet?.isEmpty == false ? snippet : nil,
+            terms: answer?.literals[s.id].map { [$0] } ?? terms, projects: projects)
+        if pinEnd { PinRule() }
+      }
     }
   }
 
@@ -229,7 +263,7 @@ struct SessionListScreen: View {
 
   /// The same projection drives row identity and rendering. Scrolling a group into view never scans its hidden tail.
   private struct ProjectPage {
-    let rows: [SessionSummary]
+    let entries: [ProjectListEntry]
     let more: MoreSummary?
   }
 
@@ -266,9 +300,9 @@ struct SessionListScreen: View {
     }
     let active = activeId
     for (key, sessions) in pageable {
-      let cut = sessions.count <= Self.perProject + 1 ? sessions.count : Self.perProject
-      let page = SessionListRows(sessions, cut: cut, extra: moreShown[key] ?? 0, activeId: active)
-      out.pages[key] = ProjectPage(rows: page.rows, more: page.canFold ? MoreSummary(page.rest, sending: sending) : nil)
+      let page = SessionListGroupRows(sessions, perProject: Self.perProject, extra: moreShown[key] ?? 0,
+                                      branchExtra: moreShown, activeId: active, sending: sending, projectOf: model.projectOf)
+      out.pages[key] = ProjectPage(entries: page.entries, more: page.canFold ? MoreSummary(page.rest, sending: sending) : nil)
     }
     return out
   }
@@ -279,11 +313,11 @@ struct SessionListScreen: View {
     for g in groups { ids.append(contentsOf: g.sessions.lazy.map(\.id)) }
     for cwd in listedProjects where model.openProjects.contains(cwd) {
       if let pins = buckets.pinsByCwd[cwd] { ids.append(contentsOf: pins.lazy.map(\.id)) }
-      if let page = buckets.pages[cwd] { ids.append(contentsOf: page.rows.lazy.map(\.id)) }
+      if let page = buckets.pages[cwd] { ids.append(contentsOf: page.entries.lazy.map(\.id)) }
     }
     if model.chatRoot != nil {
       ids.append(contentsOf: buckets.chatPins.lazy.map(\.id))
-      if let page = buckets.pages[Self.chatsKey] { ids.append(contentsOf: page.rows.lazy.map(\.id)) }
+      if let page = buckets.pages[Self.chatsKey] { ids.append(contentsOf: page.entries.lazy.map(\.id)) }
     }
     return ids
   }
@@ -351,12 +385,12 @@ struct SessionListScreen: View {
     let open = model.openProjects.contains(cwd)
     let pins = open ? (buckets.pinsByCwd[cwd] ?? []) : []
     let page = buckets.pages[cwd]
-    let rows = page?.rows ?? []
+    let entries = page?.entries ?? []
     // The "N more" row stays once paging began, reading "show less" with everything out.
     let paged = page?.more != nil
     // A project landing after this one draws its line under the group's last row, not between the header and its rows
     let insert = insertEdge(cwd, section: section, run: run)
-    let lastRow = open ? paged ? nil : (rows.last ?? pins.last)?.id : nil
+    let lastRow = open ? paged ? nil : (entries.last?.id ?? pins.last?.id) : nil
     let tail = insert == .bottom ? VerticalEdge.bottom : nil
     let zone: (Bool) -> ListDropZone = { header in ListDropZone(held: held, over: $over, measuresHeight: header, perform: drop) { item, y, height in
       dropTarget(item, over: cwd, section: section, run: run, upper: header && y < height / 2)
@@ -396,12 +430,23 @@ struct SessionListScreen: View {
             .modifier(zone(false))
             .dropMarks(hot: false, insert: s.id == lastRow ? tail : nil)
         }
-        if !pins.isEmpty && (!rows.isEmpty || paged) { PinRule() }
+        if !pins.isEmpty && (!entries.isEmpty || paged) { PinRule() }
       }
-      ForEach(rows, id: \.id) { s in
-        row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, nested: true, projects: projects)
+      ForEach(entries) { entry in
+        switch entry {
+        case .session(let s, let branch):
+          row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, nested: true, branchLine: branch, projects: projects)
+            .modifier(zone(false))
+            .dropMarks(hot: false, insert: entry.id == lastRow ? tail : nil)
+        case .branchMore(let rootId, let more, let line):
+          let bKey = "branch:\(rootId)"
+          MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: true, branchLine: line) {
+            if closeSwipe() { return }
+            withAnimation(Motion.ease) { moreShown[bKey] = more.count == 0 ? nil : (moreShown[bKey] ?? 0) + Self.morePage }
+          }
           .modifier(zone(false))
-          .dropMarks(hot: false, insert: s.id == lastRow ? tail : nil)
+          .dropMarks(hot: false, insert: entry.id == lastRow ? tail : nil)
+        }
       }
       if let more = page?.more {
         MoreRow(summary: more, nameOf: { model.agent($0).name }) {
@@ -422,15 +467,24 @@ struct SessionListScreen: View {
     if model.chatRoot != nil {
       let pins = buckets.chatPins
       let page = buckets.pages[Self.chatsKey]
-      let rows = page?.rows ?? []
+      let entries = page?.entries ?? []
       Group {
         Caption(text: t("session.group.chats"))
         ForEach(pins, id: \.id) { s in
           row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, projects: projects)
         }
-        if !pins.isEmpty && !rows.isEmpty { PinRule() }
-        ForEach(rows, id: \.id) { s in
-          row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, projects: projects)
+        if !pins.isEmpty && !entries.isEmpty { PinRule() }
+        ForEach(entries) { entry in
+          switch entry {
+          case .session(let s, let branch):
+            row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, branchLine: branch, projects: projects)
+          case .branchMore(let rootId, let more, let line):
+            let bKey = "branch:\(rootId)"
+            MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false, branchLine: line) {
+              if closeSwipe() { return }
+              withAnimation(Motion.ease) { moreShown[bKey] = more.count == 0 ? nil : (moreShown[bKey] ?? 0) + Self.morePage }
+            }
+          }
         }
         if let more = page?.more {
           MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false) {
@@ -445,11 +499,15 @@ struct SessionListScreen: View {
     }
   }
 
-  /// The selected chat stays outside paging even when it is older and idle (the regular-width sidebar).
+  /// The currently displayed chat stays outside paging even when it is older and idle (the regular-width sidebar).
+  /// Walks from the top of `model.path` so forks pushed from inside a chat protect the newly opened branch.
   /// Guarded by `inSidebar` so phone push/pop never observes `model.path` and rebuilds the entire list.
   private var activeId: String? {
-    guard inSidebar, case .chat(let id) = model.path.first else { return nil }
-    return id
+    guard inSidebar else { return nil }
+    for route in model.path.reversed() {
+      if case .chat(let id) = route { return id }
+    }
+    return nil
   }
 
   /// The chats' key among the projects' `moreShown` (a project's is its folder, never blank-led)
@@ -458,7 +516,7 @@ struct SessionListScreen: View {
   /// One session with its menu: the chat's "…" menu without the chat's own pages, as the desktop's row menu is its
   /// header's (pin, rename, copy, move, export). Delete is the row's swipe, as in the system's lists
   private func row(_ s: SessionSummary, place: String?, time: String?, divider: Bool, nested: Bool = false,
-                   snippet: String? = nil, terms: [String] = [], projects: [String]) -> some View {
+                   branchLine: BranchLine? = nil, snippet: String? = nil, terms: [String] = [], projects: [String]) -> some View {
     SessionRow(session: s, agentName: model.agent(s.agent).name, place: place, time: time, divider: divider,
                nested: nested, snippet: snippet, terms: terms,
                // The sidebar marks the chat open beside it
@@ -478,8 +536,9 @@ struct SessionListScreen: View {
         unread: { model.setUnread(s.id, $0) },
         archive: { archived in withAnimation(Motion.ease) { model.setArchived(s.id, archived) } },
         rename: { renaming = s },
-        fork: canFork ? { agent in model.fork(s.id, agent: agent) { show(.chat($0)) } } : nil,
+        fork: canFork ? { agent, branch in model.fork(s.id, agent: agent, branch: branch) { show(.chat($0)) } } : nil,
         forkAgents: canFork ? forkTargets(model.agents, current: s.agent) : [],
+        supportsForkBranch: model.supportsForkBranch,
         export: { model.export(s.id, format: $0) },
         exportJSON: model.holdsWholeView(s.id),
         copy: { kind in Task { await model.copy(s.id, kind) } },

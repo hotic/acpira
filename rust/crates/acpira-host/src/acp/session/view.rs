@@ -79,6 +79,7 @@ impl AcpSession {
       pinned: c.pinned,
       archived: c.archived,
       category: c.category.clone(),
+      branch_of: c.lineage.forked_from.as_ref().and_then(|f| f.branch_of.clone()),
       state: None,
       unread: None,
       question: None,

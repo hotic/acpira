@@ -1,4 +1,5 @@
-import { AgentBlock, AgentInfo, SessionSection, SessionSummary, SessionView, SettingsView, Turn } from '../wire/Wire';
+import { asBlock } from '../wire/Blocks';
+import { AgentBlock, AgentInfo, SessionFindOptions, SessionSection, SessionSummary, SessionView, SettingsView, Turn } from '../wire/Wire';
 import { t } from './L10n';
 
 // Pure pieces of the session list, its menus and exports: apps/ios Logic/SessionListRows.swift, SessionSearch.swift,
@@ -58,6 +59,273 @@ export class SessionListRows {
     out.rows = sessions.slice(0, cut).concat(pageable.slice(0, extra)).concat(beyond.filter((s: SessionSummary) => kept.has(s.id)));
     out.rest = pageable.slice(extra);
     out.canFold = pageable.length > 0;
+    return out;
+  }
+}
+
+/** Position of a single-level fork branch row on its root's vertical trunk */
+export class BranchLine {
+  first: boolean = false;
+  last: boolean = false;
+  parentTall: boolean = false;
+
+  constructor(first: boolean, last: boolean, parentTall: boolean = false) {
+    this.first = first;
+    this.last = last;
+    this.parentTall = parentTall;
+  }
+}
+
+/** One root session with its single-level sub-branches (`packages/ui/chat/forkBranches.ts`) */
+export class ForkGroup {
+  root: SessionSummary;
+  branches: SessionSummary[];
+  all: SessionSummary[];
+
+  constructor(root: SessionSummary, branches: SessionSummary[]) {
+    this.root = root;
+    this.branches = branches;
+    this.all = branches.length === 0 ? [root] : [root].concat(branches);
+  }
+}
+
+const FORK_PREFIXES: string[] = [
+  'Fork:', '分支：', '分支:', 'フォーク：', 'フォーク:', '포크：', '포크:',
+  'Bifurcación:', 'Abzweigung:', 'Bifurcation :', 'Bifurcation:', 'Ответвление:'
+];
+
+/** Strip repeated leading fork prefixes ("Fork: ", "分支：", etc.) for sub-branch rows nested under their root */
+export function stripForkPrefix(title: string, localizedPrefix: string = ''): string {
+  const loc = localizedPrefix.trim();
+  let out = title.trim();
+  for (let pass = 0; pass < 4; pass++) {
+    const before = out;
+    if (loc.length > 0 && out.startsWith(loc)) {
+      out = out.substring(loc.length).trimStart();
+    }
+    const lower = out.toLowerCase();
+    for (let i = 0; i < FORK_PREFIXES.length; i++) {
+      const p = FORK_PREFIXES[i];
+      if (lower.startsWith(p.toLowerCase())) {
+        out = out.substring(p.length).trimStart();
+        break;
+      }
+    }
+    if (out === before) {
+      break;
+    }
+  }
+  return out.length > 0 ? out : title;
+}
+
+class RankedForkGroup {
+  group: ForkGroup;
+  first: number;
+
+  constructor(group: ForkGroup, first: number) {
+    this.group = group;
+    this.first = first;
+  }
+}
+
+function sameBranchScope(child: SessionSummary, parent: SessionSummary, projectOf?: (cwd: string) => string): boolean {
+  if ((child.pinned === true) !== (parent.pinned === true)) return false;
+  if (projectOf !== undefined && projectOf(child.cwd) !== projectOf(parent.cwd)) return false;
+  return true;
+}
+
+/** Group one bucket's ordered sessions into a single-level forest; orphans stay top-level rows */
+export function groupForkBranches(sessions: SessionSummary[], projectOf?: (cwd: string) => string): ForkGroup[] {
+  let hasBranch = false;
+  for (let i = 0; i < sessions.length; i++) {
+    if (sessions[i].branchOf !== undefined) {
+      hasBranch = true;
+      break;
+    }
+  }
+  if (!hasBranch) {
+    return sessions.map((s: SessionSummary) => new ForkGroup(s, []));
+  }
+  const byId = new Map<string, SessionSummary>();
+  const rank = new Map<string, number>();
+  for (let i = 0; i < sessions.length; i++) {
+    byId.set(sessions[i].id, sessions[i]);
+    rank.set(sessions[i].id, i);
+  }
+  const visibleRoot = (s: SessionSummary): string | undefined => {
+    const seen = new Set<string>([s.id]);
+    let cur = s.branchOf;
+    let top: string | undefined = undefined;
+    while (cur !== undefined) {
+      const parent = byId.get(cur);
+      if (parent === undefined || !sameBranchScope(s, parent, projectOf)) break;
+      if (seen.has(cur)) return undefined;
+      seen.add(cur);
+      top = cur;
+      cur = parent.branchOf;
+    }
+    return top;
+  };
+  const children = new Map<string, SessionSummary[]>();
+  const roots: SessionSummary[] = [];
+  for (let i = 0; i < sessions.length; i++) {
+    const s = sessions[i];
+    const rootId = visibleRoot(s);
+    if (rootId !== undefined) {
+      const list = children.get(rootId);
+      if (list !== undefined) list.push(s);
+      else children.set(rootId, [s]);
+    } else {
+      roots.push(s);
+    }
+  }
+  const ranked: RankedForkGroup[] = [];
+  for (let i = 0; i < roots.length; i++) {
+    const g = new ForkGroup(roots[i], children.get(roots[i].id) ?? []);
+    let best = Number.MAX_SAFE_INTEGER;
+    for (let j = 0; j < g.all.length; j++) {
+      const r = rank.get(g.all[j].id) ?? Number.MAX_SAFE_INTEGER;
+      if (r < best) best = r;
+    }
+    ranked.push(new RankedForkGroup(g, best));
+  }
+  ranked.sort((a: RankedForkGroup, b: RankedForkGroup) => a.first - b.first);
+  return ranked.map((x: RankedForkGroup) => x.group);
+}
+
+/** Flattened entry yielded directly into LazyForEach so nested branches stay flat and lazy */
+export class ProjectBranchEntry {
+  kind: string = 'session';
+  session: SessionSummary | undefined = undefined;
+  rootId: string = '';
+  rest: SessionSummary[] = [];
+  branch: BranchLine | undefined = undefined;
+}
+
+class BranchCutResult {
+  rows: SessionSummary[] = [];
+  rest: SessionSummary[] = [];
+  canFold: boolean = false;
+}
+
+/** Inner branch cut: strictly respects `BRANCH_CAP = 2`, exempting only active and attention rows */
+function cutBranchTail(branches: SessionSummary[], extra: number, activeId: string | undefined): BranchCutResult {
+  const out = new BranchCutResult();
+  const cut = Math.min(SessionListGroupRows.BRANCH_CAP, branches.length);
+  const beyond = branches.slice(cut + extra);
+  const kept = new Set<string>(beyond.filter((s: SessionSummary) => needsAttention(s)).map((s: SessionSummary) => s.id));
+  if (activeId !== undefined && beyond.some((s: SessionSummary) => s.id === activeId)) {
+    kept.add(activeId);
+  }
+  const pageable = branches.slice(cut).filter((s: SessionSummary) => !kept.has(s.id));
+  out.rows = branches.slice(0, cut).concat(pageable.slice(0, extra)).concat(beyond.filter((s: SessionSummary) => kept.has(s.id)));
+  out.rest = pageable.slice(extra);
+  out.canFold = pageable.length > 0;
+  return out;
+}
+
+function flattenForkGroupEntries(
+  groups: ForkGroup[],
+  branchExtra: Map<string, number>,
+  activeId: string | undefined,
+  parentTall: boolean = false
+): ProjectBranchEntry[] {
+  const out: ProjectBranchEntry[] = [];
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi];
+    const rootEntry = new ProjectBranchEntry();
+    rootEntry.kind = 'session';
+    rootEntry.session = g.root;
+    out.push(rootEntry);
+    if (g.branches.length === 0) {
+      continue;
+    }
+    const bKey = `branch:${g.root.id}`;
+    const bPage = cutBranchTail(g.branches, branchExtra.get(bKey) ?? 0, activeId);
+    const total = bPage.rows.length + (bPage.canFold ? 1 : 0);
+    for (let bi = 0; bi < bPage.rows.length; bi++) {
+      const be = new ProjectBranchEntry();
+      be.kind = 'session';
+      be.session = bPage.rows[bi];
+      be.branch = new BranchLine(bi === 0, bi === total - 1, parentTall);
+      out.push(be);
+    }
+    if (bPage.canFold) {
+      const me = new ProjectBranchEntry();
+      me.kind = 'branchMore';
+      me.rootId = g.root.id;
+      me.rest = bPage.rest;
+      me.branch = new BranchLine(bPage.rows.length === 0, true, parentTall);
+      out.push(me);
+    }
+  }
+  return out;
+}
+
+/** Project one non-search bucket (by time, by agent, or ungrouped) into lazy branch entries without outer paging */
+export function flatBranchEntries(
+  sessions: SessionSummary[],
+  branchExtra: Map<string, number>,
+  activeId: string | undefined,
+  projectOf: (cwd: string) => string
+): ProjectBranchEntry[] {
+  let hasBranch = false;
+  for (let i = 0; i < sessions.length; i++) {
+    if (sessions[i].branchOf !== undefined) {
+      hasBranch = true;
+      break;
+    }
+  }
+  if (!hasBranch) {
+    return sessions.map((s: SessionSummary) => {
+      const e = new ProjectBranchEntry();
+      e.kind = 'session';
+      e.session = s;
+      return e;
+    });
+  }
+  return flattenForkGroupEntries(groupForkBranches(sessions, projectOf), branchExtra, activeId, true);
+}
+
+/** Whole-tree outer cut + per-root branch cap (`BRANCH_CAP = 2`) mirroring `ForkBranchTree.tsx` */
+export class SessionListGroupRows {
+  static readonly BRANCH_CAP: number = 2;
+  entries: ProjectBranchEntry[] = [];
+  rest: SessionSummary[] = [];
+  canFold: boolean = false;
+
+  static of(
+    sessions: SessionSummary[],
+    perProject: number,
+    extra: number,
+    branchExtra: Map<string, number>,
+    activeId: string | undefined,
+    projectOf?: (cwd: string) => string
+  ): SessionListGroupRows {
+    const out = new SessionListGroupRows();
+    const groups = groupForkBranches(sessions, projectOf);
+    const cut = groups.length <= perProject + 1 ? groups.length : perProject;
+    const beyond = groups.slice(cut + extra);
+    const groupAttention = (g: ForkGroup): boolean => g.all.some((s: SessionSummary) => needsAttention(s));
+    const groupLive = (g: ForkGroup): boolean =>
+      g.all.some((s: SessionSummary) => s.state === 'working' || s.state === 'background') && !groupAttention(g);
+    const live = beyond.filter(groupLive);
+    const kept = new Set<string>(beyond.filter(groupAttention).map((g: ForkGroup) => g.root.id));
+    if (live.length <= LIVE_KEEP) {
+      live.forEach((g: ForkGroup) => kept.add(g.root.id));
+    }
+    if (activeId !== undefined) {
+      const hit = beyond.find((g: ForkGroup) => g.all.some((s: SessionSummary) => s.id === activeId));
+      if (hit !== undefined) kept.add(hit.root.id);
+    }
+    const pageable = groups.slice(cut).filter((g: ForkGroup) => !kept.has(g.root.id));
+    const visibleGroups = groups.slice(0, cut).concat(pageable.slice(0, extra)).concat(beyond.filter((g: ForkGroup) => kept.has(g.root.id)));
+    const hiddenGroups = pageable.slice(extra);
+    hiddenGroups.forEach((g: ForkGroup) => {
+      g.all.forEach((s: SessionSummary) => out.rest.push(s));
+    });
+    out.canFold = pageable.length > 0;
+    out.entries = flattenForkGroupEntries(visibleGroups, branchExtra, activeId);
     return out;
   }
 }

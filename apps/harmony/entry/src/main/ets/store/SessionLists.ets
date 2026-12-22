@@ -906,7 +906,7 @@ export class SessionLists {
 export function copySummary(s: SessionSummary): SessionSummary {
   const x: SessionSummary = {
     id: s.id, title: s.title, agent: s.agent, cwd: s.cwd, updatedAt: s.updatedAt, pinned: s.pinned,
-    archived: s.archived, state: s.state, unread: s.unread
+    archived: s.archived, state: s.state, unread: s.unread, branchOf: s.branchOf
   };
   return x;
 }

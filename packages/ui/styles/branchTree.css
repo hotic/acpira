@@ -59,4 +59,49 @@
     height: calc(var(--row) / 2 + var(--stem-reach));
     --elbow-fade: var(--stem-fade);
   }
+
+  /* Sidebar single-level fork branches (SessionList): a quiet 2px vertical thread rail dropping from the centre of the
+     root row's agent mark, fading in at top and extending toward the last branch row's bottom with a soft tail fade. */
+  .fork-tree {
+    --branch-line: 2px;
+    --branch-color: color-mix(in srgb, var(--fg-1) 18%, var(--bg-0));
+    --fork-root-pad: 24px;
+    --fork-child-pad: 4px;
+    --fork-elbow: 13px;
+  }
+  .fork-tree[data-indent="none"] { --fork-root-pad: 8px; }
+  .fork-tree[data-indent="nested"] { --fork-root-pad: 40px; }
+  .fork-tree > li > ul {
+    --pl: var(--fork-elbow);
+    --stem-reach: max(0px, calc((var(--row) - var(--icon)) / 2 - var(--branch-line)));
+    margin-left: calc(var(--fork-root-pad) + var(--lead) / 2 - var(--branch-line) / 2);
+    padding-left: var(--pl);
+  }
+  .fork-tree ul > li::after {
+    display: none;
+  }
+  .fork-tree ul > li::before {
+    display: block;
+    top: 0;
+    bottom: 0;
+    width: var(--branch-line);
+    border-radius: 1px;
+  }
+  .fork-tree ul > li:first-child::before {
+    top: calc(-1 * var(--stem-reach));
+    mask-image: linear-gradient(to bottom, transparent, #000 10px, #000 100%);
+  }
+  .fork-tree ul > li:last-child::before {
+    bottom: 1px;
+    mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  }
+  .fork-tree ul > li:only-child::before {
+    top: calc(-1 * var(--stem-reach));
+    bottom: 1px;
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 28%, #000 68%, transparent 100%);
+  }
+  .fork-tree-child-row {
+    padding-left: var(--fork-child-pad);
+    padding-right: 8px;
+  }
 }

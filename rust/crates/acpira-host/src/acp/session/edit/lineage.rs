@@ -216,7 +216,7 @@ mod tests {
   use crate::store::record::SessionRecord;
 
   fn fork_ref(session_id: &str, turn_index: i64) -> ForkedFrom {
-    ForkedFrom { session_id: session_id.into(), turn_index, agent: None, model: None }
+    ForkedFrom { session_id: session_id.into(), turn_index, agent: None, model: None, branch_of: None }
   }
 
   fn head(title: &str, parent: Option<&str>) -> SessionLineageHead {

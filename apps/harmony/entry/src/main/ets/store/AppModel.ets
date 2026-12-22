@@ -424,18 +424,16 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   }
 
   /** The chat waits on the fork the engine makes without clearing the current chat if the fork is refused */
-  requestFork(id: string, turnIndex?: number, agent?: string): void {
+  requestFork(id: string, turnIndex?: number, agent?: string, branch?: boolean): void {
     this.awaitingFork = true;
     this.awaitingFrom = this.openId ?? id;
-    const msg: WebviewMsg = { type: 'forkSession', sessionId: id };
-    if (turnIndex !== undefined) msg.turnIndex = turnIndex;
-    if (agent !== undefined) msg.agent = agent;
+    const msg: WebviewMsg = { type: 'forkSession', sessionId: id, turnIndex: turnIndex, agent: agent, branch: branch === true ? true : undefined };
     this.post(msg);
   }
 
   /** The demo's fork: first in the list, and opened in place of the chat it was cut from */
-  openDemoFork(fork: SessionView): void {
-    const summary: SessionSummary = { id: fork.id, title: fork.title, agent: fork.agent, cwd: fork.cwd, updatedAt: new Date().toISOString() };
+  openDemoFork(fork: SessionView, branchOf?: string): void {
+    const summary: SessionSummary = { id: fork.id, title: fork.title, agent: fork.agent, cwd: fork.cwd, updatedAt: new Date().toISOString(), branchOf: branchOf };
     this.summaries = [summary].concat(this.summaries);
     this.openId = fork.id;
     this.view = fork;

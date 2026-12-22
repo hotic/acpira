@@ -227,6 +227,8 @@ struct SessionRow<Items: View>: View {
   var divider = true
   /// Inside a project's group: a step in from the folder row
   var nested = false
+  /// Single-level fork sub-branch under its root session
+  var branchLine: BranchLine? = nil
   /// A search's content hit: the text around the match, a line of its own under the place
   var snippet: String?
   /// A search's terms, marked in the title and the snippet
@@ -276,11 +278,16 @@ struct SessionRow<Items: View>: View {
           }
         }
       }
-      .padding(.leading, nested ? Metrics.nest : 0)
+      .padding(.leading, (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead + Metrics.gap : 0))
       .padding(.horizontal, Metrics.pad)
       .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
-      // One line stands as tall as a project's header
-      .frame(minHeight: place == nil && snippet == nil ? Metrics.sheetRow : Metrics.sessionRow)
+      // Branch children sit tighter (40pt) under their root so the whole tree reads as one compact unit
+      .frame(minHeight: branchLine != nil ? 40 : (place == nil && snippet == nil ? Metrics.sheetRow : Metrics.sessionRow))
+      .overlay(alignment: .leading) {
+        if let line = branchLine {
+          ForkBranchGuide(line: line, baseLeading: Metrics.pad + (nested ? Metrics.nest : 0))
+        }
+      }
       .overlay(alignment: .bottom) {
         if divider {
           // From the text column, under the lead
@@ -291,6 +298,7 @@ struct SessionRow<Items: View>: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(ListRowStyle(active: active))
+    .zIndex(branchLine?.first == true ? 1 : 0)
     .contextMenu { menu() }
   }
 }
@@ -564,6 +572,8 @@ struct MoreRow: View {
   var nameOf: (AgentId) -> String
   /// Under a project's rows, a step in; under the chats, at the top level's inset
   var nested = true
+  /// When rendered as the tail of a root session's single-level sub-branch tree
+  var branchLine: BranchLine? = nil
   var action: () -> Void
 
   /// SessionList.tsx MORE_MARKS
@@ -603,13 +613,70 @@ struct MoreRow: View {
         }
       }
       // Its chevron on its sessions' marks
-      .padding(.leading, nested ? Metrics.nest : 0)
+      .padding(.leading, (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead + Metrics.gap : 0))
       .padding(.horizontal, Metrics.pad)
-      .frame(minHeight: Metrics.sheetRow)
+      .frame(minHeight: branchLine != nil ? 40 : Metrics.sheetRow)
+      .overlay(alignment: .leading) {
+        if let line = branchLine {
+          ForkBranchGuide(line: line, baseLeading: Metrics.pad + (nested ? Metrics.nest : 0))
+        }
+      }
       .contentShape(Rectangle())
     }
     .buttonStyle(ListRowStyle(active: false))
+    .zIndex(branchLine?.first == true ? 1 : 0)
     .accessibilityLabel(Text(web: all ? t("session.showLess") : t("session.showMore", ["n": String(summary.count)])))
+  }
+}
+
+/// Single-level vertical thread rail under the root row's agent mark: a quiet 2pt hairline dropping from right beneath
+/// the parent mark, fading in at the top and extending toward the last branch row's bottom with a soft tail fade
+struct ForkBranchGuide: View {
+  let line: BranchLine
+  let baseLeading: CGFloat
+
+  var body: some View {
+    let trunkX = baseLeading + Metrics.rowMark / 2
+    let parentH = line.parentTall ? Metrics.sessionRow : Metrics.sheetRow
+    let reach: CGFloat = line.first ? max(0, (parentH - Metrics.rowMark) / 2 - 4) : 0
+    Canvas { ctx, size in
+      let topY: CGFloat = 0
+      let bottomY: CGFloat = line.last ? max(topY + 12, size.height - 2) : size.height
+      let stroke = StrokeStyle(lineWidth: 2, lineCap: .round)
+      let color = Palette.lineStrong
+      let shading: GraphicsContext.Shading = if line.first && line.last {
+        .linearGradient(
+          Gradient(stops: [
+            .init(color: color.opacity(0), location: 0),
+            .init(color: color, location: 0.28),
+            .init(color: color, location: 0.68),
+            .init(color: color.opacity(0), location: 1),
+          ]),
+          startPoint: CGPoint(x: trunkX, y: topY),
+          endPoint: CGPoint(x: trunkX, y: bottomY)
+        )
+      } else if line.first {
+        .linearGradient(
+          Gradient(colors: [color.opacity(0), color]),
+          startPoint: CGPoint(x: trunkX, y: topY),
+          endPoint: CGPoint(x: trunkX, y: min(bottomY, topY + 10))
+        )
+      } else if line.last {
+        .linearGradient(
+          Gradient(colors: [color, color.opacity(0)]),
+          startPoint: CGPoint(x: trunkX, y: max(topY, bottomY - 16)),
+          endPoint: CGPoint(x: trunkX, y: bottomY)
+        )
+      } else {
+        .color(color)
+      }
+      var rail = Path()
+      rail.move(to: CGPoint(x: trunkX, y: topY))
+      rail.addLine(to: CGPoint(x: trunkX, y: bottomY))
+      ctx.stroke(rail, with: shading, style: stroke)
+    }
+    .padding(.top, -reach)
+    .allowsHitTesting(false)
   }
 }
 

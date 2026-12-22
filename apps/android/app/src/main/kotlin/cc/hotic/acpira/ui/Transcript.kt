@@ -614,17 +614,52 @@ private fun TurnActions(
       val view = media.session?.let { media.model?.views?.get(it) }
       val currentAgent = view?.agent.orEmpty()
       val targets = media.model?.forkTargets(currentAgent).orEmpty()
+      val supportsForkBranch = media.model?.supportsForkBranch ?: true
+      var forkKind by remember { mutableStateOf<Boolean?>(null) }
       Box {
-        ActionButton("gitBranch", t("turn.fork"), "turn.fork", enabled = shown) { forkMenu = true }
-        AppMenu(expanded = forkMenu, onDismiss = { forkMenu = false }) {
-          AppMenuCaption(t("common.agent"))
-          targets.forEach { target ->
-            AppMenuItem(
-              target.name,
-              onClick = { forkMenu = false; actions.fork(index, target.id) },
-              enabled = target.available != false,
-              icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
-            )
+        ActionButton("gitBranch", t("turn.fork"), "turn.fork", enabled = shown && targets.isNotEmpty()) { forkKind = null; forkMenu = true }
+        AppMenu(expanded = forkMenu && targets.isNotEmpty(), onDismiss = { forkMenu = false; forkKind = null }) {
+          if (!supportsForkBranch) {
+            AppMenuCaption(t("turn.fork"))
+            targets.forEach { target ->
+              AppMenuItem(
+                target.name,
+                onClick = { forkMenu = false; forkKind = null; actions.fork(index, target.id, false) },
+                enabled = target.available != false,
+                icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
+              )
+            }
+          } else {
+            val pickedBranch = forkKind
+            if (pickedBranch == null) {
+              AppMenuCaption(t("turn.fork"))
+              val kindRow: @Composable (Boolean, String) -> Unit = { branch, label ->
+                if (targets.size > 1) {
+                  AppMenuItem(label, onClick = { forkKind = branch }, icon = { MenuGlyph("chevronRight") })
+                } else {
+                  val only = targets.firstOrNull()
+                  AppMenuItem(
+                    label,
+                    onClick = { forkMenu = false; forkKind = null; if (only != null) actions.fork(index, only.id, branch) },
+                    enabled = only != null && only.available != false,
+                    icon = { MenuGlyph("gitBranch") },
+                  )
+                }
+              }
+              kindRow(true, t("session.fork.branch"))
+              kindRow(false, t("session.fork.sibling"))
+            } else {
+              AppMenuBack(t(if (pickedBranch) "session.fork.branch" else "session.fork.sibling"), onClick = { forkKind = null })
+              AppMenuGap()
+              targets.forEach { target ->
+                AppMenuItem(
+                  target.name,
+                  onClick = { forkMenu = false; forkKind = null; actions.fork(index, target.id, pickedBranch) },
+                  enabled = target.available != false,
+                  icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
+                )
+              }
+            }
           }
         }
       }

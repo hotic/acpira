@@ -4,7 +4,8 @@ import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
 import {
-  compareUpdatedAtDesc, MoreSummary, Pressing, PressingBuilder, searchMatches, searchTerms, SessionListRows,
+  BranchLine, compareUpdatedAtDesc, flatBranchEntries, MoreSummary, Pressing, PressingBuilder, ProjectBranchEntry,
+  searchMatches, SessionQuery, SessionListGroupRows,
   sessionTimeSample, TimeContext
 } from '../store/SessionLogic';
 import { LazyDataSource } from '../store/LazyDataSource';
@@ -14,7 +15,7 @@ import { MenuCaption, MenuCard, MenuGap, menuOptions, MenuRow } from '../compone
 import { openTextPrompt, PromptArgs } from '../components/Dialogs';
 import { connectionNote, ConnectionBanner, GlassButton, topFade } from '../components/Chrome';
 import { PairBar } from './Pairing';
-import { ProjectHeader, SectionCaptionHeader, SessionRowItem } from '../components/SessionRows';
+import { ForkBranchGuide, ProjectHeader, SectionCaptionHeader, SessionRowItem } from '../components/SessionRows';
 
 // The session list (apps/ios Sessions/SessionListScreen.swift, apps/android ui/SessionListScreen.kt): every session,
 // grouped as picked in the bar's filter menu. By time: the sessions pinned to the top, then day captions. By project:
@@ -39,6 +40,7 @@ class ListEntry {
   snippet: string | undefined = undefined;
   divider: boolean = false;
   nested: boolean = false;
+  branch: BranchLine | undefined = undefined;
   cwd: string = '';
   sectionId: string = '';
   open: boolean = false;
@@ -178,9 +180,10 @@ export struct SessionList {
     const out: ListEntry[] = [];
 
     const row = (s: SessionSummary, group: string, showPlace: boolean, formattedTime: string | undefined, divider: boolean,
-      nested: boolean): void => {
+      nested: boolean, branch?: BranchLine): void => {
       const active: boolean = s.id === activeId;
-      const hit: RowMemo | undefined = searching ? undefined : memo.get(s);
+      const bSig: string = branch !== undefined ? `${branch.first}:${branch.last}` : '';
+      const hit: RowMemo | undefined = searching || branch !== undefined ? undefined : memo.get(s);
       if (hit !== undefined && hit.group === group && hit.showPlace === showPlace && hit.active === active &&
         hit.entry.time === formattedTime && hit.entry.divider === divider && hit.entry.nested === nested) {
         out.push(hit.entry);
@@ -197,8 +200,8 @@ export struct SessionList {
       e.snippet = snippets?.get(s.id);
       e.key = `${group}:${rowKey(s)}:${e.place ?? ''}:${formattedTime ?? ''}:${divider}:${nested}:${active}`;
       if (searching) {
-        e.key += `:${queryKey}:${e.snippet ?? ''}`;
-      } else {
+        e.key += `:${queryKey}:${literal ?? ''}:${e.snippet ?? ''}`;
+      } else if (branch === undefined) {
         memo.set(s, { group: group, showPlace: showPlace, active: active, entry: e });
       }
       out.push(e);
@@ -302,14 +305,25 @@ export struct SessionList {
         }
         const pins = openPins.get(cwd) ?? [];
         const sessions = openSessions.get(cwd) ?? [];
-        const cut = sessions.length <= ListMetrics.perProject + 1 ? sessions.length : ListMetrics.perProject;
-        const page = SessionListRows.of(sessions, cut, this.moreShown.get(cwd) ?? 0, this.sidebar ? this.openId : undefined);
+        const page = SessionListGroupRows.of(sessions, ListMetrics.perProject, this.moreShown.get(cwd) ?? 0, this.moreShown, this.sidebar ? this.openId : undefined, (c: string) => lists.projectOf(c));
         // Inside its project a row is one line; no caption says when, so every row keeps its time
         pins.forEach((s: SessionSummary) => row(s, `p:${cwd}`, false, time.sessionTime(s.updatedAt), false, true));
-        if (pins.length > 0 && (page.rows.length > 0 || page.canFold)) {
+        if (pins.length > 0 && (page.entries.length > 0 || page.canFold)) {
           simple('pinRule', `pinEnd:${cwd}`, '');
         }
-        page.rows.forEach((s: SessionSummary) => row(s, `p:${cwd}`, false, time.sessionTime(s.updatedAt), false, true));
+        page.entries.forEach((pe: ProjectBranchEntry) => {
+          if (pe.kind === 'session' && pe.session !== undefined) {
+            row(pe.session, `p:${cwd}`, false, time.sessionTime(pe.session.updatedAt), false, true, pe.branch);
+          } else if (pe.kind === 'branchMore') {
+            const bKey = `branch:${pe.rootId}`;
+            const summary = MoreSummary.of(pe.rest, ListMetrics.moreMarks);
+            const more = simple('more', `more:${bKey}:${summary.sig}`, '');
+            more.cwd = bKey;
+            more.moreSummary = summary;
+            more.nested = true;
+            more.branch = pe.branch;
+          }
+        });
         if (page.canFold) {
           const summary = MoreSummary.of(page.rest, ListMetrics.moreMarks);
           const more = simple('more', `more:${cwd}:${summary.sig}`, '');
@@ -350,14 +364,25 @@ export struct SessionList {
       }
 
       if (chatEnabled) {
-        const cut = chatSessions.length <= ListMetrics.perProject + 1 ? chatSessions.length : ListMetrics.perProject;
-        const page = SessionListRows.of(chatSessions, cut, this.moreShown.get(CHATS_KEY) ?? 0, this.sidebar ? this.openId : undefined);
+        const page = SessionListGroupRows.of(chatSessions, ListMetrics.perProject, this.moreShown.get(CHATS_KEY) ?? 0, this.moreShown, this.sidebar ? this.openId : undefined, (c: string) => lists.projectOf(c));
         simple('caption', 'caption:chats', t('session.group.chats'));
         chatPins.forEach((s: SessionSummary) => row(s, 'c', false, time.sessionTime(s.updatedAt), false, false));
-        if (chatPins.length > 0 && page.rows.length > 0) {
+        if (chatPins.length > 0 && page.entries.length > 0) {
           simple('pinRule', 'pinEnd:chats', '');
         }
-        page.rows.forEach((s: SessionSummary) => row(s, 'c', false, time.sessionTime(s.updatedAt), false, false));
+        page.entries.forEach((pe: ProjectBranchEntry) => {
+          if (pe.kind === 'session' && pe.session !== undefined) {
+            row(pe.session, 'c', false, time.sessionTime(pe.session.updatedAt), false, false, pe.branch);
+          } else if (pe.kind === 'branchMore') {
+            const bKey = `branch:${pe.rootId}`;
+            const summary = MoreSummary.of(pe.rest, ListMetrics.moreMarks);
+            const more = simple('more', `more:${bKey}:${summary.sig}`, '');
+            more.cwd = bKey;
+            more.moreSummary = summary;
+            more.nested = false;
+            more.branch = pe.branch;
+          }
+        });
         if (page.canFold) {
           const summary = MoreSummary.of(page.rest, ListMetrics.moreMarks);
           const more = simple('more', `more:chats:${summary.sig}`, '');
@@ -419,16 +444,34 @@ export struct SessionList {
       return out;
     }
 
-    if (searching || mode === 'none') {
-      const ordered = pinnedOut.length === 0 ? restOut : (restOut.length === 0 ? pinnedOut : pinnedOut.concat(restOut));
-      ordered.forEach((s: SessionSummary, i: number) => {
-        const next = i + 1 < ordered.length ? ordered[i + 1] : undefined;
-        const pinEnd = s.pinned === true && next !== undefined && next.pinned !== true;
-        row(s, 'all', true, time.sessionTime(s.updatedAt), i < ordered.length - 1 && !pinEnd, false);
-        if (pinEnd) {
-          simple('pinRule', 'pinEnd:all', '');
+    const emitFlat = (items: SessionSummary[], scope: string, dated: boolean, withDiv: boolean): void => {
+      const entries = (!searching && !this.archivedOnly)
+        ? flatBranchEntries(items, this.moreShown, this.sidebar ? this.openId : undefined, (c: string) => lists.projectOf(c))
+        : items.map((s: SessionSummary) => { const e = new ProjectBranchEntry(); e.session = s; return e; });
+      entries.forEach((pe: ProjectBranchEntry, idx: number) => {
+        if (pe.kind === 'session' && pe.session !== undefined) {
+          const s = pe.session;
+          const next = idx + 1 < entries.length ? entries[idx + 1] : undefined;
+          const nextS = next?.kind === 'session' ? next.session : undefined;
+          const pinEnd = withDiv && s.pinned === true && nextS !== undefined && nextS.pinned !== true;
+          const nextBranch = next?.branch !== undefined;
+          row(s, scope, pe.branch === undefined, dated ? undefined : time.sessionTime(s.updatedAt), withDiv && idx < entries.length - 1 && !pinEnd && pe.branch === undefined && !nextBranch, false, pe.branch);
+          if (pinEnd) simple('pinRule', `pinEnd:${scope}`, '');
+        } else if (pe.kind === 'branchMore') {
+          const bKey = `branch:${pe.rootId}`;
+          const summary = MoreSummary.of(pe.rest, ListMetrics.moreMarks);
+          const more = simple('more', `more:${scope}:${bKey}:${summary.sig}`, '');
+          more.cwd = bKey;
+          more.moreSummary = summary;
+          more.nested = false;
+          more.branch = pe.branch;
         }
       });
+    };
+
+    if (searching || mode === 'none') {
+      const ordered = pinnedOut.length === 0 ? restOut : (restOut.length === 0 ? pinnedOut : pinnedOut.concat(restOut));
+      emitFlat(ordered, 'all', false, true);
     } else {
       if (pinnedOut.length > 0) {
         simple('caption', 'caption:pinned', t('session.group.pinned'));
@@ -458,7 +501,7 @@ export struct SessionList {
           const key: string = TIME_GROUPS[i];
           simple('caption', `caption:${key}`, t(`session.when.${key}`));
           // A day caption already says when.
-          for (const s of items) row(s, key, true, undefined, false, false);
+          emitFlat(items, key, true, false);
         }
       }
     }
@@ -548,6 +591,10 @@ export struct SessionList {
                       terms: e.terms,
                       divider: e.divider,
                       nested: e.nested,
+                      isBranch: e.branch !== undefined,
+                      branchFirst: e.branch?.first === true,
+                      branchLast: e.branch?.last === true,
+                      branchParentTall: e.branch?.parentTall === true,
                       active: this.sidebar && e.session.id === this.openId,
                       onOpen: (id: string) => this.onOpen(id)
                     })
@@ -797,41 +844,55 @@ export struct SessionList {
    */
   @Builder
   moreRow(e: ListEntry) {
-    Row({ space: Metrics.gap }) {
-      Stack() {
-        Lucide({ name: 'chevronDown', tint: $r('app.color.fg3'), extent: ListMetrics.chevron })
-          .rotate({ angle: (e.moreSummary?.count ?? 0) === 0 ? 180 : 0 })
+    Stack({ alignContent: Alignment.Start }) {
+      if (e.branch !== undefined) {
+        ForkBranchGuide({
+          baseLeading: Metrics.pad + (e.nested ? ListMetrics.nest : 0),
+          first: e.branch.first,
+          last: e.branch.last,
+          parentTall: e.branch.parentTall
+        })
       }
-      .width(Metrics.rowMark)
-      .margin({ right: Metrics.lead - Metrics.rowMark })
-      Text((e.moreSummary?.count ?? 0) === 0 ? t('session.showLess') :
-        t('session.showMore', new Map<string, string>([['n', `${e.moreSummary?.count ?? 0}`]])))
-        .fontSize(Type.text2)
-        .fontColor($r('app.color.fg3'))
-        .maxLines(1)
-      if ((e.moreSummary?.count ?? 0) > 0) {
-        Row({ space: Metrics.s1 }) {
-          ForEach(e.moreSummary?.agents ?? [], (a: string) => {
-            AgentMark({ agent: a, name: this.model.agentName(a), tint: $r('app.color.fg2'), extent: ListMetrics.moreMark })
-          }, (a: string) => a)
+      Row({ space: Metrics.gap }) {
+        Stack() {
+          Lucide({ name: 'chevronDown', tint: $r('app.color.fg3'), extent: ListMetrics.chevron })
+            .rotate({ angle: (e.moreSummary?.count ?? 0) === 0 ? 180 : 0 })
         }
-      }
-      Blank()
-      if (e.moreSummary?.mark !== undefined) {
-        Row({ space: Metrics.s2 }) {
-          StateMark({ state: e.moreSummary.mark.state, unread: e.moreSummary.mark.unread, motion: this.model.motion })
-          Stack({ alignContent: Alignment.End }) {
-            Text(sessionTimeSample(currentLocale(), true))
-              .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
-            Text(sessionTimeSample(currentLocale(), false))
-              .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+        .width(Metrics.rowMark)
+        .margin({ right: Metrics.lead - Metrics.rowMark })
+        Text((e.moreSummary?.count ?? 0) === 0 ? t('session.showLess') :
+          t('session.showMore', new Map<string, string>([['n', `${e.moreSummary?.count ?? 0}`]])))
+          .fontSize(Type.text2)
+          .fontColor($r('app.color.fg3'))
+          .maxLines(1)
+        if ((e.moreSummary?.count ?? 0) > 0) {
+          Row({ space: Metrics.s1 }) {
+            ForEach(e.moreSummary?.agents ?? [], (a: string) => {
+              AgentMark({ agent: a, name: this.model.agentName(a), tint: $r('app.color.fg2'), extent: ListMetrics.moreMark })
+            }, (a: string) => a)
+          }
+        }
+        Blank()
+        if (e.moreSummary?.mark !== undefined) {
+          Row({ space: Metrics.s2 }) {
+            StateMark({ state: e.moreSummary.mark.state, unread: e.moreSummary.mark.unread, motion: this.model.motion })
+            Stack({ alignContent: Alignment.End }) {
+              Text(sessionTimeSample(currentLocale(), true))
+                .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+              Text(sessionTimeSample(currentLocale(), false))
+                .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+            }
           }
         }
       }
+      .constraintSize({ minHeight: e.branch !== undefined ? 40 : ListMetrics.sheetRow })
+      .padding({
+        left: Metrics.pad + (e.nested ? ListMetrics.nest : 0) + (e.branch !== undefined ? Metrics.lead + Metrics.gap : 0),
+        right: Metrics.pad
+      })
+      .width('100%')
     }
     .id(`more:${e.cwd}`)
-    .constraintSize({ minHeight: ListMetrics.sheetRow })
-    .padding({ left: Metrics.pad + (e.nested ? ListMetrics.nest : 0), right: Metrics.pad })
     .width('100%')
     .onClick(() => this.more(e.cwd, e.moreSummary?.count ?? 0))
   }

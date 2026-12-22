@@ -318,7 +318,11 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // Before the connection list arrives, offer no unconfirmed host binary. A known older engine can still
   // supply its registry via the session's remoteAuth instead.
   const offersFor = useCallback((folder?: string) => { const host = hostFor(folder); return host ? host.launchableAgents : []; }, [hostFor]);
-  const startAgents = useMemo(() => agentsForFolder(p.agents, p.cwd, p.hostAgents, localFor(p.cwd), offersFor(p.cwd)), [p.agents, p.cwd, p.hostAgents, localFor, offersFor]);
+  const agentsForCwd = useCallback(
+    (folder?: string) => agentsForFolder(p.agents, folder, p.hostAgents, localFor(folder), offersFor(folder)),
+    [p.agents, p.hostAgents, localFor, offersFor],
+  );
+  const startAgents = useMemo(() => agentsForCwd(p.cwd), [agentsForCwd, p.cwd]);
   const currentAgent = launchable(p.agents).some(x => x.id === p.agent.id && x.available !== false) ? p.agent.id : undefined;
   const folderAgent = useCallback((dir?: string): AgentId | undefined => (
     pickFolderAgent(p.agents, p.agent.id, dir ?? p.cwd, p.cwd, p.hostAgents, localFor(dir ?? p.cwd), offersFor(dir ?? p.cwd))
@@ -523,7 +527,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
     : undefined), [desktop, p.onOpenSettings, on.openExternal, p.quickSettings, agentUpdate]);
   const openSession = useCallback((id: string) => { on.selectSession(id); closeDrawer(); }, [on.selectSession, closeDrawer]);
   const forkFromList = useMemo(
-    () => (on.forkSession ? (id: string, agent?: AgentId) => { on.forkSession!(id, undefined, agent); closeDrawer(); } : undefined),
+    () => (on.forkSession ? (id: string, agent?: AgentId, branch?: boolean) => { on.forkSession!(id, undefined, agent, branch); closeDrawer(); } : undefined),
     [on.forkSession, closeDrawer],
   );
   const sessionsPanel = (
@@ -533,6 +537,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
       onNew={newFromPanel}
       sessions={p.sessions}
       agents={p.agents}
+      forkAgentsFor={agentsForCwd}
       activeId={p.pendingSessionId ?? p.activeSessionId}
       workspace={p.workspace}
       // A project shell lists every project (the engine reads its scope as `all` too)
@@ -824,6 +829,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               categories={p.categories}
               agent={p.agent}
               agents={startAgents}
+              forkAgentsFor={agentsForCwd}
               accounts={p.accounts}
               accountId={p.accountId}
               remoteAuth={p.remoteAuth}

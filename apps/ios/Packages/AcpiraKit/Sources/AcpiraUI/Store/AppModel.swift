@@ -754,6 +754,9 @@ final class AppModel {
   /// The engine accepts `forkSession` without `turnIndex` and forks from the last forkable reply (helloOk.features).
   var supportsForkLatest: Bool { !live || engineFeatures.contains("forkLatest") }
 
+  /// The engine accepts `branch: true` on `forkSession` to nest a sub-branch under its root (helloOk.features).
+  var supportsForkBranch: Bool { !live || engineFeatures.contains("forkBranch") }
+
   /// Whether a session row's menu can offer Fork: any session on a current engine (or demo), or one whose cached view
   /// already has a forkable reply on an older engine
   func canForkSession(_ id: String) -> Bool {
@@ -764,15 +767,19 @@ final class AppModel {
   /// up to and including that turn. `index` counts from the session's first turn (`threadItems`). `agent` is explicit
   /// when the fork picker was used, including the source agent. `open` customises how the new chat opens (the list
   /// replaces the sidebar's detail column; a chat pushes over the source).
-  func fork(_ id: String, through index: Int? = nil, agent: AgentId? = nil, open: ((String) -> Void)? = nil) {
+  func fork(_ id: String, through index: Int? = nil, agent: AgentId? = nil, branch: Bool = false, open: ((String) -> Void)? = nil) {
     if link != nil {
+      if branch && !supportsForkBranch {
+        show(t("host.forkBranchUnsupported", ["host": computer ?? t("host.sessionCopyAnother")]), icon: .triangleAlert)
+        return
+      }
       if let index {
         guard let source = views[id], source.turns.indices.contains(index - source.turnBase) else { return }
-        engineFork(id, through: index, agent: agent, open: open)
+        engineFork(id, through: index, agent: agent, branch: branch, open: open)
         return
       }
       if supportsForkLatest {
-        engineFork(id, through: nil, agent: agent, open: open)
+        engineFork(id, through: nil, agent: agent, branch: branch, open: open)
         return
       }
       guard let source = views[id] else {
@@ -783,7 +790,7 @@ final class AppModel {
         show(source.running ? t("host.forkRunning") : t("host.forkEmpty"), icon: .triangleAlert)
         return
       }
-      engineFork(id, through: resolved, agent: agent, open: open)
+      engineFork(id, through: resolved, agent: agent, branch: branch, open: open)
       return
     }
     guard let source = views[id] else {
@@ -800,6 +807,8 @@ final class AppModel {
     let forkId = "local-\(serial)"
     let stamp = now.iso
     let target = agent ?? source.agent
+    let sourceSummary = summaries.first { $0.id == id }
+    let branchOf = branch ? (sourceSummary?.branchOf ?? id) : nil
     var view = source
     view.id = forkId
     view.agent = target
@@ -811,7 +820,7 @@ final class AppModel {
     view.updatedAt = stamp
     views[forkId] = view
     summaries.insert(SessionSummary(id: forkId, title: view.title, agent: target, cwd: view.cwd, updatedAt: stamp,
-                                    accountId: view.accountId), at: 0)
+                                    accountId: view.accountId, branchOf: branchOf), at: 0)
     if let open { open(forkId) } else { path.append(.chat(forkId)) }
     show(t("mobile.forked"), icon: .gitBranch)
   }
@@ -874,7 +883,7 @@ struct SessionActions {
   var stop: () -> Void = {}
   var permission: (String, String) -> Void = { _, _ in }
   var answer: (String, [String: QuestionAnswer], Bool) -> Void = { _, _, _ in }
-  var fork: (Int, AgentId?) -> Void = { _, _ in }
+  var fork: (Int, AgentId?, Bool) -> Void = { _, _, _ in }
   var toast: (String, LucideIcon) -> Void = { _, _ in }
   var sendQueued: (String) -> Void = { _ in }
   var editQueued: (String) -> Void = { _ in }

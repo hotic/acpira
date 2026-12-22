@@ -67,6 +67,8 @@ export interface SessionSummary {
   updatedAt: string;
   pinned?: boolean;
   archived?: boolean;
+  /** Root session id when this fork lives as a single-level sub-branch under it in the list */
+  branchOf?: string;
   state?: string;
   unread?: boolean;
   /** Only beside `working` and `waiting`: the turn in flight (transcriptCore.ts `SessionLive`) */

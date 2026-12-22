@@ -186,7 +186,7 @@ export const pages = <T,>(list: T[]) => Array.from({ length: Math.ceil(list.leng
 // list's end: the chevron turns over, the labels cross-fade and the preview fades away, so the row changes in place
 // `indent`: aligns with the rows it expands (chats sit flush, project loose rows at `project`, category rows at `category` / `nested`)
 // `group`: the project's full path (or the chats' / category's key), the row's identity for FlipRows
-export function MoreRow({ group, open, rest, offset = 0, nameOf, onToggle, indent }: { group: string; open: boolean; rest: SessionSummary[]; offset?: number; nameOf: (id: string) => string; onToggle: () => void; indent?: RowIndent }) {
+export function MoreRow({ group, open, rest, offset = 0, nameOf, onToggle, indent, branchChild }: { group: string; open: boolean; rest: SessionSummary[]; offset?: number; nameOf: (id: string) => string; onToggle: () => void; indent?: RowIndent; branchChild?: boolean }) {
   const hiddenCount = Math.max(0, rest.length - offset);
   const marks: SessionSummary['agent'][] = [];
   if (!open && hiddenCount > 0) {
@@ -198,7 +198,7 @@ export function MoreRow({ group, open, rest, offset = 0, nameOf, onToggle, inden
   const state = !open && hiddenCount > 0 ? aggregate(rest, offset) : undefined;
   return (
     <button type="button" data-more={group} aria-expanded={open} onClick={onToggle}
-      className={cn('group flex min-h-row w-full shrink-0 items-center gap-gap rounded-md pr-2 text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1', indent ? ROW_INDENT_CLASS[indent] : 'pl-2')}>
+      className={cn('group flex min-h-row w-full shrink-0 items-center gap-gap rounded-md pr-2 text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1', branchChild ? 'fork-tree-child-row' : indent ? ROW_INDENT_CLASS[indent] : 'pl-2')}>
       <span className="-mr-gap-half flex size-lead shrink-0 items-center justify-center">
         <ChevronDown strokeWidth={1.5} className={cn('size-icon transition-transform duration-(--dur-open) ease-out', open && 'rotate-180')} />
       </span>
@@ -209,11 +209,14 @@ export function MoreRow({ group, open, rest, offset = 0, nameOf, onToggle, inden
       <span aria-hidden className={cn('flex shrink-0 items-center gap-1 transition-[opacity,translate] duration-200', open ? '-translate-x-1 opacity-0' : 'opacity-70 group-hover:opacity-100')}>
         {marks.map(id => <AgentMark key={id} id={id} name={nameOf(id)} className="size-3" />)}
       </span>
-      {/* On the session rows' state column: a spacer as wide as their time follows the mark */}
-      <span className={cn('ml-auto flex shrink-0 items-center gap-2 transition-opacity duration-150', open && 'opacity-0')}>
-        {state && <StateMark {...state} />}
-        <span className="min-w-session-time" />
-      </span>
+      {/* On the session rows' state column: a spacer as wide as their time follows the mark; omit on indented branch
+          MoreRows so the label + harness marks never truncate when there is no timestamp beside them */}
+      {(!branchChild || state) && (
+        <span className={cn('ml-auto flex shrink-0 items-center gap-2 transition-opacity duration-150', open && 'opacity-0')}>
+          {state && <StateMark {...state} />}
+          {!branchChild && <span className="min-w-session-time" />}
+        </span>
+      )}
     </button>
   );
 }

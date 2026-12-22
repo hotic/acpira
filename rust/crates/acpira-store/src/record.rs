@@ -37,6 +37,9 @@ pub struct ForkedFrom {
   /// The source's model as shown when it was forked, for the cross-agent handoff (the fork no longer has its controls)
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub model: Option<String>,
+  /// Root session id when created as a single-level sub-branch under it in the list (absent for sibling and legacy forks)
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub branch_of: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +167,7 @@ impl SessionRecord {
       pinned: self.pinned,
       archived: self.archived,
       category: self.category.clone(),
+      branch_of: self.forked_from.as_ref().and_then(|f| f.branch_of.clone()),
       state: None,
       unread: None,
       question: None,
