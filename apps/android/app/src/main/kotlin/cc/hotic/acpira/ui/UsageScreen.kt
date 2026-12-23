@@ -45,11 +45,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -90,7 +88,6 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 // Settings → Usage (packages/ui/usage/UsagePage.tsx, apps/ios Settings/UsagePage.swift): four all-time summary tiles,
 // an activity dot lattice over the full history, a period-switched trend bar chart, and a breakdown card by model,
@@ -412,7 +409,6 @@ private fun UsageYearDots(
   zone: ZoneId,
 ) {
   var inspected by remember { mutableStateOf<Long?>(null) }
-  val haptic = LocalHapticFeedback.current
   val density = LocalDensity.current
 
   fun valueOf(d: UsageDay?): Long = d?.let { pick?.invoke(it) ?: it.tokens } ?: 0L
@@ -428,30 +424,19 @@ private fun UsageYearDots(
     UsageReading(tokens = valueOf(entry), date = UsageStats.dayLabel(day, zone = zone), topModel = topModel(entry))
   } ?: UsageReading(activeDays = activeDays)
 
-  val ink = Palette.usageInk
-  val cell = Palette.usageCell
-  val strokeColor = Palette.fg2
-
   Column(verticalArrangement = Arrangement.spacedBy(Metrics.usageGroupHeadGap)) {
     UsageSectionHead(t("usagePage.activity"), reading = reading)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Metrics.s2)) {
       val widthPx = with(density) { maxWidth.toPx() }
       val minPitchPx = with(density) { Metrics.usageDotPitchMin.toPx() }
       val minGapPx = with(density) { Metrics.usageDotGapMin.toPx() }
-      val maxCornerPx = with(density) { Metrics.usageDotCornerMax.toPx() }
       val monthGapPx = with(density) { Metrics.usageMonthGap.toPx() }
       val monthEdgePx = with(density) { Metrics.usageMonthEdge.toPx() }
-      val outsetPx = with(density) { Metrics.usageFocusOutset.toPx() }
-      val hairlinePx = with(density) { Metrics.hairline.toPx() }
 
       val lastMonday = UsageStats.addDays(today, -UsageStats.mondayOffset(today, zone), zone)
       val cols = max(8, min(53, floor(widthPx / minPitchPx).toInt()))
       val gap = if (widthPx > 0f) max(minGapPx, (widthPx / cols * 0.2f).roundToInt().toFloat()) else minGapPx
       val pitch = if (cols > 0) (widthPx + gap) / cols else minPitchPx
-      val size = max(1f, pitch - gap)
-      val corner = min(maxCornerPx, size / 4f)
-      val heightPx = 7f * size + 6f * gap
-      val heightDp = with(density) { heightPx.toDp() }
       val start = UsageStats.addDays(lastMonday, -(cols - 1) * 7, zone)
       val maxVal = remember(days, start, pick) {
         max(1L, days.values.fold(0L) { acc, d -> if (d.day >= start) max(acc, valueOf(d)) else acc })
@@ -472,67 +457,9 @@ private fun UsageYearDots(
         out
       }
 
-      fun hitDay(pos: Offset): Long? {
-        if (widthPx <= 0f || pitch <= 0f) return null
-        val c = floor((pos.x + gap / 2f) / pitch).toInt()
-        val k = floor((pos.y + gap / 2f) / pitch).toInt()
-        if (c !in 0 until cols || k !in 0 until 7) return null
-        val day = UsageStats.addDays(start, c * 7 + k, zone)
-        return if (day <= today) day else null
-      }
-
       Column(verticalArrangement = Arrangement.spacedBy(Metrics.s2)) {
-        Canvas(
-          Modifier
-            .fillMaxWidth()
-            .height(heightDp)
-            .pointerInput(start, cols, pitch, gap, today) {
-              detectTapGestures { pos ->
-                val next = hitDay(pos)
-                if (next != null && next == inspected) {
-                  inspected = null
-                } else {
-                  if (next != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  inspected = next
-                }
-              }
-            }
-            .pointerInput(start, cols, pitch, gap, today) {
-              detectHorizontalDragGestures { change, _ ->
-                val next = hitDay(change.position)
-                if (next != inspected) {
-                  if (next != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                  inspected = next
-                }
-              }
-            },
-        ) {
-          for (c in 0 until cols) {
-            val x = c * pitch
-            for (k in 0 until 7) {
-              val day = UsageStats.addDays(start, c * 7 + k, zone)
-              if (day > today) continue
-              val y = k * pitch
-              val v = valueOf(days[day])
-              val fill = if (v > 0L) {
-                val step = max(1, ceil(sqrt(v.toDouble() / maxVal.toDouble()) * UsageStats.DOT_STEPS).toInt())
-                ink.copy(alpha = ink.alpha * (step.toFloat() / UsageStats.DOT_STEPS))
-              } else {
-                cell
-              }
-              drawRoundRect(fill, Offset(x, y), Size(size, size), CornerRadius(corner, corner))
-              if (inspected == day) {
-                drawRoundRect(
-                  strokeColor,
-                  Offset(x - outsetPx, y - outsetPx),
-                  Size(size + outsetPx * 2f, size + outsetPx * 2f),
-                  CornerRadius(corner + outsetPx, corner + outsetPx),
-                  style = Stroke(width = hairlinePx),
-                )
-              }
-            }
-          }
-        }
+        UsageDotGrid(cols, pitch, gap, widthPx, today, dayAt = { UsageStats.addDays(start, it, zone) },
+          valueOf = { valueOf(days[it]) }, maxVal = maxVal, inspected = inspected, onInspect = { inspected = it })
         AxisLabelsRow(months, widthPx)
       }
     }

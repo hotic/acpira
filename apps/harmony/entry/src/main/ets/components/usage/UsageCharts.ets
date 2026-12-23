@@ -25,11 +25,19 @@ export struct UsageYearDots {
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
   private ready: boolean = false;
+  private lensCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
+  private lensReady: boolean = false;
+  private lensWeeks: number = 7;
+  private holding: boolean = false;
+  @Local lensCell: number = -1;
 
-  @Monitor('days', 'today', 'dim', 'focusedKey', 'chartW', 'inspected')
+  @Monitor('days', 'today', 'dim', 'focusedKey', 'chartW', 'inspected', 'lensCell')
   onRedraw(): void {
     if (this.ready) {
-      this.draw();
+      this.drawDots(this.ctx, 0, this.colsCount(), 1);
+    }
+    if (this.lensReady && this.lensCell >= 0) {
+      this.drawLens();
     }
   }
 
@@ -131,13 +139,48 @@ export struct UsageYearDots {
     return day <= this.today ? day : -1;
   }
 
-  private draw(): void {
-    const w = this.chartW;
-    const h = this.latticeH();
-    this.ctx.clearRect(0, 0, w, h);
-    const cols = this.colsCount();
-    const pitch = this.pitch();
-    const sz = this.cellSize();
+  private lensSide(): number {
+    return Math.min(this.lensWeeks * UsageMetrics.lensPitch + 2 * Metrics.s2, this.chartW / 2 - Metrics.s2);
+  }
+
+  private lensFirst(): number {
+    return Math.round(Math.floor(this.lensCell / 7) * (this.colsCount() - this.lensWeeks) / (this.colsCount() - 1));
+  }
+
+  private lensZoom(): number {
+    return (this.lensSide() - 2 * Metrics.s2) / (this.lensWeeks * this.pitch() - this.gap());
+  }
+
+  private lensOrigin(): Position {
+    const c = Math.floor(this.lensCell / 7);
+    const half = this.cellSize() / 2;
+    const zoom = this.lensZoom();
+    const localX = (c - this.lensFirst()) * this.pitch() + half;
+    const localY = (this.lensCell % 7) * this.pitch() + half;
+    const x = c * this.pitch() + half - Metrics.s2 - localX * zoom;
+    return { x: Math.max(0, Math.min(this.chartW - this.lensSide(), x)), y: localY * (1 - zoom) - Metrics.s2 };
+  }
+
+  private drawLens(): void {
+    this.drawDots(this.lensCtx, this.lensFirst(), this.lensWeeks, this.lensZoom());
+  }
+
+  private scrub(x: number, y: number): void {
+    this.inspected = this.hitDay(x, y);
+    const col = Math.floor((x + this.gap() / 2) / this.pitch());
+    const row = Math.floor((y + this.gap() / 2) / this.pitch());
+    this.lensCell = this.inspected < 0 ? -1 : col * 7 + row;
+  }
+
+  private endHold(): void {
+    this.holding = false;
+    this.lensCell = -1;
+  }
+
+  private drawDots(ctx: CanvasRenderingContext2D, first: number, count: number, zoom: number): void {
+    ctx.clearRect(0, 0, ctx.width, ctx.height);
+    const pitch = this.pitch() * zoom;
+    const sz = this.cellSize() * zoom;
     const corner = Math.min(UsageMetrics.dotCornerMax, sz / 4);
     const start = this.startDay();
     let maxVal = 1;
@@ -146,8 +189,8 @@ export struct UsageYearDots {
         maxVal = Math.max(maxVal, this.dayValue(d));
       }
     });
-    for (let c = 0; c < cols; c++) {
-      const x = c * pitch;
+    for (let c = first; c < first + count; c++) {
+      const x = (c - first) * pitch;
       for (let k = 0; k < 7; k++) {
         const day = addDays(start, c * 7 + k);
         if (day > this.today) {
@@ -157,54 +200,94 @@ export struct UsageYearDots {
         const v = this.dayValue(this.days.get(day));
         if (v > 0) {
           const step = Math.max(1, Math.ceil(Math.sqrt(v / maxVal) * DOT_STEPS)) / DOT_STEPS;
-          this.ctx.fillStyle = `rgba(0,0,0,${(0.76 * step).toFixed(3)})`;
+          ctx.fillStyle = `rgba(0,0,0,${(0.76 * step).toFixed(3)})`;
         } else {
-          this.ctx.fillStyle = 'rgba(0,0,0,0.04)';
+          ctx.fillStyle = 'rgba(0,0,0,0.04)';
         }
-        roundRectPath(this.ctx, x, y, sz, sz, corner);
-        this.ctx.fill();
+        roundRectPath(ctx, x, y, sz, sz, corner);
+        ctx.fill();
         if (this.inspected === day) {
-          this.ctx.strokeStyle = 'rgba(0,0,0,0.65)';
-          this.ctx.lineWidth = Metrics.hairline;
+          ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+          ctx.lineWidth = Metrics.hairline;
           const o = UsageMetrics.focusOutset;
-          roundRectPath(this.ctx, x - o, y - o, sz + o * 2, sz + o * 2, corner + o);
-          this.ctx.stroke();
+          roundRectPath(ctx, x - o, y - o, sz + o * 2, sz + o * 2, corner + o);
+          ctx.stroke();
         }
       }
     }
+  }
+
+  // Both canvases tint the same alpha lattice with the current theme's foreground.
+  @Builder
+  tintedGrid(lens: boolean) {
+    Stack() {
+      Canvas(lens ? this.lensCtx : this.ctx)
+        .width('100%').height('100%')
+        .onReady(() => {
+          if (lens) {
+            this.lensReady = true;
+            this.drawLens();
+          } else {
+            this.ready = true;
+            this.drawDots(this.ctx, 0, this.colsCount(), 1);
+          }
+        })
+        .onDisAppear(() => {
+          if (lens) { this.lensReady = false; } else { this.ready = false; }
+        })
+      Column().width('100%').height('100%')
+        .backgroundColor($r('app.color.fg1')).blendMode(BlendMode.SRC_IN)
+    }
+    .width(lens ? this.lensSide() - 2 * Metrics.s2 : this.chartW)
+    .height(lens ? this.lensSide() - 2 * Metrics.s2 : this.latticeH())
+    .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
   }
 
   build() {
     Column({ space: UsageMetrics.groupHeadGap }) {
       UsageSectionHead({ title: t('usagePage.activity'), reading: this.reading() })
       Column({ space: Metrics.s2 }) {
-        Stack() {
-          Canvas(this.ctx)
-            .width(this.chartW)
-            .height(this.latticeH())
-            .onReady(() => {
-              this.ready = true;
-              this.draw();
-            })
-          Column()
-            .width(this.chartW)
-            .height(this.latticeH())
-            .backgroundColor($r('app.color.fg1'))
-            .blendMode(BlendMode.SRC_IN)
-        }
-        .width(this.chartW)
-        .height(this.latticeH())
-        .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
-        .onTouch((e: TouchEvent) => {
-          if (e.touches.length === 0) {
-            return;
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.tintedGrid(false)
+          if (this.lensCell >= 0 && this.lensSide() > 2 * Metrics.s2) {
+            Column() {
+              this.tintedGrid(true)
+            }
+            .padding(Metrics.s2)
+            .width(this.lensSide()).height(this.lensSide())
+            .backgroundColor($r('app.color.form_row'))
+            .borderRadius(Metrics.rMd)
+            .borderWidth(Metrics.hairline).borderColor($r('app.color.line'))
+            .position(this.lensOrigin())
+            .hitTestBehavior(HitTestMode.None)
           }
-          const pt = e.touches[0];
-          const hit = this.hitDay(pt.x, pt.y);
-          if (e.type === TouchType.Down) {
-            this.inspected = hit >= 0 && hit === this.inspected ? -1 : hit;
-          } else if (e.type === TouchType.Move && hit >= 0) {
-            this.inspected = hit;
+        }
+        .width(this.chartW).height(this.latticeH())
+        .zIndex(1)
+        .gesture(GestureGroup(GestureMode.Exclusive,
+          LongPressGesture({ duration: 160 })
+            .onAction((event: GestureEvent) => {
+              const pt = event.fingerList[0];
+              if (pt !== undefined) {
+                this.holding = true;
+                this.scrub(pt.localX, pt.localY);
+              }
+            })
+            .onActionEnd(() => { this.endHold(); })
+            .onActionCancel(() => { this.endHold(); }),
+          TapGesture().onAction((event: GestureEvent) => {
+            const pt = event.fingerList[0];
+            if (pt !== undefined) {
+              const day = this.hitDay(pt.localX, pt.localY);
+              this.inspected = day === this.inspected ? -1 : day;
+            }
+          })
+        ))
+        .onTouch((e: TouchEvent) => {
+          if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
+            this.endHold();
+          } else if (this.holding && e.type === TouchType.Move && e.touches.length > 0) {
+            this.scrub(e.touches[0].x, e.touches[0].y);
           }
         })
 

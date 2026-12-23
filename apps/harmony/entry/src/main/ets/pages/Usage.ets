@@ -180,7 +180,7 @@ struct UsageDerived {
         focusedKey: this.focusedKey,
         labels: this.labels,
         chartW: Math.max(120, this.contentW - Metrics.s2 * 2)
-      })
+      }).zIndex(1)
       UsageTrend({
         days: this.days,
         hours: this.hours,

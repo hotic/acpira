@@ -561,6 +561,7 @@ public enum Metrics {
   public static let usageDotPitchMin: CGFloat = 10
   public static let usageDotGapMin: CGFloat = 2
   public static let usageDotCornerMax: CGFloat = 3
+  public static let usageLensPitch: CGFloat = 22
   public static let usageMonthGap: CGFloat = 32
   public static let usageMonthEdge: CGFloat = 16
   public static let usageFocusOutset: CGFloat = 1.5

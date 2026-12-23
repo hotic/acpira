@@ -1,6 +1,9 @@
 import AcpiraDesign
 import AcpiraModels
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 // Settings → Usage (packages/ui/usage/UsagePage.tsx, styles/usage.css): four all-time summary tiles, an activity dot
 // lattice over the full history, a period-switched trend bar chart (7 days in 4-hour buckets, 30 days daily, all
@@ -31,6 +34,7 @@ struct UsagePage: View {
 
           UsageTiles(all: all, streak: UsageStats.currentRun(days, today: today), wide: wide)
           UsageYearDots(days: days, today: today, pick: pick, focusActive: focus != nil, labels: labels)
+            .zIndex(1)
           UsageTrend(days: days, hours: hours, today: today, now: nowHour, period: $period, pick: pick,
                      focusActive: focus != nil, labels: labels, wide: wide)
           UsageBreakdownCard(dim: $dim, items: current.parts(for: dim), labels: labels, agents: model.agents,
@@ -298,6 +302,8 @@ private struct UsageYearDots: View {
 
   @State private var width: CGFloat = 0
   @State private var inspected: Int64?
+  @State private var lensCell: Int?
+  private let lensWeeks = 7
 
   private func value(_ day: UsageDay?) -> Int64 {
     guard let day else { return 0 }
@@ -317,7 +323,6 @@ private struct UsageYearDots: View {
     let gap = width > 0 ? max(Metrics.usageDotGapMin, (width / CGFloat(cols) * 0.2).rounded()) : Metrics.usageDotGapMin
     let pitch = cols > 0 ? (width + gap) / CGFloat(cols) : Metrics.usageDotPitchMin
     let size = max(1, pitch - gap)
-    let corner = min(Metrics.usageDotCornerMax, size / 4)
     let height = 7 * size + 6 * gap
     let start = UsageStats.addDays(lastMonday, -(cols - 1) * 7, calendar: cal)
 
@@ -347,49 +352,25 @@ private struct UsageYearDots: View {
       return out
     }()
 
-    let hitDay: (CGPoint) -> Int64? = { pt in
+    let hit: (CGPoint) -> (day: Int64, cell: Int)? = { pt in
       guard width > 0, pitch > 0 else { return nil }
       let c = Int(floor((pt.x + gap / 2) / pitch))
       let k = Int(floor((pt.y + gap / 2) / pitch))
       guard c >= 0, c < cols, k >= 0, k < 7 else { return nil }
       let day = UsageStats.addDays(start, c * 7 + k, calendar: cal)
-      return day <= today ? day : nil
+      return day <= today ? (day, c * 7 + k) : nil
     }
 
     VStack(alignment: .leading, spacing: Metrics.usageGroupHeadGap) {
       UsageSectionHead(title: t("usagePage.activity"), reading: reading) { EmptyView() }
 
       VStack(alignment: .leading, spacing: Metrics.s2) {
-        Canvas { ctx, _ in
-          guard width > 0 else { return }
-          for c in 0..<cols {
-            let x = CGFloat(c) * pitch
-            for k in 0..<7 {
-              let day = UsageStats.addDays(start, c * 7 + k, calendar: cal)
-              if day > today { continue }
-              let y = CGFloat(k) * pitch
-              let rect = CGRect(x: x, y: y, width: size, height: size)
-              let path = Path(roundedRect: rect, cornerRadius: corner)
-              let v = value(days[day])
-              if v > 0 {
-                let step = max(1, Int(ceil(sqrt(Double(v) / Double(maxVal)) * Double(UsageStats.dotSteps))))
-                ctx.fill(path, with: .color(Palette.usageInk.opacity(Double(step) / Double(UsageStats.dotSteps))))
-              } else {
-                ctx.fill(path, with: .color(Palette.usageCell))
-              }
-              if inspected == day {
-                let focusRect = rect.insetBy(dx: -Metrics.usageFocusOutset, dy: -Metrics.usageFocusOutset)
-                let focusPath = Path(roundedRect: focusRect, cornerRadius: corner + Metrics.usageFocusOutset)
-                ctx.stroke(focusPath, with: .color(Palette.fg2), lineWidth: Metrics.hairline)
-              }
-            }
-          }
-        }
+        dots(start: start, columns: 0..<cols, pitch: pitch, size: size, maxVal: maxVal, calendar: cal)
         .frame(height: height > 0 ? height : Metrics.usageTrendH)
         .contentShape(Rectangle())
         .gesture(
           SpatialTapGesture().onEnded { value in
-            let next = hitDay(value.location)
+            let next = hit(value.location)?.day
             if next != nil && next == inspected {
               inspected = nil
             } else {
@@ -398,19 +379,41 @@ private struct UsageYearDots: View {
             }
           }
         )
-        .simultaneousGesture(
-          LongPressGesture(minimumDuration: 0.16)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-              if case .second(true, let drag?) = value {
-                let next = hitDay(drag.location)
-                if next != inspected {
-                  if next != nil { Haptics.play(.pick) }
-                  inspected = next
-                }
-              }
-            }
-        )
+        .gesture(UsageDotHold { point in
+          guard let point else { lensCell = nil; return }
+          let target = hit(point)
+          let day = target?.day
+          lensCell = target?.cell
+          if inspected != day {
+            if day != nil { Haptics.play(.pick) }
+            inspected = day
+          }
+        })
+        .overlay(alignment: .topLeading) {
+          if let cell = lensCell, width > 2 * Metrics.s2 {
+            let c = cell / 7, row = cell % 7
+            // Near either edge, show more neighbours on the side with room.
+            let first = Int((CGFloat(c * (cols - lensWeeks)) / CGFloat(cols - 1)).rounded())
+            let inset = Metrics.s2
+            let side = min(CGFloat(lensWeeks) * Metrics.usageLensPitch + 2 * inset, width / 2 - inset)
+            let zoom = max(1, side - 2 * inset) / (CGFloat(lensWeeks) * pitch - gap)
+            let localX = CGFloat(c - first) * pitch + size / 2
+            let localY = CGFloat(row) * pitch + size / 2
+            let x = CGFloat(c) * pitch + size / 2 - inset - localX * zoom
+            let y = localY * (1 - zoom) - inset
+            let shape = RoundedRectangle(cornerRadius: Metrics.rMd, style: .continuous)
+            dots(start: start, columns: first..<(first + lensWeeks), pitch: pitch * zoom, size: size * zoom,
+                 maxVal: maxVal, calendar: cal)
+              .padding(inset)
+              .frame(width: side, height: side)
+              .background(Palette.formRow, in: shape)
+              .overlay(shape.strokeBorder(Palette.line, lineWidth: Metrics.hairline))
+              .offset(x: min(max(0, x), width - side), y: y)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          }
+        }
+        .zIndex(1)
 
         ZStack(alignment: .topLeading) {
           Color.clear.frame(height: TypeScale.text4.lineHeight)
@@ -429,7 +432,67 @@ private struct UsageYearDots: View {
       .padding(.horizontal, Metrics.s2)
     }
   }
+
+  private func dots(start: Int64, columns: Range<Int>, pitch: CGFloat, size: CGFloat, maxVal: Int64,
+                    calendar: Calendar) -> some View {
+    let corner = min(Metrics.usageDotCornerMax, size / 4)
+    return Canvas { ctx, _ in
+      for c in columns {
+        let x = CGFloat(c - columns.lowerBound) * pitch
+        for k in 0..<7 {
+          let day = UsageStats.addDays(start, c * 7 + k, calendar: calendar)
+          if day > today { continue }
+          let y = CGFloat(k) * pitch
+          let rect = CGRect(x: x, y: y, width: size, height: size)
+          let path = Path(roundedRect: rect, cornerRadius: corner)
+          let v = value(days[day])
+          if v > 0 {
+            let step = max(1, Int(ceil(sqrt(Double(v) / Double(maxVal)) * Double(UsageStats.dotSteps))))
+            ctx.fill(path, with: .color(Palette.usageInk.opacity(Double(step) / Double(UsageStats.dotSteps))))
+          } else {
+            ctx.fill(path, with: .color(Palette.usageCell))
+          }
+          if inspected == day {
+            let focusRect = rect.insetBy(dx: -Metrics.usageFocusOutset, dy: -Metrics.usageFocusOutset)
+            let focusPath = Path(roundedRect: focusRect, cornerRadius: corner + Metrics.usageFocusOutset)
+            ctx.stroke(focusPath, with: .color(Palette.fg2), lineWidth: Metrics.hairline)
+          }
+        }
+      }
+    }
+  }
 }
+
+#if os(iOS)
+/// A stationary hold already has a location; movement before recognition stays with the page scroller.
+private struct UsageDotHold: UIGestureRecognizerRepresentable {
+  var update: (CGPoint?) -> Void
+
+  func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+    let hold = UILongPressGestureRecognizer()
+    hold.minimumPressDuration = 0.16
+    return hold
+  }
+
+  func handleUIGestureRecognizerAction(_ hold: UILongPressGestureRecognizer, context: Context) {
+    switch hold.state {
+    case .began, .changed: update(context.converter.location(in: .local))
+    case .ended, .cancelled, .failed: update(nil)
+    default: break
+    }
+  }
+}
+#else
+private struct UsageDotHold: Gesture {
+  var update: (CGPoint?) -> Void
+
+  var body: some Gesture {
+    LongPressGesture(minimumDuration: 0.16).sequenced(before: DragGesture(minimumDistance: 0))
+      .onChanged { if case .second(true, let drag?) = $0 { update(drag.location) } }
+      .onEnded { _ in update(nil) }
+  }
+}
+#endif
 
 // MARK: - Block 3: Trend bar chart
 
