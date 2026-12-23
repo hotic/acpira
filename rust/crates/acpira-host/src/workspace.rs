@@ -38,6 +38,14 @@ pub fn is_remote(folder: &str) -> bool {
   parse_remote_folder(folder).is_some()
 }
 
+/// SCM identifies a repository by path alone. Strip SSH aliases only after matching the session's host.
+pub(crate) fn scm_folders(root: &str, others: Vec<String>) -> Vec<PathBuf> {
+  match parse_remote_folder(root) {
+    Some(host) => others.iter().filter_map(|f| parse_remote_folder(f)).filter(|f| f.alias == host.alias).map(|f| PathBuf::from(f.path)).collect(),
+    None => others.into_iter().filter(|f| !acpira_shared::remote::is_remote_folder(f)).map(PathBuf::from).collect(),
+  }
+}
+
 /// Where a process for a session folder starts: the folder, or this machine's home for one on an SSH host
 pub fn process_folder(folder: String) -> String {
   if is_remote(&folder) { crate::store::data_dir::home_dir().to_string_lossy().into_owned() } else { folder }
@@ -115,8 +123,7 @@ impl Workspace {
     }
   }
 
-  /// One ask of the source control tab (`scm::run`). `others`: the project's other folders on this machine, whose
-  /// repositories are listed with the folder's own; a host's folder stands alone
+  /// One ask of the source control tab (`scm::run`) over the session folder and its siblings on the same host.
   pub async fn scm(&self, others: &[PathBuf], ask: ScmAsk) -> Result<ScmReply, String> {
     match self {
       Workspace::Local(root) => {
@@ -124,7 +131,7 @@ impl Workspace {
         crate::scm::run(&folders, ask, true).await
       }
       Workspace::Remote { client, path } => {
-        let v = Self::call(client.as_ref(), path, "scm", json!({ "ask": ask })).await.map_err(|e| e.code())?;
+        let v = Self::call(client.as_ref(), path, "scm", json!({ "ask": ask, "others": others })).await.map_err(|e| e.code())?;
         Ok(Self::field(&v, "reply"))
       }
     }
@@ -338,6 +345,34 @@ mod tests {
     assert_eq!(batches[0][2], ("huge.txt".to_owned(), None));
     assert_eq!(batches[1].len(), 1);
     assert_eq!(batches[1][0].0, "c.txt");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn remote_scm_follows_project_folder_edits() {
+    use acpira_shared::protocol::ScmAsk;
+
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main");
+    let web = dir.path().join("web");
+    for repo in [&main, &web] {
+      assert!(std::process::Command::new("git").args(["init", "-q"]).arg(repo).status().unwrap().success());
+    }
+    std::fs::write(web.join("site.txt"), "new").unwrap();
+    let (client, _) = crate::remote::client::test_channel(64 * 1024, std::time::Duration::ZERO).await;
+    let ws = super::Workspace::Remote { client: std::sync::Arc::new(client), path: main };
+    assert_eq!(ws.scm(&[], ScmAsk::Repos).await.unwrap().repos.unwrap().len(), 1);
+    let repo = web.to_string_lossy().into_owned();
+    let mixed = vec!["/local".to_owned(), "ssh://other/unrelated".to_owned(), format!("ssh://example-host{repo}")];
+    assert_eq!(super::scm_folders("/work", mixed.clone()), [Path::new("/local")]);
+    let others = super::scm_folders("ssh://example-host/work", mixed);
+    assert_eq!(others, [web]);
+    let repos = ws.scm(&others, ScmAsk::Repos).await.unwrap().repos.unwrap();
+    assert_eq!(repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["main", "web"]);
+    let stage = ScmAsk::Stage { repo: repo.clone(), paths: vec!["site.txt".into()] };
+    let status = ws.scm(&others, stage).await.unwrap().status.unwrap();
+    assert_eq!(status.staged[0].path, "site.txt");
+    assert_eq!(ws.scm(&[], ScmAsk::Status { repo }).await.unwrap_err(), "outside");
   }
 
   #[cfg(unix)]

@@ -190,7 +190,14 @@ impl BridgeCore {
           local_cli = true;
           local.to_string_lossy().into_owned()
         } else if let Some(f) = acpira_shared::remote::parse_remote_folder(&r) {
-          resolve_remote_project_path(&f.alias, &f.path, &manager.data_root(), &named)
+          let resolved = resolve_remote_project_path(&f.alias, &f.path, &manager.data_root(), &named);
+          // SCM opens a sibling repository's files by absolute path. HEAD reads need that folder and a relative path.
+          if resolved.starts_with('/') && let Some((folder, rel)) = remote_sibling_file(&f.alias, manager.categories().other_folders(&r), &resolved) {
+            root = Some(folder);
+            rel.to_owned()
+          } else {
+            resolved
+          }
         } else {
           named
         }
@@ -512,12 +519,21 @@ pub(super) fn resolve_remote_project_path(alias: &str, host_folder: &str, data_r
   }
   let joined = crate::acp::local_run::stand::resolve_host_path(alias, host_folder, data_root, path);
   let Some(folded) = fold_posix_path(&joined) else { return path.to_owned() };
-  let base = host_folder.trim_end_matches('/');
-  let prefix = if base.is_empty() { "/".to_owned() } else { format!("{base}/") };
-  match folded.strip_prefix(&prefix) {
-    Some(rel) if !rel.is_empty() => rel.to_owned(),
-    _ => folded,
-  }
+  remote_relative(host_folder, &folded).map(str::to_owned).unwrap_or(folded)
+}
+
+fn remote_relative<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
+  path.strip_prefix(folder.trim_end_matches('/'))?.strip_prefix('/').filter(|rel| !rel.is_empty())
+}
+
+pub(super) fn remote_sibling_file<'a>(alias: &str, others: Vec<String>, path: &'a str) -> Option<(String, &'a str)> {
+  others.into_iter().find_map(|folder| {
+    let f = acpira_shared::remote::parse_remote_folder(&folder)?;
+    if f.alias != alias {
+      return None;
+    }
+    remote_relative(&f.path, path).map(|rel| (folder, rel))
+  })
 }
 
 /// Where else a relative name may live, in order: under each other folder of the project, then under each folder above

@@ -403,11 +403,7 @@ impl BridgeCore {
       W::Scm { session_id, ask, seq } => {
         let (core, root) = (self.clone(), manager.session_cwd(&session_id));
         let data_root = manager.data_root();
-        // The project's other folders on this machine list their repositories beside the session folder's own
-        let others: Vec<std::path::PathBuf> = match &root {
-          Some(r) if !crate::workspace::is_remote(r) => manager.categories().other_folders(r).iter().filter(|f| !crate::workspace::is_remote(f)).map(|f| crate::workspace::folder_path(f)).collect(),
-          _ => vec![],
-        };
+        let others = root.as_deref().map(|r| crate::workspace::scm_folders(r, manager.categories().other_folders(r))).unwrap_or_default();
         spawn_on(self.wire, async move {
           let done = match core.workspace(root.clone()).await {
             Ok(ws) => match ask {
@@ -888,7 +884,7 @@ mod tests {
   #[cfg(unix)]
   #[test]
   fn project_file_paths_fold_parent_segments_for_local_and_remote_sessions() {
-    use super::files::{resolve_local_project_path, resolve_remote_project_path};
+    use super::files::{remote_sibling_file, resolve_local_project_path, resolve_remote_project_path};
     let root = "/Users/dev/.acpira/chats/s1";
     let others = vec!["/Users/dev/other-proj".to_string()];
     // Relative climbing out of a chat folder resolves to an explicit absolute path readable by the viewer
@@ -904,5 +900,8 @@ mod tests {
     assert_eq!(resolve_remote_project_path("h", "/home/dev/.acpira/chats/s1", data, "../../tmp/rep.py"), "/home/dev/.acpira/tmp/rep.py");
     assert_eq!(resolve_remote_project_path("h", "/home/dev/work", data, "../work/src/a.rs"), "src/a.rs");
     assert_eq!(resolve_remote_project_path("h", "/home/dev/work", data, "~/notes.md"), "~/notes.md");
+    let others = vec!["ssh://other/home/dev/web".into(), "ssh://h/home/dev/web".into()];
+    assert_eq!(remote_sibling_file("h", others.clone(), "/home/dev/web/a.rs"), Some(("ssh://h/home/dev/web".into(), "a.rs")));
+    assert_eq!(remote_sibling_file("h", others, "/home/dev/web-old/a.rs"), None);
   }
 }
