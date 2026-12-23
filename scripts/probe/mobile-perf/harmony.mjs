@@ -153,6 +153,8 @@ export default {};
 const GEN_ASSETS_STUB = [
   'export const I18N: Map<string, string> = new Map<string, string>();',
   'export const FIXTURES: Map<string, string> = new Map<string, string>();',
+  'export const MODEL_BRANDS: Map<RegExp, string> = new Map<RegExp, string>();',
+  'export const AGENT_BRANDS: Map<string, string> = new Map<string, string>();',
   'export const DEV_ENGINE = ""; export const DEV_PROMPT = ""; export const DEV_NEARBY = "";',
   'export const PREVIEW_FIXTURE = ""; export const PREVIEW_OPEN = false; export const PREVIEW_FRAME = 0;',
 ].join('\n');
