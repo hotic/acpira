@@ -80,3 +80,82 @@ async fn native_fork_keeps_the_exact_request_prefix_and_its_own_history() {
   assert_eq!(fs::read(&path).unwrap(), saved);
   m.dispose().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_fork_attaches_one_shot_lineage_without_breaking_cached_prefix() {
+  #[cfg(unix)]
+  let root = tempfile::tempdir_in("/tmp").unwrap();
+  #[cfg(not(unix))]
+  let root = tempfile::tempdir().unwrap();
+  let work = tempfile::tempdir().unwrap();
+  let home = root.path().join("data");
+  let srv = MockModel::start();
+  fs::create_dir_all(home.join("agent/sessions")).unwrap();
+  fs::write(home.join("providers.json"), json!({"version":1,"fastModel":"off","providers":[{
+    "id":"mock","name":"Mock","format":"openai-responses","baseUrl":srv.base_url(),"models":[{"id":"gpt-6.3-astra","name":"Mock","context":64000}]
+  }]}).to_string()).unwrap();
+  fs::write(home.join("secrets.json"), json!({"acpira.provider.mock":"mock"}).to_string()).unwrap();
+  let mut opts =
+    Opts::with_agents(json!({"acpira":{"name":"Acpira","command":env!("CARGO_BIN_EXE_acpira"),"args":["agent","--home",home]}}), "acpira")
+      .cwd(work.path().to_str().unwrap())
+      .no_bus();
+  opts.host_mcp = Some(acpira_host::host_mcp::HostMcp::new(env!("CARGO_BIN_EXE_acpira")));
+  let m = Mgr::new(root.path(), opts);
+  m.init().await;
+  m.new_session(Some("acpira")).await;
+  let root_id = m.active_id().unwrap();
+
+  send(&m, &srv, "root question", "root answer").await;
+  m.handle(json!({"type":"renameSession","id":root_id,"title":"Root investigation"})).await;
+  let root_turn2 = send(&m, &srv, "root later", "root later answer").await;
+
+  // Depth-1 native fork from turn 1 of root
+  m.handle(json!({"type":"forkSession","sessionId":root_id,"turnIndex":1})).await;
+  let mid_id = m.active_id().unwrap();
+  let mid_before = m.m.snapshot(&mid_id).await.unwrap();
+  assert!(!mid_before.history_pending && mid_before.lineage_pending, "{:?}", m.logs());
+
+  let mid_turn1 = send(&m, &srv, "mid follow-up", "mid reply").await;
+  for field in ["model", "tools", "instructions", "prompt_cache_key"] {
+    assert_eq!(mid_turn1[field], root_turn2[field], "{field}");
+  }
+  let root_prefix = root_turn2["input"].as_array().unwrap();
+  let mid_items = mid_turn1["input"].as_array().unwrap();
+  assert_eq!(&mid_items[..mid_items.len() - 1], &root_prefix[..root_prefix.len() - 1]);
+  let mid_current = mid_items.last().unwrap().to_string();
+  assert!(
+    mid_current.contains("mid follow-up")
+      && mid_current.contains(&format!("acpira://lineage/{mid_id}"))
+      && mid_current.contains(&format!("This conversation is the Acpira session acpira://session/{mid_id}"))
+      && mid_current.contains(&format!("Forked from root session acpira://session/{root_id} (\\\"Root investigation\\\", turn 1).")),
+    "{mid_current}"
+  );
+  assert!(!m.m.snapshot(&mid_id).await.unwrap().lineage_pending);
+
+  // Second prompt in the native fork does not re-attach the one-shot lineage block
+  let mid_turn2 = send(&m, &srv, "mid second turn", "mid second reply").await;
+  let mid_second = mid_turn2["input"].as_array().unwrap().last().unwrap().to_string();
+  assert!(!mid_second.contains("acpira://lineage/"), "{mid_second}");
+
+  // Depth-2 nested native fork from turn 3 of mid (after mid's first follow-up reply)
+  m.handle(json!({"type":"forkSession","sessionId":mid_id,"turnIndex":3})).await;
+  let leaf_id = m.active_id().unwrap();
+  let leaf_before = m.m.snapshot(&leaf_id).await.unwrap();
+  assert!(!leaf_before.history_pending && leaf_before.lineage_pending, "{:?}", m.logs());
+
+  let leaf_turn1 = send(&m, &srv, "leaf question", "leaf reply").await;
+  for field in ["model", "tools", "instructions", "prompt_cache_key"] {
+    assert_eq!(leaf_turn1[field], mid_turn2[field], "{field}");
+  }
+  let mid_prefix = mid_turn2["input"].as_array().unwrap();
+  let leaf_items = leaf_turn1["input"].as_array().unwrap();
+  assert_eq!(&leaf_items[..leaf_items.len() - 1], &mid_prefix[..mid_prefix.len() - 1]);
+  let leaf_current = leaf_items.last().unwrap().to_string();
+  assert!(
+    leaf_current.contains("leaf question")
+      && leaf_current.contains(&format!("This conversation is the Acpira session acpira://session/{leaf_id}"))
+      && leaf_current.contains(&format!("Forked from acpira://session/{mid_id} (\\\"Fork: Root investigation\\\", turn 2); root session: acpira://session/{root_id} (\\\"Root investigation\\\").")),
+    "{leaf_current}"
+  );
+  m.dispose().await;
+}

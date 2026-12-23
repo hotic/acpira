@@ -58,6 +58,8 @@ pub struct Opts {
   pub plugin_runtime: Option<Arc<acpira_host::plugins::runtime::Runtimes>>,
   /// Local shell browser opener, for remote peer `openBrowser` tests
   pub browser: Option<Arc<dyn acpira_host::relay::hub::HostBrowser>>,
+  /// Acpira's own MCP server (`acpira mcp`), for self-read / lineage tests
+  pub host_mcp: Option<acpira_host::host_mcp::HostMcp>,
 }
 
 impl Opts {
@@ -81,6 +83,7 @@ impl Opts {
       remote: None,
       plugin_runtime: None,
       browser: None,
+      host_mcp: None,
     }
   }
 
@@ -157,7 +160,7 @@ impl Mgr {
         plugin_hooks: None,
         plugin_prompts: None,
         plugin_runtime: opts.plugin_runtime.clone(),
-        host_mcp: None,
+        host_mcp: opts.host_mcp.clone(),
         // Inside the test's own directory (record scans only look at `<id>.json`), shared by managers on one directory
         lease_root: dir.join("lease-home"),
         bus: opts.bus,

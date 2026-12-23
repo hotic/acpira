@@ -59,6 +59,22 @@ fn context_block(proc: &AgentProcess, uri: &str, text: String) -> Value {
   }
 }
 
+/// One-shot lineage pointer attached to the first new prompt of a native fork so the peer learns its session id and
+/// parent/root ancestry without modifying the cached prefix.
+pub(crate) async fn fork_lineage_block(
+  session_id: &str,
+  turns: &[Turn],
+  fork: &ForkedFrom,
+  proc: &AgentProcess,
+  blobs: &TranscriptStore,
+  policy: Option<&dyn crate::acp::session::SessionPolicy>,
+) -> Option<Value> {
+  let numbers = round_numbers(turns);
+  let lineage = lineage::resolve_store_lineage(session_id, fork, &numbers, blobs, policy).await?;
+  let pointer = lineage::read_pointer(session_id, Some(&lineage));
+  Some(context_block(proc, &format!("acpira://lineage/{session_id}"), pointer))
+}
+
 /// The note an edit continuing in the native session sends ahead of the edited message (`lead` is the prompt
 /// `edit/continue`): the peer still holds the original and everything after it, while the transcript has replaced them
 fn superseded_note(lead: &str, original: &str) -> String {
@@ -611,6 +627,7 @@ impl AcpSession {
         c.state.controls = controls;
         c.state.turns.truncate(idx);
         c.lineage.truncated(idx);
+        c.lineage.lineage_pending = false;
         c.lineage.history_context |= !prefix.is_empty();
         self.relay_truncate(&mut c, idx);
         // Background tasks and a scheduled wakeup in the retained turns ran in the replaced native session: their end

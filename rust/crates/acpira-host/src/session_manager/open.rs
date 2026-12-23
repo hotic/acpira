@@ -344,6 +344,7 @@ impl SessionManager {
     if !native {
       record.acp_session_id = None;
       record.history_pending = !record.turns.is_empty();
+      record.lineage_pending = false;
       record.history_context |= record.history_pending;
     }
   }

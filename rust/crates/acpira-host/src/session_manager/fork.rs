@@ -294,6 +294,7 @@ impl SessionManager {
       category,
       renamed: false,
       history_pending: true,
+      lineage_pending: false,
       history_context: true,
       forked_from: Some(ForkedFrom {
         session_id: source.id.clone(),

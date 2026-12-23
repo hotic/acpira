@@ -243,6 +243,7 @@ mod tests {
       archived: None,
       category: None,
       history_pending: false,
+      lineage_pending: false,
       history_context: false,
       forked_from: parent.map(|p| fork_ref(p, 1)),
       import_pending: false,

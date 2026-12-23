@@ -138,6 +138,7 @@ mod tests {
   fn child() -> (tempfile::TempDir, Arc<AcpSession>) {
     make_session(json!({
       "id":"branch", "agent":"codex", "cwd":"/tmp", "historyPending":true, "historyContext":true,
+      "forkedFrom":{"sessionId":"src","turnIndex":1},
       "createdAt":"2026-01-01T00:00:00.000Z", "updatedAt":"2026-01-01T00:00:00.000Z",
       "turns":[{"role":"user","id":"u","text":"question"},
         {"role":"agent","blocks":[{"type":"text","markdown":"reply"}],"stop":"end_turn"}],
@@ -238,6 +239,7 @@ mod tests {
       let record = s.to_record();
       assert_eq!(record.acp_session_id.as_deref(), Some(if success { "child" } else { "fresh" }));
       assert_eq!(record.history_pending, !success);
+      assert_eq!(record.lineage_pending, success);
       assert!(!s.core.lock().replaying);
     }
   }

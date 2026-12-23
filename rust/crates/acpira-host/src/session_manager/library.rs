@@ -270,6 +270,7 @@ impl SessionManager {
       category: None,
       renamed: false,
       history_pending: false,
+      lineage_pending: false,
       history_context: false,
       forked_from: None,
       import_pending: true,

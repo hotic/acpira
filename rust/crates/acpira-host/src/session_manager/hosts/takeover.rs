@@ -339,6 +339,7 @@ impl SessionManager {
     record.settings_from = None;
     record.acp_session_id = None;
     record.history_pending = !record.turns.is_empty();
+    record.lineage_pending = false;
     record.history_context |= record.history_pending;
     record.category = self.categories().host_filed.get(id).cloned();
     let now = now_iso();

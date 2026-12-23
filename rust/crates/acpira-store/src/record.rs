@@ -108,6 +108,10 @@ pub struct SessionRecord {
   pub category: Option<String>,
   #[serde(default, skip_serializing_if = "is_false")]
   pub history_pending: bool,
+  /// A native fork skipped JSON history replay; its first prompt still carries a one-shot lineage pointer so the peer
+  /// knows its own session id and parent/root ancestry without touching the cached prefix.
+  #[serde(default, skip_serializing_if = "is_false")]
+  pub lineage_pending: bool,
   /// Some recorded turns reached the native peer only as clipped handoff context; self-read must stay available.
   #[serde(default, skip_serializing_if = "is_false")]
   pub history_context: bool,

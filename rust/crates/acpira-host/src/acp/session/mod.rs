@@ -247,6 +247,9 @@ pub(crate) struct Lineage {
   pub agy_anchors: Vec<crate::store::record::AgyAnchor>,
   /// The retained transcript has not reached the peer: its next prompt carries it as context.
   pub history_pending: bool,
+  /// A native fork kept its cached prefix instead of replaying history: its first prompt still carries the short
+  /// lineage pointer once.
+  pub lineage_pending: bool,
   /// The peer lacks the full recorded history even after the handoff; keep self-read and the existing title.
   pub history_context: bool,
   pub forked_from: Option<ForkedFrom>,
@@ -268,11 +271,15 @@ impl Lineage {
   pub fn truncated(&mut self, len: usize) {
     if len == 0 {
       self.history_pending = false;
+      self.lineage_pending = false;
     }
     if let Some(f) = self.forked_from.as_mut()
       && f.turn_index >= len as i64
     {
       f.turn_index = len as i64 - 1;
+    }
+    if self.forked_from.as_ref().is_none_or(|f| f.turn_index < 0) {
+      self.lineage_pending = false;
     }
   }
 }
@@ -660,6 +667,7 @@ impl AcpSession {
           lineage: Lineage {
             agy_anchors: record.agy_anchors,
             history_pending: record.history_pending,
+            lineage_pending: record.lineage_pending && !record.history_pending,
             history_context: record.history_context || record.history_pending,
             agent_title_muted: record.forked_from.is_some() || record.history_context || record.history_pending,
             renamed: record.renamed,
@@ -806,6 +814,7 @@ impl AcpSession {
         category: None,
         renamed: false,
         history_pending: false,
+        lineage_pending: false,
         history_context: false,
         forked_from: None,
         import_pending: false,

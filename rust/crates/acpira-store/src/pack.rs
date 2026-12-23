@@ -272,6 +272,7 @@ pub fn pack(dir: &Path, id: &str, now: SystemTime) -> std::io::Result<Result<u64
     || record.turns.iter().any(migration::is_placeholder)
     || record.copy_of.is_some()
     || record.history_pending
+    || record.lineage_pending
     || record.import_pending
     || record.turns.is_empty()
   {

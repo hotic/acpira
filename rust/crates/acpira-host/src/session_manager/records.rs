@@ -36,6 +36,7 @@ fn strands_native(local_run: Option<&LocalRun>, old: &str, new: &str) -> bool {
 fn drop_native(record: &mut SessionRecord) {
   record.acp_session_id = None;
   record.history_pending = !record.turns.is_empty();
+  record.lineage_pending = false;
   record.history_context |= record.history_pending;
 }
 

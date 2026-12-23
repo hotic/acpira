@@ -504,6 +504,7 @@ impl AcpSession {
       if !c.state.turns.is_empty() {
         // Keep the local identity and transcript; the next prompt hands them to the replacement native peer once.
         c.lineage.history_pending = true;
+        c.lineage.lineage_pending = false;
         c.lineage.history_context = true;
       }
       c.lineage.agent_title_muted = c.lineage.history_context || c.state.title.as_deref().is_some_and(|t| !t.is_empty() && t != crate::i18n::t("session.untitled"));
@@ -545,6 +546,7 @@ impl AcpSession {
     c.unprompted = !forked;
     if forked {
       c.lineage.history_pending = false;
+      c.lineage.lineage_pending = c.lineage.forked_from.as_ref().is_some_and(|f| f.turn_index >= 0);
     } else {
       c.lineage.agy_anchors.clear();
     }

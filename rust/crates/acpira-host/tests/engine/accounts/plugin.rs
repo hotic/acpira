@@ -94,6 +94,7 @@ async fn a_session_off_a_removed_plugin_account_or_unbound_opens_on_a_saved_acco
       category: None,
       renamed: false,
       history_pending: false,
+      lineage_pending: false,
       history_context: false,
       forked_from: None,
       import_pending: false,

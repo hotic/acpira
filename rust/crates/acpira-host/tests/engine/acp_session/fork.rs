@@ -401,3 +401,81 @@ async fn a_fork_shares_its_budget_with_a_large_current_prompt_and_keeps_it_first
   assert!(history.contains("1 earlier turns were omitted") && history.contains("latest-turn"), "{history}");
   assert!(big_prompt.len() + history.len() <= acpira_host::limits::EDIT_CONTEXT_MAX_BYTES);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_fork_reclaims_one_shot_lineage_after_empty_failure_and_skips_it_for_pi() {
+  let fake = fake_or_skip!();
+  let native = tempfile::tempdir().unwrap();
+  let saved = r#"{"cwd":"/tmp","mode":"agent","config":{"model":"m1","effort":"high","fast":"false"},"prompts":[]}"#;
+  std::fs::write(native.path().join("resumed-child.json"), saved).unwrap();
+  std::fs::write(native.path().join("pi-child.json"), saved).unwrap();
+  let mut h = Harness::new(&fake, json!({ "env": { "FAKE_PROMPT_CAPS": "strict", "FAKE_SESSION_DIR": native.path() } }));
+  h.deps.host_mcp = Some(std::sync::Arc::new(acpira_host::host_mcp::HostMcp::new("/opt/acpira/bin/acpira")));
+
+  let mut root = fork_record(&h, two_pairs(), |r| {
+    r.id = "native-root".into();
+    r.title = "Native root".into();
+    r.history_pending = false;
+    r.forked_from = None;
+  });
+  root.turns.clear();
+  h.deps.blobs.flush(Arc::new(root)).await.unwrap();
+
+  let mut parent = fork_record(&h, two_pairs(), |r| {
+    r.id = "native-parent".into();
+    r.title = "Fork: Native root".into();
+    r.history_pending = false;
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "native-root", "turnIndex": 1 })).unwrap();
+  });
+  parent.turns.clear();
+  h.deps.blobs.flush(Arc::new(parent)).await.unwrap();
+
+  // Simulated resumed native fork: history_pending is already false, lineage_pending survived persistence
+  let child = fork_record(&h, two_pairs(), |r| {
+    r.history_pending = false;
+    r.lineage_pending = true;
+    r.acp_session_id = Some("resumed-child".into());
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "native-parent", "turnIndex": 3 })).unwrap();
+  });
+  let s = reopened(&h, child).await;
+  assert!(!s.to_record().history_pending && s.to_record().lineage_pending);
+
+  // An empty failure reclaims lineage_pending without turning history_pending back on
+  prompt(&s, "please fail").await;
+  expect_match(last_turn(&view(&s)), json!({ "stop": "error" }));
+  assert!(!s.to_record().history_pending && s.to_record().lineage_pending);
+
+  prompt(&s, "inspect-history").await;
+  let vw = view(&s);
+  expect_match(&vw["turns"][6], json!({ "role": "user", "text": "inspect-history" }));
+  assert_ne!(vw["turns"][6]["edited"], json!(true), "native fork lineage must not mark the user turn edited");
+  let wire = wire_prompt(&last_turn(&vw))["prompt"].to_string();
+  assert!(!wire.contains("acpira://history/"), "native fork must not replay JSON history: {wire}");
+  assert!(
+    wire.contains(&format!("This conversation is the Acpira session acpira://session/{}", s.id))
+      && wire.contains("Forked from acpira://session/native-parent (\\\"Fork: Native root\\\", turn 2); root session: acpira://session/native-root (\\\"Native root\\\")."),
+    "{wire}"
+  );
+  assert!(!s.to_record().lineage_pending);
+
+  // Subsequent prompts do not repeat the one-shot lineage pointer
+  prompt(&s, "inspect-history").await;
+  let second_wire = wire_prompt(&last_turn(&view(&s)))["prompt"].to_string();
+  assert!(!second_wire.contains("Forked from acpira://session/"), "{second_wire}");
+
+  // Pi does not start Acpira's MCP server, so it never receives a read_session lineage pointer
+  let mut pi = Harness::for_agent(&fake, "pi", json!({ "env": { "FAKE_PROMPT_CAPS": "strict", "FAKE_SESSION_DIR": native.path() } }));
+  pi.deps.host_mcp = Some(std::sync::Arc::new(acpira_host::host_mcp::HostMcp::new("/opt/acpira/bin/acpira")));
+  let pi_child = fork_record(&pi, two_pairs(), |r| {
+    r.history_pending = false;
+    r.lineage_pending = true;
+    r.acp_session_id = Some("pi-child".into());
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "native-parent", "turnIndex": 3 })).unwrap();
+  });
+  let pi_s = reopened(&pi, pi_child).await;
+  assert!(!pi_s.to_record().history_pending && pi_s.to_record().lineage_pending);
+  prompt(&pi_s, "inspect-history").await;
+  let pi_wire = wire_prompt(&last_turn(&view(&pi_s)))["prompt"].to_string();
+  assert!(!pi_wire.contains("Forked from acpira://session/") && !pi_wire.contains("acpira://lineage/"), "{pi_wire}");
+  assert!(!pi_s.to_record().lineage_pending);
+}

@@ -16,7 +16,7 @@ use acpira_shared::turn_settings::capture_turn_settings;
 
 use crate::acp::session::attachments::{PreparedPrompt, prepare_prompt, preview_attachment, prompt_caps_of};
 use crate::acp::session::compaction::{CompactionCompletion, is_compact_command};
-use crate::acp::session::edit::{Handoff, HistoryContext, history_context, prompt_text_bytes};
+use crate::acp::session::edit::{Handoff, HistoryContext, fork_lineage_block, history_context, prompt_text_bytes};
 use crate::acp::session::turn_usage::add_wire_usage;
 use crate::acp::session::{AcpSession, Core};
 use crate::acp::transcript::normalize::{activity_of, apply_goal};
@@ -81,12 +81,13 @@ enum Gate {
   Go { compact_first: bool, rebuild: bool },
 }
 
-/// The staged payload, plus a fork's history context (or why it could not be built)
+/// The staged payload, plus a fork's history context (or why it could not be built) or one-shot native-fork lineage
 struct Staging {
   prepared: PreparedPrompt,
   edited_staged: bool,
   fork_history: Option<HistoryContext>,
   fork_error: Option<String>,
+  fork_lineage: Option<Value>,
 }
 
 /// A prompt accepted onto the transcript: its user turn and what settling the answer needs of it
@@ -98,6 +99,7 @@ struct Accepted {
   command_name: Option<String>,
   before: TurnSettings,
   forked: bool,
+  fork_lineage_sent: bool,
   edited_staged: bool,
 }
 
@@ -320,8 +322,8 @@ impl AcpSession {
       Err(e) => self.prompt_failed(e, &turn).await,
     };
     self.core.lock().droid_core.blocked = None;
-    if accepted.forked {
-      self.reclaim_fork_history(&turn);
+    if accepted.forked || accepted.fork_lineage_sent {
+      self.reclaim_fork_handoff(&turn, accepted.forked, accepted.fork_lineage_sent);
     }
     if let Some(settled) = settled {
       self.finish_turn(&turn, auto, accepted.compacting, settled);
@@ -329,8 +331,8 @@ impl AcpSession {
   }
 
   /// A fork's first prompt that failed or was stopped before the agent produced anything may never have reached it:
-  /// the history is owed again, so a Retry or the next message carries it (`retry_turn` assumes the same of an empty attempt)
-  fn reclaim_fork_history(&self, turn: &OpenTurn) {
+  /// the history (or a native fork's one-shot lineage pointer) is owed again, so a Retry or the next message carries it
+  fn reclaim_fork_handoff(&self, turn: &OpenTurn, history: bool, lineage: bool) {
     let mut c = self.core.lock();
     let Some(a) = agent_turn_mut(&mut c, turn.agent_idx, turn.started_at) else { return };
     let empty = a.blocks.iter().all(|b| match b {
@@ -339,10 +341,19 @@ impl AcpSession {
       _ => false,
     });
     if empty && matches!(a.stop, Some(TurnStop::Error | TurnStop::Cancelled)) {
-      c.lineage.history_pending = true;
+      if history {
+        c.lineage.history_pending = true;
+      }
+      if lineage {
+        c.lineage.lineage_pending = true;
+      }
       self.touch(&mut c);
       drop(c);
-      self.log("fork history owed again: the first prompt ended without output");
+      self.log(if history {
+        "fork history owed again: the first prompt ended without output"
+      } else {
+        "fork lineage owed again: the first prompt ended without output"
+      });
     }
   }
 
@@ -551,14 +562,21 @@ impl AcpSession {
         prepare_prompt(&self.id, text, drafts, &self.deps.blobs, &self.file_reader(Some(drafts)).await, Some(caps)).await
       }
     };
-    // A fork or rebound peer receives the retained transcript once, on its next prompt.
-    let (proc, caps, turns_copy, fork, cwd) = {
+    // A fork or rebound peer receives the retained transcript once, on its next prompt. A native fork skipped the
+    // replay to keep its KV cache prefix intact, so its first prompt carries only the short lineage pointer instead.
+    let (proc, caps, turns_copy, lineage_turns, fork, cwd) = {
       let c = self.core.lock();
       let copy = if origin != Origin::Compact && c.lineage.history_pending { Some(c.state.turns.clone()) } else { None };
-      (c.proc.clone(), self.caps(&c), copy, c.lineage.forked_from.clone(), self.cwd.clone())
+      let native_lineage = if origin != Origin::Compact && !c.lineage.history_pending && c.lineage.lineage_pending {
+        Some(c.state.turns.clone())
+      } else {
+        None
+      };
+      (c.proc.clone(), self.caps(&c), copy, native_lineage, c.lineage.forked_from.clone(), self.cwd.clone())
     };
     let mut fork_history = None;
     let mut fork_error = None;
+    let mut fork_lineage = None;
     if let (Some(turns), Some(proc)) = (turns_copy, proc.as_ref()) {
       let lead = self.prompts().text("fork/history", acpira_agent::prompt::BASE);
       let spec = Handoff {
@@ -577,8 +595,12 @@ impl AcpSession {
           fork_error = Some(e.to_string());
         }
       }
+    } else if let (Some(turns), Some(proc), Some(fork)) = (lineage_turns, proc.as_ref(), fork.as_ref())
+      && self.reads_itself()
+    {
+      fork_lineage = fork_lineage_block(&self.id, &turns, fork, proc, &self.deps.blobs, Some(self.deps.policy.as_ref())).await;
     }
-    Staging { prepared, edited_staged, fork_history, fork_error }
+    Staging { prepared, edited_staged, fork_history, fork_error, fork_lineage }
   }
 
   /// The prompt being staged is not going out (a stop, or the session closed meanwhile): its claim is undone and the
@@ -594,7 +616,7 @@ impl AcpSession {
 
   /// Staging is over: the user turn as it will be recorded, or None when a cancel or close came first
   fn accept(self: &Arc<Self>, text: &str, origin: Origin, plan_id: Option<&str>, staging: Staging) -> Option<Accepted> {
-    let Staging { mut prepared, edited_staged, fork_history, fork_error } = staging;
+    let Staging { mut prepared, edited_staged, fork_history, fork_error, fork_lineage } = staging;
     let mut edited = edited_staged;
     let mut c = self.core.lock();
     c.phase.staging = false;
@@ -612,8 +634,10 @@ impl AcpSession {
       let kinds: Vec<&str> = prepared.blocks.iter().skip(skip).map(|b| b.get("type").and_then(Value::as_str).unwrap_or("?")).collect();
       self.log(&format!("attachments: {}", kinds.join(" ")));
     }
+    let mut fork_lineage_sent = false;
     if origin != Origin::Compact && c.lineage.history_pending {
       c.lineage.history_pending = false;
+      c.lineage.lineage_pending = false;
       match &fork_history {
         Some(h) => {
           c.lineage.history_context = true;
@@ -631,6 +655,12 @@ impl AcpSession {
           Some(e) => tp("host.forkContextFailed", &[("error", e)]),
           None => t("host.forkContextTooLarge"),
         }),
+      }
+    } else if origin != Origin::Compact && c.lineage.lineage_pending {
+      c.lineage.lineage_pending = false;
+      if let Some(block) = fork_lineage {
+        prepared.blocks.push(block);
+        fork_lineage_sent = true;
       }
     }
     let before = capture_turn_settings(&c.state.controls);
@@ -671,6 +701,7 @@ impl AcpSession {
       command_name,
       before,
       forked: fork_history.is_some(),
+      fork_lineage_sent,
       edited_staged,
     })
   }
