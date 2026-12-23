@@ -5,54 +5,52 @@ import { t } from '../i18n';
 import { Chip } from '../ui/Button';
 import { Collapsible } from '../ui/Collapsible';
 import { revealInline, useRoving } from '../ui/roving';
+import { ChannelFilter } from './SessionListSections';
 
 export type FindFilters = Omit<SessionFindOptions, 'session' | 'folders'> & { scope?: 'project' | 'current' };
-type Item = { value: string; label: string; disabled?: boolean };
-type Group = { key: 'scope' | 'source' | 'agent'; label: string; choices: Item[] };
-const modes = ['matchCase', 'wholeWord', 'regex'] as const;
-const modeLabel = (mode: typeof modes[number]) =>
-  t(mode === 'matchCase' ? 'session.find.case' : mode === 'wholeWord' ? 'session.find.word' : 'session.find.regex');
+type Item = { id: string; name: string; disabled?: boolean };
+type Groups = Record<'scope' | 'source' | 'agent', Item[]>;
 
-export function filterGroups(agents: Map<string, string>, project: boolean, current: boolean): Group[] {
-  const all = { label: t('common.all'), value: '' };
-  return [
-    { key: 'scope', label: t('session.find.scope'), choices: [all,
-      { value: 'project', label: t('session.find.project'), disabled: !project },
-      { value: 'current', label: t('session.find.current'), disabled: !current },
-    ] },
-    { key: 'source', label: t('session.find.content'), choices: [all,
-      { value: 'user', label: t('session.find.user') }, { value: 'reply', label: t('context.node.reply') },
-      { value: 'tool', label: t('session.find.tool') },
-    ] },
-    { key: 'agent', label: t('session.find.agent'), choices: [all, ...Array.from(agents, ([value, label]) => ({ value, label }))] },
-  ];
+export function filterGroups(agents: Map<string, string>, project: boolean, current: boolean): Groups {
+  return {
+    scope: [
+      { id: '', name: t('session.find.allSessions') },
+      { id: 'project', name: t('session.find.project'), disabled: !project },
+      { id: 'current', name: t('session.find.current'), disabled: !current },
+    ],
+    source: [
+      { id: '', name: t('session.find.allTypes') },
+      { id: 'user', name: t('session.find.userMessages') },
+      { id: 'reply', name: t('session.find.assistantMessages') },
+      { id: 'tool', name: t('stats.toolCalls') },
+    ],
+    agent: Array.from(agents, ([id, name]) => ({ id, name })),
+  };
 }
 
-function Choice({ group, value, select }: { group: Group; value?: string; select: (v: string) => void }) {
+function Choice({ label, items, value, select }: { label: string; items: Item[]; value?: string; select: (v: string) => void }) {
   const roving = useRoving<HTMLDivElement>({ select: true });
-  return <>
-    <span>{group.label}</span>
-    <div {...roving} className="flex min-w-0 flex-wrap gap-1" role="radiogroup" aria-label={group.label}>
-      {group.choices.map(item => <Chip key={item.value} role="radio" caret={false} disabled={item.disabled}
-        className="max-w-full disabled:opacity-40" aria-checked={item.value === (value ?? '')}
-        variant={item.value === (value ?? '') ? 'solid' : 'quiet'} onClick={() => select(item.value)}>{item.label}</Chip>)}
-    </div>
-  </>;
+  return <div {...roving} className="flex min-w-0 flex-wrap gap-1" role="radiogroup" aria-label={label}>
+    {items.map(item => <Chip key={item.id} role="radio" caret={false} disabled={item.disabled}
+      className="max-w-full disabled:opacity-40" aria-checked={item.id === (value ?? '')}
+      variant={item.id === (value ?? '') ? 'solid' : 'quiet'} onClick={() => select(item.id)}>{item.name}</Chip>)}
+  </div>;
 }
 
-type Props = { groups: Group[]; value: FindFilters; change: (next: FindFilters) => void };
+type Props = { groups: Groups; value: FindFilters; change: (next: FindFilters) => void };
 
 export function SessionFindFilters({ id, expanded, groups, value, change }: Props & { id: string; expanded: boolean }) {
+  const choice = (key: 'scope' | 'source', label: string) =>
+    <Choice label={label} items={groups[key]} value={value[key]} select={v => change({ ...value, [key]: v || undefined })} />;
   return <Collapsible.Section open={expanded} className="session-find-panel">
-    <div id={id} className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-pad gap-y-gap-half border-b border-line px-card-pad py-gap text-3 text-fg-3">
-      {groups.map(group => <Choice key={group.key} group={group} value={value[group.key]}
-        select={v => change({ ...value, [group.key]: v || undefined })} />)}
-      <span>{t('session.find.match')}</span>
-      <div role="group" aria-label={t('session.find.match')} className="flex flex-wrap gap-1">
-        {modes.map(key =>
-          <Chip key={key} caret={false} aria-pressed={!!value[key]} variant={value[key] ? 'solid' : 'quiet'}
-            onClick={() => change({ ...value, [key]: !value[key] })}>{modeLabel(key)}</Chip>)}
+    <div id={id} className="grid grid-cols-[fit-content(30%)_minmax(0,1fr)] items-start gap-x-pad gap-y-gap-half border-b border-line px-card-pad py-gap text-3 text-fg-3 [&>span]:flex [&>span]:min-h-ctl-sm [&>span]:items-center">
+      <span>{t('session.find.searchScope')}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
+        {choice('scope', t('session.find.searchScope'))}
+        <ChannelFilter find agents={groups.agent} value={value.agent} onChange={agent => change({ ...value, agent })} />
       </div>
+      <span>{t('session.find.contentType')}</span>
+      {choice('source', t('session.find.contentType'))}
     </div>
   </Collapsible.Section>;
 }
@@ -61,10 +59,11 @@ export function SessionFindFilters({ id, expanded, groups, value, change }: Prop
 export function SessionFindTags({ groups, value, change }: Props) {
   const strip = useRef<HTMLDivElement>(null);
   const previous = useRef(value);
-  const tags = groups.flatMap(({ key, choices }) => value[key]
-    ? [{ key: key as keyof FindFilters, name: choices.find(c => c.value === value[key])?.label ?? value[key] }]
-    : []);
-  for (const key of modes) if (value[key]) tags.push({ key, name: modeLabel(key) });
+  const tags: { key: keyof FindFilters; name: string }[] = [];
+  for (const key of ['scope', 'source'] as const) {
+    const selected = value[key];
+    if (selected) tags.push({ key, name: groups[key].find(item => item.id === selected)?.name ?? selected });
+  }
 
   useLayoutEffect(() => {
     const el = strip.current;

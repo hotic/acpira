@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type DragEvent, type ReactElement, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Ellipsis, Folder, FolderOpen, ListFilter, Plus, SquarePen } from 'lucide-react';
 import type { AgentInfo, SessionSummary } from '@acpira/shared/transcript';
+import { BUILTIN_AGENT_ID } from '@acpira/shared/providers';
 import { cn } from '../ui/cn';
-import { Command } from '../ui/Command';
+import { Command, SEARCH_FROM } from '../ui/Command';
 import { DropdownMenu } from '../ui/DropdownMenu';
-import { CARET_TURN } from '../ui/Button';
+import { CARET_TURN, Chip } from '../ui/Button';
 import { OptionContent } from '../ui/Panel';
 import { useTapActivate } from '../ui/useTapActivate';
 import { Popover } from '../ui/Popover';
@@ -387,50 +388,64 @@ export function GroupHeader({ project, sub, indent, name, title, folder, badge, 
   return menu ? <RowContextMenu items={menu} disabled={editing} onOpenChange={setContextOpen}>{header}</RowContextMenu> : header;
 }
 
-// Only the channel filter uses a picker; the session rows retain their own search,
-// rename, pin and selection behavior. Adding ACPs never adds rows to the toolbar.
-// `compact`: the nav layout's section-label action, a bare filter glyph until a channel is picked, then that channel's mark and name
-export function ChannelFilter({ agents, value, onChange, compact }: { agents: AgentInfo[]; value?: string; onChange: (id: string | undefined) => void; compact?: boolean }) {
+// Session search also offers historical agents that are no longer installed.
+export function ChannelFilter({ agents, value, onChange, compact, find }: {
+  agents: Pick<AgentInfo, 'id' | 'name'>[];
+  value?: string;
+  onChange: (id: string | undefined) => void;
+  compact?: boolean;
+  find?: boolean;
+}) {
   const [open, setOpen] = useState(false);
-  const options = [{ id: '', name: t('session.channels') }, ...agents];
+  const label = t(find ? 'common.agent' : 'session.filterChannel');
+  const placeholder = t(find ? 'settings.agents.search' : 'session.searchChannels');
+  const options = [{ id: '', name: t(find ? 'session.find.anyAgent' : 'session.channels') }, ...agents];
   const current = options.find(a => a.id === (value ?? '')) ?? { id: value!, name: value! };
-  const searchable = agents.length >= 12;
+  const searchable = find || agents.length >= SEARCH_FROM;
   const select = (id: string) => { onChange(id || undefined); setOpen(false); };
   const mark = (a: { id: string; name: string }) => a.id
     ? <AgentMark id={a.id} name={a.name} />
     : <ListFilter className="size-icon" strokeWidth={1.5} />;
-  const trigger = compact
-    ? <button type="button" aria-label={`${t('session.filterChannel')}: ${current.name}`} title={value ? current.name : t('session.filterChannel')}
+  // Only the padding follows density to keep the caret centred under the filter button.
+  const trigger = find
+    ? <Chip variant={value ? 'solid' : 'quiet'}
+      className="max-w-full gap-1 px-[calc(var(--ctl)/2-var(--spacing))]"
+      aria-label={`${label} ${current.name}`} title={`${label} ${current.name}`}>{value ? current.name : label}</Chip>
+    : compact
+    ? <button type="button" aria-label={`${label}: ${current.name}`} title={value ? current.name : label}
       className={cn('inline-flex h-ctl-sm min-w-ctl-sm max-w-full items-center justify-center gap-1.5 rounded-md text-3 transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1 data-[popup-open]:bg-hover', value ? 'px-1.5 text-fg-1' : 'text-fg-3')}>
       <span className="flex size-icon shrink-0 items-center justify-center">{mark(current)}</span>
       {value && <span className="min-w-0 truncate">{current.name}</span>}
     </button>
-    : <button type="button" aria-label={`${t('session.filterChannel')}: ${current.name}`} title={current.name}
+    : <button type="button" aria-label={`${label}: ${current.name}`} title={current.name}
       className={cn('group/chip inline-flex h-[calc(var(--ctl)-4px)] min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 text-3 transition-colors hover:bg-active hover:text-fg-1 focus-visible:bg-active focus-visible:text-fg-1 data-[open]:bg-active data-[popup-open]:bg-active', value ? 'text-fg-1' : 'text-fg-2')}>
       <span className="flex size-icon shrink-0 items-center justify-center">{mark(current)}</span>
       <span className="min-w-0 truncate">{current.name}</span>
       <ChevronDown className={cn('size-3 shrink-0 text-fg-3', CARET_TURN)} strokeWidth={1.5} />
     </button>;
-  const content = (a: { id: string; name: string }) => <OptionContent icon={mark(a)} checked={a.id === current.id} checkSlot>{a.name}</OptionContent>;
+  const content = (a: { id: string; name: string }) => <OptionContent icon={mark(a)} checked={a.id === current.id} checkSlot>
+    {a.name}{find && a.id === BUILTIN_AGENT_ID && <span className="ml-1.5 text-3 text-fg-3">{t('settings.plugins.bundled')}</span>}
+  </OptionContent>;
 
-  return <div className="min-w-0 max-w-full" onKeyDownCapture={e => {
+  return <div className={cn('min-w-0 max-w-full', find && 'ml-auto -mr-card-bleed')} onKeyDownCapture={e => {
     // The filter may sit in a history popup or drawer. Consume its first Escape
     // before either the enclosing overlay or the drawer handles the same key.
     if (open && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); }
   }}>
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger render={trigger} />
-      {/* Its trigger always ends a row, so the list ends where the trigger does instead of running past the row's edge */}
-      <Popover.Portal><Popover.Positioner width="md" align="end"><Popover.Popup aria-label={t('session.filterChannel')}>
-        <Command.Root items={options} value={current} itemToStringValue={a => a.id}
-          itemToStringLabel={a => a.name} isItemEqualToValue={(a, b) => a.id === b.id}>
-          <Command.Input visible={searchable} placeholder={t('session.searchChannels')} aria-label={t('session.searchChannels')} />
-          <Command.Empty />
-          <Command.List searchable={searchable} aria-label={t('session.filterChannel')}>
-            {(a: { id: string; name: string }) => <Command.Item key={a.id} value={a} title={a.name} onClick={() => select(a.id)}>{content(a)}</Command.Item>}
-          </Command.List>
-        </Command.Root>
-      </Popover.Popup></Popover.Positioner></Popover.Portal>
+      <Popover.Portal><Popover.Positioner width={find ? 'sm' : 'md'} align="end" className={find ? 'z-60' : undefined}>
+        <Popover.Popup aria-label={label} palette={find ? 'menu' : 'widget'}>
+          <Command.Root items={options} value={current} itemToStringValue={a => a.id}
+            itemToStringLabel={a => a.name} isItemEqualToValue={(a, b) => a.id === b.id}>
+            <Command.Input visible={searchable} placeholder={placeholder} aria-label={placeholder} />
+            <Command.Empty />
+            <Command.List searchable={searchable} aria-label={label}>
+              {(a: { id: string; name: string }) => <Command.Item key={a.id} value={a} title={a.name} onClick={() => select(a.id)}>{content(a)}</Command.Item>}
+            </Command.List>
+          </Command.Root>
+        </Popover.Popup>
+      </Popover.Positioner></Popover.Portal>
     </Popover.Root>
   </div>;
 }
