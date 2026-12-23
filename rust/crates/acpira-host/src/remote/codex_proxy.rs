@@ -1,5 +1,5 @@
-//! Stdio JSON-RPC proxy between `codex-acp` and `codex app-server` for cross-OS SSH local run
-//! (Windows client driving a POSIX `codex exec-server` on an SSH host).
+//! Stdio JSON-RPC proxy preserving a POSIX SSH workspace between `codex-acp` and `codex app-server`.
+//! On macOS, codex-acp 2.17.0 can resolve the remote cwd against this machine's symlinks and select `local`.
 //!
 //! `codex-acp` forwards only the legacy top-level `cwd` to `codex app-server` (`thread/start`,
 //! `turn/start`, etc.) without `environments`. On Windows, `codex app-server` treats a POSIX
@@ -49,10 +49,18 @@ pub struct LocalTarget {
   pub package_root: Option<String>,
 }
 
-/// Whether this machine's OS differs from the remote POSIX path convention in a way that causes
-/// `codex app-server` to mangle a legacy top-level `cwd`.
+/// Interpose only when Windows interprets the path as a drive path or macOS resolves a local alias.
 pub fn needs_proxy(local_os: Os, remote_cwd: &str) -> bool {
-  local_os == Os::Windows && is_posix_abs(remote_cwd)
+  is_posix_abs(remote_cwd) && (local_os == Os::Windows || macos_alias(remote_cwd).is_some())
+}
+
+fn macos_alias(remote_cwd: &str) -> Option<String> {
+  if !cfg!(target_os = "macos") {
+    return None;
+  }
+  // Match the adapter's realpath comparison; this path is never used as a remote execution target.
+  let local = std::fs::canonicalize(remote_cwd).ok()?.into_os_string().into_string().ok()?;
+  (local != remote_cwd).then_some(local)
 }
 
 /// Whether this process was launched by `codex-acp` through `CODEX_PATH` as a Codex proxy.
@@ -276,12 +284,13 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 /// `thread/resume` / `thread/fork` so subsequent `turn/start` calls inherit them).
 pub struct RewriteState {
   default_cwd: String,
+  macos_alias: Option<String>,
   thread_cwds: HashMap<String, String>,
 }
 
 impl RewriteState {
   pub fn new(default_cwd: String) -> Self {
-    Self { default_cwd, thread_cwds: HashMap::new() }
+    Self { macos_alias: macos_alias(&default_cwd), default_cwd, thread_cwds: HashMap::new() }
   }
 
   /// Rewrite one newline-delimited JSON-RPC message when it needs `environments` (or
@@ -292,6 +301,10 @@ impl RewriteState {
     }
     let mut msg: Value = serde_json::from_str(line).ok()?;
     let method = msg.get("method").and_then(Value::as_str)?.to_owned();
+    if let Some(alias) = &self.macos_alias {
+      let changed = restore_remote_cwd(&method, msg.get_mut("params")?, alias, &self.default_cwd);
+      return changed.then(|| msg.to_string());
+    }
     let changed = match method.as_str() {
       "initialize" => ensure_experimental_api(&mut msg),
       "thread/start" => self.rewrite_thread_start(&mut msg),
@@ -361,6 +374,35 @@ impl RewriteState {
   }
 }
 
+/// codex-acp 2.17.0 resolves only the primary workspace. Extra roots and permission profiles are independent.
+fn restore_remote_cwd(method: &str, params: &mut Value, alias: &str, remote: &str) -> bool {
+  let target = match method {
+    "turn/start" => {
+      let Some([env]) = params.get_mut("environments").and_then(Value::as_array_mut).map(Vec::as_mut_slice) else { return false };
+      if env["environmentId"] != "local" || env["cwd"] != alias {
+        return false;
+      }
+      env["environmentId"] = REMOTE_ENVIRONMENT_ID.into();
+      env["cwd"] = remote.into();
+      env
+    }
+    "thread/start" | "thread/resume" | "thread/fork" if params["cwd"] == remote && params["environments"].is_null() => params,
+    "thread/settings/update" if params["cwd"] == alias && params["environments"].is_null() => {
+      // Goal turns get their cwd here rather than from turn/start.
+      params["cwd"] = remote.into();
+      return true;
+    }
+    _ => return false,
+  };
+  if let Some(primary) = target.get_mut("runtimeWorkspaceRoots").and_then(|roots| roots.get_mut(0))
+    && primary.as_str() == Some(alias)
+  {
+    *primary = remote.into();
+    return true;
+  }
+  method == "turn/start"
+}
+
 fn ensure_experimental_api(msg: &mut Value) -> bool {
   let Some(params) = msg.get_mut("params").and_then(Value::as_object_mut) else { return false };
   if params.get("capabilities").and_then(|c| c.get("experimentalApi")) == Some(&Value::Bool(true)) {
@@ -421,12 +463,48 @@ mod tests {
   use super::*;
 
   #[test]
-  fn proxy_is_enabled_only_for_windows_targeting_posix_paths() {
+  fn windows_proxy_requires_a_posix_path() {
     assert!(needs_proxy(Os::Windows, "/mnt/server/Mobius"));
     assert!(needs_proxy(Os::Windows, "/"));
     assert!(!needs_proxy(Os::Windows, r"C:\work\Mobius"));
     assert!(!needs_proxy(Os::Windows, "relative/path"));
     assert!(!needs_proxy(Os::Posix, "/mnt/server/Mobius"));
+  }
+
+  #[cfg(target_os = "macos")]
+  #[test]
+  fn macos_proxy_only_opens_for_a_local_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().canonicalize().unwrap();
+    let alias = real.join("link");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    assert!(needs_proxy(Os::Posix, alias.to_str().unwrap()));
+    assert!(!needs_proxy(Os::Posix, real.to_str().unwrap()));
+    assert!(!needs_proxy(Os::Posix, real.join("remote-only").to_str().unwrap()));
+  }
+
+  #[test]
+  fn macos_alias_restores_only_the_remote_primary_workspace() {
+    let mut state = RewriteState { macos_alias: Some("/private/tmp".into()), ..RewriteState::new("/tmp".into()) };
+    let roots = json!(["/private/tmp", "/shared", "/private/tmp/extra"]);
+    let remote_roots = json!(["/tmp", "/shared", "/private/tmp/extra"]);
+    let mut rewrite = |method: &str, params: Value| {
+      let req = json!({"method":method, "params":params});
+      state.rewrite_line(&req.to_string()).map(|s| serde_json::from_str::<Value>(&s).unwrap()["params"].clone())
+    };
+    for method in ["thread/start", "thread/resume", "thread/fork"] {
+      let setup = json!({"cwd":"/tmp","runtimeWorkspaceRoots":roots});
+      assert_eq!(rewrite(method, setup), Some(json!({"cwd":"/tmp","runtimeWorkspaceRoots":remote_roots})));
+    }
+    let env = json!({"environmentId":"local","cwd":"/private/tmp","runtimeWorkspaceRoots":roots});
+    let turn = json!({"environments":[env],"permissions":"team-profile","cwd":"/tmp"});
+    let mut expected = turn.clone();
+    expected["environments"][0] = json!({"environmentId":"remote","cwd":"/tmp","runtimeWorkspaceRoots":remote_roots});
+    assert_eq!(rewrite("turn/start", turn), Some(expected.clone()));
+    assert_eq!(rewrite("turn/start", expected), None);
+    assert_eq!(rewrite("turn/start", json!({"environments":[{"environmentId":"custom","cwd":"/private/tmp"}]})), None);
+    assert_eq!(rewrite("thread/settings/update", json!({"cwd":"/private/tmp"})), Some(json!({"cwd":"/tmp"})));
+    assert_eq!(rewrite("thread/settings/update", json!({"cwd":"/shared"})), None);
   }
 
   #[test]
