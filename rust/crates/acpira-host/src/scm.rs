@@ -1016,7 +1016,8 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     assert_eq!(png.image.as_deref(), Some("iVBORw0KGgoAAQI="));
     assert_eq!(png.kind, Some(MediaKind::Image));
     let cached = png.path.unwrap();
-    assert!(cached.starts_with(&data_root.join("run/scm-media").to_string_lossy().to_string()) && cached.ends_with(".png"), "{cached}");
+    assert_eq!(Path::new(&cached).parent().unwrap(), data_root.join("run").join("scm-media"));
+    assert!(cached.ends_with(".png"), "{cached}");
     assert_eq!(std::fs::read(&cached).unwrap(), [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 1, 2]].concat());
     assert!(png.text.is_none() && png.error.is_none() && png.hunks.is_empty());
     // A second open reuses the cached blob rather than rewriting it
