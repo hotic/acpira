@@ -11,6 +11,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.2.5] - 2026-12-23
+
+### Added
+
+- Decision models, scored hooks, and skill routing: configure a decision model with connection tests in Settings and the `acpira decide` CLI to evaluate workspace hook rules (`decisions` in `.agents/hooks.json`), route relevant skills automatically, and call model decisions from the JavaScript and Python plugin SDKs.
+- Native session forking and sub-branch trees: fork ACP sessions natively at the last reply (`session/fork` in the built-in agent, Claude, and other supporting CLIs, with Cloud Code request forwarding to reuse Antigravity fork caches and a one-shot lineage pointer on the first prompt), nest sub-branch forks under their root session, fold branch groups, and fork peers from sub-branches across desktop, IDE, iOS, Android, and HarmonyOS.
+- Session find palette and indexed search: search sessions with scope, agent, source, case, whole-word, and regex filters in the desktop find palette and mobile find bar, backed by a local SQLite search index, streamed transcript reads, stale-query cancellation, and concurrent host search.
+- Inline sidekick rounds and incremental subagent streaming: expand sidekick subagent rounds inline in the transcript and stream subagent turns via incremental `subagentPatch` updates across desktop, IDE, iOS, and Android.
+- Composer and compaction: add removable `/goal` and `/swarm` tags in the composer, keep a draft-only input with take-over when watching a live session, and queue manual `/compact` requests while a turn is running across desktop, IDE, and mobile.
+- Source Control and file actions: preview committed images and media with per-repository busy state, show commit hover cards with author email, full body, refs, and hash copy, and open transcript files in the system's default app (`openDefaultApp`) on desktop, VS Code, and IntelliJ.
+- Settings, storage, usage, and model brands: add the Linear / Nearest image scaling preference in Settings across desktop, IDE, iOS, Android, and HarmonyOS; clean stale scratch folders (`tempFiles`) with faster cached storage scans; magnify the mobile usage activity grid on long press; resolve model brands across desktop and mobile by ID, label, route prefix, and owning CLI; and send GPT-6.2+ Responses system instructions in a leading developer message for prompt caching.
+
+### Changed
+
+- Performance and UI: isolates session list scrolling and lazily renders folded sections, attaches the desktop pinch-zoom wheel listener only during active touch zoom, simplifies Source Control commit detail typography, and places Copy and Export above Fork in session menus.
+- Packaging: upgrades VS Code extension packaging and publishing to `@vscode/vsce` 4.1.1.
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Agents, remote hosts, and ACP: settles Antigravity replies held by background commands and flags turns that introduce a question without calling `ask_question`; preserves Codex SSH workspace paths on macOS and confirms Codex provider changes before restoring history; runs HTTP Git operations in the desktop session for remote projects and follows sibling repositories and folder changes in Source Control; treats only HTTP 401 as refused credentials in the built-in agent and excludes watchdog pulses from decode time; limits implied skill loads to once per turn; keeps edited turns atomic without truncated gaps; honors remembered draft approvals on new sessions; preserves live branch roots without duplicate fork prefixes; and keeps paged-out subagent summons off the turn tail.
+- Desktop, IDE, and web UI: refreshes Markdown preview images when their files change; preserves dictation spaces in spaced-pinyin commit handling; preserves scroll anchors across windowed transcripts and fades messages behind the agent startup notice; keeps the latest activity visible in collapsed turn headers; centers the beam rotor in layout to avoid WebKit edge clipping; keeps shimmer seams outside visible labels; aligns bottom quota-bar padding inside account rows; normalizes Gemini and Claude model names in usage views while restricting hourly folding to the 7-day view; and declares the public JCEF module dependency for modular IntelliJ builds.
+- Mobile (iOS, Android, and HarmonyOS): fits the composer above the landscape keyboard; resumes transcript follow only at the bottom; preserves saved model settings in mobile drafts; removes checkmarks from fork agent menus; refines starting-pill motion and phone widget grid layout; and on iOS stabilizes native code/diff rendering, scroll anchors, shimmer alignment, and summary-only chat headers.
+
 ## [2.2.4] - 2026-12-20
 
 ### Added
