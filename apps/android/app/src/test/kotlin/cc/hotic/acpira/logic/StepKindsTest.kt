@@ -38,6 +38,18 @@ class StepKindsTest {
     assertEquals(emptySet(), ProcessPrefs.hidden(""))
   }
 
+  @Test fun newThoughtStaysAfterTheSteeredReplyWhileRunning() {
+    val steps = listOf(read, steer, note, thought.copy(streaming = true))
+    val live = splitCodexBlocks(steps, live = true)
+    assertEquals(steps, live.process)
+    assertTrue(live.reply.isEmpty())
+    val coda = TextBlock(markdown = "Verified.")
+    val continued = splitCodexBlocks(steps + coda, live = true)
+    assertEquals(steps, continued.process)
+    assertEquals(listOf(coda), continued.reply)
+    assertEquals(listOf(note, coda), splitCodexBlocks(steps + coda).reply)
+  }
+
   @Test fun trailingCompactionKeepsTheReplyOutsideTheFold() {
     val reply = TextBlock(markdown = "Found it.")
     val done = CompactionBlock("c", CompactionStatus.completed)

@@ -669,11 +669,11 @@ struct TurnParts {
   /// The last stretch's split; nil for a turn with no blocks to show
   let split: CodexSplit?
 
-  init(_ turn: AgentTurn, subagents: [SubagentSummary]) {
+  init(_ turn: AgentTurn, subagents: [SubagentSummary], running: Bool) {
     let shown = displayTurn(turn, absorbed: absorbedNotices(turn))
     placed = delegatedIds(shown.blocks, subagents)
     sections = splitPlanSections(shown.blocks, placed: placed)
-    split = sections.last.map { splitCodexBlocks($0.blocks.map(observedBlock)) }
+    split = sections.last.map { splitCodexBlocks($0.blocks.map(observedBlock), live: running) }
   }
 
   /// The turn with the last stretch's reply text bodies replaced by a tiny constant sentinel, so a running turn's head

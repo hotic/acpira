@@ -86,7 +86,7 @@ fun isAdvisory(n: NoticeBlock) = n.severity == "warning" && n.category == "unkno
  * splitCodexBlocks: the text after the last action stays outside the process fold; explicit phases win. Goal
  * milestones are status rows: the leading ones open the turn, the ones after the last action follow the reply
  */
-fun splitCodexBlocks(blocks: List<AgentBlock>): CodexSplit {
+fun splitCodexBlocks(blocks: List<AgentBlock>, live: Boolean = false): CodexSplit {
   val permissions = ArrayList<PermissionBlock>()
   val notices = ArrayList<NoticeBlock>()
   val content = ArrayList<AgentBlock>()
@@ -121,10 +121,10 @@ fun splitCodexBlocks(blocks: List<AgentBlock>): CodexSplit {
   }
   val foldable = content.any { it is ToolCallBlock }
   var end = content.size
-  // Thinking and to-do bookkeeping between closing paragraphs join the fold in a foldable turn
+  // Only a settled reply gathers closing paragraphs across thoughts and plans. Live work stays after the prose it follows.
   while (end > 0) {
     val last = content[end - 1]
-    if (last is TextBlock || (foldable && (last is ThoughtBlock || last is PlanBlock))) end -= 1 else break
+    if (last is TextBlock || (foldable && !live && (last is ThoughtBlock || last is PlanBlock))) end -= 1 else break
   }
   val process = ArrayList<AgentBlock>()
   val reply = ArrayList<TextBlock>()

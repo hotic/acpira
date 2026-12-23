@@ -60,7 +60,7 @@ public struct CodexSplit {
 /// splitCodexBlocks: the text after the last action stays outside the process fold; explicit phases win. Goal
 /// milestones are status rows: the leading ones open the turn, the ones after the last action follow the reply, and
 /// one that more actions follow (a `/goal` steered into a running turn) keeps its place in the process
-public func splitCodexBlocks(_ blocks: [AgentBlock]) -> CodexSplit {
+public func splitCodexBlocks(_ blocks: [AgentBlock], live: Bool = false) -> CodexSplit {
   var permissions: [PermissionBlock] = []
   var notices: [NoticeBlock] = []
   var content: [AgentBlock] = []
@@ -104,12 +104,12 @@ public func splitCodexBlocks(_ blocks: [AgentBlock]) -> CodexSplit {
   }
   let foldable = content.contains { if case .toolCall = $0 { true } else { false } }
   var end = content.count
-  // Thinking and to-do bookkeeping between closing paragraphs join the fold in a foldable turn
+  // Only a settled reply gathers closing paragraphs across thoughts and plans. Live work stays after the prose it follows.
   func tailProcess(_ b: AgentBlock) -> Bool { switch b { case .thought, .plan: true; default: false } }
   while end > 0 {
     let last = content[end - 1]
     if case .text = last { end -= 1; continue }
-    if foldable && tailProcess(last) { end -= 1; continue }
+    if foldable && !live && tailProcess(last) { end -= 1; continue }
     break
   }
   var process: [AgentBlock] = []

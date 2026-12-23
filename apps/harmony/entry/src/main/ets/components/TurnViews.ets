@@ -284,7 +284,7 @@ struct CodexMessage {
   @Computed
   get split(): CodexSplit {
     // A call whose observation was lost reads as settled before anything groups or draws it
-    return splitCodexBlocks((this.turn.blocks ?? []).map(observed));
+    return splitCodexBlocks((this.turn.blocks ?? []).map(observed), this.running);
   }
 
   hasTools(): boolean {

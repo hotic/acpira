@@ -63,7 +63,7 @@ function isAction(b: Block): boolean {
  * splitCodexBlocks: the text after the last action stays outside the process fold; explicit phases win. Goal milestones
  * are status rows: the leading ones open the turn, the ones after the last action follow the reply
  */
-export function splitCodexBlocks(blocks: Block[]): CodexSplit {
+export function splitCodexBlocks(blocks: Block[], live: boolean = false): CodexSplit {
   const out = new CodexSplit();
   const content: Block[] = [];
   // A compaction after the reply is upkeep for the next turn, not work the reply came out of: counted as an action
@@ -102,10 +102,10 @@ export function splitCodexBlocks(blocks: Block[]): CodexSplit {
   });
   const foldable = content.some((b: Block) => b.type === 'tool_call');
   let end = content.length;
-  // Thinking and to-do bookkeeping between closing paragraphs join the fold in a foldable turn
+  // Only a settled reply gathers closing paragraphs across thoughts and plans. Live work stays after the prose it follows.
   while (end > 0) {
     const last = content[end - 1];
-    if (last.type === 'text' || (foldable && (last.type === 'thought' || last.type === 'plan'))) {
+    if (last.type === 'text' || (foldable && !live && (last.type === 'thought' || last.type === 'plan'))) {
       end -= 1;
     } else {
       break;

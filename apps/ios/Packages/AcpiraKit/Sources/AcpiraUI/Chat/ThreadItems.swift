@@ -225,7 +225,7 @@ private func liveTurnRows(turn: AgentTurn, index: Int, scope: String, exchange: 
                           gap: CGFloat, preOpen: Set<PreOpen>, splits: LiveReplySplits) -> [ThreadItem]? {
   // Worked out once for the split, the head test and the head row: this runs on every streamed chunk, over every
   // block of a turn that may hold hundreds of steps
-  let parts = TurnParts(turn, subagents: subagents)
+  let parts = TurnParts(turn, subagents: subagents, running: running)
   guard let split = parts.split, !split.reply.isEmpty else { return nil }
 
   let hasHead = parts.hasHeadContent(running: running, subagents: subagents)

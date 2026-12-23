@@ -304,7 +304,7 @@ fun AgentMessage(
   val absorbed = remember(turn) { absorbedNotices(turn) }
   val shown = remember(turn, absorbed) { displayTurn(turn, absorbed) }
   // A call whose observation was lost reads as settled before anything groups or draws it
-  val split = remember(shown) { splitCodexBlocks(shown.blocks.map(::observedBlock)) }
+  val split = remember(shown, running) { splitCodexBlocks(shown.blocks.map(::observedBlock), live = running) }
   // Content already there when the turn comes into view stays still: only what arrives afterwards enters. A new turn
   // is first composed with at most its first block, which keeps its entrance. Earlier blocks loaded ahead of the ones
   // held ([cut] going down) were there all along too
@@ -382,7 +382,7 @@ private fun CodexMessage(
   subagents: List<cc.hotic.acpira.model.SubagentSummary> = emptyList(),
   onScreenshot: ((AnnotatedString) -> Unit)? = null,
 ) {
-  val split = remember(turn) { splitCodexBlocks(turn.blocks.map(::observedBlock)) }
+  val split = remember(turn, running) { splitCodexBlocks(turn.blocks.map(::observedBlock), live = running) }
   val hasTools = remember(turn) { turn.blocks.any { it is ToolCallBlock } }
   // The step kinds switched off leave the fold; the head still counts the whole turn
   val hidden = LocalProcessPrefs.current.hidden

@@ -557,6 +557,31 @@ import UIKit
   }
   #endif
 
+  @Test func newThoughtAfterSteeredReplyReplacesTheOldLiveTail() throws {
+    let blocks = try JSONDecoder().decode([AgentBlock].self, from: Data(#"""
+      [{"type":"tool_call","id":"t1","kind":"read","verb":"Read","status":"completed"},
+       {"type":"steer","id":"s1","text":"Check the docs too."},
+       {"type":"text","markdown":"Checked the docs."},
+       {"type":"thought","text":"Checking one more detail.","streaming":true}]
+      """#.utf8))
+    let splits = LiveReplySplits()
+    var session = Self.session(running: true)
+    session.turns[1] = .agent(AgentTurn(blocks: Array(blocks.dropLast())))
+    func rows() -> [ThreadItem] { threadItems(session, wholeTurns: splits.note(session), liveSplits: splits) }
+    #expect(rows().last?.id == "a1.live")
+
+    session.turns[1] = .agent(AgentTurn(blocks: blocks))
+    #expect(rows().map(\.id) == ["u0", "a1"])
+    let live = splitCodexBlocks(blocks, live: true)
+    #expect(live.process == blocks && live.reply.isEmpty)
+
+    // Settling the turn restores the reply outside the closed fold, even in a list that saw it run.
+    session.running = false
+    session.turns[1] = .agent(AgentTurn(blocks: blocks, stop: .end_turn))
+    guard case let .liveTail(tail) = rows().last?.kind else { Issue.record("expected the settled reply"); return }
+    #expect(tail.tailMarkdown == "Checked the docs.")
+  }
+
   @Test func runningTurnPromotesSettledBlocksAndTablesAndKeepsHeadStable() {
     let splits = LiveReplySplits()
     let md1 = "## Summary\n\n" + String(repeating: "第一段长文字，用来超过单行切分预算。", count: 14) + "\n\n"

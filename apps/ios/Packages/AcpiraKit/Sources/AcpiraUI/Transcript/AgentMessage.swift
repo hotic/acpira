@@ -261,7 +261,7 @@ struct CodexMessage: View {
 
   var body: some View {
     // A call whose observation was lost reads as settled before anything groups or draws it
-    let split = splitCodexBlocks(turn.blocks.map(observedBlock))
+    let split = splitCodexBlocks(turn.blocks.map(observedBlock), live: running)
     let hasTools = turn.blocks.contains { $0.toolCall != nil }
     // The kinds of step the reader left out drop before grouping (Turns.tsx); the head still names them live
     let process = visibleSteps(split.process, hiding: prefs.hidden)
