@@ -214,10 +214,16 @@ function useDocumentSvg(sessionId: string, documentPath: string | undefined, ref
   }, [scope, documentPath, sessionId, refresh]);
 }
 
-function MarkdownPreview({ text, documentRoot, documentPath, svgLoader, onOpenLink }: { text: string; svgLoader?: DocumentSvgLoader } & Pick<FileViewerProps, 'documentRoot' | 'documentPath' | 'onOpenLink'>) {
+function MarkdownPreview({ text, documentRoot, documentPath, refresh, svgLoader, onOpenLink }: { text: string; svgLoader?: DocumentSvgLoader } & Pick<FileViewerProps, 'documentRoot' | 'documentPath' | 'refresh' | 'onOpenLink'>) {
   const base = typeof window !== 'undefined' && window.__acpira?.fileBase;
-  const resolve = useMemo(() => base && documentRoot && documentPath
-    ? (ref: string) => documentImageUrl(base, documentRoot, documentPath, ref) : undefined, [base, documentRoot, documentPath]);
+  // A local image can be created or replaced without changing the Markdown. Retry even a previously broken src.
+  const resolve = useMemo(() => {
+    if (!base || !documentRoot || !documentPath) return;
+    return (ref: string) => {
+      const url = documentImageUrl(base, documentRoot, documentPath, ref);
+      return url && refreshMediaUrl(url, refresh);
+    };
+  }, [base, documentRoot, documentPath, refresh]);
   return (
     <OpenToolFileContext.Provider value={onOpenLink}>
       <div className="scroll-thin absolute inset-0 overflow-auto px-pad py-pad outline-none" data-markdown-preview tabIndex={-1}>
@@ -1033,7 +1039,7 @@ export function FileViewer(p: FileViewerProps) {
           ? <WorkspaceImage key={`${p.sessionId}:${p.path}`} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} />
           : current?.error !== undefined
           ? <Notice text={readError(current.error)} onOpenDefault={current.error === 'binary' || current.error === 'tooLarge' ? p.onOpenDefault : undefined} />
-          : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} path={p.path} /> : <MarkdownPreview text={current.text!} documentRoot={p.documentRoot} documentPath={p.documentPath} svgLoader={svgLoader} onOpenLink={p.onOpenLink} />)
+          : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} path={p.path} /> : <MarkdownPreview text={current.text!} documentRoot={p.documentRoot} documentPath={p.documentPath} refresh={p.refresh} svgLoader={svgLoader} onOpenLink={p.onOpenLink} />)
           : (
             <div ref={bindScroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono outline-none" data-code tabIndex={-1}
               style={codeZoom ? { '--code-zoom': codeZoom } as CSSProperties : undefined}
