@@ -2,7 +2,7 @@ import { SessionSection, SessionSummary } from '../wire/Wire';
 import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
-import { Pressing, remoteAlias, searchParts, sessionTimeSample, stripForkPrefix } from '../store/SessionLogic';
+import { BranchRootMeta, Pressing, remoteAlias, searchParts, sessionTimeSample, stripForkPrefix } from '../store/SessionLogic';
 import { AgentMark, Lucide } from './Glyphs';
 import { StateMark } from './StateMark';
 import { SessionMenu } from './SessionMenu';
@@ -56,11 +56,13 @@ export struct SessionRowItem {
   @Param branchFirst: boolean = false;
   @Param branchLast: boolean = false;
   @Param branchParentTall: boolean = false;
+  @Param branchRoot: BranchRootMeta | undefined = undefined;
   @Param active: boolean = false;
 
   /** A finger is down on the row */
   @Local pressed: boolean = false;
   @Event onOpen: (id: string) => void = () => {};
+  @Event onToggleBranch: () => void = () => {};
 
   @Builder
   menu() {
@@ -102,8 +104,37 @@ export struct SessionRowItem {
                 marked(this.displayTitle(), this.terms, this.exact, Type.text1, $r('app.color.fg_strong'), 1)
               }
               .layoutWeight(1)
+              // Mobile Variant A fold toggle: quiet chevron while expanded, `⑂ N` chip while folded
+              if (this.branchRoot !== undefined) {
+                Row({ space: 3 }) {
+                  if (this.branchRoot.folded) {
+                    Lucide({ name: 'gitBranch', tint: $r('app.color.fg2'), extent: 11 })
+                    Text(`${this.branchRoot.count}`)
+                      .fontSize(Type.text3)
+                      .fontColor($r('app.color.fg2'))
+                      .fontFeature('"tnum" on')
+                      .maxLines(1)
+                  } else {
+                    Lucide({ name: 'chevronDown', tint: $r('app.color.fg3'), extent: 12 })
+                  }
+                }
+                .height(22)
+                .padding({ left: this.branchRoot.folded ? 6 : 5, right: this.branchRoot.folded ? 6 : 5 })
+                .margin({ left: Metrics.s1 })
+                .backgroundColor(this.branchRoot.folded ? $r('app.color.chip') : Color.Transparent)
+                .borderRadius(Metrics.rSm)
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => this.onToggleBranch())
+              }
               // State mark sits before the time, as on the desktop, so times stay flush with the trailing edge
-              if (this.session.state !== undefined && this.session.state.length > 0) {
+              if (this.branchRoot !== undefined && this.branchRoot.folded && this.branchRoot.mark !== undefined) {
+                Stack() {
+                  StateMark({ state: this.branchRoot.mark.state, unread: this.branchRoot.mark.unread, motion: this.model.motion })
+                }
+                .width(ListMetrics.stateSlot)
+                .height(ListMetrics.stateSlot)
+                .margin({ left: Metrics.s2 })
+              } else if (this.session.state !== undefined && this.session.state.length > 0) {
                 Stack() {
                   StateMark({ state: this.session.state, unread: this.session.unread === true, motion: this.model.motion })
                 }

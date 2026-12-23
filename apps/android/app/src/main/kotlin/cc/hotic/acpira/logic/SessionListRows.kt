@@ -107,12 +107,58 @@ fun stripForkPrefix(title: String, localizedPrefix: String = ""): String {
   return out.ifEmpty { title }
 }
 
-/** Whether [child] and [parent] share the same scope boundary (pin state, category, normalized project) */
+/** Metadata attached to a branch root row so the mobile list can render a fold toggle and folded rollup state */
+data class BranchRootMeta(val count: Int, val folded: Boolean, val state: SessionState?, val unread: Boolean)
+
+private fun rollupBranchState(all: List<SessionSummary>): Pair<SessionState?, Boolean> {
+  var best: SessionState? = null
+  var bestRank = Int.MAX_VALUE
+  var bgUnread = false
+  for (s in all) {
+    val st = s.state ?: continue
+    val rank = when (st) {
+      SessionState.working -> 0
+      SessionState.waiting -> 1
+      SessionState.error -> 2
+      SessionState.unread -> 3
+      SessionState.background -> { if (s.unread == true) bgUnread = true; 4 }
+      SessionState.unknown -> continue
+    }
+    if (rank < bestRank) {
+      bestRank = rank
+      best = st
+    }
+  }
+  return best to (best == SessionState.background && bgUnread)
+}
+
+/** Whether [child] and [parent] share the same scope boundary (pin state, archive state, category, normalized project) */
 private fun sameBranchScope(child: SessionSummary, parent: SessionSummary, projectOf: ((String) -> String)?): Boolean {
   if ((child.pinned == true) != (parent.pinned == true)) return false
+  if ((child.archived == true) != (parent.archived == true)) return false
   if ((child.category ?: "") != (parent.category ?: "")) return false
   if (projectOf != null && projectOf(child.cwd) != projectOf(parent.cwd)) return false
   return true
+}
+
+/**
+ * True when [session] still attaches to a live ancestor in [sessions] within the same scope boundary.
+ * Once the root is deleted, archived, or moved out of scope, an orphaned branch behaves as a top-level session.
+ */
+fun hasLiveBranchRoot(session: SessionSummary?, sessions: List<SessionSummary>, projectOf: ((String) -> String)? = null): Boolean {
+  val first = session?.branchOf ?: return false
+  val byId = HashMap<String, SessionSummary>(sessions.size * 2)
+  for (s in sessions) byId[s.id] = s
+  val seen = HashSet<String>().apply { add(session.id) }
+  var cur: String? = first
+  while (cur != null) {
+    if (!seen.add(cur)) return false
+    val parent = byId[cur] ?: return false
+    if (!sameBranchScope(session, parent, projectOf)) return false
+    if (parent.branchOf == null) return true
+    cur = parent.branchOf
+  }
+  return false
 }
 
 /** Group one bucket's ordered sessions into a single-level forest; orphans stay top-level rows */
@@ -160,7 +206,7 @@ fun groupForkBranches(sessions: List<SessionSummary>, projectOf: ((String) -> St
 sealed interface ProjectListEntry {
   val id: String
 
-  data class Session(val session: SessionSummary, val branch: BranchLine?) : ProjectListEntry {
+  data class Session(val session: SessionSummary, val branch: BranchLine?, val root: BranchRootMeta? = null) : ProjectListEntry {
     override val id: String get() = session.id
   }
 
@@ -194,12 +240,19 @@ fun flattenForkGroupEntries(
   groups: List<ForkGroup>,
   branchExtra: Map<String, Int>,
   activeId: String?,
+  foldedBranches: Set<String> = emptySet(),
   parentTall: Boolean = false,
 ): List<ProjectListEntry> {
   val out = ArrayList<ProjectListEntry>(groups.size * 2)
   for (g in groups) {
-    out.add(ProjectListEntry.Session(g.root, branch = null))
-    if (g.branches.isEmpty()) continue
+    if (g.branches.isEmpty()) {
+      out.add(ProjectListEntry.Session(g.root, branch = null))
+      continue
+    }
+    val folded = g.root.id in foldedBranches
+    val (st, unread) = if (folded) rollupBranchState(g.all) else (null to false)
+    out.add(ProjectListEntry.Session(g.root, branch = null, root = BranchRootMeta(g.branches.size, folded, st, unread)))
+    if (folded) continue
     val bKey = "branch:${g.root.id}"
     val page = cutBranchTail(g.branches, branchExtra[bKey] ?: 0, activeId)
     val total = page.rows.size + if (page.canFold) 1 else 0
@@ -218,10 +271,11 @@ fun flatBranchEntries(
   sessions: List<SessionSummary>,
   branchExtra: Map<String, Int>,
   activeId: String?,
+  foldedBranches: Set<String> = emptySet(),
   projectOf: (String) -> String,
 ): List<ProjectListEntry> {
   if (sessions.none { it.branchOf != null }) return sessions.map { ProjectListEntry.Session(it, branch = null) }
-  return flattenForkGroupEntries(groupForkBranches(sessions, projectOf), branchExtra, activeId, parentTall = true)
+  return flattenForkGroupEntries(groupForkBranches(sessions, projectOf), branchExtra, activeId, foldedBranches, parentTall = true)
 }
 
 /** Whole-tree outer cut + per-root branch cap (`BRANCH_CAP = 2`) mirroring `ForkBranchTree.tsx` */
@@ -231,6 +285,7 @@ class SessionListGroupRows(
   extra: Int,
   branchExtra: Map<String, Int>,
   activeId: String?,
+  foldedBranches: Set<String> = emptySet(),
   projectOf: ((String) -> String)? = null,
 ) {
   val entries: List<ProjectListEntry>
@@ -263,7 +318,7 @@ class SessionListGroupRows(
     val hiddenGroups = pageable.drop(extra)
     rest = hiddenGroups.flatMap { it.all }
     canFold = pageable.isNotEmpty()
-    entries = flattenForkGroupEntries(visibleGroups, branchExtra, activeId)
+    entries = flattenForkGroupEntries(visibleGroups, branchExtra, activeId, foldedBranches)
   }
 
   companion object {

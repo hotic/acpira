@@ -2,7 +2,7 @@ import { AgentInfo, SessionSummary } from '../wire/Wire';
 import { AppModel } from '../store/AppModel';
 import { forkTargetsOf, lastForkableTurn } from '../store/ChatActions';
 import { ExportFormat, SessionCopy, TitleDone } from '../store/SessionLists';
-import { folderSubtitle, folderSubtitleWithHost, isUnread, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
+import { folderSubtitle, folderSubtitleWithHost, hasLiveBranchRoot, isUnread, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
 import { connectedComputer, resolveRunLocation, RunLocation } from '../logic/RunLocation';
 import { t } from '../store/L10n';
 import { MenuBack, MenuCard, MenuGap, MenuRow } from './Menu';
@@ -77,6 +77,18 @@ export struct SessionMenu {
 
   forkTargets(): AgentInfo[] {
     return forkTargetsOf(this.model.agents, this.model.startable(), this.forkAgent());
+  }
+
+  inBranch(): boolean {
+    return hasLiveBranchRoot(this.summary(), this.model.summaries, (cwd: string) => this.model.lists.projectOf(cwd));
+  }
+
+  pickForkKind(): boolean {
+    return this.model.chat.supportsForkBranch() && !this.inBranch();
+  }
+
+  directForkBranch(): boolean {
+    return this.model.chat.supportsForkBranch() && this.inBranch();
   }
 
   canFork(): boolean {
@@ -203,7 +215,7 @@ export struct SessionMenu {
     })
     MenuRow({ text: t('common.rename'), icon: 'pencil', tag: 'menu.rename', onTap: () => this.rename() })
     if (this.canFork()) {
-      if (this.model.chat.supportsForkBranch() || this.forkTargets().length > 1) {
+      if (this.pickForkKind() || this.forkTargets().length > 1) {
         MenuRow({ text: t('session.fork'), icon: 'chevronRight', tag: 'menu.fork', onTap: () => { this.level = FORK; } })
       } else if (this.forkTargets().length === 1) {
         MenuRow({
@@ -212,7 +224,7 @@ export struct SessionMenu {
           selectable: this.forkTargets()[0].available !== false,
           onTap: () => {
             const only = this.forkTargets()[0];
-            if (only !== undefined) this.pick(() => this.model.chat.forkSession(this.sessionId, only.id, false));
+            if (only !== undefined) this.pick(() => this.model.chat.forkSession(this.sessionId, only.id, this.directForkBranch()));
           }
         })
       }
@@ -262,7 +274,7 @@ export struct SessionMenu {
   forkLevel() {
     MenuBack({ title: t('session.fork'), onTap: () => { this.level = ''; } })
     MenuGap()
-    if (!this.model.chat.supportsForkBranch()) {
+    if (!this.pickForkKind()) {
       ForEach(this.forkTargets(), (agent: AgentInfo) => {
         MenuRow({
           text: agent.name,
@@ -271,7 +283,7 @@ export struct SessionMenu {
           agentName: agent.name,
           selectable: agent.available !== false,
           tag: `menu.fork.${agent.id}`,
-          onTap: () => this.pick(() => this.model.chat.forkSession(this.sessionId, agent.id, false))
+          onTap: () => this.pick(() => this.model.chat.forkSession(this.sessionId, agent.id, this.directForkBranch()))
         })
       }, (agent: AgentInfo) => agent.id)
     } else if (this.forkTargets().length > 1) {

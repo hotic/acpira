@@ -5,7 +5,7 @@ import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
 import {
-  BranchLine, compareUpdatedAtDesc, flatBranchEntries, MoreSummary, Pressing, PressingBuilder, ProjectBranchEntry,
+  BranchLine, BranchRootMeta, compareUpdatedAtDesc, flatBranchEntries, MoreSummary, Pressing, PressingBuilder, ProjectBranchEntry,
   searchMatches, SessionQuery, SessionListGroupRows,
   sessionTimeSample, TimeContext
 } from '../store/SessionLogic';
@@ -43,6 +43,7 @@ class ListEntry {
   divider: boolean = false;
   nested: boolean = false;
   branch: BranchLine | undefined = undefined;
+  branchRoot: BranchRootMeta | undefined = undefined;
   cwd: string = '';
   sectionId: string = '';
   open: boolean = false;
@@ -106,6 +107,8 @@ export struct SessionList {
   private listScroller: ListScroller = new ListScroller();
   /** Per open project, how many sessions past its latest few are out */
   @Local moreShown: Map<string, number> = new Map<string, number>();
+  /** Fork branch roots folded closed by the user */
+  @Local foldedBranches: Set<string> = new Set<string>();
   private searchTimer: number = -1;
   @Local waiting: boolean = false;
   @Local previous: SessionQuery | undefined = undefined;
@@ -125,6 +128,26 @@ export struct SessionList {
   @Monitor('entryList')
   onEntryListChanged(): void {
     this.syncEntries();
+  }
+
+  @Monitor('openId')
+  onOpenIdChanged(): void {
+    if (this.openId === undefined) return;
+    const active = this.model.summaries.find((s: SessionSummary) => s.id === this.openId);
+    if (active?.branchOf !== undefined && this.foldedBranches.has(active.branchOf)) {
+      const next = new Set<string>(this.foldedBranches);
+      next.delete(active.branchOf);
+      this.foldedBranches = next;
+    }
+  }
+
+  private toggleBranchFold(rootId: string): void {
+    const next = new Set<string>(this.foldedBranches);
+    if (next.has(rootId)) next.delete(rootId);
+    else next.add(rootId);
+    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+      this.foldedBranches = next;
+    });
   }
 
   private syncEntries(): void {
@@ -226,10 +249,11 @@ export struct SessionList {
     const out: ListEntry[] = [];
 
     const row = (s: SessionSummary, group: string, showPlace: boolean, formattedTime: string | undefined, divider: boolean,
-      nested: boolean, branch?: BranchLine): void => {
+      nested: boolean, branch?: BranchLine, branchRoot?: BranchRootMeta): void => {
       const active: boolean = s.id === activeId;
       const bSig: string = branch !== undefined ? `${branch.first}:${branch.last}` : '';
-      const hit: RowMemo | undefined = searching || branch !== undefined ? undefined : memo.get(s);
+      const rSig: string = branchRoot !== undefined ? `${branchRoot.count}:${branchRoot.folded}:${branchRoot.mark?.state ?? ''}:${branchRoot.mark?.unread === true}` : '';
+      const hit: RowMemo | undefined = searching || branch !== undefined || branchRoot !== undefined ? undefined : memo.get(s);
       if (hit !== undefined && hit.group === group && hit.showPlace === showPlace && hit.active === active &&
         hit.entry.time === formattedTime && hit.entry.divider === divider && hit.entry.nested === nested) {
         out.push(hit.entry);
@@ -243,14 +267,15 @@ export struct SessionList {
       e.divider = divider;
       e.nested = nested;
       e.branch = branch;
+      e.branchRoot = branchRoot;
       const literal = snippets !== undefined ? lists.literals.get(s.id) : undefined;
       e.terms = literal === undefined ? terms : [literal];
       e.exact = request.exact;
       e.snippet = snippets?.get(s.id) || undefined;
-      e.key = `${group}:${rowKey(s)}:${e.place ?? ''}:${formattedTime ?? ''}:${divider}:${nested}:${bSig}:${active}`;
+      e.key = `${group}:${rowKey(s)}:${e.place ?? ''}:${formattedTime ?? ''}:${divider}:${nested}:${bSig}:${rSig}:${active}`;
       if (searching) {
         e.key += `:${queryKey}:${literal ?? ''}:${e.snippet ?? ''}`;
-      } else if (branch === undefined) {
+      } else if (branch === undefined && branchRoot === undefined) {
         memo.set(s, { group: group, showPlace: showPlace, active: active, entry: e });
       }
       out.push(e);
@@ -354,7 +379,7 @@ export struct SessionList {
         }
         const pins = openPins.get(cwd) ?? [];
         const sessions = openSessions.get(cwd) ?? [];
-        const page = SessionListGroupRows.of(sessions, ListMetrics.perProject, this.moreShown.get(cwd) ?? 0, this.moreShown, this.sidebar ? this.openId : undefined, (c: string) => lists.projectOf(c));
+        const page = SessionListGroupRows.of(sessions, ListMetrics.perProject, this.moreShown.get(cwd) ?? 0, this.moreShown, this.sidebar ? this.openId : undefined, (c: string) => lists.projectOf(c), this.foldedBranches);
         // Inside its project a row is one line; no caption says when, so every row keeps its time
         pins.forEach((s: SessionSummary) => row(s, `p:${cwd}`, false, time.sessionTime(s.updatedAt), false, true));
         if (pins.length > 0 && (page.entries.length > 0 || page.canFold)) {
@@ -362,7 +387,7 @@ export struct SessionList {
         }
         page.entries.forEach((pe: ProjectBranchEntry) => {
           if (pe.kind === 'session' && pe.session !== undefined) {
-            row(pe.session, `p:${cwd}`, false, time.sessionTime(pe.session.updatedAt), false, true, pe.branch);
+            row(pe.session, `p:${cwd}`, false, time.sessionTime(pe.session.updatedAt), false, true, pe.branch, pe.branchRoot);
           } else if (pe.kind === 'branchMore') {
             const bKey = `branch:${pe.rootId}`;
             const summary = MoreSummary.of(pe.rest, ListMetrics.moreMarks);
@@ -413,7 +438,7 @@ export struct SessionList {
       }
 
       if (chatEnabled) {
-        const page = SessionListGroupRows.of(chatSessions, ListMetrics.perProject, this.moreShown.get(CHATS_KEY) ?? 0, this.moreShown, this.sidebar ? this.openId : undefined, (c: string) => lists.projectOf(c));
+        const page = SessionListGroupRows.of(chatSessions, ListMetrics.perProject, this.moreShown.get(CHATS_KEY) ?? 0, this.moreShown, this.sidebar ? this.openId : undefined, (c: string) => lists.projectOf(c), this.foldedBranches);
         simple('caption', 'caption:chats', t('session.group.chats'));
         chatPins.forEach((s: SessionSummary) => row(s, 'c', false, time.sessionTime(s.updatedAt), false, false));
         if (chatPins.length > 0 && page.entries.length > 0) {
@@ -421,7 +446,7 @@ export struct SessionList {
         }
         page.entries.forEach((pe: ProjectBranchEntry) => {
           if (pe.kind === 'session' && pe.session !== undefined) {
-            row(pe.session, 'c', false, time.sessionTime(pe.session.updatedAt), false, false, pe.branch);
+            row(pe.session, 'c', false, time.sessionTime(pe.session.updatedAt), false, false, pe.branch, pe.branchRoot);
           } else if (pe.kind === 'branchMore') {
             const bKey = `branch:${pe.rootId}`;
             const summary = MoreSummary.of(pe.rest, ListMetrics.moreMarks);
@@ -498,7 +523,7 @@ export struct SessionList {
 
     const emitFlat = (items: SessionSummary[], scope: string, dated: boolean, withDiv: boolean): void => {
       const entries = (!searching && !this.archivedOnly)
-        ? flatBranchEntries(items, this.moreShown, this.sidebar ? this.openId : undefined, (c: string) => lists.projectOf(c))
+        ? flatBranchEntries(items, this.moreShown, this.sidebar ? this.openId : undefined, (c: string) => lists.projectOf(c), this.foldedBranches)
         : items.map((s: SessionSummary) => { const e = new ProjectBranchEntry(); e.session = s; return e; });
       entries.forEach((pe: ProjectBranchEntry, idx: number) => {
         if (pe.kind === 'session' && pe.session !== undefined) {
@@ -507,7 +532,7 @@ export struct SessionList {
           const nextS = next?.kind === 'session' ? next.session : undefined;
           const pinEnd = withDiv && s.pinned === true && nextS !== undefined && nextS.pinned !== true;
           const nextBranch = next?.branch !== undefined;
-          row(s, scope, pe.branch === undefined, dated ? undefined : time.sessionTime(s.updatedAt), withDiv && idx < entries.length - 1 && !pinEnd && pe.branch === undefined && !nextBranch, false, pe.branch);
+          row(s, scope, pe.branch === undefined, dated ? undefined : time.sessionTime(s.updatedAt), withDiv && idx < entries.length - 1 && !pinEnd && pe.branch === undefined && !nextBranch, false, pe.branch, pe.branchRoot);
           if (pinEnd) simple('pinRule', `pinEnd:${scope}`, '');
         } else if (pe.kind === 'branchMore') {
           const bKey = `branch:${pe.rootId}`;
@@ -643,6 +668,8 @@ export struct SessionList {
                       branchFirst: e.branch?.first === true,
                       branchLast: e.branch?.last === true,
                       branchParentTall: e.branch?.parentTall === true,
+                      branchRoot: e.branchRoot,
+                      onToggleBranch: () => { if (e.session !== undefined) this.toggleBranchFold(e.session.id); },
                       active: this.sidebar && e.session.id === this.openId,
                       onOpen: (id: string) => this.onOpen(id)
                     })

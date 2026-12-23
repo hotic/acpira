@@ -55,12 +55,37 @@ func stripForkPrefix(_ title: String) -> String {
   return out.isEmpty ? title : out
 }
 
-/// Whether `child` and `parent` share the same scope boundary (pin state, category, normalized project)
+/// Metadata attached to a branch root row in the mobile list so it can render a fold toggle and folded rollup state
+struct BranchRootMeta: Equatable {
+  let count: Int
+  let folded: Bool
+  let mark: ProjectMark?
+}
+
+/// Whether `child` and `parent` share the same scope boundary (pin state, archive state, category, normalized project)
 private func sameBranchScope(_ child: SessionSummary, _ parent: SessionSummary, projectOf: ((String) -> String)?) -> Bool {
   if (child.pinned == true) != (parent.pinned == true) { return false }
+  if (child.archived == true) != (parent.archived == true) { return false }
   if (child.category ?? "") != (parent.category ?? "") { return false }
   if let projectOf, projectOf(child.cwd) != projectOf(parent.cwd) { return false }
   return true
+}
+
+/// True when `session` still attaches to a live ancestor in `sessions` within the same scope boundary.
+/// Once the root is deleted, archived, or moved out of scope, an orphaned branch behaves as a top-level session.
+func hasLiveBranchRoot(_ session: SessionSummary?, in sessions: [SessionSummary], projectOf: ((String) -> String)? = nil) -> Bool {
+  guard let session, let first = session.branchOf else { return false }
+  var byId: [String: SessionSummary] = [:]
+  byId.reserveCapacity(sessions.count)
+  for s in sessions { byId[s.id] = s }
+  var seen: Set<String> = [session.id]
+  var cur: String? = first
+  while let id = cur {
+    guard seen.insert(id).inserted, let parent = byId[id], sameBranchScope(session, parent, projectOf: projectOf) else { return false }
+    if parent.branchOf == nil { return true }
+    cur = parent.branchOf
+  }
+  return false
 }
 
 /// Group one bucket's ordered sessions into a single-level forest: sessions with `branchOf` attach under their topmost
@@ -108,12 +133,12 @@ func groupForkBranches(_ sessions: [SessionSummary], projectOf: ((String) -> Str
 
 /// Flattened row entries yielded directly into the lazy session list so nested branches never allocate inner VStacks
 enum ProjectListEntry: Identifiable {
-  case session(SessionSummary, branch: BranchLine?)
+  case session(SessionSummary, branch: BranchLine?, root: BranchRootMeta? = nil)
   case branchMore(rootId: String, summary: MoreSummary, line: BranchLine)
 
   var id: String {
     switch self {
-    case .session(let s, _): s.id
+    case .session(let s, _, _): s.id
     case .branchMore(let rootId, _, _): "branch-more:\(rootId)"
     }
   }
@@ -134,11 +159,22 @@ private func cutBranchTail(_ branches: [SessionSummary], extra: Int, activeId: S
 
 /// Flatten already-grouped trees into lazy list entries with per-root branch folding
 func flattenForkGroupEntries(_ groups: [ForkGroup], branchExtra: [String: Int], activeId: String?,
-                             sending: Set<String>, parentTall: Bool = false) -> [ProjectListEntry] {
+                             sending: Set<String>, foldedBranches: Set<String> = [], parentTall: Bool = false) -> [ProjectListEntry] {
   var out: [ProjectListEntry] = []
   for g in groups {
-    out.append(.session(g.root, branch: nil))
-    guard !g.branches.isEmpty else { continue }
+    if g.branches.isEmpty {
+      out.append(.session(g.root, branch: nil))
+      continue
+    }
+    let folded = foldedBranches.contains(g.root.id)
+    var rollup: ProjectMark? = nil
+    if folded {
+      var builder = ProjectMarkBuilder()
+      for s in g.all { builder.add(s, sending: sending) }
+      rollup = builder.mark
+    }
+    out.append(.session(g.root, branch: nil, root: BranchRootMeta(count: g.branches.count, folded: folded, mark: rollup)))
+    if folded { continue }
     let bKey = "branch:\(g.root.id)"
     let page = cutBranchTail(g.branches, extra: branchExtra[bKey] ?? 0, activeId: activeId)
     let total = page.rows.count + (page.canFold ? 1 : 0)
@@ -155,12 +191,12 @@ func flattenForkGroupEntries(_ groups: [ForkGroup], branchExtra: [String: Int], 
 
 /// Project one non-search bucket (by time, by agent, or ungrouped) into lazy branch entries without outer paging
 func flatBranchEntries(_ sessions: [SessionSummary], branchExtra: [String: Int], activeId: String?,
-                       sending: Set<String>, projectOf: @escaping (String) -> String) -> [ProjectListEntry] {
+                       sending: Set<String>, foldedBranches: Set<String> = [], projectOf: @escaping (String) -> String) -> [ProjectListEntry] {
   guard sessions.contains(where: { $0.branchOf != nil }) else {
     return sessions.map { .session($0, branch: nil) }
   }
   let groups = groupForkBranches(sessions, projectOf: projectOf)
-  return flattenForkGroupEntries(groups, branchExtra: branchExtra, activeId: activeId, sending: sending, parentTall: true)
+  return flattenForkGroupEntries(groups, branchExtra: branchExtra, activeId: activeId, sending: sending, foldedBranches: foldedBranches, parentTall: true)
 }
 
 /// Whole-tree outer cut + per-root branch cap (`BRANCH_CAP = 2`) mirroring `ForkBranchTree.tsx`
@@ -171,7 +207,7 @@ struct SessionListGroupRows {
   let canFold: Bool
 
   init(_ sessions: [SessionSummary], perProject: Int, extra: Int, branchExtra: [String: Int],
-       activeId: String?, sending: Set<String>, projectOf: ((String) -> String)? = nil) {
+       activeId: String?, sending: Set<String>, foldedBranches: Set<String> = [], projectOf: ((String) -> String)? = nil) {
     let groups = groupForkBranches(sessions, projectOf: projectOf)
     let cut = groups.count <= perProject + 1 ? groups.count : perProject
     let beyond = groups.dropFirst(cut + extra)
@@ -191,6 +227,6 @@ struct SessionListGroupRows {
     let hiddenGroups = Array(pageable.dropFirst(extra))
     rest = hiddenGroups.flatMap(\.all)
     canFold = !pageable.isEmpty
-    entries = flattenForkGroupEntries(visibleGroups, branchExtra: branchExtra, activeId: activeId, sending: sending)
+    entries = flattenForkGroupEntries(visibleGroups, branchExtra: branchExtra, activeId: activeId, sending: sending, foldedBranches: foldedBranches)
   }
 }

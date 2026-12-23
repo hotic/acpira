@@ -810,11 +810,13 @@ final class AppModel {
     let stamp = now.iso
     let target = agent ?? source.agent
     let sourceSummary = summaries.first { $0.id == id }
-    let branchOf = branch ? (sourceSummary?.branchOf ?? id) : nil
+    let liveRoot = hasLiveBranchRoot(sourceSummary, in: summaries, projectOf: projectOf)
+    let branchOf = branch ? (liveRoot ? sourceSummary?.branchOf : nil) ?? id : nil
     var view = source
     view.id = forkId
     view.agent = target
-    view.title = branch && sourceSummary?.branchOf != nil ? source.title : t("session.forkTitle", ["title": source.title])
+    let keepTitle = (branch && liveRoot) || stripForkPrefix(source.title) != source.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    view.title = keepTitle ? source.title : t("session.forkTitle", ["title": source.title])
     view.turns = Array(source.turns[...turn])
     view.running = false
     view.queued = nil

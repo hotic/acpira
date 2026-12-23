@@ -17,7 +17,9 @@ import cc.hotic.acpira.logic.isModelControl
 import cc.hotic.acpira.logic.lastForkableTurn
 import cc.hotic.acpira.logic.left
 import cc.hotic.acpira.logic.replayPicks
+import cc.hotic.acpira.logic.hasLiveBranchRoot
 import cc.hotic.acpira.logic.shownAttachment
+import cc.hotic.acpira.logic.stripForkPrefix
 import cc.hotic.acpira.model.AgentInfo
 import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.ClientInfo
@@ -658,8 +660,11 @@ class AppModel(
     val at = resolved - source.turnsBefore
     if (at !in source.turns.indices) return
     val sourceSummary = summaries.firstOrNull { it.id == sessionId }
-    val branchOf = if (branch) sourceSummary?.branchOf ?: sessionId else null
-    val (forkView, summary) = demoFork(source, at, "demo-${++demoSeq}", now().toString(), agent, branchOf, branch && sourceSummary?.branchOf != null)
+    val liveRoot = hasLiveBranchRoot(sourceSummary, summaries, lists::projectOf)
+    val branchOf = if (branch) (if (liveRoot) sourceSummary?.branchOf else null) ?: sessionId else null
+    val localizedPrefix = t("session.forkTitle", "title" to "")
+    val keepTitle = (branch && liveRoot) || stripForkPrefix(source.title, localizedPrefix) != source.title.trim()
+    val (forkView, summary) = demoFork(source, at, "demo-${++demoSeq}", now().toString(), agent, branchOf, keepTitle)
     views[forkView.id] = forkView
     summaries = listOf(summary) + summaries
     opened(forkView.id)

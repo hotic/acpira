@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -34,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -64,6 +66,7 @@ import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.BranchLine
+import cc.hotic.acpira.logic.BranchRootMeta
 import cc.hotic.acpira.logic.stripForkPrefix
 import cc.hotic.acpira.model.ConnectionState
 import cc.hotic.acpira.model.ConnectionView
@@ -96,6 +99,8 @@ internal fun SessionRow(
   divider: Boolean,
   nested: Boolean,
   branchLine: BranchLine? = null,
+  branchRoot: BranchRootMeta? = null,
+  onToggleBranch: (() -> Unit)? = null,
   snippet: String?,
   terms: List<String>,
   exact: Boolean,
@@ -156,10 +161,33 @@ internal fun SessionRow(
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
           )
         }
+        // Mobile Variant A fold toggle: quiet chevron while expanded, `⑂ N` chip while folded
+        if (branchRoot != null && onToggleBranch != null) {
+          Spacer(Modifier.width(Metrics.s1))
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Dp(3f)),
+            modifier = Modifier
+              .clip(RoundedCornerShape(Metrics.rSm))
+              .then(if (branchRoot.folded) Modifier.background(Palette.chip) else Modifier)
+              .clickable(onClick = onToggleBranch)
+              .padding(horizontal = if (branchRoot.folded) Dp(6f) else Dp(5f), vertical = Dp(3f))
+              .testTag("branch.toggle:${session.id}"),
+          ) {
+            if (branchRoot.folded) {
+              Lucide("gitBranch", Palette.fg2, size = Dp(11f), contentDescription = t("session.showMore", "n" to branchRoot.count.toString()))
+              Text(branchRoot.count.toString(), color = Palette.fg2, fontSize = Type.text3, lineHeight = Type.text3Line)
+            } else {
+              Lucide("chevronDown", Palette.fg3, size = Dp(12f), contentDescription = t("session.showLess"))
+            }
+          }
+        }
         // State mark sits before a fixed-width right-aligned time column, as on the desktop, so both times and marks line up
-        session.state?.takeIf { it != SessionState.unknown }?.let {
+        val shownState = if (branchRoot?.folded == true && branchRoot.state != null) branchRoot.state else session.state
+        val shownUnread = if (branchRoot?.folded == true && branchRoot.state != null) branchRoot.unread else session.unread == true
+        shownState?.takeIf { it != SessionState.unknown }?.let {
           Spacer(Modifier.width(Metrics.s2))
-          StateMark(it, session.unread == true)
+          StateMark(it, shownUnread)
         }
         if (time != null) {
           Spacer(Modifier.width(Metrics.s2))

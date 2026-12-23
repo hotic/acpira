@@ -76,6 +76,7 @@ import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.BranchLine
+import cc.hotic.acpira.logic.BranchRootMeta
 import cc.hotic.acpira.logic.ProjectListEntry
 import cc.hotic.acpira.logic.SessionListGroupRows
 import cc.hotic.acpira.logic.SessionListRows
@@ -164,6 +165,14 @@ fun SessionListScreen(model: AppModel) {
   val hide = LocalSidebarHide.current
   // Only observe model.path in the split sidebar; walk from the stack top so forks pushed inside a chat stay protected
   val activeId = if (inSidebar) (model.path.lastOrNull { it is Screen.Chat } as? Screen.Chat)?.id else null
+  var foldedBranches by remember { mutableStateOf(emptySet<String>()) }
+  LaunchedEffect(activeId, model.summaries) {
+    val rootId = activeId?.let { model.summary(it)?.branchOf }
+    if (rootId != null && rootId in foldedBranches) foldedBranches = foldedBranches - rootId
+  }
+  val toggleBranchFold: (String) -> Unit = { rootId ->
+    foldedBranches = if (rootId in foldedBranches) foldedBranches - rootId else foldedBranches + rootId
+  }
 
   // The conversation search goes out once typing pauses (SessionList.tsx SEARCH_DEBOUNCE)
   var waiting by remember(lists, request) { mutableStateOf(false) }
@@ -295,17 +304,17 @@ fun SessionListScreen(model: AppModel) {
     val listedProjects = if (byProject) lists.listedProjects else emptyList()
     val openProjects = if (byProject) lists.openProjects else emptySet()
     val plan = remember(
-      sorted, archivedOnly, visible, hits, viewMode, pinPlace, listedProjects, sections, projectMeta, openProjects, moreShown, activeId, chatRoot, localeTag,
+      sorted, archivedOnly, visible, hits, viewMode, pinPlace, listedProjects, sections, projectMeta, openProjects, moreShown, foldedBranches, activeId, chatRoot, localeTag,
     ) {
       buildListPlan(
         model = model, sorted = sorted, archivedOnly = archivedOnly, request = visible, hits = hits,
         viewMode = viewMode, pinPlace = pinPlace, listedProjects = listedProjects, openProjects = openProjects,
-        moreShown = moreShown, activeId = activeId, time = ListTimeContext(model.now(), localeTag),
+        moreShown = moreShown, foldedBranches = foldedBranches, activeId = activeId, time = ListTimeContext(model.now(), localeTag),
       )
     }
     val scene = ListScene(
       model = model, plan = plan, drag = drag, request = visible, waiting = waiting, activeId = activeId, swiped = swiped, moreShown = moreShown,
-      onSwiped = { swiped = it }, onMore = lists::setMore,
+      onSwiped = { swiped = it }, onMore = lists::setMore, onToggleBranchFold = toggleBranchFold,
       onRename = { renaming = it }, onAddFolder = { movingTo = it }, onSectionPrompt = { sectionPrompt = it },
     )
     val pullState = rememberPullToRefreshState()
@@ -400,6 +409,7 @@ private fun buildListPlan(
   listedProjects: List<String>,
   openProjects: Set<String>,
   moreShown: Map<String, Int>,
+  foldedBranches: Set<String>,
   activeId: String?,
   time: ListTimeContext,
 ): ListPlan {
@@ -451,7 +461,7 @@ private fun buildListPlan(
         val pins = openPins[cwd].orEmpty()
         val sessions = openSessions[cwd].orEmpty()
         val extra = moreShown[cwd] ?: 0
-        val page = SessionListGroupRows(sessions, ListScene.PER_PROJECT, extra, moreShown, activeId, model.lists::projectOf)
+        val page = SessionListGroupRows(sessions, ListScene.PER_PROJECT, extra, moreShown, activeId, foldedBranches, model.lists::projectOf)
         buckets[cwd] = ProjectBucket(
           open = true, mark = null, pins = pins, entries = page.entries,
           more = if (page.canFold) MoreSummary.of(page.rest) else null,
@@ -462,7 +472,7 @@ private fun buildListPlan(
       val pins = chatPins.orEmpty()
       val sessions = chatSessions.orEmpty()
       val extra = moreShown[ListScene.CHATS_KEY] ?: 0
-      val page = SessionListGroupRows(sessions, ListScene.PER_PROJECT, extra, moreShown, activeId, model.lists::projectOf)
+      val page = SessionListGroupRows(sessions, ListScene.PER_PROJECT, extra, moreShown, activeId, foldedBranches, model.lists::projectOf)
       ProjectBucket(
         open = true, mark = null, pins = pins, entries = page.entries,
         more = if (page.canFold) MoreSummary.of(page.rest) else null,
@@ -501,7 +511,7 @@ private fun buildListPlan(
   val groups = ArrayList<SessionGroup>()
   val branchGroup: (String, String?, List<SessionSummary>, Boolean) -> SessionGroup = { id, caption, items, dated ->
     val entries = if (!searching && !archivedOnly && id != "pinned") {
-      flatBranchEntries(items, moreShown, activeId, model.lists::projectOf)
+      flatBranchEntries(items, moreShown, activeId, foldedBranches, model.lists::projectOf)
     } else null
     SessionGroup(id, caption, items, dated, entries)
   }
@@ -554,6 +564,7 @@ private class ListScene(
   val moreShown: Map<String, Int>,
   val onSwiped: (String?) -> Unit,
   val onMore: (String, Int?) -> Unit,
+  val onToggleBranchFold: (String) -> Unit,
   val onRename: (String) -> Unit,
   val onAddFolder: (String) -> Unit,
   val onSectionPrompt: (SectionPrompt) -> Unit,
@@ -599,7 +610,9 @@ private class ListScene(
                 time = if (group.dated) null else time.format(s.updatedAt),
                 divider = i < entries.size - 1 && group.caption == null && !pinEnd && entry.branch == null && !nextIsBranch,
                 branchLine = entry.branch,
+                branchRoot = entry.root,
                 snippet = snippets?.get(s.id),
+                modifier = Modifier.animateItem(),
               )
             }
             if (pinEnd) item(key = "pinEnd:${group.id}", contentType = "pinRule") { PinRule() }
@@ -791,15 +804,15 @@ private class ListScene(
     }
     for (entry in entries) when (entry) {
       is ProjectListEntry.Session -> item(key = "p:$cwd:${entry.id}", contentType = "sessionNested") {
-        SessionItem(entry.session, null, time.format(entry.session.updatedAt), divider = false, nested = true, branchLine = entry.branch,
-          modifier = zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null))
+        SessionItem(entry.session, null, time.format(entry.session.updatedAt), divider = false, nested = true, branchLine = entry.branch, branchRoot = entry.root,
+          modifier = Modifier.animateItem().then(zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null)))
       }
       is ProjectListEntry.BranchMore -> item(key = "p:$cwd:${entry.id}", contentType = "more") {
         val bKey = "branch:${entry.rootId}"
         val bExtra = moreShown[bKey] ?: 0
         val summary = MoreSummary.of(entry.rest)
         MoreRow(summary, model::agentName, tag = "more:$bKey", nested = true, branchLine = entry.line,
-          modifier = zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null)) {
+          modifier = Modifier.animateItem().then(zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null))) {
           if (!closeSwipe()) onMore(bKey, if (summary.count == 0) null else bExtra + MORE_PAGE)
         }
       }
@@ -826,13 +839,13 @@ private class ListScene(
     if (pins.isNotEmpty() && entries.isNotEmpty()) item(key = "pinEnd:chats", contentType = "pinRule") { PinRule() }
     for (entry in entries) when (entry) {
       is ProjectListEntry.Session -> item(key = "c:${entry.id}", contentType = "sessionChat") {
-        SessionItem(entry.session, null, time.format(entry.session.updatedAt), divider = false, branchLine = entry.branch)
+        SessionItem(entry.session, null, time.format(entry.session.updatedAt), divider = false, branchLine = entry.branch, branchRoot = entry.root, modifier = Modifier.animateItem())
       }
       is ProjectListEntry.BranchMore -> item(key = "c:${entry.id}", contentType = "more") {
         val bKey = "branch:${entry.rootId}"
         val bExtra = moreShown[bKey] ?: 0
         val summary = MoreSummary.of(entry.rest)
-        MoreRow(summary, model::agentName, nested = false, branchLine = entry.line, tag = "more:$bKey") {
+        MoreRow(summary, model::agentName, nested = false, branchLine = entry.line, tag = "more:$bKey", modifier = Modifier.animateItem()) {
           if (!closeSwipe()) onMore(bKey, if (summary.count == 0) null else bExtra + MORE_PAGE)
         }
       }
@@ -850,7 +863,7 @@ private class ListScene(
    * header's. Delete is the row's swipe, as in the system's lists; by project a row drags onto another project
    */
   @Composable
-  private fun SessionItem(s: SessionSummary, place: String?, time: String?, divider: Boolean, nested: Boolean = false, branchLine: BranchLine? = null, snippet: String? = null, modifier: Modifier = Modifier) {
+  private fun SessionItem(s: SessionSummary, place: String?, time: String?, divider: Boolean, nested: Boolean = false, branchLine: BranchLine? = null, branchRoot: BranchRootMeta? = null, snippet: String? = null, modifier: Modifier = Modifier) {
     var menu by remember { mutableStateOf(false) }
     // By project a session drags onto another project; pinned ones stay put, as on the desktop (sessionTree.ts draggable)
     val dragged = if (filing && s.pinned != true) ListDragItem.Session(s.id) else null
@@ -859,7 +872,9 @@ private class ListScene(
       onDelete = { lists.delete(s.id) }, modifier = modifier) {
       Box {
         SessionRow(
-          s, agentName = model.agentName(s.agent), place = place, time = time, divider = divider, nested = nested, branchLine = branchLine,
+          s, agentName = model.agentName(s.agent), place = place, time = time, divider = divider, nested = nested,
+          branchLine = branchLine, branchRoot = branchRoot,
+          onToggleBranch = if (branchRoot != null) { { if (!closeSwipe()) onToggleBranchFold(s.id) } } else null,
           snippet = snippet?.ifEmpty { null }, terms = answer?.literals?.get(s.id)?.let { listOf(it) } ?: request.terms, exact = request.exact,
           // The sidebar marks the chat open beside it (activeId is null on phones, never observing model.path)
           active = activeId == s.id,

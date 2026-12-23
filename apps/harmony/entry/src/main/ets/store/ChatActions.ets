@@ -3,6 +3,7 @@ import {
 } from '../wire/Wire';
 import { WebviewMsg } from '../wire/EngineClient';
 import { ProjectFile } from './ProjectFile';
+import { hasLiveBranchRoot, stripForkPrefix } from './SessionLogic';
 import { t } from './L10n';
 
 /** The fork menu's agents: the session's own first, then the launchable ones (turnActionHelpers.ts forkTargets). */
@@ -298,10 +299,13 @@ export class ChatActions {
   private finishDemoFork(view: SessionView, at: number, agent?: string, branch?: boolean): void {
     const fork = viewWithTurns(view, view.turns.slice(0, at + 1));
     const source = this.host.summaries.find((s: SessionSummary) => s.id === view.id);
-    const branchOf = branch === true ? (source?.branchOf ?? view.id) : undefined;
+    const liveRoot = hasLiveBranchRoot(source, this.host.summaries);
+    const branchOf = branch === true ? ((liveRoot ? source?.branchOf : undefined) ?? view.id) : undefined;
     fork.id = `demo-fork-${++this.forkSeq}`;
     fork.agent = agent ?? view.agent;
-    fork.title = branch === true && source?.branchOf !== undefined
+    const localizedPrefix = t('session.forkTitle', new Map<string, string>([['title', '']]));
+    const keepTitle = (branch === true && liveRoot) || stripForkPrefix(view.title, localizedPrefix) !== view.title.trim();
+    fork.title = keepTitle
       ? view.title
       : t('session.forkTitle', new Map<string, string>([['title', view.title]]));
     fork.running = false;

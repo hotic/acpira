@@ -250,6 +250,9 @@ struct SessionRow<Items: View>: View {
   var nested = false
   /// Single-level fork sub-branch under its root session
   var branchLine: BranchLine? = nil
+  /// Present on a root row that has visible sub-branches: offers a compact trailing fold/expand toggle
+  var branchRoot: BranchRootMeta? = nil
+  var onToggleBranch: (() -> Void)? = nil
   /// A search's content hit: the text around the match, a line of its own under the place
   var snippet: String?
   /// A search's terms, marked in the title and the snippet
@@ -264,66 +267,170 @@ struct SessionRow<Items: View>: View {
   @Environment(\.sendingSessions) private var sending
 
   var body: some View {
-    Button(action: onSelect) {
-      // Marks sit centred on both lines: a mark on the title line read as hanging off the block
-      HStack(alignment: .center, spacing: Metrics.gap) {
-        // The bare mark, its ink fitted and centred (logos sit off-centre in their own boxes). Its column starts the
-        // slot, so the ink stands on the title's and captions' edge rather than centred a few points in
-        VendorMark(brand: session.agent, name: agentName, size: Metrics.rowMark, fit: true)
-          .foregroundStyle(Palette.fg2)
-          .frame(width: Metrics.rowMark, height: Metrics.lead)
-          .frame(width: Metrics.lead, alignment: .leading)
-        VStack(alignment: .leading, spacing: Metrics.s0_5) {
-          HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
-            Text(marked(branchLine != nil ? stripForkPrefix(session.title) : session.title, terms: markTitle ? terms : [], size: TypeScale.field.size, exact: exact)).lineLimit(1).truncationMode(.tail)
-              .textStyle(TypeScale.field)
-              .foregroundStyle(Palette.fgStrong)
-              .frame(maxWidth: .infinity, alignment: .leading)
-            // State mark sits before a fixed-width right-aligned time column, as on the desktop, so both the trailing
-            // times and the leading marks line up on straight vertical rails regardless of time length ("1:11" vs "17:05")
-            if let state = session.state, state != .unknown {
-              StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TypeScale.text3.size * 0.35 }
+    let minH = branchLine != nil ? 40 : (place == nil && snippet == nil ? Metrics.sheetRow : Metrics.sessionRow)
+    let rowLeading = (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead + Metrics.gap : 0)
+    Group {
+      if let root = branchRoot, let onToggleBranch {
+        HStack(alignment: .center, spacing: 0) {
+          Button(action: onSelect) {
+            HStack(alignment: .center, spacing: Metrics.gap) {
+              VendorMark(brand: session.agent, name: agentName, size: Metrics.rowMark, fit: true)
+                .foregroundStyle(Palette.fg2)
+                .frame(width: Metrics.rowMark, height: Metrics.lead)
+                .frame(width: Metrics.lead, alignment: .leading)
+              VStack(alignment: .leading, spacing: Metrics.s0_5) {
+                Text(marked(session.title, terms: markTitle ? terms : [], size: TypeScale.field.size, exact: exact)).lineLimit(1).truncationMode(.tail)
+                  .textStyle(TypeScale.field)
+                  .foregroundStyle(Palette.fgStrong)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                if let place {
+                  Text(web: place, paragraph: false).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textStyle(TypeScale.text3)
+                    .foregroundStyle(Palette.fg3)
+                }
+                if let snippet {
+                  Text(marked(snippet, terms: terms, size: TypeScale.text3.size, exact: exact)).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textStyle(TypeScale.text3)
+                    .foregroundStyle(Palette.fg2)
+                }
+              }
             }
-            if let time { SessionTimeLabel(text: time) }
+            .padding(.leading, Metrics.pad + rowLeading)
+            .padding(.trailing, Metrics.s1)
+            .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
+            .frame(maxWidth: .infinity, minHeight: minH, alignment: .leading)
+            .contentShape(Rectangle())
           }
-          if let place {
-            Text(web: place, paragraph: false).lineLimit(1).truncationMode(.middle)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .textStyle(TypeScale.text3)
-              .foregroundStyle(Palette.fg3)
+          .buttonStyle(.plain)
+
+          // Mobile Variant A fold toggle: quiet chevron while expanded; chip `⑂ N` while folded
+          Button(action: onToggleBranch) {
+            HStack(spacing: 3) {
+              if root.folded {
+                Icon(.gitBranch, size: 11)
+                Text(verbatim: "\(root.count)")
+                  .textStyle(TypeScale.text3)
+                  .monospacedDigit()
+              } else {
+                Icon(.chevronDown, size: 12)
+              }
+            }
+            .foregroundStyle(root.folded ? Palette.fg2 : Palette.fg3)
+            .padding(.horizontal, root.folded ? 6 : 5)
+            .frame(minHeight: 22)
+            .background {
+              if root.folded {
+                RoundedRectangle(cornerRadius: Metrics.rSm, style: .continuous).fill(Palette.chip)
+              }
+            }
+            .frame(minWidth: 28, minHeight: minH)
+            .contentShape(Rectangle())
           }
-          if let snippet {
-            Text(marked(snippet, terms: terms, size: TypeScale.text3.size, exact: exact)).lineLimit(2)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .textStyle(TypeScale.text3)
+          .buttonStyle(.plain)
+          .accessibilityLabel(Text(web: root.folded ? t("session.showMore", ["n": String(root.count)]) : t("session.showLess")))
+
+          if (root.folded && root.mark != nil) || (session.state != nil && session.state != .unknown) || time != nil {
+            Button(action: onSelect) {
+              HStack(alignment: .center, spacing: Metrics.s2) {
+                if root.folded, let mark = root.mark {
+                  StateMark(state: mark.state, unread: mark.unread, sending: mark.sending)
+                } else if let state = session.state, state != .unknown {
+                  StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
+                }
+                if let time { SessionTimeLabel(text: time) }
+              }
+              .padding(.leading, Metrics.s1)
+              .padding(.trailing, Metrics.pad)
+              .frame(minHeight: minH)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+          } else {
+            Spacer().frame(width: Metrics.pad)
+          }
+        }
+        .background {
+          if active {
+            if inSidebar {
+              RoundedRectangle(cornerRadius: Metrics.rLg, style: .continuous).fill(Palette.active)
+                .padding(.horizontal, Metrics.s2)
+            } else {
+              Palette.active
+            }
+          }
+        }
+        .overlay(alignment: .bottom) {
+          if divider {
+            Rectangle().fill(Palette.line).frame(height: Metrics.hairline)
+              .padding(.leading, Metrics.pad + (nested ? Metrics.nest : 0) + Metrics.lead + Metrics.gap)
+          }
+        }
+      } else {
+        Button(action: onSelect) {
+          // Marks sit centred on both lines: a mark on the title line read as hanging off the block
+          HStack(alignment: .center, spacing: Metrics.gap) {
+            // The bare mark, its ink fitted and centred (logos sit off-centre in their own boxes). Its column starts the
+            // slot, so the ink stands on the title's and captions' edge rather than centred a few points in
+            VendorMark(brand: session.agent, name: agentName, size: Metrics.rowMark, fit: true)
               .foregroundStyle(Palette.fg2)
+              .frame(width: Metrics.rowMark, height: Metrics.lead)
+              .frame(width: Metrics.lead, alignment: .leading)
+            VStack(alignment: .leading, spacing: Metrics.s0_5) {
+              HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
+                Text(marked(branchLine != nil ? stripForkPrefix(session.title) : session.title, terms: markTitle ? terms : [], size: TypeScale.field.size, exact: exact)).lineLimit(1).truncationMode(.tail)
+                  .textStyle(TypeScale.field)
+                  .foregroundStyle(Palette.fgStrong)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                // State mark sits before a fixed-width right-aligned time column, as on the desktop, so both the trailing
+                // times and the leading marks line up on straight vertical rails regardless of time length ("1:11" vs "17:05")
+                if let state = session.state, state != .unknown {
+                  StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TypeScale.text3.size * 0.35 }
+                }
+                if let time { SessionTimeLabel(text: time) }
+              }
+              if let place {
+                Text(web: place, paragraph: false).lineLimit(1).truncationMode(.middle)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .textStyle(TypeScale.text3)
+                  .foregroundStyle(Palette.fg3)
+              }
+              if let snippet {
+                Text(marked(snippet, terms: terms, size: TypeScale.text3.size, exact: exact)).lineLimit(2)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .textStyle(TypeScale.text3)
+                  .foregroundStyle(Palette.fg2)
+              }
+            }
           }
+          .padding(.leading, rowLeading)
+          .padding(.horizontal, Metrics.pad)
+          .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
+          // Branch children sit tighter (40pt) under their root so the whole tree reads as one compact unit
+          .frame(minHeight: minH)
+          .overlay(alignment: .leading) {
+            if let line = branchLine {
+              ForkBranchGuide(line: line, baseLeading: Metrics.pad + (nested ? Metrics.nest : 0))
+            }
+          }
+          .overlay(alignment: .bottom) {
+            if divider {
+              // From the text column, under the lead
+              Rectangle().fill(Palette.line).frame(height: Metrics.hairline)
+                .padding(.leading, Metrics.pad + (nested ? Metrics.nest : 0) + Metrics.lead + Metrics.gap)
+            }
+          }
+          .contentShape(Rectangle())
         }
+        .buttonStyle(ListRowStyle(active: active))
       }
-      .padding(.leading, (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead + Metrics.gap : 0))
-      .padding(.horizontal, Metrics.pad)
-      .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
-      // Branch children sit tighter (40pt) under their root so the whole tree reads as one compact unit
-      .frame(minHeight: branchLine != nil ? 40 : (place == nil && snippet == nil ? Metrics.sheetRow : Metrics.sessionRow))
-      .overlay(alignment: .leading) {
-        if let line = branchLine {
-          ForkBranchGuide(line: line, baseLeading: Metrics.pad + (nested ? Metrics.nest : 0))
-        }
-      }
-      .overlay(alignment: .bottom) {
-        if divider {
-          // From the text column, under the lead
-          Rectangle().fill(Palette.line).frame(height: Metrics.hairline)
-            .padding(.leading, Metrics.pad + (nested ? Metrics.nest : 0) + Metrics.lead + Metrics.gap)
-        }
-      }
-      .contentShape(Rectangle())
     }
-    .buttonStyle(ListRowStyle(active: active))
     .zIndex(branchLine?.first == true ? 1 : 0)
     .contextMenu { menu() }
   }
+  @Environment(\.listInSidebar) private var inSidebar
 }
 
 /// The most urgent state mark across a collapsed project or hidden "N more" slice

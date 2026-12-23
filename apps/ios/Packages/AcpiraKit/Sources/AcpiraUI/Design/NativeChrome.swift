@@ -117,7 +117,9 @@ struct NativeSessionMenu: View {
     if let fork = actions.fork {
       let targets = actions.forkAgents
       if !targets.isEmpty {
-        if actions.supportsForkBranch {
+        let pickKind = actions.supportsForkBranch && !actions.inBranch
+        let directBranch = actions.supportsForkBranch && actions.inBranch
+        if pickKind {
           let kindEntry: (Bool, String, String) -> SessionMenuEntry = { branch, title, symbol in
             if targets.count > 1 {
               return .menu(title, symbol) {
@@ -137,13 +139,13 @@ struct NativeSessionMenu: View {
           })
         } else if targets.count > 1 {
           edit.append(.menu(t("session.fork"), "arrow.triangle.branch") {
-            targets.map { target in .agent(target) { fork(target.id, false) } }
+            targets.map { target in .agent(target) { fork(target.id, directBranch) } }
           })
         } else {
           let only = targets[0]
           edit.append(.action(t("session.fork"), "arrow.triangle.branch",
                               subtitle: only.available == false ? t("agent.notInstalled") : nil,
-                              disabled: only.available == false) { fork(only.id, false) })
+                              disabled: only.available == false) { fork(only.id, directBranch) })
         }
       }
     }

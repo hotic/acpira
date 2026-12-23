@@ -31,6 +31,7 @@ import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.t
+import cc.hotic.acpira.logic.hasLiveBranchRoot
 import cc.hotic.acpira.logic.isUnread
 import cc.hotic.acpira.logic.lastForkableTurn
 import cc.hotic.acpira.logic.resolveRunLocation
@@ -108,6 +109,9 @@ fun SessionMenu(
     } else null
     val forkAgents = model.forkTargets(sessionAgent)
     val supportsForkBranch = model.supportsForkBranch
+    val inBranch = hasLiveBranchRoot(summary, model.summaries, lists::projectOf)
+    val pickForkKind = supportsForkBranch && !inBranch
+    val directForkBranch = supportsForkBranch && inBranch
     val canFork = forkAgents.isNotEmpty() && if (chat != null) {
       val hasTurn = view != null && lastForkableTurn(view) != null
       hasTurn || (view?.earlier != null && model.supportsForkLatest)
@@ -116,8 +120,8 @@ fun SessionMenu(
     }
     // Reset stale fork submenu levels if agent targets disappear or feature capability changes while the menu is open
     val activeLevel = when (level) {
-      FORK -> if (canFork && (supportsForkBranch || forkAgents.size > 1)) FORK else null
-      FORK_BRANCH, FORK_SIBLING -> if (canFork && supportsForkBranch && forkAgents.size > 1) level else null
+      FORK -> if (canFork && (pickForkKind || forkAgents.size > 1)) FORK else null
+      FORK_BRANCH, FORK_SIBLING -> if (canFork && pickForkKind && forkAgents.size > 1) level else null
       else -> level
     }
     val pick = { action: () -> Unit -> close(); action() }
@@ -144,7 +148,7 @@ fun SessionMenu(
         )
         AppMenuItem(t("common.rename"), onClick = { pick(onRename) }, icon = { MenuGlyph("pencil") }, modifier = Modifier.testTag("menu.rename"))
         if (canFork) {
-          if (supportsForkBranch || forkAgents.size > 1) {
+          if (pickForkKind || forkAgents.size > 1) {
             AppMenuItem(t("session.fork"), onClick = { level = FORK }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.fork"))
           } else {
             val only = forkAgents.firstOrNull()
@@ -152,7 +156,7 @@ fun SessionMenu(
               AppMenuItem(
                 t("session.fork"),
                 subtitle = if (only.available == false) t("agent.notInstalled") else null,
-                onClick = { pick { model.fork(id, agent = only.id, branch = false, fromList = chat == null) } },
+                onClick = { pick { model.fork(id, agent = only.id, branch = directForkBranch, fromList = chat == null) } },
                 enabled = only.available != false,
                 icon = { MenuGlyph("gitBranch") },
                 modifier = Modifier.testTag("menu.fork"),
@@ -188,7 +192,7 @@ fun SessionMenu(
       FORK -> {
         AppMenuBack(t("session.fork"), onClick = { level = null })
         AppMenuGap()
-        if (supportsForkBranch) {
+        if (pickForkKind) {
           val kindItem: @Composable (Boolean, String, String) -> Unit = { branch, label, targetLevel ->
             if (forkAgents.size > 1) {
               AppMenuItem(label, onClick = { level = targetLevel }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.fork.$targetLevel"))
@@ -211,7 +215,7 @@ fun SessionMenu(
             AppMenuItem(
               target.name,
               subtitle = if (target.available == false) t("agent.notInstalled") else null,
-              onClick = { pick { model.fork(id, agent = target.id, branch = false, fromList = chat == null) } },
+              onClick = { pick { model.fork(id, agent = target.id, branch = directForkBranch, fromList = chat == null) } },
               enabled = target.available != false,
               icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
               modifier = Modifier.testTag("menu.fork.${target.id}"),

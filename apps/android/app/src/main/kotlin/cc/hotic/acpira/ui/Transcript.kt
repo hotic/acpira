@@ -54,6 +54,7 @@ import cc.hotic.acpira.logic.absorbedNotices
 import cc.hotic.acpira.logic.displayTurn
 import cc.hotic.acpira.logic.hasTurnContent
 import cc.hotic.acpira.logic.modelLabel
+import cc.hotic.acpira.logic.hasLiveBranchRoot
 import cc.hotic.acpira.logic.showsTurnActions
 import cc.hotic.acpira.logic.turnStatsContent
 import cc.hotic.acpira.model.SessionControls
@@ -615,16 +616,22 @@ private fun TurnActions(
       val currentAgent = view?.agent.orEmpty()
       val targets = media.model?.forkTargets(currentAgent).orEmpty()
       val supportsForkBranch = media.model?.supportsForkBranch ?: true
+      val inBranch = media.session?.let { sid ->
+        val m = media.model
+        if (m != null) hasLiveBranchRoot(m.summary(sid), m.summaries, m.lists::projectOf) else false
+      } ?: false
+      val pickForkKind = supportsForkBranch && !inBranch
+      val directForkBranch = supportsForkBranch && inBranch
       var forkKind by remember { mutableStateOf<Boolean?>(null) }
       Box {
         ActionButton("gitBranch", t("turn.fork"), "turn.fork", enabled = shown && targets.isNotEmpty()) { forkKind = null; forkMenu = true }
         AppMenu(expanded = forkMenu && targets.isNotEmpty(), onDismiss = { forkMenu = false; forkKind = null }) {
-          if (!supportsForkBranch) {
+          if (!pickForkKind) {
             AppMenuCaption(t("turn.fork"))
             targets.forEach { target ->
               AppMenuItem(
                 target.name,
-                onClick = { forkMenu = false; forkKind = null; actions.fork(index, target.id, false) },
+                onClick = { forkMenu = false; forkKind = null; actions.fork(index, target.id, directForkBranch) },
                 enabled = target.available != false,
                 icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
               )

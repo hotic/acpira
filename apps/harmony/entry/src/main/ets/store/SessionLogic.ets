@@ -128,10 +128,48 @@ class RankedForkGroup {
   }
 }
 
+/** Metadata attached to a branch root row so the list can draw a fold toggle and folded rollup state */
+export class BranchRootMeta {
+  count: number;
+  folded: boolean;
+  mark: Pressing | undefined;
+
+  constructor(count: number, folded: boolean, mark: Pressing | undefined) {
+    this.count = count;
+    this.folded = folded;
+    this.mark = mark;
+  }
+}
+
 function sameBranchScope(child: SessionSummary, parent: SessionSummary, projectOf?: (cwd: string) => string): boolean {
   if ((child.pinned === true) !== (parent.pinned === true)) return false;
+  if ((child.archived === true) !== (parent.archived === true)) return false;
   if (projectOf !== undefined && projectOf(child.cwd) !== projectOf(parent.cwd)) return false;
   return true;
+}
+
+/** True when `session` still attaches to a live ancestor in `sessions` within the same scope boundary */
+export function hasLiveBranchRoot(
+  session: SessionSummary | undefined,
+  sessions: SessionSummary[],
+  projectOf?: (cwd: string) => string
+): boolean {
+  if (session === undefined || session.branchOf === undefined) return false;
+  const byId = new Map<string, SessionSummary>();
+  for (let i: number = 0; i < sessions.length; i++) {
+    byId.set(sessions[i].id, sessions[i]);
+  }
+  const seen = new Set<string>([session.id]);
+  let cur: string | undefined = session.branchOf;
+  while (cur !== undefined) {
+    if (seen.has(cur)) return false;
+    seen.add(cur);
+    const parent = byId.get(cur);
+    if (parent === undefined || !sameBranchScope(session, parent, projectOf)) return false;
+    if (parent.branchOf === undefined) return true;
+    cur = parent.branchOf;
+  }
+  return false;
 }
 
 /** Group one bucket's ordered sessions into a single-level forest; orphans stay top-level rows */
@@ -200,6 +238,7 @@ export class ProjectBranchEntry {
   rootId: string = '';
   rest: SessionSummary[] = [];
   branch: BranchLine | undefined = undefined;
+  branchRoot: BranchRootMeta | undefined = undefined;
 }
 
 class BranchCutResult {
@@ -228,6 +267,7 @@ function flattenForkGroupEntries(
   groups: ForkGroup[],
   branchExtra: Map<string, number>,
   activeId: string | undefined,
+  foldedBranches?: Set<string>,
   parentTall: boolean = false
 ): ProjectBranchEntry[] {
   const out: ProjectBranchEntry[] = [];
@@ -236,8 +276,23 @@ function flattenForkGroupEntries(
     const rootEntry = new ProjectBranchEntry();
     rootEntry.kind = 'session';
     rootEntry.session = g.root;
-    out.push(rootEntry);
-    if (g.branches.length === 0) {
+    if (g.branches.length > 0) {
+      const folded = foldedBranches !== undefined && foldedBranches.has(g.root.id);
+      let rollup: Pressing | undefined = undefined;
+      if (folded) {
+        const builder = new PressingBuilder();
+        for (let ai = 0; ai < g.all.length; ai++) {
+          builder.add(g.all[ai]);
+        }
+        rollup = builder.build();
+      }
+      rootEntry.branchRoot = new BranchRootMeta(g.branches.length, folded, rollup);
+      out.push(rootEntry);
+      if (folded) {
+        continue;
+      }
+    } else {
+      out.push(rootEntry);
       continue;
     }
     const bKey = `branch:${g.root.id}`;
@@ -267,7 +322,8 @@ export function flatBranchEntries(
   sessions: SessionSummary[],
   branchExtra: Map<string, number>,
   activeId: string | undefined,
-  projectOf: (cwd: string) => string
+  projectOf: (cwd: string) => string,
+  foldedBranches?: Set<string>
 ): ProjectBranchEntry[] {
   let hasBranch = false;
   for (let i = 0; i < sessions.length; i++) {
@@ -284,7 +340,7 @@ export function flatBranchEntries(
       return e;
     });
   }
-  return flattenForkGroupEntries(groupForkBranches(sessions, projectOf), branchExtra, activeId, true);
+  return flattenForkGroupEntries(groupForkBranches(sessions, projectOf), branchExtra, activeId, foldedBranches, true);
 }
 
 /** Whole-tree outer cut + per-root branch cap (`BRANCH_CAP = 2`) mirroring `ForkBranchTree.tsx` */
@@ -300,7 +356,8 @@ export class SessionListGroupRows {
     extra: number,
     branchExtra: Map<string, number>,
     activeId: string | undefined,
-    projectOf?: (cwd: string) => string
+    projectOf?: (cwd: string) => string,
+    foldedBranches?: Set<string>
   ): SessionListGroupRows {
     const out = new SessionListGroupRows();
     const groups = groupForkBranches(sessions, projectOf);
@@ -325,7 +382,7 @@ export class SessionListGroupRows {
       g.all.forEach((s: SessionSummary) => out.rest.push(s));
     });
     out.canFold = pageable.length > 0;
-    out.entries = flattenForkGroupEntries(visibleGroups, branchExtra, activeId);
+    out.entries = flattenForkGroupEntries(visibleGroups, branchExtra, activeId, foldedBranches);
     return out;
   }
 }

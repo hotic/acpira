@@ -222,6 +222,7 @@ struct ChatScreen: View {
     if canFork {
       actions.forkAgents = forkTargets(model.agents, current: session.agent)
       actions.supportsForkBranch = model.supportsForkBranch
+      actions.inBranch = hasLiveBranchRoot(model.summary(id), in: model.summaries, projectOf: model.projectOf)
     } else {
       actions.fork = nil
     }
@@ -338,6 +339,8 @@ struct HeaderActions {
   var fork: ((AgentId, Bool) -> Void)?
   var forkAgents: [AgentInfo] = []
   var supportsForkBranch = true
+  /// True when the session is already a sub-branch: fork picks an agent directly to create a peer under the same root
+  var inBranch = false
   var export: (ExportFormat) -> Void = { _ in }
   /// JSON export is offered: it is built from the view the phone holds, which a list row's session may not have, and
   /// which holds only the tail of a long session until the thread loaded the rest (`SessionView.earlier`)

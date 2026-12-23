@@ -1,9 +1,10 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import {
-  AccountInfo, AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, QueuedPrompt, SessionControls, SessionView, SlashCommand, Turn
+  AccountInfo, AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, QueuedPrompt, SessionControls, SessionSummary, SessionView, SlashCommand, Turn
 } from '../wire/Wire';
 import { Cmp, ListMetrics, Metrics, Type, WebMetrics } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
+import { hasLiveBranchRoot } from '../store/SessionLogic';
 import { t } from '../store/L10n';
 import { canEditPrompts, dockPlan, goalHeadActions, openQuestion, pendingPlanReview, shortStop } from '../logic/Composing';
 import { ModelChoices } from '../logic/ModelChoices';
@@ -702,10 +703,25 @@ export struct ChatPage {
     return forkTargets(this.model, this.currentForkAgent());
   }
 
+  private isInBranch(): boolean {
+    const id = this.model.view?.id;
+    if (id === undefined) return false;
+    const summary = this.model.summaries.find((s: SessionSummary) => s.id === id);
+    return hasLiveBranchRoot(summary, this.model.summaries, (cwd: string) => this.model.lists.projectOf(cwd));
+  }
+
+  private pickForkKind(): boolean {
+    return this.model.chat.supportsForkBranch() && !this.isInBranch();
+  }
+
+  private directForkBranch(): boolean {
+    return this.model.chat.supportsForkBranch() && this.isInBranch();
+  }
+
   @Builder
   forkAgentMenu() {
     MenuCard() {
-      if (!this.model.chat.supportsForkBranch()) {
+      if (!this.pickForkKind()) {
         MenuCaption({ title: t('turn.fork') })
         ForEach(this.forkAgentTargets(), (agent: AgentInfo) => {
           MenuRow({
@@ -714,7 +730,7 @@ export struct ChatPage {
             onTap: () => {
               this.forkOpen = false;
               this.forkKind = '';
-              this.model.chat.fork(this.forkIndex, agent.id, false);
+              this.model.chat.fork(this.forkIndex, agent.id, this.directForkBranch());
             }
           })
         }, (agent: AgentInfo) => agent.id)

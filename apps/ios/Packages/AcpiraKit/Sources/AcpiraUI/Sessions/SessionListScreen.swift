@@ -45,6 +45,8 @@ struct SessionListScreen: View {
   /// Per open project, how many sessions past its latest few are out (SessionList.tsx `more`): "N more" adds a page,
   /// and once all are out it folds them away again
   @State private var moreShown: [String: Int] = [:]
+  /// Fork branch root IDs folded closed by the user
+  @State private var foldedBranches: Set<String> = []
   /// The view menu's "archived": the list shows the archived sessions, and only those
   @State private var archivedOnly = false
   /// The row a drag lifted, and where it would land now (ListDrag.swift)
@@ -141,7 +143,7 @@ struct SessionListScreen: View {
       ? Dictionary(uniqueKeysWithValues: groups.map { g in
           let items: [ProjectListEntry] = g.id == "pinned"
             ? g.sessions.map { .session($0, branch: nil) }
-            : flatBranchEntries(g.sessions, branchExtra: moreShown, activeId: activeId, sending: sending, projectOf: model.projectOf)
+            : flatBranchEntries(g.sessions, branchExtra: moreShown, activeId: activeId, sending: sending, foldedBranches: foldedBranches, projectOf: model.projectOf)
           return (g.id, items)
         })
       : [:]
@@ -189,6 +191,11 @@ struct SessionListScreen: View {
     // Under the keyboard too, behind its rounded corners while searching (ChatScreen)
     .background(Palette.bg0.ignoresSafeArea())
     .modifier(SystemListBar(query: $query, filters: $filters, advanced: advanced, hidden: covered, onNew: onNew))
+    .onChange(of: activeId) { _, next in
+      if let next, let rootId = model.summary(next)?.branchOf, foldedBranches.contains(rootId) {
+        withAnimation(Motion.ease) { _ = foldedBranches.remove(rootId) }
+      }
+    }
     .onChange(of: advanced) { _, allowed in
       if !allowed {
         filters.source = nil
@@ -253,14 +260,14 @@ struct SessionListScreen: View {
     if let entries {
       ForEach(Array(entries.enumerated()), id: \.element.id) { i, entry in
         switch entry {
-        case .session(let s, let branch):
-          let nextSession: SessionSummary? = if case .session(let next, _)? = entries[safe: i + 1] { next } else { nil }
+        case .session(let s, let branch, let root):
+          let nextSession: SessionSummary? = if case .session(let next, _, _)? = entries[safe: i + 1] { next } else { nil }
           let pinEnd = group.caption == nil && s.pinned == true && nextSession.map { $0.pinned != true } == true
-          let nextIsBranch: Bool = if case .session(_, let nextBranch)? = entries[safe: i + 1] { nextBranch != nil } else if case .branchMore? = entries[safe: i + 1] { true } else { false }
+          let nextIsBranch: Bool = if case .session(_, let nextBranch, _)? = entries[safe: i + 1] { nextBranch != nil } else if case .branchMore? = entries[safe: i + 1] { true } else { false }
           row(s, place: branch == nil ? model.placeName(s.cwd) : nil,
               time: group.dated ? nil : sessionTime(s.updatedAt, now: now),
               divider: i < entries.count - 1 && group.caption == nil && !pinEnd && branch == nil && !nextIsBranch,
-              branchLine: branch, projects: projects)
+              branchLine: branch, branchRoot: root, projects: projects)
           if pinEnd { PinRule() }
         case .branchMore(let rootId, let more, let line):
           let bKey = "branch:\(rootId)"
@@ -337,7 +344,8 @@ struct SessionListScreen: View {
     let active = activeId
     for (key, sessions) in pageable {
       let page = SessionListGroupRows(sessions, perProject: Self.perProject, extra: moreShown[key] ?? 0,
-                                      branchExtra: moreShown, activeId: active, sending: sending, projectOf: model.projectOf)
+                                      branchExtra: moreShown, activeId: active, sending: sending,
+                                      foldedBranches: foldedBranches, projectOf: model.projectOf)
       out.pages[key] = ProjectPage(entries: page.entries, more: page.canFold ? MoreSummary(page.rest, sending: sending) : nil)
     }
     return out
@@ -470,8 +478,8 @@ struct SessionListScreen: View {
       }
       ForEach(entries) { entry in
         switch entry {
-        case .session(let s, let branch):
-          row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, nested: true, branchLine: branch, projects: projects)
+        case .session(let s, let branch, let root):
+          row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, nested: true, branchLine: branch, branchRoot: root, projects: projects)
             .modifier(zone(false))
             .dropMarks(hot: false, insert: entry.id == lastRow ? tail : nil)
         case .branchMore(let rootId, let more, let line):
@@ -512,8 +520,8 @@ struct SessionListScreen: View {
         if !pins.isEmpty && !entries.isEmpty { PinRule() }
         ForEach(entries) { entry in
           switch entry {
-          case .session(let s, let branch):
-            row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, branchLine: branch, projects: projects)
+          case .session(let s, let branch, let root):
+            row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, branchLine: branch, branchRoot: root, projects: projects)
           case .branchMore(let rootId, let more, let line):
             let bKey = "branch:\(rootId)"
             MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false, branchLine: line) {
@@ -549,12 +557,22 @@ struct SessionListScreen: View {
   /// The chats' key among the projects' `moreShown` (a project's is its folder, never blank-led)
   private static let chatsKey = " chats"
 
+  private func toggleBranchFold(_ rootId: String) {
+    if closeSwipe() { return }
+    withAnimation(Motion.ease) {
+      if foldedBranches.contains(rootId) { foldedBranches.remove(rootId) }
+      else { foldedBranches.insert(rootId) }
+    }
+  }
+
   /// One session with its menu: the chat's "…" menu without the chat's own pages, as the desktop's row menu is its
   /// header's (pin, rename, copy, move, export). Delete is the row's swipe, as in the system's lists
   private func row(_ s: SessionSummary, place: String?, time: String?, divider: Bool, nested: Bool = false,
-                   branchLine: BranchLine? = nil, snippet: String? = nil, terms: [String] = [], projects: [String]) -> some View {
+                   branchLine: BranchLine? = nil, branchRoot: BranchRootMeta? = nil, snippet: String? = nil, terms: [String] = [], projects: [String]) -> some View {
     SessionRow(session: s, agentName: model.agent(s.agent).name, place: place, time: time, divider: divider,
-               nested: nested, branchLine: branchLine, snippet: snippet, terms: terms,
+               nested: nested, branchLine: branchLine, branchRoot: branchRoot,
+               onToggleBranch: branchRoot != nil ? { toggleBranchFold(s.id) } : nil,
+               snippet: snippet, terms: terms,
                exact: filters.matchCase == true, markTitle: filters.source == nil,
                // The sidebar marks the chat currently displayed beside it
                active: activeId == s.id,
@@ -576,6 +594,7 @@ struct SessionListScreen: View {
         fork: canFork ? { agent, branch in model.fork(s.id, agent: agent, branch: branch) { show(.chat($0)) } } : nil,
         forkAgents: canFork ? forkTargets(model.agents, current: s.agent) : [],
         supportsForkBranch: model.supportsForkBranch,
+        inBranch: branchLine != nil || hasLiveBranchRoot(s, in: model.summaries, projectOf: model.projectOf),
         export: { model.export(s.id, format: $0) },
         exportJSON: model.holdsWholeView(s.id),
         copy: { kind in Task { await model.copy(s.id, kind) } },

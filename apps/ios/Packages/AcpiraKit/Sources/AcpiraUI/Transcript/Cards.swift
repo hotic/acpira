@@ -603,15 +603,20 @@ struct TurnActions: View {
     let current = agent?.id ?? ""
     let targets = forkTargets(model?.agents ?? [], current: current)
     let supportsBranch = model?.supportsForkBranch ?? true
+    let inBranch = media.session.map { id in
+      hasLiveBranchRoot(model?.summary(id), in: model?.summaries ?? [], projectOf: model?.projectOf)
+    } ?? false
+    let pickKind = supportsBranch && !inBranch
+    let directBranch = supportsBranch && inBranch
     return PopupMenu {
       Section(t("turn.fork")) {
-        if supportsBranch {
+        if pickKind {
           forkKindEntry(branch: true, title: t("session.fork.branch"), symbol: "arrow.turn.down.right", targets: targets)
           forkKindEntry(branch: false, title: t("session.fork.sibling"), symbol: "arrow.triangle.branch", targets: targets)
         } else {
           ForEach(targets) { target in
             Button {
-              sessionActions.fork(index, target.id, false)
+              sessionActions.fork(index, target.id, directBranch)
             } label: {
               Label {
                 Text(verbatim: target.name)
