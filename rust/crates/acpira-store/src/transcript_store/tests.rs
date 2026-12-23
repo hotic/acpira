@@ -872,9 +872,17 @@ async fn load_lineage_head_respects_newer_whole_file_and_rewritten_stub() {
   std::fs::write(&path, serde_json::to_vec(&stub).unwrap()).unwrap();
   assert_eq!(s.load_lineage_head("parent-1").await.unwrap().title, "Renamed by older engine");
 
+  // A newer compatibility stub whose lineage field is corrupt falls back to the valid database head, matching load_detailed
+  let mut corrupt_stub: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+  corrupt_stub["updatedAt"] = serde_json::json!("2026-01-02T00:00:00.000Z");
+  corrupt_stub["forkedFrom"] = serde_json::json!("not-an-object");
+  std::fs::write(&path, serde_json::to_vec(&corrupt_stub).unwrap()).unwrap();
+  let fresh_corrupt = store(dir.path());
+  assert_eq!(fresh_corrupt.load_lineage_head("parent-1").await.unwrap().title, "Old DB title");
+
   let mut newer = stored;
   newer.title = "Newer whole file".into();
-  newer.updated_at = "2026-01-02T00:00:00.000Z".into();
+  newer.updated_at = "2026-01-03T00:00:00.000Z".into();
   newer.forked_from = Some(crate::record::ForkedFrom {
     session_id: "root-1".into(),
     turn_index: 1,

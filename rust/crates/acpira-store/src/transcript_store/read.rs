@@ -1,6 +1,8 @@
 //! Reading stored records: whole, or only their controls, commands or model, plus the raw texts search and export go by
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 use std::time::SystemTime;
 
@@ -11,10 +13,19 @@ use tokio::fs;
 use acpira_shared::model_shapes::session_model;
 use acpira_shared::transcript::{SessionControls, SessionModel, SlashCommand};
 
-use super::{RecordLoadError, SearchSource, Stamped, TranscriptStore, confined, file_modified_ns, file_stamp, is_blob_name, is_session_id};
+use super::{
+  FileStamp, RecordLoadError, SearchSource, Stamped, TranscriptStore, confined, file_modified_ns, file_stamp,
+  is_blob_name, is_session_id,
+};
 use crate::db::{BodyLocation, SessionDb, migration};
 use crate::pack;
-use crate::record::{ForkedFrom, SessionLineageHead, SessionRecord};
+use crate::record::{ForkedFrom, RecordSource, SessionLineageHead, SessionRecord};
+
+/// A live `<id>.json` file beside a database body when it is not the compatibility stub this store last wrote.
+enum ForeignFile {
+  Stub { raw: Vec<u8>, rewritten: bool },
+  Whole(Vec<u8>),
+}
 
 impl TranscriptStore {
   /// What the search checks its cache against: every listed record with the stamp its text goes by
@@ -155,13 +166,41 @@ impl TranscriptStore {
     found
   }
 
+  fn pending_source(&self, id: &str) -> Option<Arc<dyn RecordSource>> {
+    self.state.lock().pending.get(id).map(|p| p.source.clone())
+  }
+
+  /// Read `<id>.json` beside a database body unless its stamp matches the compatibility stub this store wrote.
+  async fn foreign_file(&self, id: &str, path: Option<&Path>, stamp: Option<FileStamp>) -> Option<ForeignFile> {
+    let (Some(path), Some(stamp)) = (path, stamp) else {
+      return None;
+    };
+    if self.stubs.lock().get(id).is_some_and(|stub| stub.stamp == Some(stamp)) {
+      return None;
+    }
+    let raw = fs::read(path).await.ok()?;
+    if migration::is_stub(&raw) {
+      let rewritten = migration::rewritten(&raw);
+      Some(ForeignFile::Stub { raw, rewritten })
+    } else {
+      Some(ForeignFile::Whole(raw))
+    }
+  }
+
+  /// Fast head bytes for controls and commands: prefers the database head without re-statting or reading stubs.
+  async fn read_head_raw(&self, id: &str) -> Option<Vec<u8>> {
+    match self.db_head(id).await {
+      Some(head) => Some(head),
+      None => fs::read(confined(&self.dir, &format!("{id}.json")).await?).await.ok(),
+    }
+  }
+
   /// Load a record with a reason that callers can present or log. The filename is still confined to the session root.
   pub async fn load_detailed(&self, id: &str) -> Result<SessionRecord, RecordLoadError> {
     if !is_session_id(id) {
       return Err(RecordLoadError::InvalidId);
     }
-    let pending = self.state.lock().pending.get(id).map(|p| p.source.clone());
-    if let Some(src) = pending {
+    if let Some(src) = self.pending_source(id) {
       return Ok(src.record());
     }
     // A session is here while its file is in the live directory, wherever its body is kept: one moved to the trash or
@@ -178,18 +217,17 @@ impl TranscriptStore {
     if let Some(mut record) = self.read_db_record(id).await? {
       // The compatibility file is read only when it is not the stub this store wrote: an older engine may have added
       // to it, or a file backend may have written the whole record over it while the database could not be opened
-      let ours = stamp.is_some() && self.stubs.lock().get(id).is_some_and(|stub| stub.stamp == stamp);
-      if !ours
-        && let Some(path) = &path
-        && let Ok(raw) = fs::read(path).await
-      {
-        if migration::is_stub(&raw) {
+      match self.foreign_file(id, path.as_deref(), stamp).await {
+        Some(ForeignFile::Stub { raw, rewritten }) => {
           if let Ok(stub) = serde_json::from_slice::<SessionRecord>(&raw) {
-            record = migration::merge(record, stub, migration::rewritten(&raw)).map_err(|error| RecordLoadError::Corrupt { reason: error.to_string() })?;
+            record = migration::merge(record, stub, rewritten)
+              .map_err(|error| RecordLoadError::Corrupt { reason: error.to_string() })?;
           }
-        } else {
+        }
+        Some(ForeignFile::Whole(raw)) => {
           file_wins = serde_json::from_slice::<Stamped>(&raw).is_ok_and(|file| file.updated_at > record.updated_at);
         }
+        None => {}
       }
       if !file_wins {
         self.state.lock().known.insert(id.to_owned());
@@ -258,14 +296,10 @@ impl TranscriptStore {
     if !is_session_id(id) {
       return None;
     }
-    let pending = self.state.lock().pending.get(id).map(|p| p.source.clone());
-    if let Some(src) = pending {
+    if let Some(src) = self.pending_source(id) {
       return Some(src.record().controls);
     }
-    let raw = match self.db_head(id).await {
-      Some(head) => head,
-      None => fs::read(confined(&self.dir, &format!("{id}.json")).await?).await.ok()?,
-    };
+    let raw = self.read_head_raw(id).await?;
     serde_json::from_slice::<ControlsOnly>(&raw).ok().filter(|r| r.id == id).map(|r| r.controls)
   }
 
@@ -280,14 +314,10 @@ impl TranscriptStore {
     if !is_session_id(id) {
       return None;
     }
-    let pending = self.state.lock().pending.get(id).map(|p| p.source.clone());
-    if let Some(src) = pending {
+    if let Some(src) = self.pending_source(id) {
       return Some(src.record().commands);
     }
-    let raw = match self.db_head(id).await {
-      Some(head) => head,
-      None => fs::read(confined(&self.dir, &format!("{id}.json")).await?).await.ok()?,
-    };
+    let raw = self.read_head_raw(id).await?;
     serde_json::from_slice::<CommandsOnly>(&raw).ok().filter(|r| r.id == id).map(|r| r.commands)
   }
 
@@ -304,11 +334,12 @@ impl TranscriptStore {
       #[serde(default)]
       forked_from: Option<ForkedFrom>,
     }
+    let parse = |raw: &[u8]| serde_json::from_slice::<LineageOnly>(raw).ok().filter(|r| r.id == id);
+
     if !is_session_id(id) {
       return None;
     }
-    let pending = self.state.lock().pending.get(id).map(|p| p.source.clone());
-    if let Some(src) = pending {
+    if let Some(src) = self.pending_source(id) {
       return Some(src.record_lineage());
     }
     let path = confined(&self.dir, &format!("{id}.json")).await;
@@ -320,35 +351,32 @@ impl TranscriptStore {
       return None;
     }
     if let Some(raw_head) = self.db_head(id).await
-      && let Some(mut head) = serde_json::from_slice::<LineageOnly>(&raw_head).ok().filter(|r| r.id == id)
+      && let Some(mut head) = parse(&raw_head)
     {
-      let ours = stamp.is_some() && self.stubs.lock().get(id).is_some_and(|stub| stub.stamp == stamp);
-      if !ours
-        && let Some(path) = &path
-        && stamp.is_some()
-        && let Ok(raw_file) = fs::read(path).await
-      {
-        if migration::is_stub(&raw_file) {
-          if let Some(stub) = serde_json::from_slice::<LineageOnly>(&raw_file).ok().filter(|r| r.id == id) {
-            if stub.updated_at > head.updated_at {
-              head = stub;
-            } else if migration::rewritten(&raw_file) {
-              head.title = stub.title;
+      if let Some(foreign) = self.foreign_file(id, path.as_deref(), stamp).await {
+        match foreign {
+          ForeignFile::Stub { raw, rewritten } => {
+            if let Some(stub) = parse(&raw) {
+              if stub.updated_at > head.updated_at {
+                head = stub;
+              } else if rewritten {
+                head.title = stub.title;
+              }
             }
           }
-        } else if let Some(file) = serde_json::from_slice::<LineageOnly>(&raw_file).ok().filter(|r| r.id == id)
-          && file.updated_at > head.updated_at
-        {
-          head = file;
+          ForeignFile::Whole(raw) => {
+            if let Some(file) = parse(&raw)
+              && file.updated_at > head.updated_at
+            {
+              head = file;
+            }
+          }
         }
       }
       return Some(SessionLineageHead { title: head.title, forked_from: head.forked_from });
     }
     let raw = fs::read(path?).await.ok()?;
-    serde_json::from_slice::<LineageOnly>(&raw)
-      .ok()
-      .filter(|r| r.id == id)
-      .map(|r| SessionLineageHead { title: r.title, forked_from: r.forked_from })
+    parse(&raw).map(|r| SessionLineageHead { title: r.title, forked_from: r.forked_from })
   }
 
   /// Compatibility wrapper for callers that only need the record. Detailed callers should use `load_detailed`.
