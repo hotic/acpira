@@ -84,6 +84,7 @@ interface ItemProps {
   // Root row with visible sub-branches: Variant A leading icon toggle + folded trailing count & rollup state
   branchCount?: number;
   branchFolded?: boolean;
+  branchTime?: string;
   branchState?: Mark;
   editing: boolean;
   // What the row's controls do; the flags below say which of them it offers. A ref and plain flags, so the memo holds
@@ -147,7 +148,7 @@ export interface RowActions {
 // (`mark-flip`, motion.css), so a pointer sweeping down the list flips nothing.
 // Memoized: a push re-renders only the rows whose summary (kept by reference while unchanged, App's reuseById) or
 // place-dependent props changed
-export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, branchChild, inBranch, branchCount, branchFolded, branchState, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, forkable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
+export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, branchChild, inBranch, branchCount, branchFolded, branchTime, branchState, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, forkable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
   // Memo / a cached parent can skip this on a language switch: subscribe so the strings follow the new locale
   useLocale();
   // Unrelated pushes and replies to earlier renames must not replace the latest submitted title.
@@ -185,6 +186,14 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     onNewCategory: fileable ? () => actions.current.newCategory(s) : undefined,
   };
   const hasBranches = !!branchCount && branchCount > 0;
+  const showCount = hasBranches && branchFolded;
+  const details = <>
+    {project && <span className="max-w-project truncate text-fg-3/70" title={s.cwd}>{project}</span>}
+    {model && <span className="max-w-project truncate text-fg-3/70">{model}</span>}
+    {showCount && branchState
+      ? <StateMark {...branchState} />
+      : s.state && <StateMark state={s.state} unread={s.unread} wakeAt={s.wakeAt} />}
+  </>;
   // When a root row carries sub-branches, its leading mark slot morphs into the fold chevron on hover (Variant A)
   // rather than flipping to a secondary vendor mark so the two hover transitions never collide.
   const foreign = hasBranches ? false : foreignBrand(s.agent, s.model);
@@ -326,7 +335,11 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
             {snippet && <span className="truncate text-3 text-fg-3"><Marked text={snippet} terms={terms} /></span>}
           </span>
         )}
-      {!editing && hasBranches && branchFolded && (
+      {/* Optional marks sit before the count, keeping its right edge still when a branch needs attention. */}
+      {!editing && showCount && (project || model || branchState || s.state) && (
+        <span className={cn('flex shrink-0 items-center gap-2 -mr-gap-half text-3 text-fg-3 tabular-nums', CONCEAL)}>{details}</span>
+      )}
+      {!editing && showCount && (
         <button
           type="button"
           data-branch-chip={s.id}
@@ -335,20 +348,17 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
           title={t('session.showMore', { n: branchCount })}
           onPointerDown={e => e.stopPropagation()}
           onClick={e => { e.stopPropagation(); actions.current.toggleBranchFold?.(s.id); }}
-          className="inline-flex h-4.5 shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-chip px-1.5 text-3 text-fg-2 tabular-nums transition-colors hover:bg-chip-hover hover:text-fg-1 focus-visible:bg-chip-hover focus-visible:text-fg-1"
+          className="-mr-gap inline-flex h-4.5 shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-chip px-1.5 text-3 text-fg-2 tabular-nums transition-colors hover:bg-chip-hover hover:text-fg-1 focus-visible:bg-chip-hover focus-visible:text-fg-1"
         >
           <GitBranch className="size-2.5" strokeWidth={1.75} />
           <span>{branchCount}</span>
         </button>
       )}
       {!editing && (
-        <span className={cn(STACK, hasBranches && branchFolded ? 'shrink-0 items-center text-3 text-fg-3 tabular-nums' : 'ml-auto shrink-0 items-center text-3 text-fg-3 tabular-nums')}>
+        <span className={cn(STACK, 'shrink-0 items-center text-3 text-fg-3 tabular-nums', showCount ? 'ml-2 [--session-time:none]' : 'ml-auto')}>
+          {showCount && <span aria-hidden className="invisible">{branchTime}</span>}
           <span className={cn('flex items-center justify-end gap-2', CONCEAL)}>
-            {project && <span className="max-w-project truncate text-fg-3/70" title={s.cwd}>{project}</span>}
-            {model && <span className="max-w-project truncate text-fg-3/70">{model}</span>}
-            {branchFolded && branchState
-              ? <StateMark {...branchState} />
-              : s.state && <StateMark state={s.state} unread={s.unread} wakeAt={s.wakeAt} />}
+            {!showCount && details}
             <span className="min-w-session-time text-right">{time}</span>
           </span>
           <span className={cn('flex items-center justify-end gap-0.5', REVEAL)}>

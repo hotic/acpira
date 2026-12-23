@@ -418,12 +418,25 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
       return entry;
     };
   }, [today, locale]);
-  // Include folded rows so expanding a project never shifts the time column.
-  const timeCh = useMemo(() => {
-    let width = 0;
-    for (const s of shown) width = Math.max(width, rowTime(s).width);
-    return width;
-  }, [shown, rowTime]);
+  // As in the native session lists, reserve localized samples in the row font. Single-digit hours
+  // and AM/PM must not move the status mark, and estimating letters in ch leaves too much space.
+  const timeStyle = useMemo(() => {
+    const morning = new Date(2026, 11, 28, 11, 59).toISOString();
+    const evening = new Date(2026, 11, 28, 23, 59).toISOString();
+    const samples = [fmtTime(morning, 0, locale), fmtTime(evening, 0, locale), fmtTime(evening, 1, locale)];
+    // CSS content strings separated by line breaks, so the widest localized sample sets the column.
+    return { '--session-time': samples.map(s => JSON.stringify(s)).join(' "\\A " ') } as CSSProperties;
+  }, [locale]);
+  const branchTime = useMemo(() => {
+    if (!foldedBranches.size) return;
+    let sample: ReturnType<typeof rowTime> | undefined;
+    for (const s of shown) {
+      if (!foldedBranches.has(s.id)) continue;
+      const time = rowTime(s);
+      if (!sample || time.width > sample.width) sample = time;
+    }
+    return sample?.text;
+  }, [shown, rowTime, foldedBranches]);
 
   // Creating a category opens its name for editing as soon as the host pushes it back
   const createCategory = (cwd: string, file?: string) => {
@@ -659,6 +672,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         inBranch={inBranch}
         branchCount={branchRoot?.count}
         branchFolded={branchRoot?.folded}
+        branchTime={branchRoot?.folded ? branchTime : undefined}
         branchState={branchRoot?.state}
         editing={editing === s.id}
         dragging={dragged === s.id}
@@ -1031,7 +1045,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         <div data-fade-host={desktop || undefined} className={cn('-mx-column-pad flex min-h-0 flex-col', desktop && 'list-fade relative z-0 flex-1')}>
         <div ref={listRoot} data-session-list className={cn('scroll-thin scroll-stable flex min-h-0 flex-col overflow-y-auto pl-column-pad pr-list-gutter', desktop ? 'relative z-0 flex-1 pb-gap' : 'pb-1')}
           role="listbox" aria-label={t('session.listAria')}
-          style={timeCh ? { '--session-time': `${timeCh}ch` } as CSSProperties : undefined}
+          style={timeStyle}
           onDragOver={onDragOver} onDrop={onDrop}>
           <LazyPanelContext.Provider value>
             {summary}
@@ -1159,7 +1173,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
           thumb rides the panel edge, the divider runs edge to edge and the rows stay where they were. The gutter stays
           reserved, so a search that ends the overflow does not shift the times */}
       <div ref={popoverRoot} data-session-list className={cn('scroll-thin scroll-stable mt-1 flex min-h-0 flex-col overflow-y-auto border-t border-line pb-1', fill ? '-mx-column-pad pl-column-pad pr-list-gutter' : '-mx-1 pl-1 pr-0')} role="listbox" aria-label={t('session.listAria')}
-        style={timeCh ? { '--session-time': `${timeCh}ch` } as CSSProperties : undefined}
+        style={timeStyle}
         onDragOver={onDragOver} onDrop={onDrop}>
         <LazyPanelContext.Provider value>
           <FlipRows on={!q} layout={layout}>

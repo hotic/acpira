@@ -77,16 +77,20 @@
   .branch-tree.fork-tree ul > li::after {
     display: none;
   }
-  .branch-tree.fork-tree .fork-tree-body {
+  /* Anchor the rail outside the fold's overflow clip so its top can reach the root mark. */
+  .fork-tree > li > [data-fold] {
     position: relative;
-    --stem-reach: max(0px, calc((var(--row) - var(--icon)) / 2 - var(--branch-line)));
-    margin-left: calc(var(--fork-root-pad) + var(--lead) / 2 - var(--branch-line) / 2);
+    --fork-rail-x: calc(var(--fork-root-pad) + var(--lead) / 2 - var(--branch-line) / 2);
+  }
+  .branch-tree.fork-tree .fork-tree-body {
+    --stem-reach: calc(var(--row) / 2 - var(--icon) * 0.4);
+    margin-left: var(--fork-rail-x);
     padding-left: var(--fork-elbow);
   }
   .branch-tree.fork-tree .fork-tree-body::before {
     content: '';
     position: absolute;
-    left: 0;
+    left: var(--fork-rail-x);
     top: calc(-1 * var(--stem-reach));
     bottom: 1px;
     width: var(--branch-line);
@@ -94,8 +98,8 @@
     background: var(--branch-color);
     pointer-events: none;
     transition: background-color 160ms ease;
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 min(10px, 28%), #000 calc(100% - min(16px, 32%)), transparent 100%);
-    mask-image: linear-gradient(to bottom, transparent 0, #000 min(10px, 28%), #000 calc(100% - min(16px, 32%)), transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 2px, #000 calc(100% - min(16px, 32%)), transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 2px, #000 calc(100% - min(16px, 32%)), transparent);
   }
   .branch-tree.fork-tree .fork-tree-body:has(> .fork-rail-hit:hover)::before,
   .branch-tree.fork-tree .fork-tree-body:has(> .fork-rail-hit:focus-visible)::before {
@@ -104,8 +108,8 @@
   /* Invisible 14px click target sitting directly over the 2px vertical rail so long trees can be folded from anywhere along the trunk */
   .fork-rail-hit {
     position: absolute;
-    left: -6px;
-    top: calc(-1 * var(--stem-reach));
+    left: calc(var(--fork-rail-x) - 6px);
+    top: 0;
     bottom: 0;
     width: 14px;
     padding: 0;
