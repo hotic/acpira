@@ -92,11 +92,11 @@ async fn a_host_that_keeps_them_apart_gets_this_machines_whole_settings() {
   let lab = Lab::new();
   let connections = lab.engine("engine");
   let root = lab.path().join("engine");
-  std::fs::write(root.join("providers.json"), json!({ "approval": "full", "providers": [
+  std::fs::write(root.join("providers.json"), json!({ "approval": "full", "decisionModel": {"enabled":true,"primary":{"baseUrl":"https://decision.example.com","model":"fixture","protocol":"systemone"}}, "providers": [
     { "id": "gw", "baseUrl": "https://gw.test/v1", "models": [{ "id": "one" }] },
     { "id": "extra", "baseUrl": "https://extra.test/v1", "models": [{ "id": "x" }] },
   ] }).to_string()).unwrap();
-  std::fs::write(root.join("secrets.json"), json!({ "acpira.provider.gw": "sk-gw", "acpira.web.jina": "j-1" }).to_string()).unwrap();
+  std::fs::write(root.join("secrets.json"), json!({ "acpira.provider.gw": "sk-gw", "acpira.web.jina": "j-1", "acpira.decision.primary": "fixture-only" }).to_string()).unwrap();
   let host_root = lab.host_home().join(".acpira");
   std::fs::create_dir_all(&host_root).unwrap();
   std::fs::write(host_root.join("providers.json"), json!({ "providers": [{ "id": "gw", "baseUrl": "https://host.test/v1", "models": [{ "id": "host" }] }] }).to_string()).unwrap();
@@ -110,6 +110,9 @@ async fn a_host_that_keeps_them_apart_gets_this_machines_whole_settings() {
   connections.set_engine_features("example-host", &client, vec![]);
   until("the merged source", || host_models(&lab, "extra").is_some()).await;
 
+  assert!(read(&host_root.join("providers.json")).unwrap().get("decisionModel").is_none());
+  assert!(read(&host_root.join("secrets.json")).unwrap_or_default().get("acpira.decision.primary").is_none());
+
   // The engine updated: the settings go apart and the merged source comes back out
   connections.set_engine_features("example-host", &client, vec![SET_FEATURE.into()]);
   let kept = client_settings_dir(&host_root, &this_machine().0).unwrap();
@@ -119,6 +122,7 @@ async fn a_host_that_keeps_them_apart_gets_this_machines_whole_settings() {
   let file = read(&kept.join("providers.json")).unwrap();
   let ids: Vec<&str> = file["providers"].as_array().unwrap().iter().filter_map(|p| p["id"].as_str()).collect();
   assert_eq!(ids, ["gw", "extra"]);
+  assert!(file.get("decisionModel").is_none());
   assert_eq!(file["approval"], "full", "the behaviour settings travel too");
   assert_eq!(read(&kept.join("secrets.json")).unwrap(), json!({ "acpira.provider.gw": "sk-gw", "acpira.web.jina": "j-1" }));
   assert_eq!(host_models(&lab, "gw").unwrap(), ["host"], "the host's own source stays its own");

@@ -101,6 +101,8 @@ pub async fn carried_of(store: &ProviderStore) -> Result<Carried, String> {
 /// This machine's whole built-in agent settings for sessions it drives on an SSH host keeping them apart.
 pub async fn client_set_of(store: &ProviderStore) -> Result<ClientSet, String> {
   let mut file = store.read().await?;
+  // Decision authorization belongs to the owning engine, never to the last sender.
+  file.decision_model = None;
   file.providers.retain(travels);
   let wanted: Vec<String> = file
     .providers

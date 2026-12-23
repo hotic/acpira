@@ -59,6 +59,8 @@ fn flag(args: &[String], name: &str) -> Option<String> {
   Some(args.get(i + 1).filter(|v| !v.starts_with("--")).cloned().unwrap_or_default())
 }
 
+mod decision;
+
 /// The first arguments `run` answers: everything but a desktop window's (none, or a session link). The desktop exe hands
 /// these to the engine and opens a window for anything else. A stand-in's hook runs the guard through this exe on
 /// Windows: a guard missing here prints nothing, which the CLI takes for an allow
@@ -76,6 +78,7 @@ pub fn is_engine_command(first: Option<&str>) -> bool {
         | "computer-use"
         | "remote"
         | "agents"
+        | "decide"
         | "model-catalog"
         | "handoff-pack"
         | "quota"
@@ -190,6 +193,9 @@ pub fn run(args: Vec<String>) -> i32 {
       return crate::accounts::quota_cli::cli(&args[1..]).await;
     }
     let explicit_home = flag(&args, "--home").filter(|h| !h.is_empty()).map(|h| absolute(&PathBuf::from(h)));
+    if args.first().map(String::as_str) == Some("decide") {
+      return decision::run(&args[1..]).await;
+    }
     if args.first().map(String::as_str) == Some("store") {
       return store_cli(&args[1..], explicit_home.unwrap_or_else(acpira_home)).await;
     }

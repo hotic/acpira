@@ -9,6 +9,7 @@ pub mod appearance;
 pub mod attachments;
 pub mod composer_controls;
 pub mod context;
+pub mod decision;
 pub mod devices;
 pub mod export_transcript;
 pub mod host_tools;

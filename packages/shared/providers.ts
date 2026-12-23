@@ -76,7 +76,21 @@ export interface ProviderView extends Provider {
 }
 
 // `error` when providers.json exists but cannot be read (the host then leaves it alone)
+export type DecisionSlot = 'primary' | 'fallback';
+export type DecisionProtocol = 'systemone' | 'gemini-decisions';
+export interface DecisionOption { provider: string; protocol: DecisionProtocol; id: string; name?: string }
+export type DecisionEndpoint = { protocol: DecisionProtocol; model: string } & (
+  { via: string; baseUrl?: never } | { via?: never; baseUrl: string }
+);
+export interface SkillRoutingConfig { enabled: boolean; threshold: number; maxSkills: number; disabledSkills: string[] }
+export interface DecisionModelConfig {
+  enabled: boolean; allowHooks?: boolean; primary?: DecisionEndpoint | null; fallback?: DecisionEndpoint | null; skillRouting?: SkillRoutingConfig | null;
+}
+
 export interface ProvidersView {
+  decisionModel?: DecisionModelConfig;
+  // An empty list still identifies an engine that understands decision settings.
+  decisionKeys?: string[];
   providers: ProviderView[];
   error?: string;
   // The families a model can be pinned to (llm/family.rs), the generic one first
@@ -159,6 +173,8 @@ export function usableModels(view?: ProvidersView): { pick: string; provider: Pr
 // A network question from the settings page; none changes providers.json. key: typed into the form and not saved yet;
 // absent uses the stored key of the source with this id
 export type ProviderProbe =
+  | { kind: 'decisionTest' }
+  | { kind: 'decisionModels' }
   | { kind: 'models'; provider: Provider; key?: string }
   | { kind: 'check'; provider: Provider; key?: string }
   // One tiny real call: spends a few tokens
@@ -166,6 +182,7 @@ export type ProviderProbe =
   | { kind: 'local' };
 
 export type ProbeOutcome =
+  | { kind: 'decisionModels'; models: DecisionOption[] }
   | { kind: 'models'; models: ProviderModel[] }
   | { kind: 'check'; count: number }
   | { kind: 'test'; ms: number; text: string }
@@ -182,6 +199,7 @@ export interface LocalSource {
 
 // key: absent keeps the stored key, empty removes it
 export type ProviderAction =
+  | { kind: 'decisionModel'; config: DecisionModelConfig; keys?: Partial<Record<DecisionSlot, string>> }
   | { kind: 'save'; provider: Provider; key?: string }
   | { kind: 'delete'; id: string }
   | { kind: 'approval'; level: ApprovalLevel }

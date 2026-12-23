@@ -84,7 +84,8 @@ impl ProviderStore {
       }
     }
     let scratch_place = file.scratch_place_of().to_owned();
-    ProvidersView { providers, error: self.vault.error(), approval: file.approval, raw_mode: file.raw_mode == Some(true), scratch_folder_off: file.scratch_folder == Some(false), scratch_place, fast_model: file.fast_model, fast_model_auto, web_search: file.web_search, web_search_via: file.web_search_via, web_keys, compaction: file.compaction, raw_system_prompt: file.raw_system_prompt, ..tables() }
+    let decision_keys = crate::decision::saved_keys(file.decision_model.as_ref(), &self.vault).await;
+    ProvidersView { providers, decision_model: file.decision_model, decision_keys, error: self.vault.error(), approval: file.approval, raw_mode: file.raw_mode == Some(true), scratch_folder_off: file.scratch_folder == Some(false), scratch_place, fast_model: file.fast_model, fast_model_auto, web_search: file.web_search, web_search_via: file.web_search_via, web_keys, compaction: file.compaction, raw_system_prompt: file.raw_system_prompt, ..tables() }
   }
 
   /// The key a probe uses: one typed into the form, else the stored key of the source with that id
@@ -104,6 +105,32 @@ impl ProviderStore {
     let failed = |e: String| ProbeOutcome::Failed { error: e };
     let blocking = |f: Box<dyn FnOnce() -> ProbeOutcome + Send>| async move { tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| failed(e.to_string())) };
     match probe {
+      ProviderProbe::DecisionTest => {
+        let Some(home) = self.file.parent() else { return failed("decision: Misconfigured".into()) };
+        let req = acpira_shared::decision::DecisionRequest {state: "Connectivity test".into(), questions: [("test".into(), "Is this a connectivity test?".into())].into(), timeout_ms: None};
+        let at = std::time::Instant::now();
+        match crate::decision::run(home, req, None).await {
+          Ok(_) => ProbeOutcome::Test { ms: at.elapsed().as_millis() as u64, text: "OK".into() }, Err(e) => failed(e.to_string()),
+        }
+      }
+      ProviderProbe::DecisionModels => {
+        let Ok(file) = self.read().await else { return ProbeOutcome::DecisionModels { models: vec![] } };
+        let mut tasks = vec![];
+        for p in file.providers.into_iter().filter(|p| p.enabled && !p.extra.contains_key(SYNCED_FROM_FIELD)) {
+          let key = self.key_for(&p, None).await;
+          if key.is_none() && !is_loopback_url(&p.base_url) {
+            continue;
+          }
+          tasks.push(tokio::task::spawn_blocking(move || discover::decision_models(&decision_probe_http(), &normalized(p), key.as_deref()).unwrap_or_default()));
+        }
+        let mut models = vec![];
+        for task in tasks {
+          if let Ok(found) = task.await {
+            models.extend(found);
+          }
+        }
+        ProbeOutcome::DecisionModels { models }
+      }
       ProviderProbe::Models { provider, key } => {
         let key = self.key_for(&provider, key).await;
         blocking(Box::new(move || match discover::discover(&http(), &normalized(provider), key.as_deref(), &catalog) {
@@ -151,6 +178,13 @@ impl ProviderStore {
 
   async fn apply_action(&self, action: ProviderAction) -> Result<()> {
     match action {
+      ProviderAction::DecisionModel {config,keys} => with_file_lock(&self.file, || async {
+        let mut file=self.read().await.map_err(|_| acpira_shared::decision::DecisionError::Misconfigured)?;
+        crate::decision::update(&file, &config, &self.vault, &keys).await?;
+        file.decision_model=Some(config);
+        file.version=file.version.max(PROVIDERS_VERSION);
+        write_atomic(&self.file,serde_json::to_string_pretty(&file)?.as_bytes(),None).await
+      }).await,
       ProviderAction::Save { provider, key } => {
         let id = self.edit(|file| save(file, provider)).await?;
         // The host's own entry an older helper kept aside is replaced by this save, and its key with it
@@ -170,6 +204,7 @@ impl ProviderStore {
         self
           .edit(|file| {
             file.providers.retain(|p| p.id != id);
+            unlink_decision_source(file, &id);
             // Search that went through this source goes back to DeepSeek's own API
             if file.web_search_via.as_deref() == Some(id.as_str()) {
               file.web_search_via = None;
@@ -325,16 +360,43 @@ fn http() -> ureq::Agent {
   .into()
 }
 
+/// Short-timeout client for listing decision models across sources without stalling the Behavior tab
+fn decision_probe_http() -> ureq::Agent {
+  crate::net_proxy::ureq_config(
+    ureq::Agent::config_builder()
+      .http_status_as_error(false)
+      .timeout_connect(Some(std::time::Duration::from_secs(3)))
+      .timeout_global(Some(std::time::Duration::from_secs(5)))
+      .user_agent(format!("acpira/{}", acpira_shared::version::VERSION)),
+  )
+  .build()
+  .into()
+}
+
+fn is_loopback_url(raw: &str) -> bool {
+  reqwest::Url::parse(raw).ok().and_then(|u| u.host_str().map(str::to_owned)).is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]"))
+}
+
 /// A form draft as the file would hold it (trimmed URL)
 fn normalized(mut p: Provider) -> Provider {
   p.base_url = p.base_url.trim().trim_end_matches('/').to_owned();
   p
 }
 
+fn unlink_decision_source(file: &mut ProvidersFile, id: &str) {
+  if let Some(c) = &mut file.decision_model {
+    for slot in [&mut c.primary, &mut c.fallback] {
+      if slot.as_ref().and_then(|e| e.via.as_deref()) == Some(id) { *slot = None; }
+    }
+  }
+}
+
 /// Validate and insert / replace one entry; returns its id
 fn save(file: &mut ProvidersFile, mut p: Provider) -> Result<String> {
   // The page sends back what it was shown, `hasKey` included; that is not part of the file
   p.extra.remove("hasKey");
+  // A source editable by a paired device must not silently retarget an authorized decision.
+  if file.providers.iter().any(|old| old.id == p.id && old.base_url != p.base_url) { unlink_decision_source(file, &p.id); }
   // A source another machine brought here becomes this machine's own once edited here, so that machine's next push
   // leaves it alone (`remote/host_models.rs`)
   p.extra.remove(SYNCED_FROM_FIELD);

@@ -550,7 +550,7 @@ const HOST_LAYERS: Record<string, number> = {
   // L04: agent registry, spawn, config, pool & installer
   'acp/agents': 4,
   // L05: account isolation, vault & remote seam
-  accounts: 5, remote_seam: 5,
+  accounts: 5, remote_seam: 5, decision: 5,
   // L06: providers, shared config, handoff & local hooks
   providers: 6, shared_config: 6, handoff: 6, hooks: 6,
   // L07: transcript normalization, probing, usage analytics, relay wire/roster, workspace seam & source control

@@ -11,6 +11,7 @@ mod agent_process;
 mod bridge;
 mod builtin_agent;
 mod compaction;
+mod decision;
 #[cfg(target_os = "macos")]
 mod computer;
 mod failures;

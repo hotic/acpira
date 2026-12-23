@@ -13,6 +13,7 @@ pub mod compact;
 pub mod compact_data;
 pub mod config;
 pub mod context;
+pub mod decision;
 pub mod defs;
 pub mod dispatch;
 pub mod frames;

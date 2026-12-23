@@ -230,9 +230,12 @@ pub fn parse_entry(e: &Value) -> Option<Listed> {
     None
   };
   let methods = strings(e.get("supportedGenerationMethods"));
+  let api_types = strings(e.get("api_types"));
+  let decision_only = !api_types.is_empty() && api_types.iter().all(|t| matches!(t.as_str(), "systemone" | "decisions" | "gemini-decisions"));
   let lower = id.to_lowercase();
   let not_chat = kind == "embeddings"
     || kind == "embedding"
+    || decision_only
     || (!methods.is_empty() && !methods.iter().any(|m| m == "generatecontent"))
     || (caps.iter().any(|c| c == "embedding") && !caps.iter().any(|c| c == "completion"))
     || ["embed", "whisper", "tts", "dall-e", "moderation", "rerank"].iter().any(|w| lower.contains(w));
@@ -526,4 +529,75 @@ pub fn probe_at(http: &ureq::Agent, catalog: &Catalog, servers: &[(&'static str,
     }
   }
   out
+}
+
+/// Decision-capable entries declared in `api_types` (`systemone`, `decisions`, `gemini-decisions`).
+/// Returns `(protocol, id, display_name, dedicated)` where `dedicated` means the model only serves decision APIs.
+pub fn parse_decision_entry(e: &Value) -> Vec<(acpira_shared::decision::DecisionProtocol, String, Option<String>, bool)> {
+  use acpira_shared::decision::DecisionProtocol as P;
+  let api_types = strings(e.get("api_types"));
+  if api_types.is_empty() {
+    return vec![];
+  }
+  let mut protocols = vec![];
+  if api_types.iter().any(|t| t == "systemone") {
+    protocols.push(P::Systemone);
+  }
+  if api_types.iter().any(|t| matches!(t.as_str(), "decisions" | "gemini-decisions")) {
+    protocols.push(P::GeminiDecisions);
+  }
+  if protocols.is_empty() {
+    return vec![];
+  }
+  let Some(id) = e
+    .get("id")
+    .or_else(|| e.get("model"))
+    .or_else(|| e.get("name"))
+    .and_then(Value::as_str)
+    .map(|s| s.strip_prefix("models/").unwrap_or(s).trim().to_owned())
+    .filter(|s| !s.is_empty())
+  else {
+    return vec![];
+  };
+  let name = ["/display_name", "/displayName", "/name"]
+    .iter()
+    .filter_map(|p| e.pointer(p).and_then(Value::as_str))
+    .map(|n| n.strip_prefix("models/").unwrap_or(n).trim())
+    .find(|n| !n.is_empty() && *n != id)
+    .map(str::to_owned);
+  let dedicated = api_types.iter().all(|t| matches!(t.as_str(), "systemone" | "decisions" | "gemini-decisions"));
+  protocols.into_iter().map(|p| (p, id.clone(), name.clone(), dedicated)).collect()
+}
+
+/// Decision-capable models advertised by one source's model list, dedicated decision models first
+pub fn decision_models(http: &ureq::Agent, provider: &Provider, api_key: Option<&str>) -> Result<Vec<acpira_shared::decision::DecisionOption>, LlmError> {
+  let raw = list_raw(http, provider, api_key)?;
+  let mut found: Vec<_> = raw.iter().flat_map(parse_decision_entry).collect();
+  found.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.1.cmp(&b.1)));
+  found.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+  Ok(found
+    .into_iter()
+    .map(|(protocol, id, name, _)| acpira_shared::decision::DecisionOption { provider: provider.id.clone(), protocol, id, name })
+    .collect())
+}
+
+#[cfg(test)]
+mod decision_tests {
+  use super::*;
+  use acpira_shared::decision::DecisionProtocol as P;
+
+  #[test]
+  fn detects_decision_api_types_and_keeps_dedicated_models_out_of_chat() {
+    let clef = json!({ "id": "clef-2", "name": "Clef 2", "api_types": ["systemone"] });
+    let luna = json!({ "id": "gpt-6-luna", "displayName": "GPT-6 Luna", "api_types": ["chat_completions", "responses", "decisions"] });
+    let plain = json!({ "id": "plain-chat", "api_types": ["chat_completions"] });
+
+    assert!(parse_entry(&clef).unwrap().not_chat);
+    assert!(!parse_entry(&luna).unwrap().not_chat);
+    assert!(!parse_entry(&plain).unwrap().not_chat);
+
+    assert_eq!(parse_decision_entry(&clef), vec![(P::Systemone, "clef-2".into(), Some("Clef 2".into()), true)]);
+    assert_eq!(parse_decision_entry(&luna), vec![(P::GeminiDecisions, "gpt-6-luna".into(), Some("GPT-6 Luna".into()), false)]);
+    assert!(parse_decision_entry(&plain).is_empty());
+  }
 }

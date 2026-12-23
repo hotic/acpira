@@ -102,7 +102,8 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     // endpoint for its models or a one-line test, and a device may add, edit or remove a source and its models. A key
     // typed on the device goes to the computer's secret store once and never comes back. The agent-wide switches
     // (approval, raw mode, search, compaction, side-job model) stay on the computer
-    W::Providers | W::ProviderProbe { .. } => true,
+    W::Providers => true,
+    W::ProviderProbe { probe, .. } => matches!(probe, crate::providers::ProviderProbe::Models { .. } | crate::providers::ProviderProbe::Check { .. } | crate::providers::ProviderProbe::Test { .. } | crate::providers::ProviderProbe::Local),
     W::ProviderAction { action } => matches!(action, ProviderAction::Save { .. } | ProviderAction::Delete { .. }),
     // The SSH hosts' state, read only: the list draws each host folder's alias and status from it, and a new session in
     // a host folder picks its agent by the host's run mode. Adding, changing and browsing hosts stay on the computer
@@ -581,6 +582,9 @@ mod tests {
     assert!(allowed(json!({ "type": "localDir", "path": "~/code", "seq": 2 })));
     assert!(allowed(json!({ "type": "categoryOp", "op": "editProject", "cwd": "/a", "primary": "/b", "name": "Both", "extra": ["/a"] })));
     assert!(allowed(json!({ "type": "providers" })));
+    assert!(!allowed(json!({"type":"providerProbe","id":"p","probe":{"kind":"decisionTest"}})));
+    assert!(!allowed(json!({"type":"providerProbe","id":"p","probe":{"kind":"decisionModels"}})));
+    assert!(!allowed(json!({"type":"providerAction","action":{"kind":"decisionModel","config":{}}})));
     assert!(allowed(json!({ "type": "providerProbe", "id": "p", "probe": { "kind": "local" } })));
     let source = json!({ "id": "", "name": "Gateway", "preset": "custom", "format": "openai-chat", "baseUrl": "https://x/v1",
       "fullUrl": false, "enabled": true, "models": [] });

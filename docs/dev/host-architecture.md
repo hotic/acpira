@@ -87,9 +87,11 @@ What the engine (`rust/`) and its shells cannot give back from a quick look. Age
 
 ## Accounts and quota
 
-- Codex, Claude, Antigravity and Droid logins live in private CLI homes `~/.acpira/accounts/<agent>/<uuid>`. Stores re-read inside the lock before each change, so an id another host removed stays gone; a removed local account goes to `accounts-dismissed.json`.
+- Codex, Claude, Antigravity and Droid use private homes `~/.acpira/accounts/<agent>/<uuid>`. Locked re-reads preserve deletions; local removals enter `accounts-dismissed.json`.
 - Quota: a 429 pauses that account even against forced reads, shared by every host via `quota-cache.json`; Claude Code 2.1.284 pauses the same endpoint. The plan re-reads each time: Claude Code 2.1.292 keeps its login-time `subscriptionType` across token refreshes.
-- Keychain unlock runs in a host terminal: the password never passes through Acpira (`keychain.rs`).
+- A host terminal unlocks Keychain; Acpira never sees the password (`keychain.rs`).
+
+- Neither SSH mirror carries decision settings or dedicated keys: only the owning engine authorizes calls.
 
 ## Remote access gateway
 

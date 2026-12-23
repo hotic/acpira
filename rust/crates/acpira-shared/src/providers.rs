@@ -80,6 +80,8 @@ pub const SCRATCH_PLACES: [&str; 3] = ["data", "project", "off"];
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersFile {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub decision_model: Option<crate::decision::DecisionModelConfig>,
   #[serde(default)]
   pub version: u32,
   #[serde(default)]
@@ -541,6 +543,10 @@ pub struct ProviderView {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersView {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub decision_model: Option<crate::decision::DecisionModelConfig>,
+  #[serde(default)]
+  pub decision_keys: Vec<String>,
   pub providers: Vec<ProviderView>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
@@ -589,6 +595,9 @@ pub struct ProvidersView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ProviderProbe {
+  DecisionTest,
+  /// Decision-capable models advertised by enabled local sources (`api_types`)
+  DecisionModels,
   /// The source's models with their metadata (free: reads the model list)
   Models {
     provider: Provider,
@@ -615,6 +624,7 @@ pub enum ProviderProbe {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ProbeOutcome {
+  DecisionModels { models: Vec<crate::decision::DecisionOption> },
   Models { models: Vec<ProviderModel> },
   Check { count: usize },
   Test { ms: u64, text: String },
@@ -636,6 +646,7 @@ pub struct LocalSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ProviderAction {
+  DecisionModel { config: crate::decision::DecisionModelConfig, #[serde(default)] keys: BTreeMap<String, String> },
   /// Insert, or replace the entry with the same id; an empty id gets one made from the name. `key`: absent keeps the
   /// stored key, empty removes it
   Save {
