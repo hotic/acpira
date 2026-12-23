@@ -550,6 +550,7 @@ impl AcpSession {
         trim: true,
         readable: self.reads_itself(),
         reserved_bytes: prompt_text_bytes(&prepared.blocks),
+        policy: Some(self.deps.policy.as_ref()),
       };
       match history_context(&self.id, &turns, proc, &self.deps.blobs, &self.file_reader(None).await, caps, spec).await {
         Ok(h) => fork_history = h,

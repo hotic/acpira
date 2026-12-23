@@ -717,6 +717,11 @@ impl RecordSource for AcpSession {
     self.cwd.clone()
   }
 
+  fn record_lineage(&self) -> crate::store::record::SessionLineageHead {
+    let c = self.core.lock();
+    crate::store::record::SessionLineageHead { title: Self::title_of(&c), forked_from: c.lineage.forked_from.clone() }
+  }
+
   fn record_json(&self) -> Vec<u8> {
     let c = self.core.lock();
     let turns = TurnsRef { turns: &c.state.turns, pending: c.pending_prompt.as_ref() };

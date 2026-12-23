@@ -245,14 +245,12 @@ pub struct Handoff<'a> {
   pub readable: bool,
   /// Non-image wire text bytes already used by the current prompt so history + current message share one budget
   pub reserved_bytes: usize,
+  /// Optional live-session lookup so lineage resolution reads in-memory ancestors before falling back to the store
+  pub policy: Option<&'a dyn crate::acp::session::SessionPolicy>,
 }
 
-/// How an agent that can read its own session gets back what the handoff clipped or left out
-fn read_pointer(session_id: &str) -> String {
-  let link = session_link(session_id);
-  format!(
-    "This conversation is the Acpira session {link}. read_session {{session: \"{link}\", from, to, detail: \"full\"}} returns any of its turns in full, tool output included; search_sessions {{session: \"{link}\", query}} finds text in it."
-  )
+fn header_overhead(lead: &str, omit_note: &str, pointer: Option<&str>, uri: &str) -> usize {
+  lead.len() + omit_note.len() + pointer.map_or(0, |p| p.len() + 1) + uri.len() + 20
 }
 
 /// The lead with the notes a fork's history needs. Turns another agent ran come with that agent's tool names and an
@@ -507,9 +505,13 @@ pub async fn history_context(
   let lead = handoff_lead(spec.lead, spec.fork, all, &numbers);
   let omit_note = |n: u32| format!("\n{n} earlier turns were omitted to fit the size limit.");
   let last = rounds.last().copied().unwrap_or(0);
-  let pointer = if spec.readable { read_pointer(session_id) } else { String::new() };
+  let lineage = match spec.fork {
+    Some(fork) if spec.readable => super::lineage::resolve_store_lineage(session_id, fork, &numbers, blobs, spec.policy).await,
+    _ => None,
+  };
+  let pointer = if spec.readable { super::lineage::read_pointer(session_id, lineage.as_ref()) } else { String::new() };
   let uri = format!("acpira://history/{session_id}");
-  let header_overhead = lead.len() + omit_note(last).len() + if spec.readable { pointer.len() + 1 } else { 0 } + uri.len() + 20;
+  let header_overhead = header_overhead(&lead, &omit_note(last), spec.readable.then_some(pointer.as_str()), &uri);
   let total_cap = EDIT_CONTEXT_MAX_BYTES as i64 - spec.reserved_bytes as i64;
   // Reserve room for recent earlier attachments when the history carries any, so large turns slim down instead of
   // starving a small attachment label or text payload
@@ -671,5 +673,22 @@ mod tests {
     assert!(
       select_history(&src, "/repo", true, HistoryBudget { history_budget: -60_000, reserved_bytes: 155 * 1024, header_overhead: 512 }).is_none()
     );
+  }
+
+  #[test]
+  fn non_fork_read_pointer_and_overhead_are_unchanged() {
+    let pointer = super::lineage::read_pointer("session-1", None);
+    assert_eq!(
+      pointer,
+      "This conversation is the Acpira session acpira://session/session-1. read_session {session: \"acpira://session/session-1\", from, to, detail: \"full\"} returns any of its turns in full, tool output included; search_sessions {session: \"acpira://session/session-1\", query} finds text in it."
+    );
+    let lead = "Conversation before the edited message above follows as JSON.";
+    let omit = "\n2 earlier turns were omitted to fit the size limit.";
+    let uri = "acpira://history/session-1";
+    let base_oh = header_overhead(lead, omit, Some(&pointer), uri);
+    assert_eq!(base_oh, lead.len() + omit.len() + pointer.len() + 1 + uri.len() + 20);
+    assert_eq!(header_overhead(lead, omit, None, uri), lead.len() + omit.len() + uri.len() + 20);
+    let longer = format!("{pointer} Forked from root session acpira://session/root-1 (\"Main\", turn 1).");
+    assert_eq!(header_overhead(lead, omit, Some(&longer), uri) - base_oh, longer.len() - pointer.len());
   }
 }
