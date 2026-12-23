@@ -1,14 +1,16 @@
 <p align="center">
-  <img src="media/icon.png" alt="" width="96" height="96">
+  <img src="media/readme/app-icon.png" alt="" width="120" height="120">
 </p>
 <h1 align="center">Acpira</h1>
 <p align="center"><strong>A native workbench for coding agents.</strong></p>
 
 <p align="center">
+  <a href="https://github.com/hotic/acpira/releases/latest"><img src="https://img.shields.io/github/v/release/hotic/acpira?label=Release&amp;color=2F81F7" alt="Release"></a>
+  <a href="https://testflight.apple.com/join/8Jt98JRD"><img src="https://img.shields.io/badge/iOS-TestFlight-007AFF" alt="iOS: TestFlight"></a>
+  <a href="https://github.com/hotic/acpira/releases/latest"><img src="https://img.shields.io/badge/Android-APK-3DDC84" alt="Android: APK"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=hotic.acpira"><img src="https://vsmarketplacebadges.dev/version/hotic.acpira.svg?label=VS%20Marketplace&amp;color=007ACC" alt="VS Marketplace"></a>
   <a href="https://open-vsx.org/extension/hotic/acpira"><img src="https://img.shields.io/open-vsx/v/hotic/acpira?label=Open%20VSX&amp;color=C160EF" alt="Open VSX"></a>
   <a href="https://plugins.jetbrains.com/plugin/34192-acpira"><img src="https://img.shields.io/jetbrains/plugin/v/34192?label=JetBrains&amp;color=FE315D" alt="JetBrains Plugin"></a>
-  <a href="https://github.com/hotic/acpira/releases/latest"><img src="https://img.shields.io/badge/Android-APK-3DDC84" alt="Android: APK"></a>
-  <a href="https://testflight.apple.com/join/8Jt98JRD"><img src="https://img.shields.io/badge/iOS-TestFlight-007AFF" alt="iOS: TestFlight"></a>
 </p>
 
 Acpira is built on [ACP](https://agentclientprotocol.com) with a Rust core. It runs Claude Code and Codex on your own login and their own harness, or its built-in agent on any model API. The same engine powers a native desktop app, extensions for VS Code, Cursor, and IntelliJ IDEA, and paired phone apps for iPhone and Android.
