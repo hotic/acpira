@@ -111,10 +111,10 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Hooks
 
-- For every agent: `acp/session/plugin_hooks.rs`. `tool.before` / `tool.after` see Acpira's own MCP tools only; an external CLI's tools never pass the engine (its requests go to `permission`).
-- Chained: each process sees the payload as the previous left it. No answer loosens what the user decided: `permission` can deny or force a card (even under yolo), never approve.
-- `prompt` runs after the workspace's `beforePrompt`; a `redirect` is not redirected again. `session.mcp` never shows Acpira's own server, which always stays; `agent.launch` never shows the account layer's variables, and a session declaring it never takes a warm process.
-- `transcript`: a root thought or reply is offered once the next block or the turn's end seals it, not on replay. Answers only split and retype the same words (`reclassify.rs`), so the record keeps the agent's words. An elicitation without a tool call never seals the thought before it.
+- External CLI tools reach `permission`, not MCP `tool.before/after` (`acp/session/plugin_hooks.rs`). Chained hooks see prior changes; permission can deny or force a card, never approve.
+- Plugin `prompt` follows workspace `beforePrompt`; redirects cannot redirect again. `session.mcp` hides the engine server. `agent.launch` hides account variables and precludes warm reuse.
+- `transcript` splits/retypes sealed root replies and thoughts, preserving words. Replay skips it; elicitation alone does not seal a thought (`reclassify.rs`).
+- `model/decide`: state and 1–32 questions, no endpoint or key. Off sends nothing. Enabling the owner’s decision model enables rules and skill suggestions unless `allowHooks` or `skillRouting.enabled` is explicitly false. After-turn rules receive audited metadata only.
 
 ## Built-in agent hooks
 

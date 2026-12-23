@@ -241,7 +241,7 @@ declare module '@acpira/plugin' {
     };
     // One call through the built-in agent's models: `{ prompt, system, model, maxTokens, images: [{ mimeType, data }] }`,
     // answered `{ text, model, usage }`
-    model: { generate(params: string | Record<string, unknown>): Promise<any> };
+    model: { generate(params: string | Record<string, unknown>): Promise<any>; decide(params: { state: string; questions: Record<string, string>; timeoutMs?: number }): Promise<{ scores: Record<string, number> }> };
     providers: { set(providers: unknown[]): Promise<unknown> };
     // Accounts this plugin lists beside the user's own, for agents Acpira keeps accounts for; each call replaces the last list
     accounts: { set(accounts: PluginAccount[]): Promise<{ accounts: number }> };

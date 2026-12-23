@@ -228,6 +228,11 @@ impl Api {
           None => json!({ "timedOut": true }),
         })
       }
+      "model/decide" => {
+        let req = serde_json::from_value(params).map_err(|_| bad("Invalid decision request"))?;
+        let scores = crate::decision::run(&self.agent_home, req, None).await.map_err(|e| RpcError::new(-32000, e.to_string()))?;
+        Ok(json!({ "scores": scores }))
+      }
       "model/generate" => {
         let prompt = params.get("prompt").and_then(Value::as_str).ok_or_else(|| bad("`prompt` is needed"))?;
         let system = params.get("system").and_then(Value::as_str).unwrap_or_default();

@@ -102,7 +102,7 @@ class Plugin:
             "set": lambda view=None, **params: r("view/set", {**(view if isinstance(view, dict) else {}), **params}),
             "delete": lambda id: r("view/delete", {"id": id}),
         })
-        self.model = _Calls({"generate": lambda prompt, **rest: r("model/generate", {"prompt": prompt, **rest})})
+        self.model = _Calls({"decide": lambda params: r("model/decide", params), "generate": lambda prompt, **rest: r("model/generate", {"prompt": prompt, **rest})})
         self.providers = _Calls({"set": lambda providers: r("providers/set", {"providers": providers})})
         self.accounts = _Calls({"set": lambda accounts: r("accounts/set", {"accounts": accounts})})
         self.relays = _Calls({

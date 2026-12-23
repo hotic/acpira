@@ -222,6 +222,7 @@ export function plugin(options = {}) {
       delete: id => request('view/delete', { id }),
     },
     model: {
+      decide: params => request('model/decide', params),
       generate: params => request('model/generate', typeof params === 'string' ? { prompt: params } : params),
     },
     providers: {
