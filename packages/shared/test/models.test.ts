@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyModelSources } from '../modelSources';
 import type { SessionOption } from '../transcript';
-import { agentBrand, familyHidden, findFusionVariant, findVariant, fusionLabel, groupModels, hasEmbeddedEfforts, modelBrand, optionBrand, parseFusionName, parseModelName, setFamilyVisible, setProviderBrands, variantLabel, visibleOptions } from '../models';
+import { agentBrand, brandColor, familyHidden, findFusionVariant, findVariant, fusionLabel, groupModels, hasEmbeddedEfforts, modelBrand, optionBrand, parseFusionName, parseModelName, setFamilyVisible, setProviderBrands, variantLabel, visibleOptions } from '../models';
 
 // Real name samples issued by Devin (measured via pnpm probe devin), covering all suffix combinations
 const DEVIN = [
@@ -363,6 +363,15 @@ describe('modelBrand', () => {
   it('matches on word boundaries only', () => {
     expect(modelBrand('Glmer 1')).toBeUndefined();
     expect(modelBrand('Adaptation X')).toBeUndefined();
+  });
+});
+
+describe('brandColor', () => {
+  it('gives Meta and its Llama line the bright blue, not the neutral ink', () => {
+    expect(brandColor('meta')).toBe('#0081FB');
+    // llama resolves to its own brand key (it only borrows the Meta mark), so it needs the entry too
+    expect(brandColor('llama')).toBe('#0081FB');
+    expect(brandColor('unknown')).toBeUndefined();
   });
 });
 

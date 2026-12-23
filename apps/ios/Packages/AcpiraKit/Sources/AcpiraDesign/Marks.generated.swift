@@ -157,6 +157,8 @@ public enum VendorMarks {
     "stepfun": 0x005aff,
     "baichuan": 0xff6933,
     "ibm": 0x0f62fe,
+    "meta": 0x0081fb,
+    "llama": 0x0081fb,
     "arcee": 0x008c8c,
     "upstage": 0x908af9,
     "dbrx": 0xee3d2c,

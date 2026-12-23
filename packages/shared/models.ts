@@ -377,12 +377,13 @@ export function modelBrand(id: string, name?: string, agent?: string): string | 
 // A vendor's own colour (@lobehub/icons' COLOR_PRIMARY, the backdrop of its official avatar), for a mark that should read
 // as that vendor at a glance: the built-in agent's sidekick. OpenAI takes ChatGPT's green and Gemini the base of its colour
 // logo (BRAND_LAYERS paints the rest); logos that are black or white by design (Grok, Kimi, Cursor, Windsurf …) and
-// primaries too dark to show on a dark page (under 3:1 against it: Meta, ByteDance, Hunyuan, TII) are absent: their mark
-// keeps the neutral ink
+// primaries too dark to show on a dark page (under 3:1 against it: ByteDance, Hunyuan, TII) are absent: their mark
+// keeps the neutral ink. Meta takes its bright blue (#0081FB, 4.85:1 on a dark page), not the dark primary #0064D2;
+// llama borrows the Meta mark (MARK_ALIAS), so it takes the same blue
 const BRAND_COLOR: Record<string, string> = {
   claude: '#D97757', openai: '#10A37F', gemini: '#3186FF', zhipu: '#3859FF', nvidia: '#74B71B', perplexity: '#22B8CD', deepseek: '#4D6BFE', qwen: '#615CED',
   mistral: '#FA520F', minimax: '#F23F5D', cloudflare: '#F38020', ai21: '#E91E63', microsoft: '#00A4EF',
-  wenxin: '#167ADF', stepfun: '#005AFF', baichuan: '#FF6933', ibm: '#0F62FE',
+  wenxin: '#167ADF', stepfun: '#005AFF', baichuan: '#FF6933', ibm: '#0F62FE', meta: '#0081FB', llama: '#0081FB',
   arcee: '#008C8C', upstage: '#908AF9', dbrx: '#EE3D2C',
 };
 
