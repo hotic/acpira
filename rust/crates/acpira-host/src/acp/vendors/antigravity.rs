@@ -64,6 +64,11 @@ pub fn steers_by_prompt(init: &Value) -> bool {
   init.pointer("/agentInfo/version").and_then(Value::as_str).and_then(super::steering::version_triple).is_some_and(|v| v >= (1, 5, 0))
 }
 
+/// 1.6.3 can keep `session/prompt` open after the model's final reply while a background command runs.
+pub(crate) fn holds_background_prompt(init: &Value) -> bool {
+  init.pointer("/agentInfo/version").and_then(Value::as_str).and_then(super::steering::version_triple).is_some_and(|v| v >= (1, 6, 3))
+}
+
 /// The refusal of a prompt sent while the running one waits on a permission or question card (1.5.12: `Can't add this
 /// prompt to session <id>: the running prompt is waiting for a permission or question answer; answer it or send
 /// session/cancel, then send this prompt again`)

@@ -1,4 +1,4 @@
-//! Antigravity (`agy` 1.5.16) native subagent and `/swarm` metadata read from disk.
+//! Antigravity native transcript, subagent and `/swarm` metadata read from disk.
 //!
 //! `agy acp` forwards child tool calls on the root stream under `<child_uuid>:<inner_call_id>` without ACP subagent
 //! lifecycle events, and writes every child's identity, swarm roster, plan summary and board posts under:
@@ -67,6 +67,51 @@ pub fn brain_dir(gemini_dir: Option<&Path>) -> PathBuf {
     _ => home_dir().join(".gemini"),
   };
   root.join("antigravity-cli").join("brain")
+}
+
+/// agy 1.6.3 can hold the prompt open across a finished reply until a background command exits.
+/// Match the last native step to the *whole* streamed message. Each newly parked command also needs
+/// its own native receipt: a model can quote a receipt, and a parallel tool may still be in flight.
+pub(crate) fn background_reply(brain: &Path, sid: &str, since: i64, step: u64, text: &str, commands: &[String]) -> bool {
+  if !safe_id(sid) {
+    return false;
+  }
+  let path = brain.join(sid).join(".system_generated/logs/transcript.jsonl");
+  let Some(log) = read_tail(&path, ROOT_LOG_TAIL_BYTES) else { return false };
+  let mut lines = log.lines().rev().filter(|s| !s.trim().is_empty());
+  let Some(last) = lines.next().and_then(|s| serde_json::from_str::<Value>(s).ok()) else { return false };
+  // Native timestamps have second precision.
+  let fresh = |v: &Value| v["created_at"].as_str().and_then(acpira_shared::time::ms_of_iso).is_some_and(|ms| ms / 1000 >= since / 1000);
+  if !fresh(&last) || last["step_index"] != step || last["source"] != "MODEL" || last["type"] != "PLANNER_RESPONSE"
+    || last["status"] != "DONE" || !(last["tool_calls"].is_null() || last["tool_calls"].as_array().is_some_and(Vec::is_empty))
+    || last["content"].as_str().map(str::trim) != Some(text.trim())
+  {
+    return false;
+  }
+  let mut commands: Vec<_> = commands.iter().map(String::as_str).collect();
+  for line in lines {
+    if commands.is_empty() {
+      break;
+    }
+    if !line.contains("Tool is running as a background task") {
+      continue;
+    }
+    let Ok(row) = serde_json::from_str::<Value>(line) else { continue };
+    if !fresh(&row) || row["source"] != "MODEL" || row["type"] != "GENERIC" || row["status"] != "RUNNING" {
+      continue;
+    }
+    let (Some(index), Some(content)) = (row["step_index"].as_u64(), row["content"].as_str()) else { continue };
+    let receipt = format!("Tool is running as a background task with task id: {sid}/task-{index}\nTask Description: ");
+    // CommandLine can span lines. Match it in full, up to the CLI's final log link.
+    if index < step && let Some((_, body)) = content.split_once('\n')
+      && let Some(desc) = body.strip_prefix(&receipt)
+      && let Some((cmd, _)) = desc.rsplit_once("\nTask logs are available at: ")
+      && let Some(i) = commands.iter().position(|&target| target == cmd)
+    {
+      commands.swap_remove(i);
+    }
+  }
+  commands.is_empty()
 }
 
 /// Extracts the roster name from `agy`'s swarm descriptor role (`"Swarm Worker (core)"` → `"core"`)
@@ -686,6 +731,40 @@ fn extract_child_final_reply(lines: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn background_reply_needs_native_command_receipts_and_a_complete_matching_tail() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("sid/.system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let path = logs.join("transcript.jsonl");
+    let stamp = "2026-12-01T00:00:00Z";
+    let since = acpira_shared::time::ms_of_iso(stamp).unwrap() + 123;
+    let task = json!({"source":"MODEL","step_index":5,"type":"GENERIC","status":"RUNNING","created_at":stamp,
+      "content":"Created At: now\nTool is running as a background task with task id: sid/task-5\nTask Description: cd dir\nmake\nTask logs are available at: file:///tmp/task.log"});
+    let done = json!({"source":"MODEL","step_index":6,"type":"PLANNER_RESPONSE","status":"DONE","created_at":stamp,"content":"Started."});
+    let cmds = ["cd dir\nmake".to_owned()];
+    let matches = || background_reply(dir.path(), "sid", since, 6, "Started.", &cmds);
+    std::fs::write(&path, format!("{task}\n{done}\n")).unwrap();
+    assert!(matches());
+    assert!(!background_reply(dir.path(), "sid", since, 6, "Start", &cmds));
+    assert!(!background_reply(dir.path(), "sid", since, 7, "Started.", &cmds));
+    assert!(!background_reply(dir.path(), "sid", since + 1000, 6, "Started.", &cmds));
+    assert!(!background_reply(dir.path(), "sid", since, 6, "Started.", &["cd dir".into()]));
+    assert!(!background_reply(dir.path(), "sid", since, 6, "Started.", &[cmds[0].clone(), cmds[0].clone()]));
+    let mut more = done.clone();
+    more["tool_calls"] = json!([{"name":"run_command"}]);
+    std::fs::write(&path, format!("{task}\n{more}\n")).unwrap();
+    assert!(!matches());
+    std::fs::write(&path, format!("{task}\n{done}\n{{")).unwrap();
+    assert!(!matches());
+    let mut quote = task.clone();
+    quote["type"] = json!("PLANNER_RESPONSE");
+    std::fs::write(&path, format!("{quote}\n{done}\n")).unwrap();
+    assert!(!matches());
+  }
 
   #[test]
   fn reads_swarm_members_plan_board_and_incremental_updates() {

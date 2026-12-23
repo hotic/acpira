@@ -1,6 +1,7 @@
 //! The turn itself: prompt, settle and cancel. The follow-up queue, usage snapshots, update routing, compaction policy,
 //! the automatic account switch and plan execution are further `impl AcpSession` blocks in sibling modules
 
+mod agy;
 pub(super) mod droid;
 mod droid_compact;
 mod settle;
@@ -17,7 +18,6 @@ use acpira_shared::turn_settings::capture_turn_settings;
 use crate::acp::session::attachments::{PreparedPrompt, prepare_prompt, preview_attachment, prompt_caps_of};
 use crate::acp::session::compaction::{CompactionCompletion, is_compact_command};
 use crate::acp::session::edit::{Handoff, HistoryContext, fork_lineage_block, history_context, prompt_text_bytes};
-use crate::acp::session::turn_usage::add_wire_usage;
 use crate::acp::session::{AcpSession, Core};
 use crate::acp::transcript::normalize::{activity_of, apply_goal};
 use crate::acp::transport::process::AgentProcess;
@@ -279,12 +279,19 @@ impl AcpSession {
         if let Some(id) = turn_id.filter(|_| crate::acp::session::edit::rewinds(&p.init)) {
           params["_meta"]["acpira/turn"] = Value::String(id);
         }
-        let send = self.send_prompt(p, params);
-        if let Some(model) = accepted.before.config.get("model").filter(|m| m.starts_with("gemini-"))
+        if self.vendor.steers_by_prompt(&p.init) {
+          let Some(answer) = self.send_agy_prompt(&turn, p.clone(), params).await else {
+            // The native reply ended with only background commands; the wire answer follows later.
+            self.finish_turn(&turn, auto, accepted.compacting, Settled { stop: TurnStop::EndTurn, exhausted: false });
+            return;
+          };
+          answer
+        } else if let Some(model) = accepted.before.config.get("model").filter(|m| m.starts_with("gemini-"))
           && let Some(dir) = p.droid_sessions.as_deref().and_then(|d| d.parent())
           && let Some(id) = turn.acp_id.as_deref()
         {
           // The watcher lives exactly as long as this request; a ready ACP answer always wins.
+          let send = self.send_prompt(p, params);
           tokio::pin!(send);
           tokio::select! {
             biased;
@@ -305,7 +312,7 @@ impl AcpSession {
             }
           }
         } else {
-          send.await
+          self.send_prompt(p, params).await
         }
       }
       None => Err(RpcError::internal("no process")),
@@ -358,9 +365,6 @@ impl AcpSession {
     }
   }
 
-  /// The turn's `session/prompt`. On an agent that steers by prompt (`Vendor::steers_by_prompt`) each steer is a prompt
-  /// of its own that answers the one before it at once and owns the rest of the turn (`steer_by_prompt`): the turn
-  /// follows them to the last one's answer, which carries the usage every earlier answer reported
   async fn send_prompt(&self, p: &Arc<AgentProcess>, params: Value) -> Result<Value, RpcError> {
     if self.vendor == Vendor::Codex {
       let c = self.core.lock();
@@ -373,29 +377,7 @@ impl AcpSession {
     if self.vendor.batches_prompts(&p.init) {
       return self.send_droid_batch(p, params).await;
     }
-    if !self.vendor.steers_by_prompt(&p.init) {
-      return p.request("session/prompt", params).await;
-    }
-    let mut answer = p.request_ordered("session/prompt", params).await;
-    let mut earlier = Value::Null;
-    loop {
-      let (mut r, handoff) = answer?;
-      // Under the handoff, so the steer block lands ahead of whatever the steer's own prompt streams
-      let Some(next) = self.land_prompt_steer() else {
-        drop(handoff);
-        add_wire_usage(&mut r, &earlier);
-        return Ok(r);
-      };
-      // A stop that reached the agent ahead of the steer ended only the prompt it stopped: the steer would run on
-      if r.get("stopReason").and_then(Value::as_str) == Some("cancelled")
-        && let Some(sid) = self.core.lock().acp_session_id.clone()
-      {
-        p.notify("session/cancel", json!({ "sessionId": sid }));
-      }
-      drop(handoff);
-      add_wire_usage(&mut earlier, &r);
-      answer = next.await.unwrap_or_else(|_| Err(RpcError::internal("the steer's prompt went without an answer")));
-    }
+    p.request("session/prompt", params).await
   }
 
   /// The `session/prompt` params: the blocks, and the auto-compaction setting as `_meta["acpira/compaction"]`, which

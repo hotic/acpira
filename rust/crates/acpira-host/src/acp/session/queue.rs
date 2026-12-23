@@ -48,7 +48,7 @@ pub(crate) enum PromptSteerEnd {
 /// A steer out as a `session/prompt` of its own (`Vendor::steers_by_prompt`), until the running prompt answers
 pub(crate) struct PromptSteer {
   pub id: String,
-  /// Its prompt's answer, which the turn waits for once the steer has landed (`send_prompt`)
+  /// Its prompt's answer, which the turn waits for once the steer has landed (`send_agy_prompt`)
   pub answer: oneshot::Receiver<PromptAnswer>,
   /// Wakes `steer_entry`, which holds the entry claimed until then
   pub end: oneshot::Sender<PromptSteerEnd>,
@@ -478,7 +478,7 @@ impl AcpSession {
     Ok(())
   }
 
-  /// The running prompt answered (`send_prompt`) while a steer's own prompt was out: the steer joined the turn, which now
+  /// The running prompt answered (`send_agy_prompt`) while a steer's own prompt was out: the steer joined the turn, which now
   /// waits for that prompt's answer. Without one the turn is over, and a steer from here on would start a turn of the
   /// agent's own, so none goes out until the next prompt
   pub(crate) fn land_prompt_steer(&self) -> Option<oneshot::Receiver<PromptAnswer>> {
