@@ -705,12 +705,19 @@ mod tests {
       "options":[{"id":"gemini-4-neon","name":"Gemini Neon"}]}]},"turns":[
       {"role":"agent","usage":{"model":"gemini-4-neon","output":10}},
       {"role":"agent","usage":{"model":"gemini-5-neon","output":7}}],
-      "subagents":[{"id":"child","model":"Gemini Neon","turns":[{"role":"agent","usage":{"output":4}}]}]}"#);
-    let entry = SessionEntry { stamp: (None, 0), claude_aliases_checked: false, agent: d.agent, cwd: d.cwd, turns: d.turns.into_iter().collect() };
+      "subagents":[{"id":"child","model":"Gemini 4 Neon","turns":[{"role":"agent","usage":{"output":4}}]}]}"#);
+    let mut turns: BTreeMap<String, TurnFact> = d.turns.into_iter().collect();
+    turns.insert("old".into(), TurnFact { at: 1, model: Some("gemini-4-neon".into()), name: Some("Gemini 4 Neon".into()), tokens: 5, ..Default::default() });
+    turns.insert("gen5_short".into(), TurnFact { at: 2, model: Some("gemini-5-neon".into()), name: Some("Gemini Neon".into()), tokens: 3, ..Default::default() });
+    let entry = SessionEntry { stamp: (None, 0), claude_aliases_checked: false, agent: d.agent, cwd: d.cwd, turns };
     let v = view_of(&IndexFile { version: VERSION, sessions: HashMap::from([("s".into(), entry)]) });
-    let neon = v.rows.iter().filter(|r| v.models[r.model.unwrap() as usize].name == "Gemini 4 Neon");
-    assert_eq!(neon.map(|r| r.tokens).sum::<u64>(), 14);
-    assert_eq!(v.rows.iter().map(|r| r.tokens).sum::<u64>(), 21);
+    let neon = v.rows.iter().filter(|r| v.models[r.model.unwrap() as usize].name == "Gemini Neon");
+    assert_eq!(neon.map(|r| r.tokens).sum::<u64>(), 19);
+    let gen5_short = v.rows.iter().filter(|r| v.models[r.model.unwrap() as usize].name == "Gemini 5 Neon");
+    assert_eq!(gen5_short.map(|r| r.tokens).sum::<u64>(), 3);
+    let gen5_bare = v.rows.iter().filter(|r| v.models[r.model.unwrap() as usize].name == "gemini-5-neon");
+    assert_eq!(gen5_bare.map(|r| r.tokens).sum::<u64>(), 7);
+    assert_eq!(v.rows.iter().map(|r| r.tokens).sum::<u64>(), 29);
   }
 
   #[test]
