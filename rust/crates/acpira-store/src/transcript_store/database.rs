@@ -87,6 +87,8 @@ impl TranscriptStore {
       state.db = None;
       state.quarantined = true;
     }
+    self.note_file_write();
+    *self.sources_cache.lock() = None;
     self.saves.lock().clear();
     self.file_hashes.lock().clear();
     self.stubs.lock().clear();

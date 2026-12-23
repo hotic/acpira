@@ -25,9 +25,12 @@ use tokio::time::Instant;
 
 use acpira_shared::protocol::{SearchSource, SessionHit};
 
+use crate::db::SessionDb;
 use crate::session_digest::TurnCounter;
-use crate::transcript_store::TranscriptStore;
+use crate::transcript_store::{SearchSource as StoreSource, TranscriptStore};
 
+mod disk;
+mod index;
 mod palette;
 
 /// Context kept before the first match, in display columns (a CJK character counts two), and the whole snippet's length
@@ -124,6 +127,13 @@ impl<'de, T: Deserialize<'de> + IndexedVariant> Deserialize<'de> for Indexed<T> 
   }
 }
 
+/// Record header alone, used when streaming root rows directly from SQLite.
+#[derive(Deserialize)]
+struct LiteHead {
+  #[serde(default)]
+  title: String,
+}
+
 /// Unknown roles and block types still let a record contribute its known parts.
 #[derive(Deserialize)]
 struct LiteRecord {
@@ -213,20 +223,78 @@ struct LiteTool {
 }
 
 /// What a record file looked like when it was read: a changed stamp means read it again
-type Stamp = (Option<SystemTime>, u64);
+pub(super) type Stamp = (Option<SystemTime>, u64);
 
-struct Entry {
-  stamp: Stamp,
+pub(super) struct Entry {
+  pub(super) stamp: Stamp,
   /// Folded title, for terms that only the title carries
-  title: String,
+  pub(super) title: String,
   /// Each message with its whitespace collapsed, and the same text folded; both have the same number of chars
-  messages: Vec<String>,
-  folded: Vec<String>,
+  pub(super) messages: Vec<String>,
+  pub(super) folded: Vec<String>,
   /// The turn each message belongs to, numbered as `read_session` numbers them
-  turns: Vec<u32>,
-  sources: Vec<SearchSource>,
+  pub(super) turns: Vec<u32>,
+  pub(super) sources: Vec<SearchSource>,
   // Kept separate so tool targets cannot leak into the conversation-only APIs.
-  tools: Vec<String>,
+  pub(super) tools: Vec<String>,
+  pub(super) tools_folded: Vec<String>,
+  /// Bitmask of present sources: bit 0 = User, bit 1 = Reply, bit 2 = Tool.
+  pub(super) source_mask: u8,
+  /// True when any text carries an exotic Unicode case-fold or UTF-8 byte-length drift on folding.
+  pub(super) has_exotic_fold: bool,
+  pub(crate) grams: index::DocGrams,
+}
+
+impl Entry {
+  pub(super) fn from_parts(
+    stamp: Stamp,
+    title: String,
+    messages: Vec<String>,
+    folded: Vec<String>,
+    turns: Vec<u32>,
+    sources: Vec<SearchSource>,
+    tools: Vec<String>,
+  ) -> Self {
+    let mut source_mask = 0u8;
+    for &src in &sources {
+      source_mask |= match src {
+        SearchSource::User => 1,
+        SearchSource::Reply => 2,
+        SearchSource::Tool => 4,
+      };
+    }
+    if !tools.is_empty() {
+      source_mask |= 4;
+    }
+    let tools_folded: Vec<String> = tools.iter().map(|t| fold(t)).collect();
+    let has_exotic_fold = messages.iter().any(|m| !m.is_ascii() && m.chars().any(index::is_exotic_fold))
+      || tools.iter().any(|t| !t.is_ascii() && t.chars().any(index::is_exotic_fold));
+    let mut entry = Self {
+      stamp,
+      title,
+      messages,
+      folded,
+      turns,
+      sources,
+      tools,
+      tools_folded,
+      source_mask,
+      has_exotic_fold,
+      grams: index::DocGrams::default(),
+    };
+    entry.grams = index::extract_doc_grams(&entry);
+    entry
+  }
+
+  #[inline]
+  pub(super) fn has_source(&self, source: SearchSource) -> bool {
+    let bit = match source {
+      SearchSource::User => 1u8,
+      SearchSource::Reply => 2u8,
+      SearchSource::Tool => 4u8,
+    };
+    (self.source_mask & bit) != 0
+  }
 }
 
 /// Lower-cases one char to one char, so a match position in folded text is the same char position in the original
@@ -257,46 +325,162 @@ fn collapse(s: &str) -> String {
   }
 }
 
+#[derive(Default)]
+struct EntryDraft {
+  title: String,
+  messages: Vec<String>,
+  folded: Vec<String>,
+  turns: Vec<u32>,
+  sources: Vec<SearchSource>,
+  tools: Vec<String>,
+}
+
+impl EntryDraft {
+  fn finish(self, stamp: Stamp) -> Entry {
+    Entry::from_parts(stamp, self.title, self.messages, self.folded, self.turns, self.sources, self.tools)
+  }
+}
+
 fn entry_of(stamp: Stamp, raw: &[u8]) -> Entry {
-  let mut entry = Entry { stamp, title: String::new(), messages: vec![], folded: vec![], turns: vec![], sources: vec![], tools: vec![] };
+  let mut draft = EntryDraft::default();
   let Ok(r) = serde_json::from_slice::<LiteRecord>(raw) else {
     // Remember an unreadable record as empty until its stamp changes.
-    return entry;
+    return draft.finish(stamp);
   };
-  entry.title = fold(&r.title);
-  let mut push = |turn, source, text: &str| {
-    let message = collapse(text);
-    if !message.is_empty() {
-      entry.folded.push(fold(&message));
-      entry.messages.push(message);
-      entry.turns.push(turn);
-      entry.sources.push(source);
-    }
-  };
+  draft.title = fold(&r.title);
   let mut counter = TurnCounter::default();
   for Indexed(turn) in r.turns {
-    match turn {
-      LiteTurn::User(user) => push(counter.user(user.auto == Some(true)), SearchSource::User, &user.text),
-      LiteTurn::Agent(agent) => {
-        let n = counter.agent();
-        for Indexed(block) in agent.blocks {
-          match block {
-            LiteBlock::Text(reply) => push(n, SearchSource::Reply, &reply.markdown),
-            LiteBlock::Steer(steer) => push(n, SearchSource::User, &steer.text),
-            LiteBlock::ToolCall(tool) => {
-              if let Some(text) = tool.search_text() {
-                entry.tools.push(text);
-              }
-            }
-            LiteBlock::Other => {}
+    push_turn(&mut draft, &mut counter, turn);
+  }
+  draft.finish(stamp)
+}
+
+fn push_message(draft: &mut EntryDraft, turn: u32, source: SearchSource, text: &str) {
+  let message = collapse(text);
+  if !message.is_empty() {
+    draft.folded.push(fold(&message));
+    draft.messages.push(message);
+    draft.turns.push(turn);
+    draft.sources.push(source);
+  }
+}
+
+fn push_block(draft: &mut EntryDraft, turn: u32, block: LiteBlock) {
+  match block {
+    LiteBlock::Text(reply) => push_message(draft, turn, SearchSource::Reply, &reply.markdown),
+    LiteBlock::Steer(steer) => push_message(draft, turn, SearchSource::User, &steer.text),
+    LiteBlock::ToolCall(tool) => {
+      if let Some(text) = tool.search_text() {
+        draft.tools.push(text);
+      }
+    }
+    LiteBlock::Other => {}
+  }
+}
+
+fn push_turn(draft: &mut EntryDraft, counter: &mut TurnCounter, turn: LiteTurn) {
+  match turn {
+    LiteTurn::User(user) => push_message(draft, counter.user(user.auto == Some(true)), SearchSource::User, &user.text),
+    LiteTurn::Agent(agent) => {
+      let n = counter.agent();
+      for Indexed(block) in agent.blocks {
+        push_block(draft, n, block);
+      }
+    }
+    // A role this build does not know is not numbered: read_session cannot read it either.
+    LiteTurn::Other => {}
+  }
+}
+
+/// Fast-path skip for standard serialized agent block types that never contribute searchable text.
+fn is_skippable_block(raw: &[u8]) -> bool {
+  const PREFIXES: &[&[u8]] = &[
+    b"{\"type\":\"thought\"",
+    b"{\"type\":\"plan\"",
+    b"{\"type\":\"question\"",
+    b"{\"type\":\"notice\"",
+    b"{\"type\":\"compaction\"",
+    b"{\"type\":\"plan_document\"",
+  ];
+  PREFIXES.iter().any(|p| raw.starts_with(p))
+}
+
+/// Stream a database-backed session's root rows directly into an `Entry`, bypassing full JSON splicing and ignored blocks.
+/// Returns `None` to fall back to the whole-record loader when the body layout is non-standard or unreadable.
+fn entry_of_db_rows(
+  source: &StoreSource,
+  connection: &rusqlite::Connection,
+  decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
+  scratch: &mut Vec<u8>,
+) -> Option<Entry> {
+  let mut draft = EntryDraft::default();
+  let mut counter = TurnCounter::default();
+  let mut current_agent: Option<u32> = None;
+  let mut expected_turn: i64 = 0;
+
+  let streamed = SessionDb::stream_root_rows_on(connection, &source.id, decompressor, scratch, |turn, block, raw| {
+    if turn == -1 && block == -1 {
+      let head: LiteHead = serde_json::from_slice(raw)?;
+      draft.title = fold(&head.title);
+      return Ok(());
+    }
+    if block == -1 {
+      if turn != expected_turn {
+        return Err(anyhow::anyhow!("turn {turn} out of order (expected {expected_turn})"));
+      }
+      expected_turn += 1;
+      // Standard agent turn heads serialize `"role":"agent"` first and `"blocks":[]` empty.
+      if raw.starts_with(b"{\"role\":\"agent\"") && memchr::memmem::find(raw, b"\"blocks\":[]").is_some() {
+        current_agent = Some(counter.agent());
+      } else if raw.starts_with(b"{\"role\":\"user\"") {
+        let user: LiteUser = serde_json::from_slice(raw)?;
+        push_message(&mut draft, counter.user(user.auto == Some(true)), SearchSource::User, &user.text);
+        current_agent = None;
+      } else {
+        let Indexed(parsed) = serde_json::from_slice::<Indexed<LiteTurn>>(raw)?;
+        match parsed {
+          LiteTurn::User(user) => {
+            push_message(&mut draft, counter.user(user.auto == Some(true)), SearchSource::User, &user.text);
+            current_agent = None;
           }
+          LiteTurn::Agent(agent) => {
+            let n = counter.agent();
+            for Indexed(b) in agent.blocks {
+              push_block(&mut draft, n, b);
+            }
+            current_agent = Some(n);
+          }
+          LiteTurn::Other => current_agent = None,
         }
       }
-      // A role this build does not know is not numbered: read_session cannot read it either.
-      LiteTurn::Other => {}
+      return Ok(());
     }
+    let Some(n) = current_agent else { return Ok(()) };
+    if is_skippable_block(raw) {
+      return Ok(());
+    }
+    if raw.starts_with(b"{\"type\":\"text\"") {
+      let reply: LiteReply = serde_json::from_slice(raw)?;
+      push_message(&mut draft, n, SearchSource::Reply, &reply.markdown);
+    } else if raw.starts_with(b"{\"type\":\"steer\"") {
+      let steer: LiteSteer = serde_json::from_slice(raw)?;
+      push_message(&mut draft, n, SearchSource::User, &steer.text);
+    } else if raw.starts_with(b"{\"type\":\"tool_call\"") {
+      let tool: LiteTool = serde_json::from_slice(raw)?;
+      if let Some(text) = tool.search_text() {
+        draft.tools.push(text);
+      }
+    } else {
+      let Indexed(parsed) = serde_json::from_slice::<Indexed<LiteBlock>>(raw)?;
+      push_block(&mut draft, n, parsed);
+    }
+    Ok(())
+  });
+
+  match streamed {
+    Ok(true) => Some(draft.finish(source.stamp)),
+    _ => None,
   }
-  entry
 }
 
 /// The text from a short lead before the first occurrence of `term` in `message`, `pos` being its byte offset in the
@@ -361,24 +545,76 @@ fn col_width(c: char) -> usize {
 
 /// Every term must occur in the title or the conversation; the snippet comes from the first message holding any term.
 /// A session whose terms all sit in its title is left to the webview's own title match
+#[cfg(test)]
 fn hit_of(id: &str, e: &Entry, terms: &[String]) -> Option<SessionHit> {
   numbered_hit(id, e, terms).map(|(_, h)| h)
 }
 
 /// `hit_of` with the turn of the message the snippet comes from
+#[cfg(test)]
 fn numbered_hit(id: &str, e: &Entry, terms: &[String]) -> Option<(u32, SessionHit)> {
-  if !terms.iter().all(|t| e.title.contains(t.as_str()) || e.folded.iter().any(|m| m.contains(t.as_str()))) {
+  let finders: Vec<memchr::memmem::Finder<'_>> = terms.iter().map(|t| memchr::memmem::Finder::new(t.as_bytes())).collect();
+  numbered_hit_finders(id, e, terms, &finders)
+}
+
+fn numbered_hit_finders(id: &str, e: &Entry, terms: &[String], finders: &[memchr::memmem::Finder<'_>]) -> Option<(u32, SessionHit)> {
+  if !finders.iter().all(|f| f.find(e.title.as_bytes()).is_some() || e.folded.iter().any(|m| f.find(m.as_bytes()).is_some())) {
     return None;
   }
   for ((message, folded), turn) in e.messages.iter().zip(&e.folded).zip(&e.turns) {
-    let first = terms.iter().filter_map(|t| folded.find(t.as_str()).map(|pos| (pos, t))).min_by_key(|(pos, _)| *pos);
+    let first = terms
+      .iter()
+      .zip(finders)
+      .filter_map(|(t, f)| f.find(folded.as_bytes()).map(|pos| (pos, t)))
+      .min_by_key(|(pos, _)| *pos);
     if let Some((pos, term)) = first {
-      return Some((*turn, SessionHit {
-        id: id.to_owned(), snippet: snippet(message, folded, pos, term), matched: None, scattered: None, summary: None,
-      }));
+      return Some((
+        *turn,
+        SessionHit {
+          id: id.to_owned(),
+          snippet: snippet(message, folded, pos, term),
+          matched: None,
+          scattered: None,
+          summary: None,
+        },
+      ));
     }
   }
   None
+}
+
+fn legacy_candidates<'a>(idx: &'a index::InvertedIndex, terms: &[String]) -> index::Candidates<'a> {
+  let mut lists: Vec<&'a [u32]> = Vec::new();
+  let mut owned: Vec<Vec<u32>> = Vec::new();
+  for term in terms {
+    match idx.candidates_for_literal(term) {
+      index::Candidates::All => {}
+      index::Candidates::Slice(&[]) => return index::Candidates::Slice(&[]),
+      index::Candidates::Slice(s) => lists.push(s),
+      index::Candidates::Owned(v) => {
+        if v.is_empty() {
+          return index::Candidates::Slice(&[]);
+        }
+        owned.push(v);
+      }
+    }
+  }
+  if lists.is_empty() && owned.is_empty() {
+    return index::Candidates::All;
+  }
+  if owned.is_empty() {
+    return index::intersect_lists(lists);
+  }
+  let mut all: Vec<&[u32]> = Vec::with_capacity(lists.len() + owned.len());
+  all.extend(lists);
+  for v in &owned {
+    all.push(v.as_slice());
+  }
+  match index::intersect_lists(all) {
+    index::Candidates::All => index::Candidates::All,
+    index::Candidates::Slice(s) => index::Candidates::Owned(s.to_vec()),
+    index::Candidates::Owned(v) => index::Candidates::Owned(v),
+  }
 }
 
 /// The distinct folded terms of a query, cut to `QUERY_MAX` chars
@@ -437,14 +673,53 @@ impl IndexActivity {
   }
 }
 
-/// One per manager: the cache outlives single searches and is shared by every view of this sidecar.
 #[derive(Default)]
+struct CacheState {
+  index: index::InvertedIndex,
+  /// Last full source snapshot verified against `index`, paired with the set of source ids not yet warmed into
+  /// `index` (empty after a full scan; typically just archived/excluded sessions after a scoped `find`).
+  synced_sources: Option<(Arc<Vec<StoreSource>>, HashSet<String>)>,
+}
+
+/// Which session ids a refresh needs warmed in memory.
+pub(super) enum RefreshScope {
+  /// Every listed session in the store.
+  All,
+  /// Only one session id (uses O(1) single-file + PK lookup).
+  One(String),
+  /// A caller-supplied subset of session ids (never allocates a `HashSet` unless a slow refresh runs).
+  Subset(HashSet<String>),
+  /// Borrowed from a session summary list held by `find()`; avoids cloning 3,500+ ids on the warm fast path.
+  Summaries(Vec<acpira_shared::transcript::SessionSummary>),
+}
+
+/// One per manager: the cache outlives single searches and is shared by every view of this sidecar.
 pub struct SessionSearch {
-  cache: Arc<Mutex<HashMap<String, Entry>>>,
+  cache: Arc<Mutex<CacheState>>,
   activity: Arc<IndexActivity>,
+  /// Tail handle of background `.search/index.db` writes, chained in FIFO order so persistence never stalls queries.
+  disk_task: Arc<parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Default for SessionSearch {
+  fn default() -> Self {
+    Self {
+      cache: Arc::new(Mutex::new(CacheState::default())),
+      activity: Arc::new(IndexActivity::default()),
+      disk_task: Arc::new(parking_lot::Mutex::new(None)),
+    }
+  }
 }
 
 impl SessionSearch {
+  /// Wait for any in-flight background `.search/index.db` persistence to complete.
+  pub async fn flush_disk_index(&self) {
+    let handle = self.disk_task.lock().take();
+    if let Some(handle) = handle {
+      let _ = handle.await;
+    }
+  }
+
   /// Reclaim the index on drain if no refresh is in flight, even inside the normal quiet period.
   pub fn clear_if_idle(&self) {
     let Ok(permit) = self.activity.refresh.try_acquire() else { return };
@@ -460,9 +735,20 @@ impl SessionSearch {
       return vec![];
     }
     self
-      .with_refreshed(store, None, move |cache, _| {
-        let mut hits: Vec<(Option<SystemTime>, SessionHit)> =
-          cache.iter().filter_map(|(id, e)| hit_of(id, e, &terms).map(|h| (e.stamp.0, h))).collect();
+      .with_refreshed_scope(store, RefreshScope::All, move |idx, _| {
+        let finders: Vec<memchr::memmem::Finder<'_>> = terms.iter().map(|t| memchr::memmem::Finder::new(t.as_bytes())).collect();
+        let cands = legacy_candidates(idx, &terms);
+        let mut hits: Vec<(Option<SystemTime>, SessionHit)> = match cands.as_slice() {
+          Some(doc_ids) => doc_ids
+            .iter()
+            .filter_map(|&doc_id| idx.entry_at(doc_id))
+            .filter_map(|(id, e)| numbered_hit_finders(id, e, &terms, &finders).map(|(_, h)| (e.stamp.0, h)))
+            .collect(),
+          None => idx
+            .iter()
+            .filter_map(|(id, e)| numbered_hit_finders(id, e, &terms, &finders).map(|(_, h)| (e.stamp.0, h)))
+            .collect(),
+        };
         hits.sort_by_key(|h| std::cmp::Reverse(h.0));
         hits.truncate(HITS_MAX);
         hits.into_iter().map(|(_, h)| h).collect()
@@ -476,52 +762,286 @@ impl SessionSearch {
     if terms.is_empty() {
       return HashMap::new();
     }
+    let scope = match ids {
+      None => RefreshScope::All,
+      Some(set) if set.len() == 1 => RefreshScope::One(set.into_iter().next().unwrap_or_default()),
+      Some(set) => RefreshScope::Subset(set),
+    };
     self
-      .with_refreshed(store, ids, move |cache, ids| {
-        let hit = |(id, e): (&String, &Entry)| numbered_hit(id, e, &terms).map(|(turn, h)| (id.clone(), (turn, h.snippet)));
-        match ids {
-          Some(ids) => ids.iter().filter_map(|id| cache.get_key_value(id)).filter_map(hit).collect(),
-          None => cache.iter().filter_map(hit).collect(),
+      .with_refreshed_scope(store, scope, move |idx, scope| {
+        let finders: Vec<memchr::memmem::Finder<'_>> = terms.iter().map(|t| memchr::memmem::Finder::new(t.as_bytes())).collect();
+        let cands = legacy_candidates(idx, &terms);
+        match (scope, cands.as_slice()) {
+          (RefreshScope::One(only_id), _) => idx
+            .get(&only_id)
+            .and_then(|e| numbered_hit_finders(&only_id, e, &terms, &finders))
+            .map(|(turn, h)| HashMap::from([(only_id, (turn, h.snippet))]))
+            .unwrap_or_default(),
+          (RefreshScope::Subset(ids), Some(doc_ids)) => {
+            if doc_ids.is_empty() {
+              return HashMap::new();
+            }
+            let bs = index::DocBitset::from_slice(idx.slot_count(), doc_ids);
+            ids
+              .iter()
+              .filter_map(|id| {
+                let doc_id = idx.doc_id(id)?;
+                if !bs.contains(doc_id) {
+                  return None;
+                }
+                let (key, e) = idx.entry_at(doc_id)?;
+                numbered_hit_finders(key, e, &terms, &finders).map(|(turn, h)| (id.clone(), (turn, h.snippet)))
+              })
+              .collect()
+          }
+          (RefreshScope::Subset(ids), None) => ids
+            .iter()
+            .filter_map(|id| {
+              let e = idx.get(id)?;
+              numbered_hit_finders(id, e, &terms, &finders).map(|(turn, h)| (id.clone(), (turn, h.snippet)))
+            })
+            .collect(),
+          (_, Some(doc_ids)) => doc_ids
+            .iter()
+            .filter_map(|&doc_id| idx.entry_at(doc_id))
+            .filter_map(|(id, e)| numbered_hit_finders(id, e, &terms, &finders).map(|(turn, h)| (id.to_owned(), (turn, h.snippet))))
+            .collect(),
+          (_, None) => idx
+            .iter()
+            .filter_map(|(id, e)| numbered_hit_finders(id, e, &terms, &finders).map(|(turn, h)| (id.to_owned(), (turn, h.snippet))))
+            .collect(),
         }
       })
       .await
   }
 
+  #[cfg(test)]
   async fn with_refreshed<T: Default + Send + 'static>(
     &self,
     store: Arc<TranscriptStore>,
     ids: Option<HashSet<String>>,
-    query: impl FnOnce(&HashMap<String, Entry>, Option<&HashSet<String>>) -> T + Send + 'static,
+    query: impl FnOnce(&index::InvertedIndex, Option<&HashSet<String>>) -> T + Send + 'static,
+  ) -> T {
+    let scope = match ids {
+      None => RefreshScope::All,
+      Some(set) => RefreshScope::Subset(set),
+    };
+    self
+      .with_refreshed_scope(store, scope, move |idx, scope| match &scope {
+        RefreshScope::Subset(set) => query(idx, Some(set)),
+        _ => query(idx, None),
+      })
+      .await
+  }
+
+  async fn with_refreshed_scope<T: Default + Send + 'static>(
+    &self,
+    store: Arc<TranscriptStore>,
+    scope: RefreshScope,
+    query: impl FnOnce(&index::InvertedIndex, RefreshScope) -> T + Send + 'static,
   ) -> T {
     // Keep refreshes in order, including when a caller cancels a running blocking scan.
     let activity = self.activity.clone();
     let Ok(permit) = activity.refresh.clone().acquire_owned().await else { return T::default() };
-    let sources = store.search_sources().await;
     let cache = self.cache.clone();
+    let disk_task = self.disk_task.clone();
     tokio::task::spawn_blocking(move || {
       let _permit = permit;
-      let dirty: Vec<_> = {
-        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-        sources.iter()
-          .filter(|src| ids.as_ref().is_none_or(|ids| ids.contains(&src.id)))
-          .filter(|src| cache.get(&src.id).is_none_or(|entry| entry.stamp != src.stamp))
-          .collect()
-      };
-      let entries = store.scan_sources(&dirty, true, |src, raw| Some(entry_of(src.stamp, raw)));
-      let present: HashSet<_> = sources.iter().map(|src| src.id.as_str()).collect();
       let weak = Arc::downgrade(&cache);
-      let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-      for (src, entry) in entries {
-        cache.insert(src.id.clone(), entry);
+      let store_dir = store.dir().to_path_buf();
+      let disk = disk::DiskIndex::for_store_dir(&store_dir);
+
+      // Single-session fast path: stat one file and look up one primary key instead of scanning the whole store.
+      let single_id = match &scope {
+        RefreshScope::One(id) => Some(id.as_str()),
+        RefreshScope::Summaries(list) if list.len() == 1 => list.first().map(|s| s.id.as_str()),
+        _ => None,
+      };
+      if let Some(only_id) = single_id {
+        let one = store.search_source_one_blocking(only_id);
+        let dirty = {
+          let state = cache.lock().unwrap_or_else(|e| e.into_inner());
+          match &one {
+            Some(src) if state.index.get(&src.id).is_none_or(|e| e.stamp != src.stamp) => Some(src),
+            _ => None,
+          }
+        };
+        let loaded = dirty.and_then(|src| {
+          let mut from_disk = disk.load_matching(&[(src.id.as_str(), src.stamp)]);
+          if let Some(entry) = from_disk.remove(&src.id) {
+            return Some((entry, false));
+          }
+          store
+            .scan_search_sources(&[src], entry_of_db_rows, |s, raw| Some(entry_of(s.stamp, raw)))
+            .into_iter()
+            .next()
+            .map(|(_, entry)| (entry, true))
+        });
+        let mut to_persist: Option<(String, Arc<Entry>)> = None;
+        let mut state = cache.lock().unwrap_or_else(|e| e.into_inner());
+        match (one, loaded) {
+          (Some(src), Some((entry, from_extract))) => {
+            state.index.upsert(src.id.clone(), entry);
+            if from_extract && let Some(doc_id) = state.index.doc_id(&src.id)
+              && let Some(Some((_, arc_entry))) = state.index.docs.get(doc_id as usize)
+            {
+              to_persist = Some((src.id.clone(), Arc::clone(arc_entry)));
+            }
+            if let Some((_, unwarmed)) = &mut state.synced_sources {
+              unwarmed.remove(&src.id);
+            }
+          }
+          (None, _) => {
+            state.index.remove(only_id);
+          }
+          (Some(_), None) => {}
+        }
+        let result = query(&state.index, scope);
+        drop(state);
+        if let Some(item) = to_persist {
+          spawn_disk_persist(&disk_task, store_dir, vec![item], None);
+        }
+        activity.after_read(move || weak.upgrade().map(|cache| std::mem::take(&mut *cache.lock().unwrap_or_else(|e| e.into_inner()))));
+        return result;
       }
-      cache.retain(|id, _| present.contains(id.as_str()));
-      let result = query(&cache, ids.as_ref());
-      drop(cache);
+
+      let sources = store.search_sources_shared_blocking();
+
+      // O(1) warm skip when the store snapshot pointer did not change and all requested ids are already warm.
+      let fast_clean = {
+        let state = cache.lock().unwrap_or_else(|e| e.into_inner());
+        state.synced_sources.as_ref().is_some_and(|(prev, unwarmed)| {
+          Arc::ptr_eq(prev, &sources)
+            && (unwarmed.is_empty()
+              || match &scope {
+                RefreshScope::All => false,
+                RefreshScope::One(id) => !unwarmed.contains(id),
+                RefreshScope::Subset(req) => !unwarmed.iter().any(|id| req.contains(id)),
+                RefreshScope::Summaries(list) => !list.iter().any(|s| unwarmed.contains(&s.id)),
+              })
+        })
+      };
+
+      if fast_clean {
+        let state = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let result = query(&state.index, scope);
+        drop(state);
+        activity.after_read(move || weak.upgrade().map(|cache| std::mem::take(&mut *cache.lock().unwrap_or_else(|e| e.into_inner()))));
+        return result;
+      }
+
+      let summary_ids: Option<HashSet<&str>> = match &scope {
+        RefreshScope::Summaries(list) => Some(list.iter().map(|s| s.id.as_str()).collect()),
+        _ => None,
+      };
+      let wants = |id: &str| match (&scope, &summary_ids) {
+        (RefreshScope::All, _) => true,
+        (RefreshScope::One(only), _) => only == id,
+        (RefreshScope::Subset(req), _) => req.contains(id),
+        (RefreshScope::Summaries(_), Some(set)) => set.contains(id),
+        _ => true,
+      };
+
+      let (dirty, unwarmed): (Vec<&StoreSource>, HashSet<String>) = {
+        let state = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut dirty = Vec::new();
+        let mut unwarmed = HashSet::new();
+        for src in sources.iter() {
+          let fresh = state.index.get(&src.id).is_some_and(|entry| entry.stamp == src.stamp);
+          if fresh {
+            continue;
+          }
+          if wants(&src.id) {
+            dirty.push(src);
+          } else {
+            unwarmed.insert(src.id.clone());
+          }
+        }
+        (dirty, unwarmed)
+      };
+
+      let mut from_disk = if dirty.is_empty() {
+        HashMap::new()
+      } else {
+        let wanted: Vec<(&str, Stamp)> = dirty.iter().map(|s| (s.id.as_str(), s.stamp)).collect();
+        disk.load_matching(&wanted)
+      };
+      let still_dirty: Vec<&StoreSource> = dirty.into_iter().filter(|s| !from_disk.contains_key(&s.id)).collect();
+      let extracted: Vec<(&StoreSource, Entry)> = if still_dirty.is_empty() {
+        Vec::new()
+      } else {
+        store.scan_search_sources(&still_dirty, entry_of_db_rows, |src, raw| Some(entry_of(src.stamp, raw)))
+      };
+
+      let extracted_ids: Vec<String> = extracted.iter().map(|(s, _)| s.id.clone()).collect();
+      let present: HashSet<&str> = sources.iter().map(|src| src.id.as_str()).collect();
+      let mut state = cache.lock().unwrap_or_else(|e| e.into_inner());
+      let had_removed = state.index.len() > present.len() || state.index.id_to_doc.keys().any(|id| !present.contains(id.as_str()));
+
+      let mut merged: Vec<(String, Entry)> = Vec::with_capacity(from_disk.len() + extracted.len());
+      merged.extend(from_disk.drain());
+      merged.extend(extracted.into_iter().map(|(src, entry)| (src.id.clone(), entry)));
+      if !merged.is_empty() {
+        state.index.bulk_insert(merged);
+      }
+      if had_removed {
+        state.index.retain_present(&present);
+      }
+      state.synced_sources = Some((Arc::clone(&sources), unwarmed));
+
+      let should_persist = !extracted_ids.is_empty() || had_removed;
+      let persist_items: Vec<(String, Arc<Entry>)> = if should_persist {
+        extracted_ids
+          .into_iter()
+          .filter_map(|id| {
+            let doc_id = state.index.doc_id(&id)?;
+            let arc = state.index.docs.get(doc_id as usize)?.as_ref().map(|(_, e)| Arc::clone(e))?;
+            Some((id, arc))
+          })
+          .collect()
+      } else {
+        Vec::new()
+      };
+      let persist_prune: Option<HashSet<String>> = if should_persist && (matches!(scope, RefreshScope::All) || had_removed) {
+        Some(sources.iter().map(|s| s.id.clone()).collect())
+      } else {
+        None
+      };
+
+      let result = query(&state.index, scope);
+      drop(state);
+      if should_persist {
+        spawn_disk_persist(&disk_task, store_dir, persist_items, persist_prune);
+      }
       activity.after_read(move || weak.upgrade().map(|cache| std::mem::take(&mut *cache.lock().unwrap_or_else(|e| e.into_inner()))));
       result
     })
     .await
     .unwrap_or_default()
+  }
+}
+
+fn spawn_disk_persist(
+  disk_task: &Arc<parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+  store_dir: std::path::PathBuf,
+  items: Vec<(String, Arc<Entry>)>,
+  prune: Option<HashSet<String>>,
+) {
+  if items.is_empty() && prune.is_none() {
+    return;
+  }
+  if let Ok(handle) = tokio::runtime::Handle::try_current() {
+    let mut slot = disk_task.lock();
+    let prev = slot.take();
+    *slot = Some(handle.spawn(async move {
+      if let Some(prev) = prev {
+        let _ = prev.await;
+      }
+      let _ = tokio::task::spawn_blocking(move || {
+        disk::DiskIndex::for_store_dir(&store_dir).upsert_and_prune(&items, prune.as_ref());
+      })
+      .await;
+    }));
   }
 }
 
@@ -676,13 +1196,13 @@ mod tests {
       let hits = search.tool_hits(store.clone(), "needle", Some(HashSet::from([id.to_owned()]))).await;
       assert_eq!(hits, HashMap::from([(id.to_owned(), (1, "needle".to_owned()))]));
       let cache = search.cache.lock().unwrap();
-      assert_eq!(cache.len(), count);
-      assert!(cache.contains_key("first"));
-      assert!(!cache.contains_key("other"));
+      assert_eq!(cache.index.len(), count);
+      assert!(cache.index.get("first").is_some());
+      assert!(cache.index.get("other").is_none());
     }
     std::fs::remove_file(root.path().join("first.json")).unwrap();
     assert_eq!(search.search(store, "needle").await.len(), 2);
-    assert!(!search.cache.lock().unwrap().contains_key("first"));
+    assert!(search.cache.lock().unwrap().index.get("first").is_none());
   }
 
   #[tokio::test]
@@ -711,10 +1231,10 @@ mod tests {
     assert!(search.activity.refresh.try_acquire().is_err());
     finish.send(()).unwrap();
     let permit = search.activity.refresh.acquire().await.unwrap();
-    assert_eq!(search.cache.lock().unwrap().len(), 1);
+    assert_eq!(search.cache.lock().unwrap().index.len(), 1);
     drop(permit);
     search.clear_if_idle();
-    assert_eq!(search.cache.lock().unwrap().capacity(), 0);
+    assert_eq!(search.cache.lock().unwrap().index.capacity(), 0);
     assert_eq!(search.search(store, "needle").await.len(), 1);
   }
 
@@ -729,7 +1249,7 @@ mod tests {
     };
     assert_eq!(search.search(store, "needle").await.len(), 1);
     tokio::time::timeout(Duration::from_secs(3), async {
-      while search.cache.lock().unwrap().capacity() != 0 {
+      while search.cache.lock().unwrap().index.capacity() != 0 {
         tokio::time::sleep(Duration::from_millis(5)).await;
       }
     }).await.unwrap();
@@ -791,5 +1311,87 @@ mod tests {
   fn unreadable_records_are_skipped() {
     let e = entry_of((None, 0), b"{not json");
     assert!(e.messages.is_empty());
+  }
+
+  #[test]
+  fn streamed_db_extraction_matches_full_json_parse_on_all_fixtures() {
+    let root = tempfile::tempdir().unwrap();
+    let db = SessionDb::open(root.path()).unwrap();
+    let conn = db.open_readonly().unwrap();
+    let fixtures: serde_json::Value = serde_json::from_str(include_str!("../../../../test/fixtures/engine-patches.json")).unwrap();
+    let mut decompressor = None;
+    let mut scratch = Vec::new();
+    let mut checked = 0;
+    for case in fixtures.as_array().unwrap() {
+      for key in ["first", "second"] {
+        let Ok(record) = serde_json::from_value::<crate::record::SessionRecord>(case[key].clone()) else { continue };
+        db.save_record(&record).unwrap();
+        let raw = db.load_raw(&record.id, true).unwrap().unwrap();
+        let expected = entry_of((None, 1), &raw);
+        let src = StoreSource { id: record.id.clone(), stamp: (None, 1), in_database: true };
+        let got = entry_of_db_rows(&src, &conn, &mut decompressor, &mut scratch).unwrap();
+        assert_eq!(got.title, expected.title, "{} / {key} title", case["name"]);
+        assert_eq!(got.messages, expected.messages, "{} / {key} messages", case["name"]);
+        assert_eq!(got.folded, expected.folded, "{} / {key} folded", case["name"]);
+        assert_eq!(got.turns, expected.turns, "{} / {key} turns", case["name"]);
+        assert_eq!(got.sources, expected.sources, "{} / {key} sources", case["name"]);
+        assert_eq!(got.tools, expected.tools, "{} / {key} tools", case["name"]);
+        checked += 1;
+      }
+    }
+    assert!(checked >= 10, "verified {checked} fixture records");
+  }
+
+  #[tokio::test]
+  async fn disk_index_reloads_across_restarts_and_tracks_updates_and_deletes() {
+    let root = tempfile::tempdir().unwrap();
+    let store = TranscriptStore::new(root.path().to_path_buf(), Arc::new(|_| {}), None);
+    let make = |id: &str, text: &str| -> crate::record::SessionRecord {
+      serde_json::from_value(serde_json::json!({
+        "id": id, "agent": "claude", "cwd": "/w", "title": format!("Title {id}"), "updatedAt": "2026-10-01T00:00:00.000Z",
+        "turns": [{ "role": "user", "text": text }]
+      }))
+      .unwrap()
+    };
+    store.flush(Arc::new(make("s1", "会话搜索测试 亚像素周期"))).await.unwrap();
+    store.flush(Arc::new(make("s2", "another session with İstanbul and Kelvin and ſong"))).await.unwrap();
+
+    let first = SessionSearch::default();
+    let hits = first.search(store.clone(), "搜索").await;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, "s1");
+    first.flush_disk_index().await;
+    assert!(root.path().join(".search").join("index.db").is_file());
+
+    // A fresh instance (simulating process restart or post-idle reload) reads from `.search/index.db`.
+    let second = SessionSearch::default();
+    let summaries = vec![make("s1", "").summary(), make("s2", "").summary()];
+    let names = HashMap::from([("claude".into(), "Claude".into())]);
+    // Verify CJK 1-char, 2-char, N-char, exotic Unicode case-folding, regex alternation and `(?x)` inline flags.
+    for (q, opts, expected_ids) in [
+      ("搜", acpira_shared::protocol::SessionFindOptions::default(), vec!["s1"]),
+      ("搜索", acpira_shared::protocol::SessionFindOptions::default(), vec!["s1"]),
+      ("亚像素周期", acpira_shared::protocol::SessionFindOptions::default(), vec!["s1"]),
+      ("kelvin", acpira_shared::protocol::SessionFindOptions::default(), vec!["s2"]),
+      ("song", acpira_shared::protocol::SessionFindOptions::default(), vec!["s2"]),
+      ("搜索|kelvin", acpira_shared::protocol::SessionFindOptions { regex: true, ..Default::default() }, vec!["s1", "s2"]),
+      ("(?x) 搜 索", acpira_shared::protocol::SessionFindOptions { regex: true, ..Default::default() }, vec!["s1"]),
+    ] {
+      let found = second.find(store.clone(), q, opts, summaries.clone(), names.clone(), false).await.unwrap();
+      let ids: Vec<&str> = found.iter().map(|h| h.id.as_str()).collect();
+      assert_eq!(ids, expected_ids, "query {q:?}");
+    }
+    // Legacy `search()` uses `fold()`, which maps `İ` -> `i`.
+    assert_eq!(second.search(store.clone(), "istanbul").await.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), vec!["s2"]);
+
+    // Mutate s1 and delete s2: a fresh instance must reflect both immediately.
+    store.flush(Arc::new(make("s1", "全新的内容 updated_needle"))).await.unwrap();
+    store.remove("s2").await;
+    let third = SessionSearch::default();
+    assert!(third.search(store.clone(), "搜索").await.is_empty());
+    let updated = third.search(store.clone(), "updated_needle").await;
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].id, "s1");
+    assert!(third.search(store, "kelvin").await.is_empty());
   }
 }

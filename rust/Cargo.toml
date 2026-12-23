@@ -51,6 +51,8 @@ n0-future = "0.3"
 # The gateway's `pair` command prints the pairing QR code in a terminal (a headless Mac has no settings page)
 qrcode = { version = "0.14", default-features = false }
 libc = "0.2"
+# SIMD substring search for session search prefiltering and literal matching (already in the tree through regex)
+memchr = "2"
 # acpira-shared's i18n dictionaries, stored DEFLATE-compressed (build.rs packs, i18n.rs inflates); the version flate2 and png
 # already link
 miniz_oxide = "0.8"

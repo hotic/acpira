@@ -27,6 +27,7 @@ impl TranscriptStore {
   pub(super) async fn write_whole(&self, id: &str, bytes: &[u8], summary: SessionSummary) -> Result<()> {
     let path = confined(&self.dir, &format!("{id}.json")).await.ok_or_else(|| anyhow!("session {id}: outside the store"))?;
     write_atomic(&path, bytes, None).await?;
+    self.note_file_write();
     // The archive of an earlier migration is older than this file: nothing may fall back to it from here on
     rm_confined(&self.dir.join(id), migration::MIGRATED_FILE, false).await;
     self.forget_saved(id);
@@ -115,7 +116,11 @@ impl TranscriptStore {
     let chain = self.chain(id);
     let _g = chain.lock().await;
     let (dir, id) = (self.dir.clone(), id.to_owned());
-    Ok(tokio::task::spawn_blocking(move || pack::pack(&dir, &id, now)).await??)
+    let res = tokio::task::spawn_blocking(move || pack::pack(&dir, &id, now)).await??;
+    if res.is_ok() {
+      self.note_file_write();
+    }
+    Ok(res)
   }
 
   pub(super) fn chain(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -229,6 +234,7 @@ impl TranscriptStore {
       return Ok(stored_texts);
     }
     write_atomic(path, &bytes, None).await?;
+    self.note_file_write();
     if let Some(stamp) = file_stamp(path).await {
       self.file_hashes.lock().insert(id.to_owned(), (hash, stamp));
     }
@@ -278,6 +284,7 @@ impl TranscriptStore {
       // the rows just committed
       if on_disk.is_some() {
         rm_confined(&self.dir, &format!("{id}.json"), false).await;
+        self.note_file_write();
         return Ok(true);
       }
       return Ok(db_changed || stored_texts);
@@ -314,6 +321,7 @@ impl TranscriptStore {
     }
     let names = self.blob_names(id).await;
     write_atomic(path, &migration::stub(&parts.head, &names)?, None).await?;
+    self.note_file_write();
     let stamp = file_stamp(path).await;
     self.stubs.lock().insert(id.to_owned(), StubState { head, at: Instant::now(), stamp });
     if let Some((size, modified)) = stamp {

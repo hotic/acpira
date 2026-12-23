@@ -179,6 +179,40 @@ impl SessionDb {
     Ok(connection)
   }
 
+  /// Stream root rows (`subagent = -1`) of a database body on a caller-owned read-only connection.
+  /// Returns `Ok(false)` when `id` is not database-backed or has no record header.
+  pub fn stream_root_rows_on(
+    connection: &Connection,
+    id: &str,
+    decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
+    scratch: &mut Vec<u8>,
+    visit: impl FnMut(i64, i64, &[u8]) -> Result<()>,
+  ) -> Result<bool> {
+    if Self::stored_body(connection, id)? != Some(BodyLocation::Database) {
+      return Ok(false);
+    }
+    body::stream_root_rows(connection, id, decompressor, scratch, visit)
+  }
+
+  /// Monotonic change token for database reads: `(PRAGMA data_version, local_writes)`.
+  pub fn version_stamp(&self) -> Result<(i64, u64)> {
+    let connection = self.reader.lock();
+    let data_version: i64 = connection.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+    Ok((data_version, self.local_writes.load(Ordering::Acquire)))
+  }
+
+  /// `(revision, updatedAt)` of one listed database body by primary key.
+  pub fn body_revision_with_updated(&self, id: &str) -> Result<Option<(u64, String)>> {
+    let connection = self.reader.lock();
+    let mut statement = connection.prepare(
+      "SELECT revision, coalesce(json_extract(summary, '$.updatedAt'), '') FROM session WHERE id = ?1 AND body = 'db' AND trashed_at IS NULL",
+    )?;
+    statement
+      .query_row([id], |row| Ok((row.get::<_, i64>(0)?.max(0) as u64, row.get(1)?)))
+      .optional()
+      .map_err(Into::into)
+  }
+
   /// Check which of `needles` appear in a database body's rows on an existing read-only connection.
   /// Returns `Ok(None)` when `id` is not database-backed.
   pub fn find_referenced_blobs_on(
@@ -303,7 +337,10 @@ impl SessionDb {
   }
 
   pub fn set_trashed(&self, id: &str, trashed_at: Option<i64>) -> Result<()> {
-    self.writer.lock().execute("UPDATE session SET trashed_at = ?2 WHERE id = ?1", params![id, trashed_at])?;
+    let changed = self.writer.lock().execute("UPDATE session SET trashed_at = ?2 WHERE id = ?1", params![id, trashed_at])?;
+    if changed > 0 {
+      self.local_writes.fetch_add(1, Ordering::Release);
+    }
     Ok(())
   }
 
@@ -397,7 +434,11 @@ impl SessionDb {
   /// Take a session out of the trash. False when it is not there (any more): a sweep removed it, or another engine
   /// restored it first
   pub fn untrash(&self, id: &str) -> Result<bool> {
-    Ok(self.writer.lock().execute("UPDATE session SET trashed_at = NULL WHERE id = ?1 AND trashed_at IS NOT NULL", params![id])? > 0)
+    let restored = self.writer.lock().execute("UPDATE session SET trashed_at = NULL WHERE id = ?1 AND trashed_at IS NOT NULL", params![id])? > 0;
+    if restored {
+      self.local_writes.fetch_add(1, Ordering::Release);
+    }
+    Ok(restored)
   }
 
   /// Listed database bodies' summaries, from a reconcile. A row trashed or removed since that reconcile's snapshot is
@@ -415,6 +456,7 @@ impl SessionDb {
       }
     }
     tx.commit()?;
+    self.local_writes.fetch_add(1, Ordering::Release);
     Ok(())
   }
 
@@ -468,6 +510,7 @@ impl SessionDb {
       }
     }
     tx.commit()?;
+    self.local_writes.fetch_add(1, Ordering::Release);
     Ok(())
   }
 }

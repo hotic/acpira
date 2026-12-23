@@ -68,6 +68,7 @@ impl TranscriptStore {
       self.write_whole(id, &serde_json::to_vec(record)?, summary).await?;
     } else {
       write_atomic(&path, &serde_json::to_vec(record)?, None).await?;
+      self.note_file_write();
       // The file backend's index entry goes with the record for engines that do not drive this copy.
       let mut index = self.read_index().await;
       match index.iter_mut().find(|s| s.id == *id) {
@@ -99,6 +100,7 @@ impl TranscriptStore {
       self.write_whole(id, &bytes, summary).await?;
     } else {
       write_atomic(&path, &bytes, None).await?;
+      self.note_file_write();
       let mut index = self.read_index().await;
       match index.iter_mut().find(|s| s.id == *id) {
         Some(entry) => *entry = summary,

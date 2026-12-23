@@ -43,6 +43,7 @@ impl TranscriptStore {
       rm_confined(&dir, &format!("{id}.json"), false).await;
       rm_confined(&dir, id, true).await;
     }
+    self.note_file_write();
     // A stubless body has no file to tell them: its head does
     if (log.is_none() || (hooked && cwd.is_empty()))
       && let Some(raw) = self.db_head(id).await
@@ -127,6 +128,9 @@ impl TranscriptStore {
         return Err(anyhow!("session {id}: not moved to the trash ({error:#})"));
       }
     };
+    if !moved.is_empty() {
+      self.note_file_write();
+    }
     // rename keeps the mtime; stamp the moment it was trashed (a regular file only, so a symlink's target is not touched)
     let stamped = trash.join(&file);
     if moved.contains(&file.as_str())
@@ -179,6 +183,7 @@ impl TranscriptStore {
       }
       return Err(anyhow!("session {id}: not restored from the trash ({e:#})"));
     }
+    self.note_file_write();
     self.set_trashed(id, None).await?;
     if self.on_change.read().is_some() {
       let cwd = self.cwd_of_session(id, &self.dir.join(&file)).await;

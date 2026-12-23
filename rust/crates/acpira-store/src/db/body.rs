@@ -316,6 +316,56 @@ pub(super) fn visit_rows(
   Ok(())
 }
 
+/// Stream root rows (`subagent = -1`) in `(turn, block)` order without hashing or JSON splicing.
+/// Reuses `decompressor` and `scratch` across sessions on a dedicated read-only connection.
+/// Returns `Ok(false)` if the record header row is missing.
+pub(super) fn stream_root_rows(
+  connection: &Connection,
+  id: &str,
+  decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
+  scratch: &mut Vec<u8>,
+  mut visit: impl FnMut(i64, i64, &[u8]) -> Result<()>,
+) -> Result<bool> {
+  let mut statement = connection.prepare(
+    "SELECT turn, block, codec, payload FROM item WHERE session_id = ?1 AND subagent = -1 ORDER BY turn, block",
+  )?;
+  let mut rows = statement.query([id])?;
+  let mut saw_head = false;
+  while let Some(row) = rows.next()? {
+    let turn: i64 = row.get(0)?;
+    let block: i64 = row.get(1)?;
+    let codec: i64 = row.get(2)?;
+    let payload = row.get_ref(3)?.as_blob().map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Blob, Box::new(e)))?;
+    let slice: &[u8] = match codec {
+      0 => payload,
+      1 => {
+        scratch.clear();
+        match zstd::zstd_safe::get_frame_content_size(payload) {
+          Ok(Some(size)) if size <= ZSTD_BULK_LIMIT => {
+            let cap = usize::try_from(size)?;
+            scratch.reserve(cap);
+            let dec = match &mut *decompressor {
+              Some(dec) => dec,
+              empty => empty.insert(zstd::bulk::Decompressor::new()?),
+            };
+            dec.decompress_to_buffer(payload, scratch)?;
+          }
+          _ => {
+            zstd::stream::copy_decode(payload, &mut *scratch)?;
+          }
+        }
+        scratch.as_slice()
+      }
+      other => return Err(anyhow!("session {id}: unknown body codec {other}")),
+    };
+    if turn == HEADER && block == HEADER {
+      saw_head = true;
+    }
+    visit(turn, block, slice)?;
+  }
+  Ok(saw_head)
+}
+
 /// The record head alone (controls, commands, title): what most readers of a record want, at the cost of one row
 pub(super) fn head(connection: &Connection, id: &str) -> Result<Option<Vec<u8>>> {
   use rusqlite::OptionalExtension;

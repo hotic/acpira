@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -194,12 +195,29 @@ struct StubState {
 }
 
 /// What the search needs to know of a record to tell whether its cached text is current
+#[derive(Debug, Clone)]
 pub struct SearchSource {
   pub id: String,
   /// The record file's time and size; a database body's revision in place of the size, beside its stub's time (the
   /// hits are ordered by the time, whichever backend holds the session)
   pub stamp: (Option<SystemTime>, u64),
   pub in_database: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DirStamp {
+  pub(super) modified: Option<SystemTime>,
+  #[cfg(unix)]
+  pub(super) ctime: (i64, i64),
+}
+
+pub(super) struct SourcesCache {
+  pub(super) dir_stamp: Option<DirStamp>,
+  pub(super) file_writes: u64,
+  pub(super) db_version: Option<(i64, u64)>,
+  pub(super) files: Vec<(String, FileStamp)>,
+  pub(super) bodies: Vec<(String, u64, String)>,
+  pub(super) sources: Arc<Vec<SearchSource>>,
 }
 
 type FileStamp = (u64, Option<SystemTime>);
@@ -244,6 +262,10 @@ pub struct TranscriptStore {
   stubs: parking_lot::Mutex<HashMap<String, StubState>>,
   /// Sessions whose folder gained a blob since their stub was written: the next save names it there
   stub_stale: parking_lot::Mutex<HashSet<String>>,
+  /// Monotonic counter bumped whenever this store mutates a session record file in `dir`
+  file_writes: AtomicU64,
+  /// Cached `search_sources()` result, revalidated via `(dir_stamp, file_writes, db_version)`
+  sources_cache: parking_lot::Mutex<Option<SourcesCache>>,
   me: Weak<TranscriptStore>,
 }
 
@@ -371,8 +393,18 @@ impl TranscriptStore {
       file_hashes: Default::default(),
       stubs: Default::default(),
       stub_stale: Default::default(),
+      file_writes: AtomicU64::new(0),
+      sources_cache: Default::default(),
       me: me.clone(),
     })
+  }
+
+  pub(super) fn note_file_write(&self) {
+    self.file_writes.fetch_add(1, Ordering::Release);
+  }
+
+  pub(super) fn file_write_count(&self) -> u64 {
+    self.file_writes.load(Ordering::Acquire)
   }
 
   pub fn dir(&self) -> &Path {

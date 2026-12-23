@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use serde::Deserialize;
@@ -14,8 +14,8 @@ use acpira_shared::model_shapes::session_model;
 use acpira_shared::transcript::{SessionControls, SessionModel, SlashCommand};
 
 use super::{
-  FileStamp, RecordLoadError, SearchSource, Stamped, TranscriptStore, confined, file_modified_ns, file_stamp,
-  is_blob_name, is_session_id,
+  DirStamp, FileStamp, META_FILES, RecordLoadError, SearchSource, SourcesCache, Stamped, TranscriptStore, confined,
+  file_modified_ns, file_stamp, is_blob_name, is_session_id,
 };
 use crate::db::{BodyLocation, SessionDb, migration};
 use crate::pack;
@@ -27,27 +27,141 @@ enum ForeignFile {
   Whole(Vec<u8>),
 }
 
+/// Minimum quiet age before trusting an unchanged directory timestamp against coarse-tick cross-process renames.
+const DIR_SETTLE: Duration = Duration::from_millis(50);
+
+fn dir_stamp_of(dir: &Path) -> Option<DirStamp> {
+  let meta = std::fs::metadata(dir).ok()?;
+  let modified = meta.modified().ok();
+  #[cfg(unix)]
+  let ctime = {
+    use std::os::unix::fs::MetadataExt;
+    (meta.ctime(), meta.ctime_nsec())
+  };
+  Some(DirStamp {
+    modified,
+    #[cfg(unix)]
+    ctime,
+  })
+}
+
+fn dir_is_settled(stamp: Option<DirStamp>) -> bool {
+  let Some(modified) = stamp.and_then(|s| s.modified) else { return false };
+  SystemTime::now().duration_since(modified).is_ok_and(|age| age >= DIR_SETTLE)
+}
+
+fn record_files_blocking(dir: &Path) -> Result<Vec<(String, FileStamp)>> {
+  let mut files = Vec::new();
+  for entry in std::fs::read_dir(dir)? {
+    let entry = entry?;
+    let name = entry.file_name().to_string_lossy().into_owned();
+    if META_FILES.contains(&name.as_str()) {
+      continue;
+    }
+    let Some(id) = name.strip_suffix(".json").filter(|id| is_session_id(id)) else { continue };
+    let Ok(meta) = entry.metadata().and_then(|meta| if meta.file_type().is_symlink() { std::fs::metadata(entry.path()) } else { Ok(meta) }) else {
+      continue;
+    };
+    files.push((id.to_owned(), (meta.len(), meta.modified().ok())));
+  }
+  Ok(files)
+}
+
+fn merge_search_sources(files: &[(String, FileStamp)], bodies: &[(String, u64, String)], stubless: bool) -> Vec<SearchSource> {
+  let mut body_map: HashMap<&str, (u64, &str)> = bodies.iter().map(|(id, rev, updated)| (id.as_str(), (*rev, updated.as_str()))).collect();
+  let mut out: Vec<SearchSource> = files
+    .iter()
+    .map(|(id, (len, modified))| match body_map.remove(id.as_str()) {
+      Some((revision, _)) => SearchSource { id: id.clone(), stamp: (*modified, revision), in_database: true },
+      None => SearchSource { id: id.clone(), stamp: (*modified, *len), in_database: false },
+    })
+    .collect();
+  // A stubless body has no file to take the time from: its `updatedAt` orders the hits instead.
+  if stubless {
+    out.extend(body_map.into_iter().map(|(id, (revision, updated))| {
+      let time = chrono::DateTime::parse_from_rfc3339(updated).ok().map(SystemTime::from);
+      SearchSource { id: id.to_owned(), stamp: (time, revision), in_database: true }
+    }));
+  }
+  out
+}
+
 impl TranscriptStore {
+  /// Cached snapshot of every listed record's search stamp. Revalidates in O(1) via directory timestamp, local file
+  /// write counter and SQLite `(data_version, local_writes)` when nothing changed. Blocking.
+  pub fn search_sources_shared_blocking(&self) -> Arc<Vec<SearchSource>> {
+    let dir_stamp = dir_stamp_of(&self.dir);
+    let file_writes = self.file_write_count();
+    let db = self.database();
+    let db_version = db.as_ref().and_then(|db| db.version_stamp().ok());
+    let settled = dir_is_settled(dir_stamp);
+
+    let (need_files, need_bodies, prev_files, prev_bodies) = {
+      let cache = self.sources_cache.lock();
+      if let Some(cached) = cache.as_ref() {
+        let files_fresh = settled && cached.dir_stamp == dir_stamp && cached.file_writes == file_writes;
+        let bodies_fresh = cached.db_version == db_version;
+        if files_fresh && bodies_fresh {
+          return Arc::clone(&cached.sources);
+        }
+        (
+          !files_fresh,
+          !bodies_fresh,
+          files_fresh.then(|| cached.files.clone()),
+          bodies_fresh.then(|| cached.bodies.clone()),
+        )
+      } else {
+        (true, true, None, None)
+      }
+    };
+
+    let files = if need_files { record_files_blocking(&self.dir).unwrap_or_default() } else { prev_files.unwrap_or_default() };
+    let bodies = if need_bodies {
+      db.as_ref().and_then(|db| db.body_revisions().ok()).unwrap_or_default()
+    } else {
+      prev_bodies.unwrap_or_default()
+    };
+    let stubless = db.as_ref().is_some_and(|db| db.stubless());
+    let sources = Arc::new(merge_search_sources(&files, &bodies, stubless));
+    let mut cache = self.sources_cache.lock();
+    *cache = Some(SourcesCache {
+      dir_stamp,
+      file_writes,
+      db_version,
+      files,
+      bodies,
+      sources: Arc::clone(&sources),
+    });
+    sources
+  }
+
+  /// Stamp of a single session id without scanning the directory or full session table. Blocking.
+  pub fn search_source_one_blocking(&self, id: &str) -> Option<SearchSource> {
+    if !is_session_id(id) {
+      return None;
+    }
+    let path = self.dir.join(format!("{id}.json"));
+    let file = std::fs::metadata(&path).ok().map(|m| (m.len(), m.modified().ok()));
+    let db = self.database();
+    let body = db.as_ref().and_then(|db| db.body_revision_with_updated(id).ok().flatten());
+    match (file, body) {
+      (Some((_, modified)), Some((revision, _))) => Some(SearchSource { id: id.to_owned(), stamp: (modified, revision), in_database: true }),
+      (Some((len, modified)), None) => Some(SearchSource { id: id.to_owned(), stamp: (modified, len), in_database: false }),
+      (None, Some((revision, updated))) if db.as_ref().is_some_and(|db| db.stubless()) => {
+        let time = chrono::DateTime::parse_from_rfc3339(&updated).ok().map(SystemTime::from);
+        Some(SearchSource { id: id.to_owned(), stamp: (time, revision), in_database: true })
+      }
+      _ => None,
+    }
+  }
+
   /// What the search checks its cache against: every listed record with the stamp its text goes by
   pub async fn search_sources(&self) -> Vec<SearchSource> {
-    let files = self.record_files().await.unwrap_or_default();
-    let mut bodies: HashMap<String, (u64, String)> =
-      self.db_call(SessionDb::body_revisions).await.ok().flatten().unwrap_or_default().into_iter().map(|(id, revision, updated)| (id, (revision, updated))).collect();
-    let mut out: Vec<SearchSource> = files
-      .into_iter()
-      .map(|(id, (len, modified))| match bodies.remove(&id) {
-        Some((revision, _)) => SearchSource { id, stamp: (modified, revision), in_database: true },
-        None => SearchSource { id, stamp: (modified, len), in_database: false },
-      })
-      .collect();
-    // A stubless body has no file to take the time from: its `updatedAt` orders the hits instead
-    if self.stubless() {
-      out.extend(bodies.into_iter().map(|(id, (revision, updated))| {
-        let time = chrono::DateTime::parse_from_rfc3339(&updated).ok().map(SystemTime::from);
-        SearchSource { id, stamp: (time, revision), in_database: true }
-      }));
+    let dir = self.me.upgrade();
+    match dir {
+      Some(store) => tokio::task::spawn_blocking(move || (*store.search_sources_shared_blocking()).clone()).await.unwrap_or_default(),
+      None => (*self.search_sources_shared_blocking()).clone(),
     }
-    out
   }
 
   /// A database body as record JSON, not parsed; None for a file-backed session. `main_only` leaves the subagents'
@@ -112,6 +226,65 @@ impl TranscriptStore {
       return Some(archive.and_then(|bytes| decoder.decode(&bytes).ok()).unwrap_or(raw));
     }
     Some(pack::expand_raw_with(&self.dir, raw, decoder))
+  }
+
+  /// Read and project changed records for search using per-worker read-only SQLite connections and direct root-row
+  /// streaming (no shared reader lock, no full-record JSON splicing). Results retain source order. Blocking.
+  pub fn scan_search_sources<'a, T: Send>(
+    &self,
+    sources: &[&'a SearchSource],
+    from_db: impl Fn(&SearchSource, &rusqlite::Connection, &mut Option<zstd::bulk::Decompressor<'static>>, &mut Vec<u8>) -> Option<T> + Sync,
+    from_raw: impl Fn(&SearchSource, &[u8]) -> Option<T> + Sync,
+  ) -> Vec<(&'a SearchSource, T)> {
+    let db = self.database();
+    let scan = |batch: &[&'a SearchSource]| {
+      let mut decoder = pack::ArchiveDecoder::default();
+      let mut decompressor: Option<zstd::bulk::Decompressor<'static>> = None;
+      let mut scratch = Vec::new();
+      let has_db = batch.iter().any(|s| s.in_database);
+      let conn = if has_db { db.as_ref().and_then(|db| db.open_readonly().ok()) } else { None };
+      batch
+        .iter()
+        .filter_map(|&source| {
+          if source.in_database {
+            if let Some(connection) = conn.as_ref()
+              && let Some(value) = from_db(source, connection, &mut decompressor, &mut scratch)
+            {
+              return Some((source, value));
+            }
+            // Fall back to whole-body/file path if streaming declined (e.g. session reverted to file or missing head).
+            let raw = self.body_text(&source.id, true).or_else(|| self.file_text_with(&source.id, &mut decoder))?;
+            return from_raw(source, &raw).map(|value| (source, value));
+          }
+          let raw = self.file_text_with(&source.id, &mut decoder)?;
+          from_raw(source, &raw).map(|value| (source, value))
+        })
+        .collect::<Vec<_>>()
+    };
+    const SESSIONS_PER_WORKER: usize = 8;
+    const MAX_WORKERS: usize = 8;
+    if sources.len() <= SESSIONS_PER_WORKER {
+      return scan(sources);
+    }
+    let workers = sources.len().div_ceil(SESSIONS_PER_WORKER).min(MAX_WORKERS).min(thread::available_parallelism().map_or(1, |n| n.get()));
+    if workers <= 1 {
+      return scan(sources);
+    }
+    thread::scope(|scope| {
+      let mut batches = sources.chunks(sources.len().div_ceil(workers));
+      let first = batches.next().unwrap_or_default();
+      let scan = &scan;
+      let jobs: Vec<_> = batches.map(|batch| (batch, thread::Builder::new().spawn_scoped(scope, move || scan(batch)))).collect();
+      let mut out = scan(first);
+      for (batch, job) in jobs {
+        let results = match job {
+          Ok(handle) => handle.join().unwrap_or_else(|error| std::panic::resume_unwind(error)),
+          Err(_) => scan(batch),
+        };
+        out.extend(results);
+      }
+      out
+    })
   }
 
   /// Read and project changed records for an index. Results retain source order. Blocking.
