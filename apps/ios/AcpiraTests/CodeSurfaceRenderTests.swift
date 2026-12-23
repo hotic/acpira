@@ -84,7 +84,8 @@ import UIKit
   @Test func wideSingleLineDiffRowDrawsGlyphs() async throws {
     let longCode = "+let path = \"/Users/dev/project/packages/renderer/tools/assets/"
       + String(repeating: "render_preview_stage_export_pipeline_segment/", count: 6)
-      + "render_preview.py\" // 离线视频预览示例"
+      + "render_preview.py\" "
+      + "// 离线视频预览示例"
     let lines = [DiffLine(kind: .add, text: longCode, newLine: 1)]
 
     let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
