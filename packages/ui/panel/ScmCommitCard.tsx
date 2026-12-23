@@ -54,10 +54,10 @@ function CommitCard({ commit: c, repo, fullDate }: { commit: ScmCommit; repo: Sc
   return (
     <div className="flex min-h-0 flex-col gap-2 py-1 text-2">
       <div className="flex min-w-0 items-center gap-2 px-2">
-        <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-active text-3 font-medium text-fg-2">{initial}</span>
+        <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-active text-3 text-fg-2">{initial}</span>
         <span className="flex min-w-0 flex-col">
           <span className="flex min-w-0 items-baseline gap-1.5">
-            <span className="min-w-0 shrink-0 truncate font-medium text-fg-1">{c.author}</span>
+            <span className="min-w-0 shrink-0 truncate text-fg-1">{c.author}</span>
             {c.email && <span className="min-w-0 truncate text-3 text-fg-3" title={c.email}>{c.email}</span>}
           </span>
           <span className="truncate text-4 text-fg-3 tabular-nums">{when}</span>
@@ -65,8 +65,7 @@ function CommitCard({ commit: c, repo, fullDate }: { commit: ScmCommit; repo: Sc
       </div>
       {RULE}
       <div className="scroll-none flex min-h-0 select-text flex-col gap-1.5 overflow-y-auto px-2">
-        {/* The subject heads the message as a Markdown heading would (prose.css: 600, --fg-strong) */}
-        <p className="whitespace-pre-wrap break-words font-semibold text-fg-strong">{c.subject}</p>
+        <p className="whitespace-pre-wrap break-words text-fg-1">{c.subject}</p>
         {body && <Prose block={body} tone="thought" />}
       </div>
       {RULE}
@@ -84,7 +83,7 @@ function CommitCard({ commit: c, repo, fullDate }: { commit: ScmCommit; repo: Sc
             {refs.map(r => (
               <span key={r} title={r}
                 className={cn('inline-flex h-4 max-w-full items-center rounded-xs border border-line px-1.5 font-mono text-4 leading-none',
-                  r === repo.branch ? 'font-medium text-fg-1' : 'text-fg-2')}>
+                  r === repo.branch ? 'text-fg-1' : 'text-fg-2')}>
                 <span className="min-w-0 truncate">{r}</span>
               </span>
             ))}
