@@ -19,7 +19,7 @@ const READ_WAIT: Duration = Duration::from_secs(30);
 /// A change of the index or a commit, whose hooks may lint and test
 const WRITE_WAIT: Duration = Duration::from_secs(300);
 /// A pull, push or fetch over a slow link
-const NET_WAIT: Duration = Duration::from_secs(300);
+pub(crate) const NET_WAIT: Duration = Duration::from_secs(300);
 /// How deep under a project folder a nested repository is looked for, and how many folders the search opens
 const SCAN_DEPTH: usize = 3;
 const SCAN_DIRS: usize = 3000;
@@ -562,9 +562,46 @@ async fn push(dir: &Path) -> Result<(), String> {
   if read(dir, &["rev-parse", "--verify", "-q", "@{upstream}"]).await.is_some() {
     return git(dir, &["push"], NET_WAIT).await.map(drop);
   }
-  let remotes = text(read(dir, &["remote"]).await.unwrap_or_default());
-  let remote = remotes.lines().find(|r| *r == "origin").or_else(|| remotes.lines().next()).ok_or("no remote to push to")?.to_owned();
+  let remote = first_push_remote(dir).await.ok_or("no remote to push to")?;
   git(dir, &["push", "-u", &remote, "HEAD"], NET_WAIT).await.map(drop)
+}
+
+async fn first_push_remote(dir: &Path) -> Option<String> {
+  let remotes = text(read(dir, &["remote"]).await?);
+  remotes.lines().find(|r| *r == "origin").or_else(|| remotes.lines().next()).map(str::to_owned)
+}
+
+/// Ask Git for the effective URLs without contacting a remote. A separate push URL can use a forwarded SSH agent
+/// even when the fetch URL uses the login keychain. Never send these URLs (which may include a token) over the wire.
+async fn http_remote(dir: &Path, push: bool) -> Option<bool> {
+  let urls = if push {
+    let remote = if read(dir, &["rev-parse", "--verify", "-q", "@{upstream}"]).await.is_some() {
+      let head = text(read(dir, &["symbolic-ref", "-q", "HEAD"]).await?);
+      text(read(dir, &["for-each-ref", "--format=%(push:remotename)", &head]).await?)
+    } else {
+      first_push_remote(dir).await?
+    };
+    read(dir, &["remote", "get-url", "--push", "--all", "--", &remote]).await?
+  } else {
+    read(dir, &["ls-remote", "--get-url"]).await?
+  };
+  let urls = text(urls);
+  Some(!urls.is_empty() && urls.lines().all(|u| u.starts_with("https://") || u.starts_with("http://")))
+}
+
+/// The machine engine accepts only these three operations from a local SSH helper. Validate the folder before
+/// inspecting any repository configuration. None declines the request before any network operation has started.
+pub(crate) async fn project_git(root: &Path, ask: ScmAsk) -> Result<Option<ScmReply>, String> {
+  let repo = match &ask {
+    ScmAsk::Pull { repo } | ScmAsk::Push { repo } | ScmAsk::Fetch { repo } if root.is_absolute() => repo,
+    _ => return Err(ProjectError::Outside.code()),
+  };
+  let folders = &[root.to_path_buf()];
+  let dir = resolve(folders, repo).await?;
+  if http_remote(&dir, matches!(ask, ScmAsk::Push { .. })).await != Some(true) {
+    return Ok(None);
+  }
+  run(folders, ask, false).await.map(Some)
 }
 
 async fn checkout(dir: &Path, branch: &str, create: bool) -> Result<(), String> {
@@ -687,18 +724,23 @@ pub fn clean_commit_message(raw: &str) -> Option<String> {
 
 /// The repository an ask names: one of the project's own (a folder's, one inside a folder, a work tree of a folder's)
 async fn resolve(folders: &[PathBuf], repo: &str) -> Result<PathBuf, String> {
-  let dir = PathBuf::from(repo);
+  project_folder(folders, repo).await.map(|_| PathBuf::from(repo))
+}
+
+/// The SSH helper passes only the folder that authorizes this repository to the machine engine.
+pub(crate) async fn project_folder<'a>(folders: &'a [PathBuf], repo: &str) -> Result<&'a Path, String> {
+  let dir = Path::new(repo);
   if !dir.is_absolute() || !dir.is_dir() {
     return Err(ProjectError::Missing.code());
   }
-  let real = std::fs::canonicalize(&dir).map_err(|_| ProjectError::Missing.code())?;
+  let real = std::fs::canonicalize(dir).map_err(|_| ProjectError::Missing.code())?;
   for folder in folders {
     if std::fs::canonicalize(folder).is_ok_and(|f| real.starts_with(f)) {
-      return Ok(dir);
+      return Ok(folder);
     }
     let Some(top) = toplevel(folder).await else { continue };
-    if same(&top, &dir) || worktrees(&top).await.iter().any(|t| same(t, &dir)) {
-      return Ok(dir);
+    if same(&top, dir) || worktrees(&top).await.iter().any(|t| same(t, dir)) {
+      return Ok(folder);
     }
   }
   Err(ProjectError::Outside.code())
@@ -822,6 +864,32 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     let detached = parse_status(b"# branch.oid 1234567890abcdef\0# branch.head (detached)\0", 10);
     assert_eq!((detached.repo.branch, detached.repo.head.as_deref(), detached.repo.dirty), (None, Some("1234567"), false));
     assert!(parse_status(out, 1).cut);
+  }
+
+  #[tokio::test]
+  async fn desktop_git_keeps_the_project_boundary_and_leaves_ssh_pushes_to_the_helper() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("work");
+    repo(&root, &["file"]);
+    let dir = root.to_string_lossy().into_owned();
+    let outside = tmp.path().to_string_lossy().into_owned();
+    let folders = [tmp.path().join("unrelated"), root.clone()];
+    assert_eq!(project_folder(&folders, &dir).await.unwrap(), root);
+    assert_eq!(project_git(&root, ScmAsk::Fetch { repo: outside }).await, Err("outside".into()));
+    assert_eq!(project_git(&root, ScmAsk::Stage { repo: dir, paths: vec![] }).await, Err("outside".into()));
+
+    sh(&root, &["remote", "add", "origin", "https://example.com/project.git"]);
+    assert_eq!(http_remote(&root, false).await, Some(true));
+    assert_eq!(http_remote(&root, true).await, Some(true));
+    sh(&root, &["remote", "set-url", "--push", "origin", "git@example.com:project.git"]);
+    assert_eq!(http_remote(&root, false).await, Some(true));
+    assert_eq!(http_remote(&root, true).await, Some(false));
+    sh(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    sh(&root, &["branch", "--set-upstream-to=origin/main"]);
+    assert_eq!(http_remote(&root, true).await, Some(false));
+    sh(&root, &["remote", "add", "publish", "https://example.com/fork.git"]);
+    sh(&root, &["config", "branch.main.pushRemote", "publish"]);
+    assert_eq!(http_remote(&root, true).await, Some(true));
   }
 
   #[tokio::test]

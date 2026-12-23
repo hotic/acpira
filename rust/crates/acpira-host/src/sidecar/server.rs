@@ -61,6 +61,8 @@ struct Inner {
   /// `idle` decided the engine ends: hellos are refused from here on (a wire that connected just before still gets an
   /// answer, and its shell reconnects to the next engine)
   sealed: bool,
+  /// An SSH helper uses a short-lived socket without joining as a window. Keep its Git run alive through drain.
+  project_git: usize,
   done: bool,
 }
 
@@ -428,7 +430,7 @@ impl Engine {
         let _init = self.init.lock().await;
         if !busy(self) {
           let mut inner = self.inner.lock();
-          if inner.wires.is_empty() || (draining && *self.wires_released.borrow()) {
+          if inner.project_git == 0 && (inner.wires.is_empty() || (draining && *self.wires_released.borrow())) {
             inner.sealed = true;
             return;
           }
@@ -754,6 +756,11 @@ impl Wire {
     self.handle(m).await
   }
 
+  // Only the local Unix socket supplies a peer PID. Never offer this to the gateway or a paired device.
+  fn offers_project_git(&self) -> bool {
+    cfg!(target_os = "macos") && self.from.is_some() && self.engine.persistent && !self.engine.draining()
+  }
+
   async fn handle(&mut self, m: ShellMsg) -> Flow {
     match m {
       ShellMsg::Hello(h) => return self.hello(*h).await,
@@ -775,7 +782,30 @@ impl Wire {
             let inner = self.engine.inner.lock();
             inner.done || inner.sealed
           },
+          project_git: self.offers_project_git() && !keychain_locked_ssh,
           keychain_locked_ssh,
+        });
+        return Flow::Continue;
+      }
+      ShellMsg::ProjectGit { request_id, cwd, ask } => {
+        let accepted = self.offers_project_git() && {
+          let mut inner = self.engine.inner.lock();
+          let allowed = !inner.sealed && !inner.done && !inner.wires.contains_key(&self.id);
+          if allowed {
+            inner.project_git += 1;
+          }
+          allowed
+        };
+        let result = if accepted {
+          let result = crate::scm::project_git(std::path::Path::new(&cwd), ask).await;
+          self.engine.inner.lock().project_git -= 1;
+          result
+        } else {
+          Ok(None)
+        };
+        self.send(match result {
+          Ok(reply) => SidecarMsg::ProjectGitResult { request_id, declined: reply.is_none(), reply: reply.map(Box::new), error: None },
+          Err(error) => SidecarMsg::ProjectGitResult { request_id, declined: false, reply: None, error: Some(error) },
         });
         return Flow::Continue;
       }
@@ -870,7 +900,7 @@ impl Wire {
         platform.on_wire_event(Some(self.id), event)
       }
       // Both returned at the top of this function
-      ShellMsg::Hello(_) | ShellMsg::Shutdown | ShellMsg::Probe { .. } | ShellMsg::Drain { .. } => {}
+      ShellMsg::Hello(_) | ShellMsg::Shutdown | ShellMsg::Probe { .. } | ShellMsg::ProjectGit { .. } | ShellMsg::Drain { .. } => {}
     }
     Flow::Continue
   }
@@ -1038,6 +1068,7 @@ fn shell_kind(m: &ShellMsg) -> &'static str {
     ShellMsg::PreviewClose { .. } => "previewClose",
     ShellMsg::Shutdown => "shutdown",
     ShellMsg::Probe { .. } => "probe",
+    ShellMsg::ProjectGit { .. } => "projectGit",
     ShellMsg::Drain { .. } => "drain",
   }
 }

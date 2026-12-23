@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::protocol::{HostMsg, WebviewHost};
+use crate::protocol::{HostMsg, ScmAsk, ScmReply, WebviewHost};
 
 pub const SIDECAR_PROTOCOL_VERSION: i64 = 1;
 /// The oldest protocol this engine still serves. Raised only after a breaking change has been out for a release, so a
@@ -339,6 +339,12 @@ pub enum ShellMsg {
   Probe {
     request_id: String,
   },
+  /// A local SSH helper asks the Mac's engine to run an HTTP(S) fetch, pull or push in its login session.
+  ProjectGit {
+    request_id: String,
+    cwd: String,
+    ask: ScmAsk,
+  },
   /// A newer build (`acpira engine`) takes the machine's endpoint over: the engine hands the socket over, closes its
   /// wires and ends once its running turns have (answered by `drainOk`, or `drainRefused` when `version` is not newer)
   Drain {
@@ -414,6 +420,18 @@ pub enum SidecarMsg {
     /// at the same version so the replacement starts in the user's GUI session
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keychain_locked_ssh: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    project_git: bool,
+  },
+  ProjectGitResult {
+    request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply: Option<Box<ScmReply>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    /// Only this explicit refusal before running Git lets the helper run it itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    declined: bool,
   },
   DrainOk {
     request_id: String,

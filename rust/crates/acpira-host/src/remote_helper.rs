@@ -22,6 +22,8 @@ use crate::remote::wire::{self, BULK_WINDOW, CHUNK, DEAD_AFTER_MS, Frame, Hello,
 mod agent_tools;
 mod commands;
 mod files;
+#[cfg(target_os = "macos")]
+mod git;
 mod streams;
 mod terminal;
 

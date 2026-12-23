@@ -1,4 +1,4 @@
-import type { HostMsg, ToastOpen, WebviewHost, WebviewMsg } from './protocol';
+import type { HostMsg, ScmReply, ToastOpen, WebviewHost, WebviewMsg } from './protocol';
 
 // Envelope protocol between a shell (the VS Code extension, the IntelliJ plugin, the browser harness) and the Rust sidecar (`acpira`):
 // ndjson, one envelope per line, stdout carries only these (logs go to stderr). An engine accepts every protocolVersion from
@@ -98,7 +98,8 @@ export type ShellMsg =
   | { type: 'previewOpen'; requestId: string; panelId: string; url: string; picker: string; folder?: string }
   | { type: 'previewClose'; panelId: string }
   | { type: 'shutdown' }
-  // `acpira engine` only (machine_engine/ensure.rs): who serves the machine's endpoint, and handing it to a newer build
+  // Machine socket controls before hello. Only a Mac advertising projectGit handles a local SSH helper's request.
+  | { type: 'projectGit'; requestId: string; cwd: string; ask: { op: 'fetch' | 'pull' | 'push'; repo: string } }
   | { type: 'probe'; requestId: string }
   | { type: 'drain'; requestId: string; version: string; allowDev?: boolean; replaceLocked?: boolean };
 
@@ -123,7 +124,8 @@ export type SidecarMsg =
   // The proxied address of a previewed page and the token its picker stamps messages with, or why not
   | { type: 'previewOpened'; requestId: string; url?: string; token?: string; error?: string }
   | { type: 'shutdownOk' }
-  | { type: 'probeOk'; requestId: string; version: string; pid: number; protocolVersion: number; protocolMin: number; draining: boolean; keychainLockedSsh?: boolean }
+  | { type: 'probeOk'; requestId: string; version: string; pid: number; protocolVersion: number; protocolMin: number; draining: boolean; keychainLockedSsh?: boolean; projectGit?: boolean }
+  | { type: 'projectGitResult'; requestId: string; reply?: ScmReply; error?: string; declined?: boolean }
   | { type: 'drainOk'; requestId: string }
   | { type: 'drainRefused'; requestId: string; reason: string };
 
