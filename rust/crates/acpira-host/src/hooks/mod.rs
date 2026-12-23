@@ -13,6 +13,7 @@
 //! Scripts speak the Claude Code hook protocol (JSON on stdin; `permissionDecision: deny` / `decision: block` on stdout,
 //! or exit code 2 with the reason on stderr), so a repository's existing hook scripts run unchanged
 
+pub mod decision;
 pub mod host;
 pub mod run;
 pub mod snapshot;
@@ -58,6 +59,7 @@ pub struct HooksConfig {
   pub before_edit: Option<Hook>,
   pub after_turn: Option<Hook>,
   pub rounds: u32,
+  pub decisions: Vec<decision::Rule>,
   /// Git work trees whose changes count as the turn's edits (nested repositories the root's own status cannot see)
   pub watch: Vec<PathBuf>,
   /// Keys this version does not know (a newer Acpira's, or a typo): reported, while the known ones still apply
@@ -85,8 +87,12 @@ pub type PluginPrompts = std::sync::Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 impl HooksConfig {
   /// Whether turns need a before / after snapshot of the watched trees
-  pub fn tracks_changes(&self) -> bool {
-    self.sources().any(|s| s.before_edit.is_some() || s.after_turn.is_some())
+  pub fn needs_snapshot(&self) -> bool {
+    self.sources().any(|s| s.before_edit.is_some() || s.after_turn.is_some() || s.decisions.iter().any(|r| r.on == decision::Event::AfterTurn && !r.when.paths.is_empty()))
+  }
+
+  pub fn needs_gate(&self) -> bool {
+    self.needs_snapshot() || self.sources().any(|s| s.decisions.iter().any(|r| r.on == decision::Event::AfterTurn))
   }
 
   /// The project's own hooks, then each plugin's: every event runs them in this order, and the first block decides
@@ -103,6 +109,7 @@ impl HooksConfig {
       before_edit: None,
       after_turn: None,
       rounds: DEFAULT_ROUNDS,
+      decisions: vec![],
       watch: vec![root.to_path_buf()],
       unknown: vec![],
       plugin: None,
@@ -129,6 +136,9 @@ enum RawHook {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct RawConfig {
+  #[serde(default)]
+  decisions: Vec<Value>,
+  decision_rounds: Option<u32>,
   #[serde(default, rename = "$schema")]
   _schema: Option<String>,
   #[serde(default)]
@@ -202,15 +212,18 @@ fn parse_with(root: PathBuf, text: &str, join: impl Fn(&str) -> PathBuf) -> Resu
     Some(list) if !list.is_empty() => list.iter().map(|p| join(p)).collect(),
     _ => vec![root.clone()],
   };
+  let mut unknown = raw.unknown.into_keys().collect();
+  let decisions = decision::parse(raw.decisions, &mut unknown)?;
   Ok(HooksConfig {
     root,
+    decisions,
     context: raw.context.iter().filter(|p| !p.trim().is_empty()).map(|p| join(p)).collect(),
     before_prompt,
     before_edit,
     after_turn,
-    rounds: rounds.unwrap_or(DEFAULT_ROUNDS),
+    rounds: rounds.or(raw.decision_rounds).unwrap_or(DEFAULT_ROUNDS),
     watch,
-    unknown: raw.unknown.into_keys().collect(),
+    unknown,
     plugin: None,
     chained: vec![],
   })
@@ -258,6 +271,8 @@ invalid (also reported).
   "watch": [".", "vendor/server"]
 }
 ```
+
+Optional `decisions`: an array of `{ id, on, question, threshold?, action, message, when? }`. With explicit local authorization, `beforePrompt` evaluates the user's text (context or block); `afterTurn` evaluates only turn metadata (block). `when` supports `agents`, project-relative `paths` for afterTurn, `once` for beforePrompt, and `envPresent` (CI or ACPIRA_DECISION_HOOKS, presence only on local projects). A scoring failure leaves script verdicts intact. `decisionRounds` bounds corrective turns when no script sets `rounds`.
 
 A hook is a bare command string or `{ "run": "...", "timeout": seconds }` (`rounds` only on afterTurn). Defaults:
 beforePrompt 10 s, beforeEdit 30 s, afterTurn 120 s; at most 3600 s. Commands run through `/bin/sh -c` (`cmd /c` on Windows) in the project root, with
@@ -347,7 +362,7 @@ mod tests {
     assert_eq!(c.after_turn, Some(Hook { run: "python3 b.py".into(), timeout: AFTER_TURN_TIMEOUT }));
     assert_eq!(c.rounds, DEFAULT_ROUNDS);
     assert_eq!(c.watch, [PathBuf::from("/w")]);
-    assert!(c.tracks_changes());
+    assert!(c.needs_snapshot());
   }
 
   #[test]
@@ -390,7 +405,7 @@ mod tests {
   fn before_prompt_takes_its_short_default_and_tracks_nothing() {
     let c = parse(Path::new("/w"), r#"{ "beforePrompt": "python3 p.py" }"#).unwrap();
     assert_eq!(c.before_prompt, Some(Hook { run: "python3 p.py".into(), timeout: BEFORE_PROMPT_TIMEOUT }));
-    assert!(!c.tracks_changes());
+    assert!(!c.needs_snapshot());
     assert!(c.unknown.is_empty());
   }
 
@@ -440,7 +455,7 @@ mod tests {
   #[test]
   fn context_alone_tracks_nothing() {
     let c = parse(Path::new("/w"), r#"{ "context": ["AGENTS.md"] }"#).unwrap();
-    assert!(!c.tracks_changes());
+    assert!(!c.needs_snapshot());
   }
 
   #[test]

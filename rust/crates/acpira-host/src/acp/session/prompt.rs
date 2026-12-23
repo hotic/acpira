@@ -247,6 +247,7 @@ impl AcpSession {
     staging.prepared.blocks.splice(0..0, context.lead);
     staging.prepared.blocks.extend(context.tail);
     let Some(mut accepted) = self.accept(&text, origin, plan_id.as_deref(), staging) else { return };
+    self.commit_routing(context.routed);
     if compact_first && !self.compact_before(&accepted.user_turn).await {
       return;
     }

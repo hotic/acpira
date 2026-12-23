@@ -13,6 +13,8 @@ use crate::prompt::{Places, doc};
 pub struct Skill {
   pub name: String,
   pub description: String,
+  /// False when the skill is available only by explicit request.
+  pub routing: bool,
   /// The frontmatter's `argument-hint`, shown under the composer while the arguments are empty
   pub hint: Option<String>,
   /// The `SKILL.md`
@@ -56,7 +58,8 @@ fn scan_roots(places: &Places, roots: Vec<PathBuf>) -> Vec<Skill> {
         doc::Meta::List(_) => None,
       });
       let name = text_of("name").filter(|n| !n.chars().any(char::is_whitespace)).unwrap_or(folder);
-      let skill = Skill { name, description: text_of("description").unwrap_or_default(), hint: text_of("argument-hint"), path, body: body.trim().to_owned() };
+      let routing = !text_of("routing").is_some_and(|s| s.eq_ignore_ascii_case("false"));
+      let skill = Skill { name, routing, description: text_of("description").unwrap_or_default(), hint: text_of("argument-hint"), path, body: body.trim().to_owned() };
       match out.iter_mut().find(|s| s.name == skill.name) {
         Some(s) => *s = skill,
         None => out.push(skill),

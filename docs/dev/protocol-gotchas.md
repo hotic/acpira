@@ -59,12 +59,9 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 ## Workspace hooks
 
-- `<root>/.agents/hooks.json` gates every agent identically whatever the CLI's own hooks do; verdicts follow Claude Code's rules (`hooks/run.rs`), any other failure warns, never blocks. Span and reach: `acp/session/hooks.rs`.
-- An unknown key skips with a notice so a newer file keeps its gates; malformed JSON, a mistyped known key or an unreadable file invalidates it, never reads as absent.
-- `hooks::GUIDE` (the `workspace_hooks` tool) sits beside the parser: edit both together.
-- `context` files go in once, on the first prompt the native peer sees (new session, fork, rebuild).
-- Detached turns gate too; with summoned children running, the gate defers. While gating, the queue holds and the cross-engine lease stays: the follow-up starts on it.
-- Known limits: a span that ran a command takes others' concurrent edits; a background command writing in a later read-only span is unseen; a stopped span never prompted again goes unaudited.
+- `.agents/hooks.json` gates all CLIs; Claude-style verdicts, other failures warn (`hooks/run.rs`). Unknown keys warn and skip; unreadable/malformed files or invalid known fields invalidate the config. Maintain `hooks::GUIDE` with its parser.
+- Context files accompany the native peer’s first prompt, including forks and rebuilds. Script blocks precede scoring; rules reserve batch slots before skills. Only acceptance consumes once/revision marks. Slash commands stay bare; suggestions do not prove loading or cache reuse.
+- Detached turns gate; active children defer it. Queue and lease hold through correction. Command spans can capture concurrent edits, later read-only spans miss background writes, and a stopped span without another prompt stays unaudited (`acp/session/hooks.rs`).
 
 ## Scope and deletion
 

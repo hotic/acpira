@@ -119,7 +119,7 @@ mod tests {
   #[test]
   fn a_mentioned_skill_is_expanded_behind_the_message() {
     let (path, body) = (std::path::PathBuf::from("/skills/greet/SKILL.md"), "Say hello to $ARGUMENTS.".to_owned());
-    let skill = Skill { name: "greet".into(), description: String::new(), hint: None, path, body };
+    let skill = Skill { routing: true, name: "greet".into(), description: String::new(), hint: None, path, body };
     let item = item(NOTE, &[text("then /greet Bob")], true, &[skill]);
     let Item::User(parts) = &item else { panic!() };
     let [Part::Text(t)] = &parts[..] else { panic!("{parts:?}") };

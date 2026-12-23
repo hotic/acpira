@@ -24,6 +24,26 @@ use crate::support::{Disposing, FakeAgent, Harness, expect_match};
 
 const VIRT: &str = "/acpira-virtual-host";
 
+#[path = "acp_session/decision_fixture.rs"]
+mod decision_fixture;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_only_gate_on_ssh_uses_remote_rules_and_local_authorization() {
+  let fake = FakeAgent::locate().expect("fake agent installed");
+  let mut r = Remote::new(&fake).await;
+  let dir = r.real.join("work/.agents");
+  std::fs::create_dir_all(&dir).unwrap();
+  let cfg=json!({"decisionRounds":1,"decisions":[{"id":"remote","on":"afterTurn","question":"Remote verification?","action":"block","message":"Remote review required"}]});
+  std::fs::write(dir.join("hooks.json"),cfg.to_string()).unwrap();
+  let calls=decision_fixture::scorer(r.h.dir.path(),2);
+  r.h.deps.data_home=Some(r.h.dir.path().into());
+  let s=r.session().await;
+  crate::acp_session::prompt(&s,"private request").await;
+  crate::support::until(||r.h.logs().iter().any(|l|l.contains("hooks: gate gave up")),20000).await;
+  assert_eq!(calls.lock().unwrap().len(),2);
+  assert!(!s.is_running());
+}
+
 struct Remote {
   h: Harness,
   _lab: Lab,

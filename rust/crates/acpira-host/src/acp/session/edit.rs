@@ -536,6 +536,7 @@ impl AcpSession {
           c.picks.persistent_required = codex_persistent::confirmed(&controls.options);
           c.state.controls = controls;
           if rewind_to.is_some() {
+            c.hooks.routed = Default::default();
             // The context shrank with the history; the next call reports it again
             c.state.usage = None;
             // The goal went back with it (the agent's answer: the updates are held while editing), without a milestone

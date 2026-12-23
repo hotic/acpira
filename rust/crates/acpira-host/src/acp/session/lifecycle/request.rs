@@ -156,6 +156,7 @@ impl AcpSession {
     self.core.lock().mcp_sent = servers.iter().filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_owned)).collect();
     req["mcpServers"] = json!(servers);
     self.with_prompt_layers(&mut req, &self.agent);
+    self.remember_skill_sources(&req);
     if let Some(id) = acp_id {
       req["sessionId"] = json!(id);
     }

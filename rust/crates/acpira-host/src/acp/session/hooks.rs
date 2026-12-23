@@ -37,6 +37,8 @@ use crate::util::{now_ms, random_uuid};
 
 #[derive(Default)]
 pub(crate) struct HookState {
+  pub(super) routed: super::decision_hooks::Routing,
+  pub(super) skill_sources: (Vec<PathBuf>, Option<Arc<acpira_agent::prompt::HostFiles>>),
   /// The project's hooks as the running (or last) turn found them
   pub config: Option<Arc<HooksConfig>>,
   /// The watched work trees when the span the next gate covers started. Only the gate takes it: a turn that ends
@@ -72,6 +74,7 @@ pub(crate) struct HookState {
 /// `beforePrompt` context behind
 #[derive(Default)]
 pub(crate) struct TurnContext {
+  pub(super) routed: super::decision_hooks::Routing,
   pub lead: Vec<Value>,
   pub tail: Vec<Value>,
   /// What the plugins' `prompt` hooks made of the prompt
@@ -441,7 +444,14 @@ impl AcpSession {
     }
     // The plugins' processes, after the workspace's own hooks
     let first = first_of(&self.core.lock());
+    let (mut routed, context) = self.decision_before(origin, text, cfg.as_deref()).await?;
+    tail.extend(context);
     let mut plugins = self.plugin_prompt(origin, text, attachments, first, &mut tail).await?;
+    let rewritten_command = plugins.text.as_deref().and_then(command_name).is_some();
+    if rewritten_command {
+      tail.clear();
+      routed = Default::default();
+    }
     // A stand-in CLI's skills on its host, which it cannot load itself: their instructions ride behind the prompt, and
     // a leading `/name` goes out as a request (the bubble keeps what the user wrote). A plugin's rewrite comes first
     if matches!(origin, Origin::User | Origin::Goal)
@@ -478,23 +488,23 @@ impl AcpSession {
     // The host's sidekick, picked, changed or dropped since the agent last heard (`host_sidekick.rs`). A slash command
     // must stay the prompt's only text, so the note waits for the next prompt
     let sidekick: Vec<Value> = match origin {
-      Origin::User | Origin::Goal if command_name(text).is_none() => self.host_sidekick_note().map(|note| json!({ "type": "text", "text": note })).into_iter().collect(),
+      Origin::User | Origin::Goal if !rewritten_command && command_name(text).is_none() => self.host_sidekick_note().map(|note| json!({ "type": "text", "text": note })).into_iter().collect(),
       _ => vec![],
     };
-    let Some(cfg) = cfg else { return Ok(TurnContext { lead: sidekick, tail, plugins }) };
+    let Some(cfg) = cfg else { return Ok(TurnContext { lead: sidekick, tail, plugins, routed }) };
     if fresh
-      && cfg.tracks_changes()
+      && cfg.needs_snapshot()
       && let Some(h) = host.as_ref()
     {
       let snap = h.snapshot(&cfg.watch).await;
       self.core.lock().hooks.before = Some(snap);
     }
     let mut lead = match (&host, first) {
-      (Some(h), true) => self.context_blocks(h, &cfg).await,
+      (Some(h), true) if !rewritten_command => self.context_blocks(h, &cfg).await,
       _ => vec![],
     };
     lead.extend(sidekick);
-    Ok(TurnContext { lead, tail, plugins })
+    Ok(TurnContext { lead, tail, plugins, routed })
   }
 
   /// `beforePrompt` blocked a prompt the session had claimed: the claim is undone, the user sees why next to the
@@ -689,7 +699,7 @@ impl AcpSession {
   fn gate_job(&self, c: &mut Core) -> Option<GateJob> {
     c.hooks.deferred = false;
     let cfg = c.hooks.config.clone()?;
-    if !cfg.tracks_changes() && c.hooks.denied.is_empty() {
+    if !cfg.needs_gate() && c.hooks.denied.is_empty() {
       return None;
     }
     let tools = span_tools(c);
@@ -717,7 +727,7 @@ impl AcpSession {
       return;
     };
     let (after, seen) = match &before {
-      _ if !cfg.tracks_changes() => (None, vec![]),
+      _ if !cfg.needs_snapshot() => (None, vec![]),
       Some(b) => {
         let (after, seen) = host.changes(&cfg.watch, b).await;
         (Some(after), seen)
@@ -793,6 +803,7 @@ impl AcpSession {
         }
       }
     }
+    self.decision_after(&cfg, &turn, &turn_tools, &mut reasons).await;
     self.gate_decided(&cfg, reasons).await;
   }
 

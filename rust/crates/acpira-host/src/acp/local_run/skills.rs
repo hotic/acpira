@@ -123,7 +123,7 @@ mod tests {
   use std::path::PathBuf;
 
   fn skill(name: &str, path: &str, body: &str) -> Skill {
-    Skill { name: name.into(), description: format!("{name} things"), hint: None, path: PathBuf::from(path), body: body.into() }
+    Skill { routing: true, name: name.into(), description: format!("{name} things"), hint: None, path: PathBuf::from(path), body: body.into() }
   }
 
   #[test]

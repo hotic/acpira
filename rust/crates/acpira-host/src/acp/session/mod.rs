@@ -25,6 +25,7 @@ pub use crate::acp::transcript::failure;
 pub mod gates;
 pub mod goal;
 pub mod handlers;
+mod decision_hooks;
 pub mod hooks;
 pub mod host_sidekick;
 pub mod images;

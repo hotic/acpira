@@ -123,6 +123,167 @@ impl Project {
   }
 }
 
+#[path = "decision_fixture.rs"]
+mod decision_fixture;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_only_gate_releases_after_one_correction() {
+  let fake = crate::support::FakeAgent::locate().expect("fake agent installed");
+  let p = Project::new(json!({"decisionRounds":1,"decisions":[{"id":"check","on":"afterTurn","question":"Is verification missing?","action":"block","message":"Please verify"}]}));
+  let mut h = Harness::new(&fake, json!({}));
+  let seen = decision_fixture::scorer(h.dir.path(), 2);
+  h.deps.data_home = Some(h.dir.path().into());
+  let s = started(&h, &p.cwd()).await;
+  prompt(&s, "private original text").await;
+  until(|| count(&h, "hooks: gate gave up") == 1, 20000).await;
+  assert_eq!(turns_in(&view(&s)), 4);
+  assert!(!s.is_running());
+  let calls = seen.lock().unwrap();
+  assert_eq!(calls.len(), 2);
+  for req in calls.iter() {
+    assert!(!req.to_string().contains("private original text"));
+    assert!(req["state"].as_str().unwrap().contains("turn_tools"));
+  }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_batch_dispatches_once_after_script_passes() {
+  let fake=crate::support::FakeAgent::locate().expect("fake agent installed");
+  let p=Project::new(json!({"beforePrompt":"prompt.cjs","decisions":[{"id":"context","on":"beforePrompt","question":"Include reminder?","action":"context","message":"REVIEW-ONCE","when":{"once":true}}]}));
+  let skill=p.root.join(".agents/skills/fixture-folder"); std::fs::create_dir_all(&skill).unwrap();
+  std::fs::write(skill.join("SKILL.md"),"---\nname: alpha-fixture\ndescription: Check fixture inputs\n---\nUse the project fixture.").unwrap();
+  let mut h=Harness::for_agent(&fake,"codex",json!({})); h.deps.data_home=Some(h.dir.path().into());
+  let calls=decision_fixture::scorer(h.dir.path(),3); let s=started(&h,&p.cwd()).await;
+  prompt(&s,"forbidden").await; assert!(calls.lock().unwrap().is_empty());
+  prompt(&s,"echo-text first").await; let first=view(&s).to_string();
+  assert!(first.contains("REVIEW-ONCE") && first.contains("Read skill alpha-fixture"),"{first}");
+  assert_eq!(calls.lock().unwrap().len(),1);
+  assert!(calls.lock().unwrap()[0]["questions"].get("r0").is_some());
+  prompt(&s,"echo-text next").await; let calls=calls.lock().unwrap();
+  assert!(calls.iter().skip(1).all(|r|r["questions"].get("r0").is_none() && !r["questions"].to_string().contains("Check fixture inputs")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_cancel_preserves_once_for_next_delivery() {
+  let fake=crate::support::FakeAgent::locate().expect("fake agent installed");
+  let p=Project::new(json!({"decisions":[{"id":"once","on":"beforePrompt","question":"Add context?","action":"context","message":"ACCEPTED-ONCE","when":{"once":true}}]}));
+  let mut h=Harness::new(&fake,json!({})); h.deps.data_home=Some(h.dir.path().into());
+  let calls=decision_fixture::delayed_scorer(h.dir.path(),2,250); let s=started(&h,&p.cwd()).await;
+  let sending=spawn_prompt(&s,"echo-text cancelled");
+  until(||calls.lock().unwrap().len()==1,5000).await; s.cancel().await; sending.await.unwrap();
+  prompt(&s,"echo-text accepted").await;
+  assert_eq!(calls.lock().unwrap().len(),2);assert!(view(&s).to_string().contains("ACCEPTED-ONCE"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_rules_reserve_capacity_before_skills() {
+  let fake=crate::support::FakeAgent::locate().expect("fake agent installed");
+  let rules:Vec<_>=(0..33).map(|i|json!({"id":format!("r{i}"),"on":"beforePrompt","question":"Add reminder?","action":"context","message":"Review fixture"})).collect();
+  let p=Project::new(json!({"decisions":rules}));
+  let mut h=Harness::for_agent(&fake,"codex",json!({})); h.deps.data_home=Some(h.dir.path().into());
+  let skills=p.root.join(".agents/skills/example");std::fs::create_dir_all(&skills).unwrap();
+  std::fs::write(skills.join("SKILL.md"),"---\ndescription: inspect a fixture\n---\nReview inputs").unwrap();
+  let notices=std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+  let out=notices.clone(); h.deps.notify=Some(std::sync::Arc::new(move |text|out.lock().unwrap().push(text.to_owned())));
+  let calls=decision_fixture::scorer(h.dir.path(),1); let s=started(&h,&p.cwd()).await;
+  prompt(&s,"echo-text overflow").await; assert!(calls.lock().unwrap().is_empty());
+  assert!(notices.lock().unwrap().iter().any(|n|n.contains("maximum 32")));
+  std::fs::write(p.root.join(".agents/hooks.json"),json!({"decisions":&rules[..32]}).to_string()).unwrap();
+  prompt(&s,"echo-text full").await;let calls=calls.lock().unwrap();assert_eq!(calls.len(),1);
+  let q=calls[0]["questions"].as_object().unwrap(); assert_eq!(q.len(),32);assert!(q.keys().all(|k|k.starts_with('r')));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_plugin_outcomes_preserve_once() {
+  let fake=crate::support::FakeAgent::locate().expect("fake agent installed");
+  let p=Project::new(json!({"decisions":[{"id":"once","on":"beforePrompt","question":"Include?","action":"context","message":"COMMITTED-ONCE","when":{"once":true}}]}));
+  let script=r#"import{createInterface}from'node:readline';createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(m.id===undefined)return;const t=m.params?.text;const result=m.method==='initialize'?{protocolVersion:1}:t==='blocked'?{block:'blocked'}:t==='moved'?{redirect:'other'}:t==='rewritten'?{text:'/help'}:null;process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\n');});"#;
+  let mut h=Harness::new(&fake,json!({}));let rt=super::plugin_runtime::plugin(h.dir.path(),"router",script,&[],&["prompt"]).await;
+  h.deps.plugin_runtime=Some(rt.clone()); h.deps.data_home=Some(h.dir.path().into());
+  let calls=decision_fixture::scorer(h.dir.path(),4);let s=started(&h,&p.cwd()).await;
+  for t in ["blocked","moved","rewritten"]{prompt(&s,t).await;}
+  assert!(!view(&s).to_string().contains("COMMITTED-ONCE"));
+  prompt(&s,"echo-text delivered").await;assert_eq!(calls.lock().unwrap().len(),4);
+  assert!(view(&s).to_string().contains("COMMITTED-ONCE"));rt.stop_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_failure_preserves_script_block() {
+  let fake = crate::support::FakeAgent::locate().expect("fake agent installed");
+  let p = Project::new(json!({"afterTurn":{"run":"always.cjs","rounds":1},"decisions":[{"id":"check","on":"afterTurn","action":"block","question":"Is verification missing?","message":"scorer finding"}]}));
+  let mut h = Harness::new(&fake, json!({}));
+  // Missing credentials make scoring fail locally, before any request can leave.
+  let home = h.dir.path();
+  std::fs::write(home.join("providers.json"), json!({"decisionModel":{"enabled":true,"allowHooks":true,"primary":{"baseUrl":"https://example.com","model":"fixture","protocol":"systemone"}}}).to_string()).unwrap();
+  h.deps.data_home = Some(home.to_path_buf());
+  let s = started(&h, &p.cwd()).await;
+  prompt(&s, "echo-text original").await;
+  until(|| count(&h, "hooks: gate gave up") == 1, 20000).await;
+  assert_eq!(count(&h, "afterTurn not evaluated"), 2);
+  let v = view(&s);
+  assert_eq!(v["turns"][2]["autoReason"], "gate");
+  assert!(v["turns"][2]["text"].as_str().unwrap().contains("nope"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_calls_stay_with_the_owner_across_senders() {
+  use acpira_host::acp::session::SentFrom;
+  let fake = crate::support::FakeAgent::locate().expect("fake agent installed");
+  let p = Project::new(json!({"decisions":[{"id":"owner","on":"beforePrompt","action":"context","question":"Include reminder?","message":"owner-context"}]}));
+  let mut h = Harness::new(&fake, json!({}));
+  let home = h.dir.path().to_owned();
+  h.deps.data_home = Some(home.clone());
+  let owner = decision_fixture::scorer(&home, 3);
+  let senders = ["sender-a", "sender-b"].map(|id| {
+    let dir = acpira_shared::providers::client_settings_dir(&home, id).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    decision_fixture::scorer(&dir, 1)
+  });
+  let s = started(&h, &p.cwd()).await;
+  for (i, id) in ["sender-a", "sender-b", "sender-a"].into_iter().enumerate() {
+    s.sent_by(&SentFrom::Machine(id.into()));
+    prompt(&s, &format!("request {i}")).await;
+    assert_eq!(s.to_record().settings_from.as_deref(), Some(id));
+  }
+  let requests = owner.lock().unwrap();
+  assert_eq!(requests.iter().map(|r| r["state"].as_str().unwrap()).collect::<Vec<_>>(), ["request 0", "request 1", "request 2"]);
+  assert!(senders.iter().all(|calls| calls.lock().unwrap().is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_master_and_json_overrides_control_outbound_questions() {
+  let fake = crate::support::FakeAgent::locate().expect("fake agent installed");
+  let p = Project::new(json!({"decisions":[{"id":"rule","on":"beforePrompt","question":"Add context?","action":"context","message":"context"}]}));
+  let dir = p.root.join(".agents/skills/fixture");
+  std::fs::create_dir_all(&dir).unwrap();
+  std::fs::write(dir.join("SKILL.md"), "---\ndescription: Validate a fixture\n---\nInspect inputs").unwrap();
+  let mut h = Harness::for_agent(&fake, "codex", json!({}));
+  let home = h.dir.path().to_owned(); h.deps.data_home = Some(home.clone());
+  let seen = decision_fixture::scorer(&home, 3);
+  let path = home.join("providers.json");
+  let base: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+  for (enabled, hooks, skills) in [(false, None, None), (true, Some(false), Some(false)), (true, Some(false), None), (true, None, Some(false)), (true, None, None)] {
+    let mut f = base.clone(); let d = &mut f["decisionModel"]; d["enabled"] = json!(enabled);
+    let o = d.as_object_mut().unwrap(); o.remove("allowHooks"); o.remove("skillRouting");
+    if let Some(b) = hooks {o.insert("allowHooks".into(), json!(b));}
+    if let Some(b) = skills {o.insert("skillRouting".into(), json!({"enabled":b}));}
+    std::fs::write(&path, f.to_string()).unwrap();
+    let s = started(&h, &p.cwd()).await;
+    let before = seen.lock().unwrap().len();
+    prompt(&s, "echo-text validate fixture").await;
+    let requests = seen.lock().unwrap();
+    let rules_on = enabled && hooks.unwrap_or(true);
+    let skills_on = enabled && skills.unwrap_or(true);
+    assert_eq!(requests.len() - before, usize::from(rules_on || skills_on));
+    if rules_on || skills_on {
+      let questions = requests[before]["questions"].as_object().unwrap();
+      assert_eq!(questions.contains_key("r0"), rules_on);
+      assert_eq!(questions.keys().any(|q| q.starts_with('s')), skills_on);
+    }
+  }
+}
+
 fn git_or_skip() -> bool {
   std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
 }
