@@ -14,6 +14,17 @@ function setup() {
 }
 
 describe('provider writes', () => {
+  it('overlays only decision configuration while a credential write is pending', () => {
+    const { writes } = setup();
+    const config = { enabled: true, allowHooks: false };
+    writes.push({ kind: 'decisionModel', config, keys: { primary: 'fixture-only' } }, true);
+    writes.push({ kind: 'decisionModel', config: { ...config, allowHooks: true } }, true);
+    expect(writes.picks).toEqual({ decisionModel: { ...config, allowHooks: true } });
+    writes.receive();
+    expect(writes.picks.decisionModel?.allowHooks).toBe(true);
+    writes.receive();
+    expect(writes.picks).toEqual({});
+  });
   it('keeps the latest draft across older replies and serializes different sources', () => {
     const { writes, send } = setup();
     const first = save('a', false), second = save('b', false), latest = save('a', true);

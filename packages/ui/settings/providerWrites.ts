@@ -1,6 +1,6 @@
 import type { Provider, ProviderAction, ProvidersView } from '@acpira/shared/providers';
 
-export type ProviderPicks = Partial<Pick<ProvidersView, 'fastModel' | 'compaction' | 'rawMode' | 'scratchPlace' | 'webSearch' | 'webSearchVia'>>;
+export type ProviderPicks = Partial<Pick<ProvidersView, 'fastModel' | 'compaction' | 'rawMode' | 'scratchPlace' | 'webSearch' | 'webSearchVia' | 'decisionModel'>>;
 
 type Write = { action: ProviderAction; optimistic: boolean };
 
@@ -38,6 +38,7 @@ export class ProviderWrites {
     for (const { action, optimistic } of this.writes) {
       if (!optimistic) continue;
       switch (action.kind) {
+        case 'decisionModel': picks.decisionModel = action.config; break;
         case 'fastModel': picks.fastModel = action.pick; break;
         case 'compaction': picks.compaction = action.strategy; break;
         case 'rawMode': picks.rawMode = action.on; break;
