@@ -701,7 +701,7 @@ struct TurnParts {
     for idx in replySet {
       if case .text(var tb) = out.blocks[idx] {
         tb.markdown = "."
-        tb.streaming = false
+        // Keep the stream boundary for the folded caption; chunks still share the same sentinel.
         tb.images = nil
         out.blocks[idx] = .text(tb)
       }

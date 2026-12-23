@@ -4,6 +4,7 @@ import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.model.AgentBlock
 import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.CompactionBlock
+import cc.hotic.acpira.model.CompactionStatus
 import cc.hotic.acpira.model.GoalBlock
 import cc.hotic.acpira.model.NoticeBlock
 import cc.hotic.acpira.model.PermissionBlock
@@ -401,19 +402,42 @@ fun turnOutcome(turn: AgentTurn): String? {
 }
 
 /** The live head of a working turn (Turns.tsx liveActivity) */
-data class LiveActivity(val label: String, val active: Boolean, val lead: Lead) {
+data class LiveActivity(val label: String, val active: Boolean, val lead: Lead, val target: String? = null, val mono: Boolean = false) {
   enum class Lead { orb, hand, question, plan }
 }
 
-fun liveActivity(turn: AgentTurn): LiveActivity {
+fun liveActivity(turn: AgentTurn, folded: List<AgentBlock>? = null, replying: Boolean = false): LiveActivity {
   if (turn.blocks.any { it is PermissionBlock && it.planId == null }) return LiveActivity(t("host.awaitingApproval"), false, LiveActivity.Lead.hand)
   if (turn.blocks.any { it is PermissionBlock }) return LiveActivity(t("plan.awaitingBuild"), false, LiveActivity.Lead.plan)
   if (turn.blocks.any { it is QuestionBlock && it.outcome == null }) return LiveActivity(t("host.awaitingAnswers"), false, LiveActivity.Lead.question)
   // A provider retry relabels the working row, unless the turn's retry row already says so
   val retryRow = turn.blocks.any { it is NoticeBlock && it.retry?.status == "in_progress" }
-  if (!retryRow) turn.retry?.let { r ->
+  if (folded != null || !retryRow) turn.retry?.let { r ->
     val label = if (r.attempt != null && r.max != null) t("turns.retryingAttempt", "attempt" to r.attempt!!, "max" to r.max!!) else t("turns.retrying")
     return LiveActivity(label, true, LiveActivity.Lead.orb)
+  }
+  if (folded != null) {
+    fun live(key: String) = LiveActivity(t(key), true, LiveActivity.Lead.orb)
+    if (replying) return live("host.replying")
+    // Keep the newest outcome between calls; a concurrent foreground step still wins.
+    var last: ToolCallBlock? = null
+    for (b in folded.asReversed()) when {
+      b is ThoughtBlock && b.streaming == true -> return live("host.thinking")
+      b is TextBlock && b.streaming == true -> return live("host.replying")
+      b is CompactionBlock && b.status == CompactionStatus.in_progress -> return live("turns.compacting")
+      b is ToolCallBlock && b.background != true && b.subagentId == null -> {
+        if (b.status == ToolStatus.pending || b.status == ToolStatus.in_progress) { last = b; break }
+        if (last == null) last = b
+      }
+    }
+    last?.let { b ->
+      val target = when {
+        SessionLinks.isTool(b) -> SessionLinks.splitTarget(b.target).second.let { if (b.verbKey == "verb.readSession") SessionLinks.readLabel(it) else it }
+        isComputerTool(b) -> computerApp(b) ?: computerNote(b)
+        else -> b.target ?: if (b.kind == ToolKind.read) fileName(b) else null
+      }
+      return LiveActivity(toolVerb(b), b.status == ToolStatus.pending || b.status == ToolStatus.in_progress, LiveActivity.Lead.orb, target, b.targetMono == true)
+    }
   }
   return LiveActivity(t("host.working"), true, LiveActivity.Lead.orb)
 }

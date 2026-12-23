@@ -523,9 +523,11 @@ public struct LiveActivity {
   public var lead: Lead
   /// The turn reads as done while a plan waits on its card: the clock stops
   public var quiet = false
+  public var target: String?
+  public var mono = false
 }
 
-public func liveActivity(_ turn: AgentTurn) -> LiveActivity {
+public func liveActivity(_ turn: AgentTurn, folded: [AgentBlock]? = nil, replying: Bool = false) -> LiveActivity {
   if turn.blocks.contains(where: { if case .permission(let p) = $0 { p.planId == nil } else { false } }) {
     return LiveActivity(label: t("host.awaitingApproval"), active: false, lead: .hand)
   }
@@ -538,10 +540,36 @@ public func liveActivity(_ turn: AgentTurn) -> LiveActivity {
   }
   // A provider retry relabels the working row, unless the turn's retry row already says so
   let retryRow = turn.blocks.contains { if case .notice(let n) = $0 { n.retry?.status == "in_progress" } else { false } }
-  if let retry = turn.retry, !retryRow {
+  if let retry = turn.retry, folded != nil || !retryRow {
     let label = retry.attempt != nil && retry.max != nil
       ? t("turns.retryingAttempt", ["attempt": retry.attempt!, "max": retry.max!]) : t("turns.retrying")
     return LiveActivity(label: label, active: true, lead: .orb)
+  }
+  if let folded {
+    if replying { return LiveActivity(label: t("host.replying"), active: true, lead: .orb) }
+    // Concurrent calls can finish out of order. Prefer live work, then the most recent outcome.
+    var last: ToolCallBlock?
+    scan: for block in folded.reversed() {
+      switch block {
+      case .thought(let b) where b.streaming == true: return LiveActivity(label: t("host.thinking"), active: true, lead: .orb)
+      case .text(let b) where b.streaming == true: return LiveActivity(label: t("host.replying"), active: true, lead: .orb)
+      case .compaction(let b) where b.status == .in_progress: return LiveActivity(label: t("turns.compacting"), active: true, lead: .orb)
+      case .toolCall(let b) where b.background != true && b.subagentId == nil:
+        if b.status == .pending || b.status == .in_progress { last = b; break scan }
+        if last == nil { last = b }
+      default: continue
+      }
+    }
+    if let b = last {
+      let target: String?
+      if SessionLinks.isTool(b) {
+        let rest = SessionLinks.splitTarget(b.target).rest
+        target = b.verbKey == "verb.readSession" ? SessionLinks.readLabel(rest) : rest
+      } else if isComputerTool(b) { target = computerApp(b) ?? computerNote(b) }
+      else { target = b.target ?? (b.kind == .read ? fileName(b) : nil) }
+      return LiveActivity(label: toolVerb(b), active: b.status == .pending || b.status == .in_progress, lead: .orb,
+                          target: target, mono: b.targetMono == true)
+    }
   }
   return LiveActivity(label: t("host.working"), active: true, lead: .orb)
 }

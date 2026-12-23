@@ -270,7 +270,7 @@ struct CodexMessage: View {
         // Goal milestones before anything else (a `/goal` prompt's own "Goal set") open the turn above the fold
         ForEach(Array(split.goalsLead.enumerated()), id: \.offset) { _, goal in GoalRow(block: goal) }
         CodexFold(turn: turn, blocks: process, running: working ?? running, hasTools: hasTools, stretch: stretch,
-                  replyBelow: !split.reply.isEmpty)
+                  replyBelow: !split.reply.isEmpty, replying: split.reply.last?.streaming == true)
         ForEach(split.notices, id: \.id) { NoticeRow(block: $0) }
         if !subagents.isEmpty {
           SubagentGroup(nodes: subagents)
@@ -328,6 +328,7 @@ struct CodexFold: View {
   var stretch: String?
   /// The stretch's reply follows the fold: a steered prompt ending what the fold shows keeps the message gap above it
   var replyBelow = false
+  var replying = false
   @State private var manual: Bool?
   @Environment(\.foldMemory) private var folds
   @Environment(\.entranceScope) private var entrance
@@ -450,7 +451,7 @@ struct CodexFold: View {
 
   @ViewBuilder
   private func head(open: Bool, foldable: Bool) -> some View {
-    let activity = staged(liveActivity(turn))
+    let activity = staged(liveActivity(turn, folded: running && !open ? blocks : nil, replying: replying))
     let outcome = turnOutcome(turn)
     let label = running ? activity.label : outcome ?? t("turns.done")
     // A turn that rounds to 0s shows the bare Done label, as the live counter stays hidden for its first second
@@ -463,7 +464,7 @@ struct CodexFold: View {
 
   /// The stage takes the plain working label only; approvals, questions and retries keep their own
   private func staged(_ activity: LiveActivity) -> LiveActivity {
-    guard let stage, activity.lead == .orb, turn.retry == nil else { return activity }
+    guard let stage, activity.label == t("host.working"), activity.lead == .orb, turn.retry == nil else { return activity }
     var out = activity
     out.label = stage
     return out
@@ -489,7 +490,13 @@ struct CodexFold: View {
       } content: {
         // The live counter rides with the label as one part, so it brings its own gap only once it shows
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-          RowLabel(label, shimmer: running && activity.active && !syncing)
+          HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
+            RowLabel(label, shimmer: running && activity.active && !syncing)
+            if running, let target = activity.target, !target.isEmpty { RowTarget(target, mono: activity.mono) }
+          }
+          .contentTransition(.opacity)
+          .animation(motion ? .easeOut(duration: Motion.dur) : nil, value: label)
+          .animation(motion ? .easeOut(duration: Motion.dur) : nil, value: activity.target)
           // The clock stops while the plan card waits on the user
           if running && !activity.quiet, let since = clockStart(turn) { LiveElapsed(since: since) }
         }

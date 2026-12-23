@@ -45,6 +45,7 @@ import { PluginCard, shownCards } from '../plugins/PluginCard';
 import { PluginAvatar } from '../plugins/WorkspaceRows';
 import { TurnActions } from './TurnActions';
 import { LiveElapsed } from './TurnClock';
+import { FoldCaption } from './FoldCaption';
 import { SubagentGroup } from './subagents/SubagentGroup';
 import { breadcrumb, delegatedIds, nodesByTurn, placeNodes, subagentTitle, workflowProgress } from './subagents/subagentState';
 import { Surface, surfaceVariants } from '../ui/Surface';
@@ -521,7 +522,8 @@ function liveActivity(turn: AgentTurn, folded?: { blocks: AgentBlock[]; replying
     // The reply streams outside the process and supersedes any tool the agent left pending.
     if (folded.replying) return { label: t('host.replying'), active: true, lead };
     const step = foldActivity({ ...turn, blocks: folded.blocks });
-    if (step.active) return { ...step, active: true, lead, title: step.target && `${step.label} ${step.target}` };
+    // Keep the last reported outcome between calls instead of flashing Working.
+    return { ...step, label: step.kind === 'think' ? t('host.thinking') : step.label, active: !!step.active, lead, title: step.target && `${step.label} ${step.target}` };
   }
   return { label: t('host.working'), active: true, lead };
 }
@@ -760,7 +762,7 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replying, rep
   }, [activeProcess, blocks]);
   const continuing = continuingToolItem(items, running && turn.blocks.at(-1) === blocks.at(-1));
   const store = useProcessFolds(items, manual === undefined && keepProcess === 'off', live, following, memoryKey);
-  const activity = liveActivity(turn, running && !open && blocks.length ? { blocks, replying } : undefined);
+  const activity = liveActivity(turn, running && !open ? { blocks, replying } : undefined);
   const since = clockStart(turn);
   const CompletionIcon = turn.stop === 'cancelled' ? X : outcomeOf(turn) ? TriangleAlert : Check;
   // A plain-reply head retires straight from its Working look without flashing a Done check while the reply drains or fades.
@@ -796,8 +798,8 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replying, rep
   if (!mounted.current && blocks.length === 0) return null;
   const head = (
     <Collapsible.Trigger render={<Row as="button" interactive lead={leadIcon} title={(showWorking && activity.title) || label} className={showWorking ? surfaceVariants({ tone: 'status' }) : undefined} />}>
-      <RowLabel shimmer={(running || (emptyProcess && live)) && activity.active}>{retired ? t('host.working') : label}</RowLabel>
-      {activity.target && <RowTarget mono={activity.mono}>{activity.target}</RowTarget>}
+      <FoldCaption label={retired ? t('host.working') : label} target={activity.target} mono={activity.mono}
+        shimmer={(running || (emptyProcess && live)) && activity.active} quiet={quiet.current || retired} />
       {elapsed && !retired && <span className="min-w-0 truncate text-fg-3" title={elapsed}>{elapsed}</span>}
       {/* The clock stops while the plan card waits on the user */}
       {running && !activity.quiet && since !== undefined && <LiveElapsed since={since} />}

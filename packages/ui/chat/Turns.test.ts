@@ -95,7 +95,11 @@ it('names the current step only on the closed live head, keeping the turn clock 
     expect(open).toContain('>56s<');
     expect(open).not.toContain('pnpm test');
     expect(head(false, run, { type: 'text', markdown: 'Reporting', streaming: true })).toContain('>Replying<');
-    expect(head(false, { ...run, status: 'completed' })).toContain('>Working<');
+    const between = head(false, { ...run, status: 'completed' });
+    expect(between).toContain('>Run<');
+    expect(between).toContain('>pnpm test<');
+    expect(between).not.toContain('>Working<');
+    expect(head(false, run, { type: 'thought', text: 'Checking', streaming: true })).toContain('>Thinking<');
     expect(head(false, run, { type: 'permission', id: 'p', title: 'Approve?', options: [] })).toContain('>Awaiting approval<');
   } finally {
     vi.useRealTimers();

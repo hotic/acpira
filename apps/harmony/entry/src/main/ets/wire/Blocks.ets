@@ -132,6 +132,7 @@ export interface Block extends AgentBlock {
   /** A short note the engine gives a call: a schedule's timer or cadence */
   meta?: string;
   targetMono?: boolean;
+  background?: boolean;
   locations?: Location[];
   readRange?: ReadRange;
   asyncTask?: AsyncTaskInfo;

@@ -836,6 +836,8 @@ export class LiveActivity {
   label: string = '';
   active: boolean = true;
   lead: string = 'orb';
+  target: string = '';
+  mono: boolean = false;
 }
 
 function activity(label: string, active: boolean, lead: string): LiveActivity {
@@ -846,7 +848,7 @@ function activity(label: string, active: boolean, lead: string): LiveActivity {
   return a;
 }
 
-export function liveActivity(turn: TurnX): LiveActivity {
+export function liveActivity(turn: TurnX, folded?: Block[], replying: boolean = false): LiveActivity {
   const blocks = (turn.blocks ?? []).map(asBlock);
   if (blocks.some((b: Block) => b.type === 'permission' && b.planId === undefined)) {
     return activity(t('host.awaitingApproval'), false, 'hand');
@@ -860,10 +862,29 @@ export function liveActivity(turn: TurnX): LiveActivity {
   // A provider retry relabels the working row, unless the turn's retry row already says so
   const retryRow = blocks.some((b: Block) => b.type === 'notice' && b.retry?.status === 'in_progress');
   const r = turn.retry;
-  if (!retryRow && r !== undefined) {
+  if ((folded !== undefined || !retryRow) && r !== undefined) {
     const label = r.attempt !== undefined && r.max !== undefined ?
       tp('turns.retryingAttempt', 'attempt', `${r.attempt}`, 'max', `${r.max}`) : t('turns.retrying');
     return activity(label, true, 'orb');
+  }
+  if (folded !== undefined) {
+    if (replying) { return activity(t('host.replying'), true, 'orb'); }
+    let last: Block | undefined = undefined;
+    for (let i = folded.length - 1; i >= 0; i--) {
+      const b = folded[i];
+      if (b.type === 'thought' && b.streaming) { return activity(t('host.thinking'), true, 'orb'); }
+      if (b.type === 'text' && b.streaming) { return activity(t('host.replying'), true, 'orb'); }
+      if (b.type === 'compaction' && b.status === 'in_progress') { return activity(t('turns.compacting'), true, 'orb'); }
+      if (b.type !== 'tool_call' || b.background || b.subagentId !== undefined) { continue; }
+      if (b.status === 'pending' || b.status === 'in_progress') { last = b; break; }
+      last = last ?? b;
+    }
+    if (last !== undefined) {
+      const a = activity(toolVerb(last), last.status === 'pending' || last.status === 'in_progress', 'orb');
+      a.target = last.target ?? (last.kind === 'read' ? fileName(last) : '');
+      a.mono = last.targetMono === true;
+      return a;
+    }
   }
   return activity(t('host.working'), true, 'orb');
 }

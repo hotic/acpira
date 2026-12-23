@@ -300,7 +300,7 @@ struct CodexMessage {
       // The step kinds switched off leave the fold; the head still counts the whole turn
       CodexFold({
         turn: this.turn, blocks: visibleSteps(this.split.process, processLook.hidden), running: this.running, hasTools: this.hasTools(), scopeKey: this.scopeKey,
-        replyBelow: this.split.reply.length > 0, now: this.now, delegations: this.delegations, all: this.all, models: this.models, onPermission: this.onPermission
+        replyBelow: this.split.reply.length > 0, replying: this.split.reply[this.split.reply.length - 1]?.streaming === true, now: this.now, delegations: this.delegations, all: this.all, models: this.models, onPermission: this.onPermission
       })
       ForEach(this.split.notices, (b: Block) => {
         NoticeRow({ block: b, scope: this.scopeKey, now: this.now })
@@ -356,6 +356,7 @@ struct CodexFold {
   @Param scopeKey: string = '';
   /** The stretch's reply follows the fold: a steered prompt ending what the fold shows keeps the message gap above it */
   @Param replyBelow: boolean = false;
+  @Param replying: boolean = false;
   @Param now: () => number = () => Date.now();
   @Param delegations: Map<string, SubagentSummary[]> = new Map<string, SubagentSummary[]>();
   @Param all: SubagentSummary[] = [];
@@ -386,7 +387,7 @@ struct CodexFold {
 
   /** The head: the Orb (or hand, plan, question) and the activity while live; a tick, ✗ or warning and the time once done */
   head(): RowSpec {
-    const activity: LiveActivity = liveActivity(this.turn);
+    const activity = liveActivity(this.turn, this.running && !this.open() ? this.blocks : undefined, this.replying);
     const outcome = turnOutcome(this.turn);
     const s = new RowSpec();
     s.height = WebMetrics.chatRow;
@@ -400,8 +401,11 @@ struct CodexFold {
     }
     s.label = this.running ? activity.label : (outcome ?? t('turns.done'));
     s.shimmer = this.running && activity.active;
+    s.target = activity.target;
+    s.targetMono = activity.mono;
+    s.liveCaption = this.running;
     const since = clockStart(this.turn);
-    if (this.running && since !== undefined) {
+    if (this.running && since !== undefined && activity.lead !== 'plan') {
       s.since = since;
       s.now = this.now;
     }

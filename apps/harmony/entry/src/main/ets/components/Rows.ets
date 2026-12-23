@@ -1,7 +1,7 @@
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { AgentMark, Lucide } from './Glyphs';
 import { t } from '../store/L10n';
-import { processLook } from '../store/Prefs';
+import { PrefKey, prefs, processLook } from '../store/Prefs';
 
 // ui/Row.tsx, ui/Disclosure.tsx and ui/ConnectedRail.tsx as the iOS app ports them (Components/Row.swift,
 // Disclosure.swift, Rail.swift; apps/android ui/Rows.kt): the one row every thought / plan / tool / status grows on, the
@@ -90,6 +90,8 @@ export class RowSpec {
   /** The label may wrap (notice titles, entry titles); otherwise it keeps one line */
   wrap: boolean = false;
   shimmer: boolean = false;
+  /** The live fold head swaps just its words, leaving the Orb and clock in place. */
+  liveCaption: boolean = false;
   /** Faint tabular text right after the label: the fold head's time */
   elapsed: string = '';
   target: string = '';
@@ -431,24 +433,49 @@ export struct AcpRow {
     .margin({ left: (WebMetrics.icon - WebMetrics.lead) / 2, right: WebMetrics.rowGap - (WebMetrics.lead - WebMetrics.icon) / 2 })
   }
 
+  @Builder
+  verb(spec: RowSpec) {
+    Text(spec.label)
+      .fontSize(WebType.text2)
+      .lineHeight(WebType.text2Line)
+      .fontWeight(spec.labelWeight)
+      .fontColor(spec.shimmer ? (ticker.bright ? $r('app.color.fg_strong') : $r('app.color.shimmer_base')) : (spec.labelInk ?? this.ink()))
+      .animation(spec.shimmer ? { duration: WebMetrics.shimmerCycle / 2, curve: Curve.EaseInOut } : undefined)
+      .maxLines(spec.wrap ? WebMetrics.allLines : 1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .flexShrink(spec.wrap || spec.target.length === 0 ? 1 : 0)
+  }
+
+  @Builder
+  targetText(spec: RowSpec) {
+    Text(spec.target.split('\n').join(' '))
+      .fontSize(spec.targetMono ? WebType.mono : WebType.text2)
+      .lineHeight(WebType.text2Line)
+      .fontFamily(spec.targetMono ? 'monospace' : 'HarmonyOS Sans')
+      .fontColor(spec.targetInk ?? (spec.action ? $r('app.color.action_fg') : $r('app.color.fg1')))
+      .opacity(spec.targetInk === undefined && !spec.action ? 0.85 : 1)
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .flexShrink(spec.detail.length > 0 ? 0 : 1)
+  }
+
   build() {
     Row() {
       if (this.spec.lead !== 'none') {
         this.leadSlot()
       }
       Row({ space: Metrics.s2 }) {
-        if (this.spec.label.length > 0) {
-          // The shimmer stays inline: a custom component's flexShrink does not reach its Text, so a long target would
-          // squeeze the label
-          Text(this.spec.label)
-            .fontSize(WebType.text2)
-            .lineHeight(WebType.text2Line)
-            .fontWeight(this.spec.labelWeight)
-            .fontColor(this.spec.shimmer ? (ticker.bright ? $r('app.color.fg_strong') : $r('app.color.shimmer_base')) : (this.spec.labelInk ?? this.ink()))
-            .animation(this.spec.shimmer ? { duration: WebMetrics.shimmerCycle / 2, curve: Curve.EaseInOut } : undefined)
-            .maxLines(this.spec.wrap ? WebMetrics.allLines : 1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .flexShrink(this.spec.wrap || this.spec.target.length === 0 ? 1 : 0)
+        if (this.spec.liveCaption) {
+          ForEach([this.spec], (s: RowSpec) => {
+            Row({ space: Metrics.s2 }) {
+              this.verb(s)
+              if (s.target.length > 0) { this.targetText(s) }
+            }
+            .flexShrink(1)
+            .transition(TransitionEffect.OPACITY.animation({ duration: prefs.bool(PrefKey.motion, true) ? WebMetrics.revealMs : 0 }))
+          }, (s: RowSpec) => JSON.stringify([s.label, s.target, s.shimmer, s.targetMono]))
+        } else if (this.spec.label.length > 0) {
+          this.verb(this.spec)
         }
         if (this.spec.elapsed.length > 0) {
           Text(this.spec.elapsed)
@@ -463,16 +490,8 @@ export struct AcpRow {
           LiveClock({ since: this.spec.since, now: this.spec.now })
             .flexShrink(0)
         }
-        if (this.spec.target.length > 0) {
-          Text(this.spec.target.split('\n').join(' '))
-            .fontSize(this.spec.targetMono ? WebType.mono : WebType.text2)
-            .lineHeight(WebType.text2Line)
-            .fontFamily(this.spec.targetMono ? 'monospace' : 'HarmonyOS Sans')
-            .fontColor(this.spec.targetInk ?? (this.spec.action ? $r('app.color.action_fg') : $r('app.color.fg1')))
-            .opacity(this.spec.targetInk === undefined && !this.spec.action ? 0.85 : 1)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .flexShrink(this.spec.detail.length > 0 ? 0 : 1)
+        if (!this.spec.liveCaption && this.spec.target.length > 0) {
+          this.targetText(this.spec)
         }
         if (this.spec.detail.length > 0) {
           Text(this.spec.detail)

@@ -389,7 +389,7 @@ private fun CodexMessage(
   val process = remember(split, hidden) { cc.hotic.acpira.logic.visibleSteps(split.process, hidden) }
   // Goal milestones before anything else open the turn above the fold
   for (goal in split.goalsLead) GoalMilestone(goal)
-  CodexFold(turn, process, running, hasTools, key, now, replyBelow = split.reply.isNotEmpty())
+  CodexFold(turn, process, running, hasTools, key, now, replyBelow = split.reply.isNotEmpty(), replying = split.reply.lastOrNull()?.streaming == true)
   for (n in split.notices) NoticeRow(n)
   if (subagents.isNotEmpty()) {
     cc.hotic.acpira.ui.subagents.SubagentGroup(subagents)
@@ -866,7 +866,7 @@ private const val COPIED_MS = 1500L
 private fun CodexFold(
   turn: AgentTurn, blocks: List<AgentBlock>, running: Boolean, hasTools: Boolean, key: String, now: () -> Long,
   /** The stretch's reply follows the fold: a steered prompt ending what the fold shows keeps the message gap above it */
-  replyBelow: Boolean = false,
+  replyBelow: Boolean = false, replying: Boolean = false,
 ) {
   val retired = !running && !hasTools && blocks.all { it is CompactionBlock }
   if (retired && blocks.isEmpty()) return
@@ -891,7 +891,7 @@ private fun CodexFold(
   val tail = if (open) parts.lastOrNull() else parts.lastOrNull { it !is FoldPart.Items }
   val holdScroll = LocalHoldScroll.current
   Column(Modifier.fillMaxWidth()) {
-    if (!retired) EntranceOnce("fold-head") { FoldHead(turn, running, open, foldable, now) { holdScroll(); manual = !open } }
+    if (!retired) EntranceOnce("fold-head") { FoldHead(turn, running, open, foldable, if (running && !open) blocks else null, replying, now) { holdScroll(); manual = !open } }
     CompositionLocalProvider(LocalImageInFold provides false, LocalProcessHead provides head) {
     parts.forEachIndexed { i, part ->
       androidx.compose.runtime.key(part.id) {
@@ -929,10 +929,10 @@ private fun CodexFold(
 
 /** The fold's head: the Orb (or hand, plan, question) and the activity while live; a tick, ✗ or warning and the time once done */
 @Composable
-private fun FoldHead(turn: AgentTurn, running: Boolean, open: Boolean, foldable: Boolean, now: () -> Long, onToggle: () -> Unit) {
+private fun FoldHead(turn: AgentTurn, running: Boolean, open: Boolean, foldable: Boolean, folded: List<AgentBlock>?, replying: Boolean, now: () -> Long, onToggle: () -> Unit) {
   // The stage takes the plain working label only; approvals, questions and retries keep their own
   val stage = LocalLiveStage.current
-  val activity = liveActivity(turn).let { a -> if (stage != null && a.lead == LiveActivity.Lead.orb && turn.retry == null) a.copy(label = stage) else a }
+  val activity = liveActivity(turn, folded, replying).let { a -> if (stage != null && a.label == t("host.working") && turn.retry == null) a.copy(label = stage) else a }
   val outcome = turnOutcome(turn)
   val label = if (running) activity.label else outcome ?: t("turns.done")
   // A turn that rounds to 0s shows the bare Done label, as the live counter stays hidden for its first second
@@ -952,8 +952,15 @@ private fun FoldHead(turn: AgentTurn, running: Boolean, open: Boolean, foldable:
       }
     },
   ) {
-    RowLabel(label, shimmer = running && activity.active)
-    if (running && since != null) LiveElapsed(since, now)
+    val caption = activity.copy(label = label, active = running && activity.active)
+    androidx.compose.animation.Crossfade(caption, Modifier.weight(1f, fill = false).alignByBaseline(),
+      animationSpec = androidx.compose.animation.core.tween(if (cc.hotic.acpira.design.LocalMotion.current) Motion.fade else 0), label = "foldCaption") { shown ->
+      Row(horizontalArrangement = Arrangement.spacedBy(Metrics.s2)) {
+        RowLabel(shown.label, shimmer = shown.active)
+        shown.target?.takeIf { it.isNotEmpty() }?.let { RowTarget(it, mono = shown.mono) }
+      }
+    }
+    if (running && since != null && activity.lead != LiveActivity.Lead.plan) LiveElapsed(since, now)
     if (elapsed != null) Text(elapsed, color = Palette.fg3, maxLines = 1, softWrap = false, modifier = Modifier.alignByBaseline())
     if (foldable) FoldChevron(open, Palette.fg2, markOnBaseline())
   }
