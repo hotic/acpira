@@ -27,10 +27,11 @@ def check_plugin(archive, version):
     for module in MODULES:
         descriptor(archive, f"acpira/lib/modules/acpira.{module}.jar", f"acpira.{module}.xml")
     assert not any(n.endswith(".cjs") for n in archive.namelist()), "No Node sidecar script is shipped"
-    # JCEF's public content modules exist only from 262 onward; the legacy adapter remains separately loadable on 261.
+    # On 262+ the public UI module provides JCEF; a direct library dependency fails Marketplace verification on 261.
     modern = descriptor(archive, "acpira/lib/modules/acpira.browser.modular.jar", "acpira.browser.modular.xml")
     deps = {d.attrib.get("name") for d in modern.findall("dependencies/module")}
-    assert {"intellij.platform.ui.jcef", "intellij.libraries.jcef"} <= deps
+    assert "intellij.platform.ui.jcef" in deps
+    assert "intellij.libraries.jcef" not in deps
     assert not root.findall("depends"), "Root OS constraints would prevent cross-platform client/backend installation"
 
 

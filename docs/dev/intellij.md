@@ -11,7 +11,7 @@ A modular Kotlin shell (frontend tool window + JCEF, backend sidecar, native pla
 ## Modules and JCEF loading
 
 - Frontend never references JCEF classes; it owns the `browserProvider` extension point.
-- `browser-legacy` (261, the `com.intellij.modules.jcef` alias) and `browser-modular` (262+, the public JCEF modules) compile the same `browser-runtime/` sources. On a 262 Client the alias alone threw `NoClassDefFoundError: JBCefApp`; never restore internal `CefDelegate` / `JBCefNativeBundleProvider` bypasses or delayed retries.
+- `browser-legacy` (261, the `com.intellij.modules.jcef` alias) and `browser-modular` (262+, the public `intellij.platform.ui.jcef` module, which brings in `intellij.libraries.jcef` internally) compile the same `browser-runtime/` sources. On a 262 Client the alias alone threw `NoClassDefFoundError: JBCefApp`; never restore internal `CefDelegate` / `JBCefNativeBundleProvider` bypasses or delayed retries.
 - Processes use `EnvironmentUtil.getEnvironmentMap()` / `PathEnvironmentVariableUtil.findInPath`, never `System.getenv` alone: a Dock / Toolbox launch has no shell PATH.
 
 ## Serving the webview
