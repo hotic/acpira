@@ -95,6 +95,28 @@ export function commitAgo(locale: string, at: number, now = Date.now() / 1000): 
   return rtf.format(0, 'second');
 }
 
+// Which commits only this machine has, and which only the upstream has: walked from the two tips over the rows listed
+export function commitSides(commits: ScmCommit[], repo: ScmRepo): { local: Set<string>; incoming: Set<string> } {
+  const none = { local: new Set<string>(), incoming: new Set<string>() };
+  if (!repo.upstream || !commits.length) return none;
+  const byHash = new Map(commits.map(c => [c.hash, c]));
+  const reach = (from: ScmCommit | undefined) => {
+    const seen = new Set<string>();
+    const todo = from ? [from] : [];
+    while (todo.length) {
+      const c = todo.pop()!;
+      if (seen.has(c.hash)) continue;
+      seen.add(c.hash);
+      for (const p of c.parents) { const parent = byHash.get(p); if (parent) todo.push(parent); }
+    }
+    return seen;
+  };
+  const head = reach(commits.find(c => c.refs?.includes(repo.branch ?? '') || c.refs?.includes('HEAD')));
+  const up = reach(commits.find(c => c.refs?.includes(repo.upstream!)));
+  if (!up.size) return none;
+  return { local: new Set([...head].filter(h => !up.has(h))), incoming: new Set([...up].filter(h => !head.has(h))) };
+}
+
 // Sort refs so the current branch shows first, followed by local branches, upstream/remotes, and tags
 export function orderRefs(refs: readonly string[] | undefined, repo: ScmRepo): string[] {
   if (!refs?.length) return [];

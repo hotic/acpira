@@ -17,7 +17,7 @@ import { contextMenuCollision } from '../chat/SessionMenu';
 import { DiffStat } from '../chat/ToolCall';
 import { vscodeApi } from '../vscodeApi';
 import { lastRead, project, sameRead } from './api';
-import { commitClock, commitFullDate, fetchForRefresh, graphOf, handoffToAgent, isDivergedError, isRepoDiverged, observeScmWidthTiers, readGraph, syncCountLabel, type GraphPage } from './scmHistory';
+import { commitClock, commitFullDate, commitSides, fetchForRefresh, graphOf, handoffToAgent, isDivergedError, isRepoDiverged, observeScmWidthTiers, readGraph, syncCountLabel, type GraphPage } from './scmHistory';
 import { CommitHistoryList } from './ScmGraph';
 import { DiscardDialog, DivergedDialog } from './ScmDialogs';
 import { TREE_ROW, stylesAt } from './FileTree';
@@ -518,28 +518,6 @@ function ChangeTree({ changes, staged, label, acts }: { changes: ScmChange[]; st
   </div>;
 }
 
-// Which commits only this machine has, and which only the upstream has: walked from the two tips over the rows listed
-function sides(commits: ScmCommit[], repo: ScmRepo): { local: Set<string>; incoming: Set<string> } {
-  const none = { local: new Set<string>(), incoming: new Set<string>() };
-  if (!repo.upstream || !commits.length) return none;
-  const byHash = new Map(commits.map(c => [c.hash, c]));
-  const reach = (from: ScmCommit | undefined) => {
-    const seen = new Set<string>();
-    const todo = from ? [from] : [];
-    while (todo.length) {
-      const c = todo.pop()!;
-      if (seen.has(c.hash)) continue;
-      seen.add(c.hash);
-      for (const p of c.parents) { const parent = byHash.get(p); if (parent) todo.push(parent); }
-    }
-    return seen;
-  };
-  const head = reach(commits.find(c => c.refs?.includes(repo.branch ?? '') || c.refs?.includes('HEAD')));
-  const up = reach(commits.find(c => c.refs?.includes(repo.upstream!)));
-  if (!up.size) return none;
-  return { local: new Set([...head].filter(h => !up.has(h))), incoming: new Set([...up].filter(h => !head.has(h))) };
-}
-
 // The commit button's other ways, from its arrow
 function CommitMenu({ disabled, busy, onPick, onRemote }: {
   disabled: boolean; busy: boolean;
@@ -1038,7 +1016,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   };
   const Changes = tree ? ChangeTree : ChangeList;
   const depthOf = (r: ScmRepo) => { let d = 0; for (let p = r.parent; p && d < 4; p = repos?.find(x => x.dir === p)?.parent) d++; return d; };
-  const side = useMemo(() => (commits && cur ? sides(commits, { ...cur, ...status?.repo }) : undefined), [commits, cur, status]);
+  const side = useMemo(() => (commits && cur ? commitSides(commits, { ...cur, ...status?.repo }) : undefined), [commits, cur, status]);
   const key = macOS ? '⌘⏎' : 'Ctrl+Enter';
   const messageLabel = t('scm.messageLabel');
   const locale = getLocale();
