@@ -153,7 +153,7 @@ export struct ChatPage {
         this.scroller.scrollEdge(Edge.Bottom);
       }
       setTimeout(() => {
-        this.scroller.scrollEdge(Edge.Bottom);
+        if (this.atEnd) this.scroller.scrollEdge(Edge.Bottom);
       }, 0);
     } else if (anchor !== undefined) {
       this.holdPlace(anchor, nextRows);
@@ -626,7 +626,11 @@ export struct ChatPage {
       this.shortPull = this.short();
       this.pulled = false;
     })
-    .onDidScroll((_: number, state: ScrollState) => {
+    .onDidScroll((delta: number, state: ScrollState) => {
+      // The last turn may span several screens. Its index stays visible during a short drag away from the end.
+      if (delta !== 0 && (state === ScrollState.Scroll || state === ScrollState.Fling)) {
+        this.atEnd = this.scroller.isAtEnd();
+      }
       const offset = this.scroller.currentOffset()?.yOffset;
       this.trackTop(offset);
       this.readerScrolled(state, offset);
@@ -635,9 +639,8 @@ export struct ChatPage {
     .onAppear(() => {
       setTimeout(() => this.trackTop(this.scroller.currentOffset()?.yOffset), 0);
     })
-    .onScrollIndex((start: number, end: number) => {
+    .onScrollIndex((start: number) => {
       this.first = start;
-      this.atEnd = end >= this.lastRow();
       // The first layout of a list just put on the page
       this.fillShort();
     })

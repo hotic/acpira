@@ -210,6 +210,21 @@ import UIKit
 
     #expect(gap >= 39.5)
     #expect(abs(view.distanceToEnd - gap) <= 0.5)
+
+    // Model a trailing paragraph shrinking from its estimate before the next glide frame.
+    // The visible row stays put, so only the distance left to travel should change.
+    guard !UIAccessibility.isReduceMotionEnabled else { return }
+    layout.sectionInset.bottom = TranscriptCollectionView.estimatedRowHeight
+    layout.invalidateLayout()
+    view.layoutIfNeeded()
+    view.followBottom(animated: true)
+    let offset = view.contentOffset.y
+    let distance = view.distanceToEnd
+    layout.sectionInset.bottom -= 56
+    layout.invalidateLayout()
+    view.layoutIfNeeded()
+    #expect(abs(view.contentOffset.y - offset) <= 0.5)
+    #expect(abs(distance - view.distanceToEnd - 56) <= 0.5)
   }
 
   /// The head of a split reply keeps its disclosures after streaming ends. A cell stuck at an intermediate height
@@ -800,6 +815,31 @@ import UIKit
     view.contentOffset.y -= 24
     view.layoutIfNeeded()
     #expect(abs(view.distanceToEnd - 24) <= 0.5)
+
+    // A short drag is enough to read back. Neither lifting the finger nor a fling settling here re-arms follow.
+    view.fingerMoved = false
+    view.fingerDown = false
+    coordinator.scrollViewDidEndDragging(view, willDecelerate: false)
+    #expect(!view.maintainsBottomAnchor)
+    coordinator.scrollViewWillBeginDragging(view)
+    coordinator.scrollViewDidEndDragging(view, willDecelerate: true)
+    coordinator.scrollViewDidEndDecelerating(view)
+    #expect(!view.maintainsBottomAnchor)
+    let readingOffset = view.contentOffset.y
+    layout.itemSize.height += 80
+    layout.invalidateLayout()
+    view.layoutIfNeeded()
+    #expect(abs(view.contentOffset.y - readingOffset) <= 0.5)
+
+    // Scrolling back to the end restores normal follow on the next chunk.
+    coordinator.scrollViewWillBeginDragging(view)
+    view.contentOffset.y += view.distanceToEnd
+    coordinator.scrollViewDidEndDragging(view, willDecelerate: false)
+    #expect(view.maintainsBottomAnchor)
+    layout.itemSize.height += 80
+    layout.invalidateLayout()
+    view.layoutIfNeeded()
+    #expect(abs(view.distanceToEnd) <= 0.5)
   }
 
   /// A settled tall row whose top sits off-screen above can grow when it finishes measuring as the reader scrolls up
@@ -1016,15 +1056,22 @@ import UIKit
     view.contentOffset.y = 0
     view.layoutIfNeeded()
     #expect(!view.maintainsBottomAnchor)
+    try #require(view.distanceToEnd > 2)
 
     session.running = true
     session.turns[2] = prompt("u2-edited", "Edited second prompt", edited: true)
     session.turns[3] = .agent(AgentTurn(blocks: []))
     coordinator.update(items: threadItems(session, wholeTurns: splits.note(session), liveSplits: splits),
                        environment: env, in: view)
+    // The edit re-arms follow immediately. UIKit scrolls after applying the snapshot, which can take
+    // several main-loop passes when other hosted tests are laying out views.
+    try #require(view.maintainsBottomAnchor)
     view.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(150))
-    view.layoutIfNeeded()
+    let deadline = ContinuousClock.now + .seconds(10)
+    while ContinuousClock.now < deadline, view.distanceToEnd > 2 {
+      try await Task.sleep(for: .milliseconds(80))
+      view.layoutIfNeeded()
+    }
 
     #expect(view.maintainsBottomAnchor)
     #expect(view.distanceToEnd <= 2)

@@ -186,7 +186,7 @@ struct ThoughtView: View {
           follow = false
         } else if wasDragging, phase == .idle {
           let g = context.geometry
-          follow = g.gapBelow <= Metrics.s2
+          follow = g.gapBelow <= Metrics.hairline
         }
       }
       .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { old, new in

@@ -13,7 +13,7 @@ import WebKit
 //
 // The bottom anchoring, the reader anchor and the glide follow T3 Code's SwiftUI client (pingdotgg/t3code, MIT,
 // `apps/swift-ios/Features/Chat/ThreadDetailView.swift`: `BottomAnchoredTranscriptCollectionView`,
-// `TranscriptViewportGeometry`): the follow is a flag the reader's own drag releases and a drag ending near the end
+// `TranscriptViewportGeometry`): the follow is a flag the reader's own drag releases and a drag ending at the bottom
 // sets again; viewport changes (the keyboard, the docks) re-pin the end in the layout pass that applies them; rows the
 // reader can see stay where they are when rows above them resize.
 
@@ -816,11 +816,11 @@ struct TranscriptCollection: UIViewRepresentable {
       view.readerScrolled()
     }
 
-    /// The gesture is over: a thread let go near its end follows it again
+    /// The gesture is over: only returning to the end follows new chunks again.
     private func settle(_ scrollView: UIScrollView) {
       control.gesture.active = false
       guard let view = scrollView as? TranscriptCollectionView else { return }
-      view.maintainsBottomAnchor = view.distanceToEnd < TranscriptCollectionView.followDistance
+      view.maintainsBottomAnchor = view.isAtEnd
       view.setNeedsLayout()
     }
   }

@@ -130,8 +130,6 @@ class TranscriptCollectionView: UICollectionView {
 
   /// A row's height before it is first measured; rows still at it are no reading position (`firstVisibleItem`)
   static let estimatedRowHeight: CGFloat = 120
-  /// A drag that ends this close to the end follows it again
-  static let followDistance: CGFloat = 120
 
   private struct ReaderAnchor {
     let indexPath: IndexPath
@@ -164,6 +162,8 @@ class TranscriptCollectionView: UICollectionView {
   var room: CGFloat { bounds.height - adjustedContentInset.top - adjustedContentInset.bottom }
   /// How far the end lies below the room's bottom edge
   var distanceToEnd: CGFloat { viewportGeometry.bottomOffset - contentOffset.y }
+  /// Allow rounding at the edge, but never re-arm merely because a short drag ended near it.
+  var isAtEnd: Bool { distanceToEnd < 1 }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
@@ -270,7 +270,7 @@ class TranscriptCollectionView: UICollectionView {
       // The fold's last frame may still wait for its layout pass; the end is read from the settled rows. At the end
       // means within a point, as on the desktop (`followsBottom`)
       layoutIfNeeded()
-      guard distanceToEnd < 1 else { return }
+      guard isAtEnd else { return }
       maintainsBottomAnchor = true
       setNeedsLayout()
     }
@@ -333,7 +333,12 @@ class TranscriptCollectionView: UICollectionView {
       pendingReaderAnchor = lastReaderAnchor
     }
     // `keepOnScreen` bails out while scrolling, so skip enumerating visible cells and index paths during drags/flings
-    let visibleAnchor = !scrolling && lastLaidOutWidth == bounds.width && !needsInitialBottomPosition ? firstVisibleItem() : nil
+    let cells = !scrolling && lastLaidOutWidth == bounds.width && !needsInitialBottomPosition ? visibleCells : []
+    let visibleAnchor = firstVisibleItem(in: cells)
+    // During a glide, a newly promoted paragraph below the viewport can measure shorter than its estimate.
+    // A fold above the reader moves the last visible row's end. A correction below it leaves that end in place.
+    let lastCell = bottomGlide == nil ? nil : cells.max { $0.frame.maxY < $1.frame.maxY }
+    let lastEnd = lastCell?.frame.maxY
     // UIKit animates self-sizing cell changes; streamed text then draws over the next row while frames ease into
     // place. Resize in the frame the content changes; following is the glide's job
     UIView.performWithoutAnimation { super.layoutSubviews() }
@@ -341,7 +346,8 @@ class TranscriptCollectionView: UICollectionView {
     let shrank = maintainsBottomAnchor && !readerMoving
       && afterLayout.glidesToBottom(after: beforeLayout) && afterLayout.contentHeight < beforeLayout.contentHeight
     if shrank || shrinkOffset != nil {
-      let offset = (shrinkOffset ?? previousOffset) + afterLayout.contentHeight - beforeLayout.contentHeight
+      let shrankBelow = lastCell?.window != nil && lastCell?.frame.maxY == lastEnd
+      let offset = shrankBelow ? previousOffset : (shrinkOffset ?? previousOffset) + afterLayout.contentHeight - beforeLayout.contentHeight
       isRestoringBottomAnchor = true
       contentOffset.y = min(afterLayout.bottomOffset, max(-afterLayout.topInset, offset))
       isRestoringBottomAnchor = false
@@ -473,9 +479,9 @@ class TranscriptCollectionView: UICollectionView {
   /// The first visible row the reader has seen measured, from the cells' last frames (asking the layout here would
   /// apply pending size changes before they can be measured against). A row still at its estimated height is skipped:
   /// scrolling up it grows as it is first measured, and the rows below it are what the reader is looking at
-  func firstVisibleItem(skipping shouldSkip: ((String) -> Bool)? = nil) -> VisibleItem? {
+  func firstVisibleItem(in cells: [UICollectionViewCell]? = nil, skipping shouldSkip: ((String) -> Bool)? = nil) -> VisibleItem? {
     var first: (IndexPath, CGRect)?
-    for cell in visibleCells where cell.frame.intersects(bounds) && abs(cell.frame.height - Self.estimatedRowHeight) > 0.5 {
+    for cell in cells ?? visibleCells where cell.frame.intersects(bounds) && abs(cell.frame.height - Self.estimatedRowHeight) > 0.5 {
       guard let indexPath = indexPath(for: cell) else { continue }
       if let shouldSkip, let id = readerItemID?(indexPath), shouldSkip(id) { continue }
       if first.map({ indexPath < $0.0 }) ?? true { first = (indexPath, cell.frame) }
