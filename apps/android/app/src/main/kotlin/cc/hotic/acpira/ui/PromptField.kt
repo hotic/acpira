@@ -49,7 +49,6 @@ import cc.hotic.acpira.logic.PastedText
 import cc.hotic.acpira.logic.SlashCommands
 import cc.hotic.acpira.model.Draft
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.min
 
 // The prompt field the composer's card and its whole-screen editor share (apps/ios Chat/Composer.swift `field`,
@@ -103,18 +102,24 @@ fun rememberLongPaste(staged: List<Staged>, onStaged: (List<Staged>) -> Unit, on
   }
 }
 
-/**
- * The lines a growing field may take (LayoutRoom.lines): [most], or fewer where the keyboard leaves little room
- * (landscape), never under two, so the card stays under the top bar
- */
+internal data class ComposerRoom(val lines: Int, val inline: Boolean)
+
+/** Match iOS LayoutRoom: count attachments against the draft budget, or put them beside the field in landscape. */
 @Composable
-fun composerLines(most: Int): Int {
+internal fun composerRoom(staged: Boolean): ComposerRoom {
   val density = LocalDensity.current
   val insets = WindowInsets.safeDrawing
-  val visible = LocalWindowInfo.current.containerSize.height - insets.getTop(density) - insets.getBottom(density)
+  val size = LocalWindowInfo.current.containerSize
+  val visible = size.height - insets.getTop(density) - insets.getBottom(density)
+  val bar = with(density) { Metrics.barCtl.toPx() }
   val line = with(density) { Type.fieldLine.toPx() }
-  if (visible <= 0 || line <= 0f) return most
-  return min(most, max(2, (visible * Metrics.composerShare / line).toInt()))
+  if (visible > 0 && visible < bar * 5 && size.width >= bar * 10) {
+    return ComposerRoom(if (line * 2 > bar) 1 else 2, true)
+  }
+  val most = if (staged) 3 else 5
+  val strip = if (staged) with(density) { (Metrics.stagedTile + Metrics.s2).toPx() } else 0f
+  val lines = if (visible > 0 && line > 0) ((visible * Metrics.composerShare - strip) / line).toInt() else most
+  return ComposerRoom(lines.coerceIn(1, most), false)
 }
 
 /**

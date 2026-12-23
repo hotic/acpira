@@ -26,6 +26,9 @@ const EMPTY_HIDDEN: Map<string, string[]> = new Map<string, string[]>();
 export struct Composer {
   /** The chat's draft (AppModel.draftFor), or the new-session page's */
   @Param draft: ComposerDraft = new ComposerDraft();
+  /** The resized page above the IME. Keep the same TextArea mounted when rotating. */
+  @Param pageHeight: number = 0;
+  @Local cardWidth: number = 0;
   /** A hint of the screen's own; empty for the chat's (new / follow-up while idle, queue while a turn runs) */
   @Param placeholder: string = '';
   @Param running: boolean = false;
@@ -336,7 +339,7 @@ export struct Composer {
       Stack({ alignContent: Alignment.BottomStart }) {
         Column() {
           // Staged attachments ride inside the card over the text; anything staged keeps the card open
-          if (this.d().staged.length > 0) {
+          if (!this.inlineBar() && this.d().staged.length > 0) {
             StagedStrip({ draft: this.d(), popup: this.popup })
               .padding({ left: Cmp.s3 + Metrics.s1, top: Metrics.s1 })
               .onAreaChange((_: Area, now: Area) => {
@@ -350,6 +353,12 @@ export struct Composer {
         .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
         .blur(this.goo.open !== undefined && this.expanded() ? Metrics.s1 : 0)
         .animation({ duration: Cmp.quickMs })
+        if (this.inlineBar() && this.d().staged.length > 0) {
+          StagedStrip({ draft: this.d(), popup: this.popup, tileSide: Cmp.bar - Metrics.s2 })
+            .width(Cmp.stagedTile * 2)
+            .position({ left: this.leadingControls() + Metrics.s1, top: Metrics.s1 })
+            .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
+        }
         // The chips' row at the start, inset from the card's corner as send is from its own
         Row() {
           this.attachChip()
@@ -388,7 +397,9 @@ export struct Composer {
           .id('composer.expand')
           .width(Cmp.s3 * 2 + Metrics.icon)
           .height(Cmp.fieldLine)
-          .position({ right: 0, top: (this.d().staged.length > 0 ? this.stripHeight : 0) + this.fieldTop() })
+          .position({ right: this.inlineBar() ? this.trailingControls() : 0,
+            top: this.inlineBar() ? Metrics.s1 + (Cmp.bar - Cmp.fieldLine) / 2 :
+              (this.d().staged.length > 0 ? this.stripHeight : 0) + this.fieldTop() })
           .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
           .accessibilityText(t('mobile.composer.expand'))
           .transition(TransitionEffect.OPACITY)
@@ -407,6 +418,7 @@ export struct Composer {
     }
     .constraintSize({ maxWidth: Metrics.contentW })
     .width('100%')
+    .onAreaChange((_: Area, now: Area) => { this.cardWidth = Number(now.width); })
     .bindContentCover(this.fullEditor, this.expandedEditor(), {
       modalTransition: ModalTransition.DEFAULT,
       backgroundColor: $r('app.color.bg0'),
@@ -416,27 +428,52 @@ export struct Composer {
     })
   }
 
+  private inlineBar(): boolean {
+    return this.expanded() && this.pageHeight > 0 && this.pageHeight < Cmp.bar * 5 && this.cardWidth >= Cmp.bar * 10;
+  }
+
+  private lineCap(): number {
+    if (!this.expanded()) return 1;
+    if (this.inlineBar()) return Cmp.fieldLine * 2 > Cmp.bar ? 1 : 2;
+    const staged = this.d().staged.length > 0;
+    const most = staged ? Cmp.stagedLines : Cmp.maxLines;
+    if (this.pageHeight <= 0) return most;
+    const strip = staged ? Cmp.stagedTile + Cmp.s1_5 + Metrics.s1 : 0;
+    return Math.min(most, Math.max(1, Math.floor((this.pageHeight * Cmp.composerShare - strip) / Cmp.fieldLine)));
+  }
+
   /** The field's top inset: the text centred in the bar, or below the staged strip */
   private fieldTop(): number {
+    if (this.inlineBar()) return Metrics.s1;
     return this.d().staged.length > 0 ? Metrics.s2 : (Cmp.bar - Cmp.fieldLine) / 2;
   }
 
   private offersExpand(): boolean {
-    return this.expanded() && this.fieldHeight >= Cmp.fieldLine * Cmp.expandLines - Metrics.hairline;
+    return this.expanded() && this.d().text.length > 0 &&
+      this.fieldHeight >= Cmp.fieldLine * Math.min(Cmp.expandLines, this.lineCap()) - Metrics.hairline;
+  }
+
+  private leadingControls(): number {
+    return (this.showsModel() ? Cmp.bar * 2 : Cmp.bar) + (this.pill() !== undefined ? this.pillWidth : 0) + Metrics.s1;
+  }
+
+  private trailingControls(): number {
+    return Cmp.bar + Metrics.s1 + (this.usage !== undefined && this.usage.size > 0 ? Cmp.ctlSm : 0);
   }
 
   private padStart(): number {
+    if (this.inlineBar()) return this.leadingControls() + Metrics.s2 + (this.d().staged.length > 0 ? Cmp.stagedTile * 2 : 0);
     if (this.expanded()) {
       return Cmp.s3 + Metrics.s1 * 2;
     }
-    return (this.showsModel() ? Cmp.bar * 2 : Cmp.bar) + (this.pill() !== undefined ? this.pillWidth : 0) + Metrics.s1;
+    return this.leadingControls();
   }
 
   private padEnd(): number {
     if (this.expanded()) {
-      return Cmp.s3 + Metrics.icon + Metrics.s1;
+      return Cmp.s3 + Metrics.icon + Metrics.s1 + (this.inlineBar() ? this.trailingControls() : 0);
     }
-    return Cmp.bar + Metrics.s1 + (this.usage !== undefined && this.usage.size > 0 ? Cmp.ctlSm : 0);
+    return this.trailingControls();
   }
 
   /** The field with its hint drawn over it in both forms, and the command's input hint under it */
@@ -454,8 +491,8 @@ export struct Composer {
           .borderRadius(0)
           .padding(0)
           .enterKeyType(EnterKeyType.NEW_LINE)
-          .maxLines(this.expanded() ? Cmp.maxLines : 1)
-          .constraintSize({ minHeight: Cmp.fieldLine, maxHeight: Cmp.fieldLine * (this.expanded() ? Cmp.maxLines : 1) })
+          .maxLines(this.lineCap())
+          .constraintSize({ minHeight: Cmp.fieldLine, maxHeight: Cmp.fieldLine * this.lineCap() })
           // At rest the field takes no touches: the bar's tap focuses it
           .hitTestBehavior(this.expanded() ? HitTestMode.Default : HitTestMode.Transparent)
           .width('100%')
@@ -492,6 +529,8 @@ export struct Composer {
         }
       }
       .width('100%')
+      .constraintSize({ minHeight: this.inlineBar() ? Cmp.bar : Cmp.fieldLine })
+      .alignContent(this.inlineBar() ? Alignment.Start : Alignment.TopStart)
       if (this.commandHint() !== undefined) {
         Text(this.commandHint())
           .fontSize(Type.mono)
@@ -503,7 +542,7 @@ export struct Composer {
     .alignItems(HorizontalAlign.Start)
     .padding({
       left: this.padStart(), right: this.padEnd(), top: this.fieldTop(),
-      bottom: this.expanded() ? Metrics.s1 + Cmp.bar + Metrics.s1 : (Cmp.bar - Cmp.fieldLine) / 2
+      bottom: this.inlineBar() ? Metrics.s1 : this.expanded() ? Metrics.s1 + Cmp.bar + Metrics.s1 : (Cmp.bar - Cmp.fieldLine) / 2
     })
     .width('100%')
   }
@@ -605,22 +644,15 @@ export struct Composer {
   @Builder
   expandedEditor() {
     Column({ space: Metrics.s2 }) {
-      Row() {
-        Blank()
-        Stack() {
-          Lucide({ name: 'minimize2', tint: $r('app.color.fg1'), extent: Metrics.iconCtl })
+      if (!this.inlineBar()) {
+        Row() {
+          Blank()
+          this.collapseButton()
         }
-        .width(Metrics.ctl)
-        .height(Metrics.ctl)
-        .accessibilityText(t('mobile.composer.collapse'))
-        .onClick(() => {
-          this.fullEditor = false;
-          this.focusField();
-        })
+        .width('100%')
+        .padding({ left: Metrics.pad, right: Metrics.s1 })
       }
-      .width('100%')
-      .padding({ left: Metrics.pad, right: Metrics.s1 })
-      if (this.d().staged.length > 0) {
+      if (!this.inlineBar() && this.d().staged.length > 0) {
         StagedStrip({ draft: this.d() })
           .padding({ left: Metrics.pad, right: Metrics.pad })
       }
@@ -640,7 +672,15 @@ export struct Composer {
         })
         .onPaste((value: string, event: PasteEvent) => this.paste(value, event))
       Row() {
-        Blank()
+        if (this.inlineBar() && this.d().staged.length > 0) {
+          StagedStrip({ draft: this.d(), tileSide: Cmp.bar - Metrics.s2 })
+            .layoutWeight(1)
+        } else {
+          Blank()
+        }
+        if (this.inlineBar()) {
+          this.collapseButton()
+        }
         SendButton({ running: false, filled: this.filled(), action: () => {
           this.fullEditor = false;
           this.send();
@@ -653,5 +693,19 @@ export struct Composer {
     .height('100%')
     .backgroundColor($r('app.color.bg0'))
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+  }
+
+  @Builder
+  collapseButton() {
+    Stack() {
+      Lucide({ name: 'minimize2', tint: $r('app.color.fg1'), extent: Metrics.iconCtl })
+    }
+    .width(Metrics.ctl)
+    .height(Metrics.ctl)
+    .accessibilityText(t('mobile.composer.collapse'))
+    .onClick(() => {
+      this.fullEditor = false;
+      this.focusField();
+    })
   }
 }

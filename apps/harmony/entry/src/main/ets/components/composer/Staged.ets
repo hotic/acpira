@@ -77,6 +77,7 @@ export struct AttachmentPill {
 @ComponentV2
 export struct StagedStrip {
   @Require @Param draft: ComposerDraft;
+  @Param tileSide: number = Cmp.stagedTile;
   /** `quotes`: the quote card open on appear (screenshots) */
   @Param popup: string = '';
 
@@ -107,14 +108,14 @@ export struct StagedStrip {
                   Image(a.thumb)
                     .interpolation(imageRendering.interpolation)
                     .objectFit(ImageFit.Cover)
-                    .width(Cmp.stagedTile)
-                    .height(Cmp.stagedTile)
+                    .width(this.tileSide)
+                    .height(this.tileSide)
                 } else {
                   Lucide({ name: 'image', tint: $r('app.color.fg3'), extent: Metrics.icon })
                 }
               }
-              .width(Cmp.stagedTile)
-              .height(Cmp.stagedTile)
+              .width(this.tileSide)
+              .height(this.tileSide)
               .borderRadius(Metrics.rSm)
               .clip(true)
               .backgroundColor($r('app.color.chip'))

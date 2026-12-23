@@ -240,7 +240,9 @@ export class Cmp {
   /** The field: TypeScale.field (17 on 24), its card cap and the lines from which the whole-screen editor is offered */
   static get field(): number { return scaledFont(17); }
   static get fieldLine(): number { return scaledFont(24); }
-  static readonly maxLines: number = 8;
+  static readonly maxLines: number = 5;
+  static readonly stagedLines: number = 3;
+  static readonly composerShare: number = 0.45;
   static readonly expandLines: number = 3;
   static readonly ctlSm: number = 36;
   static readonly chevron: number = 14;

@@ -131,6 +131,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
     containerColor = Palette.bg0,
     topBar = {
       TopAppBar(
+        expandedHeight = if (composerRoom(staged = false).inline) Metrics.barCtl else TopAppBarDefaults.TopAppBarExpandedHeight,
         title = { Text(t("session.new"), fontSize = Type.text1, fontWeight = FontWeight.SemiBold) },
         navigationIcon = {
           LeadButton("new.back") { model.pop() }

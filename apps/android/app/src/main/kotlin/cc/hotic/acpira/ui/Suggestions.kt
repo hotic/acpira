@@ -65,9 +65,9 @@ data class ComposerAssist(
 
 /** The composer's column: the suggestions over the card, both clear of the gesture bar and the keyboard */
 @Composable
-fun ComposerColumn(modifier: Modifier, suggestions: @Composable ColumnScope.() -> Unit, content: @Composable () -> Unit) {
+fun ComposerColumn(modifier: Modifier, inline: Boolean, suggestions: @Composable ColumnScope.() -> Unit, content: @Composable () -> Unit) {
   Column(
-    modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = Metrics.pad, vertical = Metrics.s2),
+    modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = Metrics.pad, vertical = if (inline) Metrics.s1 else Metrics.s2),
     verticalArrangement = Arrangement.spacedBy(Metrics.s1_5),
   ) {
     suggestions()

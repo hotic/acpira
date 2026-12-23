@@ -17,8 +17,8 @@ struct NewSessionScreen: View {
   @State private var homeInset: CGFloat = 0
   /// The agent ring is out: the page dims under it and a tap anywhere folds it
   @State private var ring = false
-  /// The hero's bottom and the composer's top on the page, so a composer grown into the hero hides it
-  @State private var heroBottom: CGFloat = 0
+  /// Measure the hero independently of its position so lifting it never feeds back into layout.
+  @State private var heroHeight: CGFloat = 0
   @State private var composerTop = CGFloat.infinity
   /// A composer picker is out: its beans and panels rise into the hero's place, so the hero steps aside meanwhile
   @State private var picking = false
@@ -31,11 +31,9 @@ struct NewSessionScreen: View {
   var body: some View {
     @Bindable var composer = form.composer
     let agent = model.agent(draft.agent)
-    // A long prompt (or the keyboard) brings the composer up to the hero: it fades rather than show through the glass
-    let covered = composerTop < heroBottom + Metrics.s3
+    let covered = composerTop < heroHeight + Metrics.s3 * 2
     return VStack(spacing: 0) {
-      // The hero sits at the page's optical centre (`heroRise`) and the composer lies over the page's bottom, so the
-      // composer growing (the attach tray, a long prompt) never moves the hero
+      // Keep the resting position until the space above the draft has a higher centre.
       GeometryReader { page in
         ZStack {
           // Nothing here scrolls, so the thread's scroll dismissal has no counterpart: a tap or a downward drag on
@@ -57,13 +55,14 @@ struct NewSessionScreen: View {
                          onProject: { form.session.cwd = $0 }, onAdd: { model.addProject($0); form.session.cwd = $0 },
                          // An empty folder is a chat (AppModel.startsChat); offered where the engine keeps chats
                          onChat: model.chatRoot == nil ? nil : { form.session.cwd = "" }, ring: $ring, aside: picking)
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.page)).maxY } action: { heroBottom = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heroHeight = $0 }
             .opacity(covered || picking ? 0 : 1)
             .allowsHitTesting(!covered && !picking)
+            .accessibilityHidden(covered || picking)
             .animation(motion ? .easeOut(duration: Motion.durOpen) : nil, value: covered)
             // Gone as the beans leave the chip, back only as they get home (the dim's own timing)
             .animation(motion ? picking ? .easeOut(duration: Motion.durOpen) : Motion.gooDimOut : nil, value: picking)
-            .position(x: page.size.width / 2, y: page.size.height * Metrics.heroRise)
+            .position(x: page.size.width / 2, y: min(page.size.height * Metrics.heroRise, composerTop / 2))
         }
         // The dim lifts with an ease-in, held while the bubbles go home (the composer pickers' dim). After a pick it
         // lifts on the flight's own spring instead: the ease-in put most of the change into its last frames, a
@@ -89,6 +88,8 @@ struct NewSessionScreen: View {
       }
     }
     .coordinateSpace(.named(Self.page))
+    // The agent ring needs more room than the mark alone.
+    .onChange(of: ring) { _, open in if open { Self.endEditing() } }
     // Animated, so the bar's items leave and come back with the hero rather than at once (`barAside`)
     .onPreferenceChange(ComposerPickerKey.self) { now in
       withAnimation(motion ? now ? .easeOut(duration: Motion.durOpen) : Motion.gooDimOut : nil) { picking = now }

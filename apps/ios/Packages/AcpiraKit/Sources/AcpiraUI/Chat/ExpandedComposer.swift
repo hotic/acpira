@@ -23,12 +23,26 @@ struct ExpandedComposer: View {
   @Environment(\.sessionActions) private var actions
   @FocusState private var focused: Bool
   @State private var appeared = false
+  #if os(iOS)
+  @Environment(\.verticalSizeClass) private var heightClass
+  private var short: Bool { heightClass == .compact }
+  #else
+  private let short = false
+  #endif
+
+  private var collapse: some View {
+    Button(action: onCollapse) {
+      Icon(.minimize2, size: Metrics.iconCtl)
+    }
+    .barButtonBase()
+    .accessibilityLabel(Text(web: t("mobile.composer.collapse")))
+  }
 
   var body: some View {
     NavigationStack {
       VStack(alignment: .leading, spacing: Metrics.s2) {
         // The card's strip, its tiles on the text's edge; a file opened in the chat's file page leaves the editor first
-        if !staged.isEmpty {
+        if !short && !staged.isEmpty {
           StagedAttachments(items: $staged, onNavigate: onLeave)
             .padding(.horizontal, Metrics.pad)
         }
@@ -45,18 +59,22 @@ struct ExpandedComposer: View {
       .background(Palette.bg0.ignoresSafeArea())
       .modifier(LightboxHost(onOpen: { focused = false }))
       .toolbar {
-        ToolbarItem(placement: .primaryAction) {
-          Button(action: onCollapse) {
-            Icon(.minimize2, size: Metrics.iconCtl)
-          }
-          .barButtonBase()
-          .accessibilityLabel(Text(web: t("mobile.composer.collapse")))
-        }
+        if !short { ToolbarItem(placement: .primaryAction) { collapse } }
       }
+      #if os(iOS)
+      .toolbarVisibility(short ? .hidden : .visible, for: .navigationBar)
+      #endif
       // Send rides the keyboard's top edge, at the corner it holds in the card
       .safeAreaInset(edge: .bottom, spacing: 0) {
-        HStack(spacing: 0) {
-          Spacer(minLength: 0)
+        HStack(spacing: Metrics.s2) {
+          // Landscape can leave less than two toolbars above the keyboard. Reserve just one.
+          if short && !staged.isEmpty {
+            StagedAttachments(items: $staged, tileSide: Metrics.barCtl - Metrics.s2, onNavigate: onLeave)
+              .frame(height: Metrics.barCtl)
+          } else {
+            Spacer(minLength: 0)
+          }
+          if short { collapse.frame(width: Metrics.barCtl, height: Metrics.barCtl).contentShape(Rectangle()) }
           SendButton(running: false, filled: filled, waiting: VideoJobs.shared.pending(staged), action: onSend)
         }
         .padding(.horizontal, Metrics.pad)

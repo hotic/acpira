@@ -18,12 +18,13 @@ import UIKit
   }
 
   @Test func roomTrimsComposerLinesOverTheKeyboard() {
-    // Unmeasured, or a portrait phone over its keyboard: all eight lines
-    #expect(LayoutRoom().lines(8, lineHeight: 22) == 8)
-    #expect(LayoutRoom(size: CGSize(width: 402, height: 820), visible: 480).lines(8, lineHeight: 22) == 8)
-    // A landscape phone over its keyboard keeps a few, never fewer than two
-    #expect(LayoutRoom(size: CGSize(width: 874, height: 380), visible: 160).lines(8, lineHeight: 22) == 3)
-    #expect(LayoutRoom(size: CGSize(width: 874, height: 380), visible: 40).lines(8, lineHeight: 22) == 2)
+    let phone = LayoutRoom(size: CGSize(width: 402, height: 820), visible: 455)
+    #expect(phone.composerLines(staged: false, lineHeight: 24) == 5)
+    #expect(phone.composerLines(staged: true, lineHeight: 24) == 3)
+    // A tall keyboard and larger text can leave room for less than the expand threshold.
+    let small = LayoutRoom(size: CGSize(width: 375, height: 600), visible: 300)
+    #expect(small.composerLines(staged: true, lineHeight: 28) < 3)
+    #expect(!small.inlineComposer)
   }
 
   #if os(iOS)

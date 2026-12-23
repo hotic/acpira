@@ -239,7 +239,9 @@ fun Composer(
   var fullEditor by remember { mutableStateOf(false) }
   var lines by remember { mutableIntStateOf(1) }
   var stripHeight by remember { mutableIntStateOf(0) }
-  val offersExpand = expanded && lines >= EXPAND_LINES
+  val room = composerRoom(staged.isNotEmpty())
+  val inline = expanded && room.inline
+  val offersExpand = expanded && text.isNotEmpty() && lines >= minOf(EXPAND_LINES, room.lines)
   val choices = rememberChoices(controls, agentMark, LocalHiddenModels.current[agentMark].orEmpty(), onSetConfig)
   // The sidekick level's trade runs on the composer's scope
   val gooScope = rememberCoroutineScope()
@@ -271,17 +273,19 @@ fun Composer(
   val corner by animateDpAsState(if (expanded) Metrics.rComposer else Metrics.barCtl / 2, anim(), label = "corner")
   val padStart by animateDpAsState(if (expanded) Metrics.s3 + Metrics.s1 * 2 else lead + Metrics.s1, anim(), label = "start")
   val ring = usage?.takeIf { it.size > 0 }
+  val trailingControls = Metrics.barCtl + Metrics.s1 + if (ring != null) Metrics.ctlSm else Metrics.s0
+  val stripWidth = if (staged.isEmpty()) Metrics.s0 else Metrics.stagedTile * 2
   // In the card the text stops short of the expand corner's column, so its arrival never rewraps the text
   val padEnd by animateDpAsState(
-    if (expanded) Metrics.s3 + Metrics.icon + Metrics.s1 else Metrics.barCtl + Metrics.s1 + (if (ring != null) Metrics.ctlSm else Metrics.s0), anim(), label = "end",
+    if (expanded) Metrics.s3 + Metrics.icon + Metrics.s1 else trailingControls, anim(), label = "end",
   )
   val padBottom by animateDpAsState(if (expanded) Metrics.s1 + Metrics.barCtl + Metrics.s1 else line, anim(), label = "bottom")
   val springInset by animateDpAsState(if (expanded) Metrics.s1 else Metrics.s0, anim(), label = "inset")
   // The spring overshoots below zero on its way back to s0, which padding refuses
-  val inset = springInset.coerceAtLeast(Metrics.s0)
+  val inset = if (inline) Metrics.s0 else springInset.coerceAtLeast(Metrics.s0)
   val shape = RoundedCornerShape(corner)
 
-  ComposerColumn(modifier, suggestions = { Suggestions(tokens, assist, motion) }) {
+  ComposerColumn(modifier, inline, suggestions = { Suggestions(tokens, assist, motion) }) {
     Surface(
       color = Palette.bg1,
       shape = shape,
@@ -299,8 +303,15 @@ fun Composer(
           },
       ) {
         Column(Modifier.fillMaxWidth().alpha(if (goo.open != null) GOO_RECEDE else 1f).blur(if (goo.open != null) Metrics.s1 else Metrics.s0)) {
-          if (staged.isNotEmpty()) StagedStrip(staged, onStaged, Modifier.padding(start = Metrics.s3 + Metrics.s1, top = Metrics.s2).onSizeChanged { stripHeight = it.height })
-          Box(Modifier.fillMaxWidth().padding(start = padStart, end = padEnd, top = if (staged.isEmpty()) line else Metrics.s2, bottom = padBottom)) {
+          if (!inline && staged.isNotEmpty()) StagedStrip(staged, onStaged, Modifier.padding(start = Metrics.s3 + Metrics.s1, top = Metrics.s2).onSizeChanged { stripHeight = it.height })
+          // Keep the same focused field across the change of layout.
+          val fieldBox = if (inline) {
+            Modifier.padding(start = lead + Metrics.s2 + stripWidth, end = trailingControls + padEnd)
+              .heightIn(min = Metrics.barCtl)
+          } else {
+            Modifier.padding(start = padStart, end = padEnd, top = if (staged.isEmpty()) line else Metrics.s2, bottom = padBottom)
+          }
+          Box(Modifier.fillMaxWidth().then(fieldBox), contentAlignment = Alignment.CenterStart) {
             if (text.isEmpty()) {
               // The one hint for the bar and the card, so opening the card only carries it up with the card's top
               Text(
@@ -308,12 +319,11 @@ fun Composer(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
               )
             }
-            // The card's cap in lines, fewer where the keyboard leaves little room (LayoutRoom.lines)
             PromptField(
               prompt,
               commands = assist.commands.map { it.name }, summons = assist.personas.map { it.name },
               onLongPaste = longPaste,
-              maxLines = if (expanded) composerLines(MAX_LINES) else 1,
+              maxLines = if (expanded) room.lines else 1,
               below = tokens.commandHint,
               onLines = { lines = it },
               fieldModifier = Modifier
@@ -322,6 +332,10 @@ fun Composer(
                 .testTag("composer.field"),
             )
           }
+        }
+        if (inline && staged.isNotEmpty()) {
+          StagedStrip(staged, onStaged, Modifier.align(Alignment.CenterStart).padding(start = lead + Metrics.s2)
+            .width(stripWidth - Metrics.s2).alpha(if (goo.open != null) GOO_RECEDE else 1f), tileSide = Metrics.barCtl - Metrics.s2)
         }
         // The chips' row at the start, inset from the card's corner as send is from its own
         Row(Modifier.align(Alignment.BottomStart).padding(start = inset, bottom = inset)) {
@@ -343,9 +357,10 @@ fun Composer(
         }
         // The expand corner at the card's top trailing side, centred on the first line under the strip
         if (offersExpand) {
+          val cornerPosition = if (inline) Modifier.align(Alignment.CenterEnd).padding(end = trailingControls)
+            else Modifier.align(Alignment.TopEnd).padding(top = if (staged.isEmpty()) line else with(LocalDensity.current) { stripHeight.toDp() } + Metrics.s2)
           ExpandCorner(
-            Modifier.align(Alignment.TopEnd).padding(top = with(LocalDensity.current) { stripHeight.toDp() } + (if (staged.isEmpty()) line else Metrics.s2))
-              .alpha(if (goo.open != null) GOO_RECEDE else 1f),
+            cornerPosition.alpha(if (goo.open != null) GOO_RECEDE else 1f),
           ) { fullEditor = true }
         }
         Row(
@@ -651,7 +666,6 @@ internal fun SendButton(running: Boolean, filled: Boolean, motion: Boolean, sync
 
 /** The field's line box (TypeScale.field), as a Dp for the bar's arithmetic */
 private val FIELD_LINE = 24.dp
-private const val MAX_LINES = 8
 /** The lines from which the card offers the whole-screen editor (ChatGPT's expand corner) */
 private const val EXPAND_LINES = 3
 /** `+` turns into × by this many degrees */

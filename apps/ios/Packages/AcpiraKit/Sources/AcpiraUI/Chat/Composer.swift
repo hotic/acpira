@@ -108,9 +108,7 @@ struct Composer: View {
         VStack(alignment: .leading, spacing: 0) {
           // The card's cap in whole lines of the field's own line box. lineLimit's cap counts the font's natural line
           // height (about 20.6 pt at this size), not the exact one the field draws, so the last line ran cut under it
-          // Fewer lines where the keyboard leaves little room (landscape), so the card stays under the top bar
-          FieldHeight(cap: rest ? TypeScale.field.lineHeight
-                        : CGFloat(room.lines(Self.maxLines, lineHeight: TypeScale.field.lineHeight)) * TypeScale.field.lineHeight) {
+          FieldHeight(cap: CGFloat(rest ? 1 : lineCap) * TypeScale.field.lineHeight) {
             PasteField(text: fieldText, staged: $staged, notice: { actions.toast($0, .fileText) }) { input in
               TextField(text: input, selection: fieldSelection, axis: .vertical) {
                 // The hint is drawn over the field instead, in both forms (below)
@@ -159,8 +157,9 @@ struct Composer: View {
     Text(web: hint).fontWeight(.medium).foregroundStyle(Palette.barHint)
   }
 
-  /// The lines the card grows to before the field scrolls inside itself
-  private static let maxLines = 8
+  private var lineCap: Int { room.composerLines(staged: !staged.isEmpty, lineHeight: TypeScale.field.lineHeight) }
+  private var inline: Bool { expanded && room.inlineComposer }
+  private var trailingControls: CGFloat { Metrics.barCtl + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm) }
   /// lineLimit's bound, past anything FieldHeight lets through
   private static let growLines = 1000
   /// The lines from which the card offers the whole-screen editor (ChatGPT's expand corner)
@@ -168,12 +167,13 @@ struct Composer: View {
 
   /// The field's top inset in both forms: the text centred in the bar, or below the staged strip
   private var fieldTop: CGFloat {
-    staged.isEmpty ? (Metrics.barCtl - TypeScale.field.lineHeight) / 2 + Metrics.fieldInkDrop : Metrics.s2
+    if inline { return 0 }
+    return staged.isEmpty ? (Metrics.barCtl - TypeScale.field.lineHeight) / 2 + Metrics.fieldInkDrop : Metrics.s2
   }
 
-  /// The card holds enough lines to offer the whole-screen editor
+  /// A short viewport may never reach the usual three-line threshold.
   private var offersExpand: Bool {
-    expanded && fieldHeight >= TypeScale.field.lineHeight * CGFloat(Self.expandLines) - Metrics.hairline
+    expanded && !text.isEmpty && fieldHeight >= TypeScale.field.lineHeight * CGFloat(min(Self.expandLines, lineCap)) - Metrics.hairline
   }
 
   /// The expand corner at the card's top trailing side, centred on the first line, in the column the card keeps free
@@ -188,7 +188,8 @@ struct Composer: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel(Text(web: t("mobile.composer.expand")))
-      .padding(.top, (staged.isEmpty ? 0 : stripHeight) + fieldTop)
+      .padding(.top, inline ? 0 : (staged.isEmpty ? 0 : stripHeight) + fieldTop)
+      .padding(.trailing, inline ? trailingControls : 0)
       .transition(.opacity)
     }
   }
@@ -238,37 +239,43 @@ struct Composer: View {
   /// lights only the circle under the finger, and the beans melt out of a chip. The beans are glass in the same
   /// container (`gooGlass()`), over a dim the bar spreads under itself
   var body: some View {
+    let expanded = self.expanded
+    let inline = expanded && self.room.inlineComposer
     let corner = expanded ? Metrics.rComposer : Metrics.barCtl / 2
     // Focus or a draft can expand the card after the picker opened. Drop the glass in that same frame.
     let plate = receded || holdingPlate
     let line = (Metrics.barCtl - TypeScale.field.lineHeight) / 2
+    let fieldBottom = expanded ? Metrics.s1 + Metrics.barCtl + Metrics.s1 : line - Metrics.fieldInkDrop
+    let fieldStart = expanded ? Metrics.s3 + Metrics.s1 * 2 : lead + restPill + Metrics.s1
     let room = chipTop - Metrics.s2
     return VStack(alignment: .leading, spacing: Metrics.s1_5) {
       suggestions
       GlassGroup(spacing: Metrics.gooMerge) {
         ZStack(alignment: .bottomLeading) {
-          VStack(alignment: .leading, spacing: 0) {
-            // Staged attachments ride inside the card over the text, as in the desktop composer; anything staged
-            // keeps the card open. The strip runs to the card's trailing side and its tiles start on the text's edge
+          // Keep the same text view (including the IME's marked text) when rotating with the keyboard open.
+          let layout = inline ? AnyLayout(HStackLayout(spacing: Metrics.s2)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+          layout {
+            // The inline strip shows two tiles and scrolls to the rest.
             if !staged.isEmpty {
-              StagedAttachments(items: $staged)
-                .padding(.top, Metrics.s1)
+              StagedAttachments(items: $staged, tileSide: inline ? Metrics.barCtl - Metrics.s2 : Metrics.thumb)
+                .frame(width: inline ? Metrics.thumb * 2 : nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, inline ? 0 : Metrics.s1)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { stripHeight = $0 }
-                .padding(.leading, Metrics.s3 + Metrics.s1)
+                .padding(.leading, inline ? 0 : Metrics.s3 + Metrics.s1)
             }
             field
-              // Room for the context ring beside send in the bar
-              .padding(.trailing, expanded || session.usage == nil ? 0 : Metrics.ctlSm)
               .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
-              // Lowered by the ink's offset in both forms, so the text is centred in the bar and does not move as it
-              // grows
               .padding(.top, fieldTop)
-              .padding(.bottom, expanded ? Metrics.s1 + Metrics.barCtl + Metrics.s1 : line - Metrics.fieldInkDrop)
-              // In the card the text starts on the `+`'s ink below it
-              .padding(.leading, expanded ? Metrics.s3 + Metrics.s1 * 2 : lead + restPill + Metrics.s1)
+              .padding(.bottom, inline ? 0 : fieldBottom)
+              .padding(.leading, inline ? 0 : fieldStart)
               // In the card the text stops short of the expand corner's column
-              .padding(.trailing, expanded ? Metrics.s3 + Metrics.icon + Metrics.s1 : Metrics.barCtl + Metrics.s1)
+              .padding(.trailing, expanded ? Metrics.s3 + Metrics.icon + Metrics.s1 : trailingControls)
           }
+          .frame(minHeight: inline ? Metrics.barCtl : nil)
+          .padding(.leading, inline ? lead + restPill + Metrics.s2 : 0)
+          .padding(.trailing, inline ? trailingControls : 0)
+          .padding(.vertical, inline ? Metrics.s1 : 0)
           // While a picker is out the card's text and strip recede with the page, so only the picker reads. Under
           // beans lying on the draft they blur as well, or the lines read through between the beans
           .animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1).blur(radius: receded ? Metrics.s1 : 0) }
@@ -342,7 +349,7 @@ struct Composer: View {
         }
       }
       // Over the container for the same reason as send
-      .overlay(alignment: .topTrailing) {
+      .overlay(alignment: inline ? .trailing : .topTrailing) {
         expandCorner.animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1) }
       }
       .animation(motion ? Motion.composerMorph : nil, value: expanded)

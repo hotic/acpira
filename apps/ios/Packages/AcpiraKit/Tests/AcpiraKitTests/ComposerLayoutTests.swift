@@ -7,6 +7,32 @@ import UIKit
 @testable import AcpiraUI
 
 @MainActor struct ComposerLayoutTests {
+  /// With a landscape keyboard the safe-area inset asks for the dock's ideal height. A strip stacked
+  /// above the editor used to push the card behind the navigation bar and send below the keyboard.
+  @Test func landscapeDraftFitsBetweenNavigationAndKeyboard() throws {
+    let page = CGSize(width: 688, height: 80)
+    let text = String(repeating: "横屏输入时仍能看到光标。\n", count: 10)
+    let photos = Array(repeating: Attachment.image(blob: nil, mimeType: "image/png", name: nil), count: 4)
+    let content = Composer(session: SessionView(id: "draft", agent: "codex", title: "", cwd: ""),
+                           text: .constant(text), staged: .constant(photos))
+      .environment(\.room, LayoutRoom(size: CGSize(width: 874, height: 380), visible: 160))
+      .fixedSize(horizontal: false, vertical: true)
+    let host = UIHostingController(rootView: content)
+    host.safeAreaRegions = []
+    let window = UIWindow(frame: CGRect(origin: .zero, size: page))
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true; window.rootViewController = nil }
+    host.view.layoutIfNeeded()
+
+    #expect(host.sizeThatFits(in: page).height <= page.height)
+    let field = try #require(textView(in: host.view))
+    let frame = field.convert(field.bounds, to: host.view)
+    #expect(frame.minY >= 0 && frame.maxY <= page.height)
+    #expect(frame.height >= TypeScale.field.lineHeight && field.contentSize.height > frame.height)
+    #expect(frame.minX >= Metrics.barCtl && frame.maxX <= page.width - Metrics.barCtl)
+  }
+
   /// The new-session overlay gets a finite proposal between the navigation bar and the software keyboard.
   /// Measure the native editor, not just the SwiftUI card: its text and caret must scroll above the button row.
   @Test func longDraftWithMentionsKeepsToolbarClear() throws {

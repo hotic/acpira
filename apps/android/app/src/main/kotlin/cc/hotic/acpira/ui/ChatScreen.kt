@@ -435,6 +435,7 @@ fun ChatScreen(model: AppModel, id: String) {
     containerColor = Palette.bg0,
     topBar = {
       TopAppBar(
+        expandedHeight = if (composerRoom(staged = false).inline) Metrics.barCtl else TopAppBarDefaults.TopAppBarExpandedHeight,
         title = {
           StartingTitle(active = startingActive, agentName = agentName) {
             if (runLocation == null) {

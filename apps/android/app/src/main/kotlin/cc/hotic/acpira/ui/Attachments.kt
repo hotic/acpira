@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import cc.hotic.acpira.design.Lucide
@@ -199,7 +200,10 @@ private suspend fun stageFile(context: Context, uri: Uri): Staged? = withContext
  * pasted text open in dialogs over it
  */
 @Composable
-internal fun StagedStrip(staged: List<Staged>, onStaged: (List<Staged>) -> Unit, modifier: Modifier, onNavigate: (() -> Unit)? = null) {
+internal fun StagedStrip(
+  staged: List<Staged>, onStaged: (List<Staged>) -> Unit, modifier: Modifier,
+  tileSide: Dp = Metrics.stagedTile, onNavigate: (() -> Unit)? = null,
+) {
   val context = LocalContext.current
   val media = LocalMedia.current
   var playing by remember { mutableStateOf<Pair<File, String>?>(null) }
@@ -217,7 +221,7 @@ internal fun StagedStrip(staged: List<Staged>, onStaged: (List<Staged>) -> Unit,
       if (s.draft is Draft.Quote) return@forEachIndexed
       Box {
         val thumb = s.thumb
-        val tile = Modifier.size(Metrics.stagedTile).clip(RoundedCornerShape(Metrics.rLg)).border(Metrics.hairline, Palette.line, RoundedCornerShape(Metrics.rLg))
+        val tile = Modifier.size(tileSide).clip(RoundedCornerShape(Metrics.rLg)).border(Metrics.hairline, Palette.line, RoundedCornerShape(Metrics.rLg))
         // A sent prompt's own photo, taken in for editing, still lives in the engine's store
         val stored = (s.source as? Attachment.Image)?.let { MediaSource.stored(it.blob, media.session) }
         // A video is a tile like a photo's from the moment it is picked: while it compresses, the original's first frame
@@ -231,7 +235,7 @@ internal fun StagedStrip(staged: List<Staged>, onStaged: (List<Staged>) -> Unit,
         if (video != null) {
           // The player is a dialog of its own over the editor, so the editor stays (iOS leaves only for the file page):
           // collapsing it first took this strip, and the player with it, out of composition
-          VideoAttachmentTile(video, s.name, side = Metrics.stagedTile, progress = progress, still = VideoJobs.stills[file.uri], corner = Metrics.rLg) {
+          VideoAttachmentTile(video, s.name, side = tileSide, progress = progress, still = VideoJobs.stills[file.uri], corner = Metrics.rLg) {
             playing = it to s.name
           }
         } else if (thumb != null) {
@@ -249,7 +253,7 @@ internal fun StagedStrip(staged: List<Staged>, onStaged: (List<Staged>) -> Unit,
           )
         } else if (stored != null) {
           val glyph = @Composable {
-            Box(Modifier.size(Metrics.stagedTile).background(Palette.chip, RoundedCornerShape(Metrics.rLg)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(tileSide).background(Palette.chip, RoundedCornerShape(Metrics.rLg)), contentAlignment = Alignment.Center) {
               Lucide("image", Palette.fg3, size = Metrics.icon)
             }
           }
@@ -276,7 +280,7 @@ internal fun StagedStrip(staged: List<Staged>, onStaged: (List<Staged>) -> Unit,
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Metrics.s1_5),
-            modifier = Modifier.height(Metrics.stagedTile).widthIn(max = Metrics.stagedFileW)
+            modifier = Modifier.height(tileSide).widthIn(max = Metrics.stagedFileW)
               .background(Palette.chip, RoundedCornerShape(Metrics.rLg)).clip(RoundedCornerShape(Metrics.rLg))
               .then(if (open != null) Modifier.clickable(onClick = open) else Modifier)
               .padding(horizontal = Metrics.s3).testTag("composer.staged.file"),

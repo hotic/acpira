@@ -50,6 +50,8 @@ export struct NewSession {
   @Local dropY: number = 0;
   @Local pageX: number = 0;
   @Local pageY: number = 0;
+  @Local pageHeight: number = 0;
+  @Local heroHeight: number = 0;
 
   aboutToAppear(): void {
     this.model.composer.forgetControlRequests();
@@ -216,6 +218,8 @@ export struct NewSession {
         .layoutWeight(1)
         .width('100%')
         // composer: the hero steps aside while the composer's beans are out
+        .onAreaChange((_: Area, now: Area) => { this.heroHeight = Number(now.height); })
+        .visibility(this.heroHeight < RingMetrics.heroTile + Metrics.barCtl * 2 ? Visibility.Hidden : Visibility.Visible)
         .opacity(this.model.composer.newGoo.open !== undefined ? 0 : 1)
         .animation({ duration: Cmp.quickMs })
 
@@ -223,6 +227,7 @@ export struct NewSession {
           // composer: the agent's model, effort and modes as the composer's beans, set on the session it starts
           Composer({
             draft: this.model.composer.newDraft,
+            pageHeight: this.pageHeight,
             placeholder: t('mobile.new.placeholder'),
             controls: this.model.composer.controlsFor(this.agent()),
             agentId: this.agent(),
@@ -299,6 +304,7 @@ export struct NewSession {
     .onAreaChange((o: Area, n: Area) => {
       this.pageX = Number(n.globalPosition.x);
       this.pageY = Number(n.globalPosition.y);
+      this.pageHeight = Number(n.height);
     })
   }
 

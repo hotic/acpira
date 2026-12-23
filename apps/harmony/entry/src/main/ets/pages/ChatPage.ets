@@ -88,6 +88,7 @@ export struct ChatPage {
   @Local dismissedAlert: string = '';
   /** The to-do card's height over the thread's foot, so the last turn can scroll clear of it */
   @Local planHeight: number = 0;
+  @Local pageHeight: number = 0;
   /** The thread has moved off its top: the fade under the bar shows */
   @Local scrolled: boolean = false;
   @Local accountOpen: boolean = false;
@@ -430,6 +431,7 @@ export struct ChatPage {
         Row() {
           Composer({
             draft: this.model.composer.draftFor(this.model.view.id),
+            pageHeight: this.pageHeight,
             placeholder: this.placeholder(),
             running: this.model.view.running,
             controls: this.controls(),
@@ -478,6 +480,7 @@ export struct ChatPage {
     .backgroundColor($r('app.color.bg0'))
     .height('100%')
     .width('100%')
+    .onAreaChange((_: Area, now: Area) => { this.pageHeight = Number(now.height); })
     .bindSheet(this.accountOpen, this.accountSheet(), {
       preferType: SheetType.CENTER, detents: [SheetSize.MEDIUM, SheetSize.LARGE], dragBar: true, showClose: false,
       onDisappear: () => { this.accountOpen = false; }

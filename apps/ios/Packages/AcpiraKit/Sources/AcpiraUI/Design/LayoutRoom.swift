@@ -14,10 +14,18 @@ nonisolated struct LayoutRoom: Equatable {
     size.height > 0 ? min(cap, (size.height * share).rounded(.down)) : cap
   }
 
-  /// The lines a growing field may take: `most`, or fewer where the keyboard leaves little (never under two)
-  func lines(_ most: Int, lineHeight: CGFloat) -> Int {
+  /// In a short, wide window the controls and attachments fit beside the field instead of above and below it.
+  var inlineComposer: Bool {
+    visible > 0 && visible < Metrics.barCtl * 5 && size.width >= Metrics.barCtl * 10
+  }
+
+  /// Count the strip against the draft's share of the space above the keyboard. The full editor stays available.
+  func composerLines(staged: Bool, lineHeight: CGFloat) -> Int {
+    if inlineComposer { return lineHeight * 2 > Metrics.barCtl ? 1 : 2 }
+    let most = staged ? 3 : 5
     guard visible > 0, lineHeight > 0 else { return most }
-    return min(most, max(2, Int(visible * Metrics.composerShare / lineHeight)))
+    let strip = staged ? Metrics.thumb + Metrics.s1_5 + Metrics.s1 : 0
+    return min(most, max(1, Int((visible * Metrics.composerShare - strip) / lineHeight)))
   }
 }
 

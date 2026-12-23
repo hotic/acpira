@@ -66,6 +66,7 @@ fun ExpandedComposer(
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window
     val view = LocalView.current
     val dark = LocalDark.current
+    val inline = composerRoom(staged.isNotEmpty()).inline
     SideEffect {
       window?.let { WindowCompat.getInsetsController(it, view).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark } }
     }
@@ -75,14 +76,13 @@ fun ExpandedComposer(
         .systemBarsPadding().imePadding().testTag("expanded"),
       verticalArrangement = Arrangement.spacedBy(Metrics.s2),
     ) {
-      Row(Modifier.fillMaxWidth().height(Metrics.barCtl).padding(horizontal = Metrics.s1), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f))
-        Box(
-          Modifier.size(Metrics.barCtl).clip(CircleShape).clickable(onClick = onCollapse).testTag("expanded.collapse"),
-          contentAlignment = Alignment.Center,
-        ) { Lucide("minimize2", Palette.fg1, size = Metrics.iconCtl, contentDescription = t("mobile.composer.collapse")) }
+      if (!inline) {
+        Row(Modifier.fillMaxWidth().height(Metrics.barCtl).padding(horizontal = Metrics.s1), verticalAlignment = Alignment.CenterVertically) {
+          Box(Modifier.weight(1f))
+          CollapseButton(onCollapse)
+        }
+        if (staged.isNotEmpty()) StagedStrip(staged, onStaged, Modifier.padding(start = Metrics.pad), onNavigate = onCollapse)
       }
-      if (staged.isNotEmpty()) StagedStrip(staged, onStaged, Modifier.padding(start = Metrics.pad), onNavigate = onCollapse)
       PromptField(
         prompt,
         commands = assist.commands.map { it.name }, summons = assist.personas.map { it.name },
@@ -91,8 +91,11 @@ fun ExpandedComposer(
         fieldModifier = Modifier.focusRequester(focus).testTag("expanded.field"),
       )
       // Send rides the keyboard's top edge, at the corner it holds in the card
-      Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.pad, vertical = Metrics.s2)) {
-        Box(Modifier.weight(1f))
+      Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.pad, vertical = Metrics.s2), verticalAlignment = Alignment.CenterVertically) {
+        if (inline && staged.isNotEmpty()) {
+          StagedStrip(staged, onStaged, Modifier.weight(1f), tileSide = Metrics.barCtl - Metrics.s2, onNavigate = onCollapse)
+        } else Box(Modifier.weight(1f))
+        if (inline) CollapseButton(onCollapse)
         // A staged video still compressing holds the draft back, as in the card
         val waiting = VideoJobs.pending(staged)
         SendButton(running = false, filled = filled && !waiting, motion = motion) { if (!waiting) onSend() }
@@ -101,4 +104,12 @@ fun ExpandedComposer(
     // Typing goes on at once, as the editor opens on the draft
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
   }
+}
+
+@Composable
+private fun CollapseButton(onCollapse: () -> Unit) {
+  Box(
+    Modifier.size(Metrics.barCtl).clip(CircleShape).clickable(onClick = onCollapse).testTag("expanded.collapse"),
+    contentAlignment = Alignment.Center,
+  ) { Lucide("minimize2", Palette.fg1, size = Metrics.iconCtl, contentDescription = t("mobile.composer.collapse")) }
 }

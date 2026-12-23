@@ -167,6 +167,7 @@ struct FileOpener {
 /// the Lightbox and a pill its file (FileOpener), as a sent prompt's do
 struct StagedAttachments: View {
   @Binding var items: [Attachment]
+  var tileSide = Metrics.thumb
   /// Runs before a file opens in the chat's file page (FileOpener `leave`)
   var onNavigate: (() -> Void)? = nil
   @State private var preview: URL?
@@ -188,7 +189,7 @@ struct StagedAttachments: View {
           if !Self.quote(item) {
             switch item {
             case .image(let blob, _, let name):
-              AttachmentThumbnail(blob: blob, name: name)
+              AttachmentThumbnail(blob: blob, name: name, side: tileSide)
                 .overlay(alignment: .topTrailing) {
                   RemoveBadge(label: t("common.remove")) { remove(item, at: i) }
                 }
@@ -201,7 +202,7 @@ struct StagedAttachments: View {
               let video = progress != nil ? URL(string: uri).map(VideoSource.local)
                 : VideoSource.of(uri: uri, name: name, session: media.session, loader: media.loader)
               if let video {
-                VideoAttachmentTile(source: video, name: name, progress: progress, still: VideoJobs.shared.stills[uri]) {
+                VideoAttachmentTile(source: video, name: name, side: tileSide, progress: progress, still: VideoJobs.shared.stills[uri]) {
                   preview = $0
                 }
                 .overlay(alignment: .topTrailing) {
