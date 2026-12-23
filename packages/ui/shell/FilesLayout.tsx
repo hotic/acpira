@@ -30,6 +30,7 @@ import { BrowserFrame, MOVE_MS, TAB_ICON, TOGGLE_KEY, NewTabButton, PanelTabList
 export interface FilesLayoutProps {
   sessionId: string;
   root: string;
+  scmFoldersKey?: string;
   running: boolean;
   searchFiles: (query: string) => Promise<FileHit[]>;
   openEditor?: (path: string, line?: number) => void;
@@ -211,7 +212,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
               expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open}
               onMention={f.mention} search={p.searchFiles} onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />
           </div>
-          {s.files && scmMounted && <div className={cn('relative min-h-0 flex-1', !scm && 'hidden')}><ScmTab key={root} sessionId={p.sessionId} root={root} running={p.running} shown={active && !hidden && scm} explorer onOpen={f.open}
+          {s.files && scmMounted && <div className={cn('relative min-h-0 flex-1', !scm && 'hidden')}><ScmTab key={root} sessionId={p.sessionId} root={root} foldersKey={p.scmFoldersKey} running={p.running} shown={active && !hidden && scm} explorer onOpen={f.open}
             onOpenCommitFile={(path, commit) => panel.openCommitFile(root, path, commit)}
             onOpenCommitReview={commit => panel.openCommitReview(root, commit)}
             onMention={f.mention} openEditor={p.openEditor}

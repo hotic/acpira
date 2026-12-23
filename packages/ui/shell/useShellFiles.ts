@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { imageMimeOf, stagedFileBlob } from '@acpira/shared/attachments';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import type { PermissionBlock, PlanDocumentBlock } from '@acpira/shared/transcript';
+import { projectOf } from '../chat/sessionTree';
 import { t } from '../i18n';
 import { resolveSessionPath, type ToolFileActions } from '../markdown/fileLinks';
 import { mediaKind, projectPath } from '../panel/files';
@@ -14,7 +15,7 @@ export const loadFileViewer = () => import('../panel/FileViewer');
 export const loadFilesLayout = () => import('./FilesLayout');
 
 type FileProps = Pick<ShellProps,
-  'on' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'cwd' | 'home' | 'theme' | 'controls' | 'hidden' | 'sample' | 'noProject'>;
+  'on' | 'categories' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'cwd' | 'home' | 'theme' | 'controls' | 'hidden' | 'sample' | 'noProject'>;
 
 interface FileSurface {
   desktop: boolean;
@@ -42,6 +43,15 @@ export function useShellFiles(p: FileProps, {
   // built-in Files module is enabled, anything else in the editor
   const panelEnabled = desktop && anyPanelModule && !p.sample;
   const panelRoot = panelEnabled && !p.noProject ? p.cwd : undefined;
+  // Project edits keep the session cwd. Only a change to its folders should rescan repositories.
+  const scmFoldersKey = useMemo(() => {
+    const meta = p.categories?.projectMeta;
+    if (!panelRoot || !meta) return;
+    const primary = projectOf(meta, panelRoot);
+    const alias = parseRemoteFolder(panelRoot)?.alias;
+    const others = [primary, ...(meta[primary]?.extra ?? [])].filter(f => f !== panelRoot && parseRemoteFolder(f)?.alias === alias);
+    return others.length ? JSON.stringify(others) : undefined;
+  }, [panelRoot, p.categories?.projectMeta]);
   // Eagerly preload the desktop panel chunk so opening or switching layouts never flashes while IDE hosts skip parsing it.
   useEffect(() => {
     if (!panelEnabled) return;
@@ -170,7 +180,7 @@ export function useShellFiles(p: FileProps, {
     };
   }, [p.activeSessionId, filePanelRoot, files, openInEditor, on.openDefaultApp, on.openFile, on.downloadFile, onHost, copied, previewImage]);
   return {
-    panelEnabled, panelRoot, filePanelRoot, openPlanInEditor, planDoc, filePreview, setFilePreview,
+    panelEnabled, panelRoot, scmFoldersKey, filePanelRoot, openPlanInEditor, planDoc, filePreview, setFilePreview,
     openInEditor, openToolFile, toolFileActions,
   };
 }

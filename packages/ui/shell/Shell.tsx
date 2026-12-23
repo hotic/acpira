@@ -618,7 +618,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
     [activeSummary, p.sessions, p.categories?.projectMeta],
   );
   const {
-    panelEnabled, panelRoot, filePanelRoot, openPlanInEditor, planDoc, filePreview, setFilePreview,
+    panelEnabled, panelRoot, scmFoldersKey, filePanelRoot, openPlanInEditor, planDoc, filePreview, setFilePreview,
     openInEditor, openToolFile, toolFileActions,
   } = useShellFiles(p, {
     desktop, sessionCwd: activeSummary?.cwd || p.cwd, anyPanelModule, files, filesOn, viewActive, closeDrawer, blobUrl, copied, plans, permissions,
@@ -1068,9 +1068,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
           {panelEnabled && (
             <Suspense fallback={null}>
               {panelRoot && files
-                ? <LazyFilesLayout sessionId={p.activeSessionId!} root={panelRoot} running={p.running} searchFiles={on.searchFiles} openEditor={openInEditor} bounds={filesBounds}
+                ? <LazyFilesLayout sessionId={p.activeSessionId!} root={panelRoot} scmFoldersKey={scmFoldersKey} running={p.running} searchFiles={on.searchFiles} openEditor={openInEditor} bounds={filesBounds}
                     openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} foot={gear} sessionsShown={!columnHidden} onToggleSessions={toggleSessions} context={contextTab} active={viewActive} />
-                : <LazyToolPanelDock sessionId={p.activeSessionId} cwd={panelRoot} running={p.running} narrow={!canDock} sheet={mainColumn}
+                : <LazyToolPanelDock sessionId={p.activeSessionId} cwd={panelRoot} scmFoldersKey={scmFoldersKey} running={p.running} narrow={!canDock} sheet={mainColumn}
                     searchFiles={on.searchFiles} openEditor={openInEditor} openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} context={contextTab} active={viewActive} />}
             </Suspense>
           )}

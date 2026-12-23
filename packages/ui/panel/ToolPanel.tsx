@@ -69,6 +69,7 @@ export interface ToolPanelDockProps {
   sessionId?: string;
   // The session's project folder; without one the panel has nothing to show and stays away
   cwd?: string;
+  scmFoldersKey?: string;
   running: boolean;
   // A narrow window: the open panel is a page over the window
   narrow: boolean;
@@ -230,7 +231,7 @@ export const ToolPanelDock = memo(function ToolPanelDock(p: ToolPanelDockProps) 
           <InspectorSplitter width={width} bounds={bounds} onDrag={dragTo} onCommit={commitWidth} onReset={resetWidth} />
         )}
         {target && opened && (
-          <ToolPanel sessionId={target.sessionId} root={target.cwd} running={p.running} panelShown={shown && active} searchFiles={p.searchFiles} openEditor={p.openEditor} openPlan={p.openPlan} shareSelection={p.shareSelection} context={p.context} />
+          <ToolPanel sessionId={target.sessionId} root={target.cwd} scmFoldersKey={p.scmFoldersKey} running={p.running} panelShown={shown && active} searchFiles={p.searchFiles} openEditor={p.openEditor} openPlan={p.openPlan} shareSelection={p.shareSelection} context={p.context} />
         )}
       </aside>
       {p.cwd && p.sessionId && (
@@ -517,6 +518,7 @@ export function openPlanInPanel(root: string, plan: { id: string; path?: string;
 }
 
 interface ToolPanelProps {
+  scmFoldersKey?: string;
   sessionId: string;
   root: string;
   running: boolean;
@@ -698,7 +700,7 @@ function ToolPanel(p: ToolPanelProps) {
             </div>
             {scmMounted && (
               <div className={cn('relative min-h-0 flex-1', !scm && 'hidden')}>
-                <ScmTab key={p.root} sessionId={p.sessionId} root={p.root} running={p.running} shown={explorerVisible && scm}
+                <ScmTab key={p.root} sessionId={p.sessionId} root={p.root} foldersKey={p.scmFoldersKey} running={p.running} shown={explorerVisible && scm}
                   onOpen={f.open} onOpenCommitFile={(path, commit) => panel.openCommitFile(p.root, path, commit)}
                   onOpenCommitReview={commit => panel.openCommitReview(p.root, commit)}
                   onMention={f.mention} openEditor={p.openEditor} onChanged={f.reload}

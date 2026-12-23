@@ -577,6 +577,7 @@ function SessionChanges({ changes, root, active, review, onOpen }: { changes: Pr
 }
 
 export interface ScmTabProps {
+  foldersKey?: string;
   sessionId: string;
   root: string;
   // Pause reads on close. The parent keeps the list visible through the sidebar's fade.
@@ -603,7 +604,7 @@ export interface ScmTabProps {
   review?: boolean;
 }
 
-export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, explorer, onOpen, onOpenCommitFile, onOpenCommitReview, onMention, openEditor, onChanged, active, activeCommit, review }: ScmTabProps) {
+export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown, running, explorer, onOpen, onOpenCommitFile, onOpenCommitReview, onMention, openEditor, onChanged, active, activeCommit, review }: ScmTabProps) {
   useLocale();
   const memory = memoryOf(root);
   const tree = usePanelValue(s => s.scmTree);
@@ -685,6 +686,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     const r = await project.scm(id, { op: 'status', repo: dir });
     if (r.status && live.current.sessionId === id) take(r.status);
   }, [take]);
+  // A slow scan from before a project edit must not replace the new list.
+  const scanReq = useRef(0);
   const load = useCallback(async (list = false) => {
     const { sessionId: id, curDir: dir, graph: open } = live.current;
     const changes = project.changes(id).then(files => {
@@ -692,8 +695,9 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       lastRead.changes.set(id, files);
       setMine(now => (sameRead(now, files) ? now : files));
     });
-    const discover = (list || !dir) && project.scm(id, { op: 'repos' }).then(r => {
-      if (live.current.sessionId !== id) return;
+    const scan = list || !dir ? ++scanReq.current : undefined;
+    const discover = scan !== undefined && project.scm(id, { op: 'repos' }).then(r => {
+      if (live.current.sessionId !== id || scan !== scanReq.current) return;
       setReposError(r.repos ? undefined : r.error ?? 'timeout');
       if (!r.repos) return;
       memory.repos = r.repos;
@@ -705,7 +709,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
 
   // Read when the tab comes on screen and the session changes, again when a turn ends and when the window takes the
   // focus back (a commit made in a terminal), and on a clock while a turn runs
-  useEffect(() => { if (shown) void load(true); }, [shown, sessionId, running, load]);
+  useEffect(() => { if (shown) void load(true); }, [shown, sessionId, foldersKey, running, load]);
   useEffect(() => {
     if (!shown) return;
     const onFocus = () => void load(true);
@@ -749,6 +753,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     if (refreshTimer.current !== undefined) clearTimeout(refreshTimer.current);
     const minSpin = new Promise<void>(resolve => { refreshTimer.current = setTimeout(resolve, REFRESH_MIN_MS); });
     const loaded = load(true);
+    // Refresh the working-tree preview alongside the change list, including images added outside the app.
+    onChanged?.();
     const { sessionId: id, curDir: dir, repos: list, busyOps: inFlight } = live.current;
     // Fetch only on manual refresh (never inside load, which also runs on focus and turn end) so pull counts update.
     const fetched = dir && !inFlight.has(dir) && list?.find(r => r.dir === dir)?.upstream
@@ -766,7 +772,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       refreshTimer.current = undefined;
       setRefreshing(false);
     });
-  }, [load, loadLog, take]);
+  }, [load, loadLog, take, onChanged]);
 
   const act: Act = useCallback(async (ask, then) => {
     const op = then ? 'sync' : ask.op;
