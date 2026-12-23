@@ -91,8 +91,13 @@ struct PairHeroList: View {
         ScrollView(.vertical) {
           PairHeroPlacement { hero }
             .containerRelativeFrame(.vertical)
+            // Follow the native pull-to-refresh down, but keep this single page in place on an upward drag.
+            .visualEffect { content, geometry in
+              content.offset(y: max(0, -geometry.frame(in: .scrollView(axis: .vertical)).minY))
+            }
         }
         .scrollIndicators(.hidden)
+        .scrollEdgeEffectHiddenIfAvailable(for: .top)
         .scrollBounceBehavior(.always, axes: .vertical)
         .refreshable {
           guard pairing.selected != nil, pairing.link != .failed(.revoked) else { return }
