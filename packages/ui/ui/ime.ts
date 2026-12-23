@@ -15,17 +15,47 @@ export function spacedPinyinCommit(committed: string, shown: string | undefined)
   return committed.replaceAll(' ', '');
 }
 
+type Composition = {
+  target: EventTarget;
+  shown?: string;
+  input: 'idle' | 'pending' | 'keyed';
+};
+
+function isPinyinTypingKey(e: KeyboardEvent): boolean {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.code === 'Space' || e.key === ' ') return false;
+  if (/^Key[A-Z]$/.test(e.code) || e.code === 'Quote' || e.code === 'Backspace') return true;
+  if (/^[A-Za-z']$/.test(e.key) || e.key === 'Backspace') return true;
+  return !e.code && e.key === 'Process';
+}
+
 // Applies spacedPinyinCommit to every text field of the page, so the composer, question answers, renames and any
 // later field share one fix. The terminal is left alone: xterm reads its own helper textarea's composition.
 export function fixSpacedPinyinCommits(doc: Document = document): void {
-  // The input method's last shown text, to tell a raw commit of it (spaces and all) from a chosen candidate
-  let shown: string | undefined;
-  doc.addEventListener('compositionupdate', e => { shown = e.data; }, true);
+  // macOS Dictation also uses composition events for plain English phrases, but without typing keydowns. Requiring a
+  // typing keydown followed by a later compositionupdate handles both Chromium (keydown -> compositionupdate) and WebKit
+  // (compositionupdate -> keydown, where the first key's keydown precedes the second key's compositionupdate) while
+  // leaving dictation and a trailing stop key untouched.
+  let active: Composition | undefined;
+  doc.addEventListener('compositionstart', e => {
+    active = e.target ? { target: e.target, input: 'idle' } : undefined;
+  }, true);
+  doc.addEventListener('keydown', e => {
+    if (active && e.target === active.target && active.input === 'idle' && isPinyinTypingKey(e)) {
+      active.input = 'pending';
+    }
+  }, true);
+  doc.addEventListener('compositionupdate', e => {
+    if (!active && e.target) active = { target: e.target, input: 'idle' };
+    if (!active || e.target !== active.target) return;
+    active.shown = e.data;
+    if (active.input === 'pending') active.input = 'keyed';
+  }, true);
   doc.addEventListener('compositionend', e => {
-    const committed = shown;
-    shown = undefined;
+    const ended = active && e.target === active.target ? active : undefined;
+    active = undefined;
+    if (ended?.input !== 'keyed') return;
     const data = e.data;
-    const fixed = spacedPinyinCommit(data, committed);
+    const fixed = spacedPinyinCommit(data, ended.shown);
     const el = e.target;
     if (fixed === undefined || !(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) || el.closest('.xterm')) return;
     // After the commit settles: WebKit fires compositionend before the input that inserts the text
