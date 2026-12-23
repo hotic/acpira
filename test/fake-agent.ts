@@ -437,6 +437,12 @@ const app = acp.agent({ name: 'fake-agent' })
   .onRequest(acp.methods.agent.session.resume, async ({ params, client }) => {
     logMcp('resume', (params as { mcpServers?: unknown }).mcpServers);
     logMeta('resume', params._meta, params.cwd, params.additionalDirectories);
+    // A switchable fixture for codex-acp's provider-bound thread; the original provider still resumes normally.
+    if (process.env.FAKE_CODEX_PROVIDER_FILE) {
+      const current = readFileSync(process.env.FAKE_CODEX_PROVIDER_FILE, 'utf8');
+      if (current !== 'original') throw acp.RequestError.invalidRequest({ reason: 'model_provider_mismatch', sessionId: params.sessionId,
+        modelProvider: 'original', currentModelProvider: current }, 'This chat uses a different model provider.');
+    }
     const emitResumeNotices = async () => {
       if (!process.env.FAKE_RESUME_NOTICES) return;
       const push = (title: string) => client.notify(acp.methods.client.session.update, {

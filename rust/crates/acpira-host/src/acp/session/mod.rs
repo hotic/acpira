@@ -315,6 +315,8 @@ pub(crate) struct Core {
   pub start_aborted: bool,
   /// The last restore met a native session lock held by an agent of another Acpira sidecar: its pid, for take_over
   pub lock_holder: Option<u32>,
+  /// The provider pair shown in the last restore error. Only Retry may confirm this exact handoff.
+  pub provider_switch: Option<(String, String)>,
   /// The cross-engine lease pin the current (or just ended) turn holds; given back through `take_ended_lease`
   pub lease_pin: Option<u64>,
   /// A read-only copy of a session another Acpira engine has open: `takeOverSession` asks that engine to let go
@@ -638,6 +640,7 @@ impl AcpSession {
           start_outcome: None,
           start_aborted: false,
           lock_holder: None,
+          provider_switch: None,
           mcp_sent: vec![],
           unprompted: false,
           mcp_skip: vec![],

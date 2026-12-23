@@ -847,6 +847,7 @@ export const de = {
   'host.regionUnsupported': 'Google hat die Anfrage abgelehnt: Die Region, aus der sich dieses Netzwerk verbindet, wird für die Gemini-API nicht unterstützt (User location is not supported). Die Anmeldung ist in Ordnung; zu einem Netzwerk oder Proxy-Ausgang in einer unterstützten Region wechseln und erneut versuchen.',
   'host.cannotResume': 'Dieser Agent kann alte Sitzungen nicht fortsetzen; der Verlauf ist schreibgeschützt',
   'host.resumeFailed': 'Diese Sitzung konnte nicht wiederhergestellt werden ({error})',
+  'host.retryProviderSwitch': 'Dieser Thread verwendet {from}. Erneut versuchen, um einen Thread bei {to} zu starten und den lokalen Chatverlauf mit der nächsten Nachricht zu senden. Für den ursprünglichen Thread zuerst zu {from} zurückwechseln.',
   'host.sessionLocked': 'Diese Sitzung wird von einem anderen Fenster oder einer anderen Instanz gehalten ({error})',
   'host.sessionElsewhere': 'Eine andere Acpira-Engine hat diese Sitzung geöffnet (ein anderer Arbeitsbereich oder ein anderes Fenster, oder eine ältere Version nach einem Update). Übernimm sie hier, um fortzufahren; die andere Seite wird schreibgeschützt.',
   'host.sessionTakenOver': 'Eine andere Acpira-Engine hat diese Sitzung übernommen; hier ist sie jetzt schreibgeschützt. Übernimm sie hier, um fortzufahren.',

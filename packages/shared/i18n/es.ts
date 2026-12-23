@@ -845,6 +845,7 @@ export const es = {
   'host.regionUnsupported': 'Google rechazó la solicitud: la región desde la que se conecta esta red no es compatible con la API de Gemini (User location is not supported). El inicio de sesión está bien; cambia a una red o salida de proxy de una región compatible y vuelve a intentarlo.',
   'host.cannotResume': 'Este agente no puede reanudar sesiones antiguas; el historial es de solo lectura',
   'host.resumeFailed': 'No se pudo restaurar esta sesión ({error})',
+  'host.retryProviderSwitch': 'Este hilo usa {from}. Pulsa Reintentar para abrir un hilo en {to} y enviarle el historial local con el siguiente mensaje. Para seguir en el hilo original, vuelve a {from} antes de reintentar.',
   'host.sessionLocked': 'Esta sesión la tiene otra ventana u otra instancia ({error})',
   'host.sessionElsewhere': 'Otro motor de Acpira tiene esta sesión abierta (otro espacio de trabajo o ventana, o una versión anterior tras una actualización). Tómala aquí para continuar; el otro lado pasa a solo lectura.',
   'host.sessionTakenOver': 'Otro motor de Acpira tomó esta sesión; aquí ahora es de solo lectura. Tómala aquí para continuar.',

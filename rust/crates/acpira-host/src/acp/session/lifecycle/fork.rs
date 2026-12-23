@@ -100,7 +100,7 @@ impl AcpSession {
     let fork = (self.agent == source.agent && self.cwd == source.cwd && self.remote_folder().is_none())
       .then(|| NativeFork::from_record(source, index, self.vendor))
       .flatten();
-    self.start_inner(fork)
+    self.start_inner(fork, None)
   }
 
   pub(super) async fn try_native_fork(&self, proc: &AgentProcess, base: &Value, fork: NativeFork) -> Result<Option<(Value, Handoff)>> {
@@ -192,7 +192,7 @@ mod tests {
       w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
       (req, w)
     });
-    s.open_session(None).await.unwrap();
+    s.open_session(None, None).await.unwrap();
     let (req, _writer) = server.await.unwrap();
     assert_eq!(req["method"], "session/resume");
     assert_eq!(req["params"]["sessionId"], "child");
@@ -234,7 +234,7 @@ mod tests {
         w
       });
       let fork = NativeFork { source: "parent".into(), account: None, point: Point::Message("msg".into()), agy_anchors: vec![] };
-      s.open_session(Some(fork)).await.unwrap();
+      s.open_session(Some(fork), None).await.unwrap();
       let _writer = server.await.unwrap();
       let record = s.to_record();
       assert_eq!(record.acp_session_id.as_deref(), Some(if success { "child" } else { "fresh" }));

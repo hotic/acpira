@@ -191,6 +191,49 @@ async fn a_failed_restore_attempt_lands_on_the_error_state_and_retry_reconnects(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn codex_provider_switch_retry_confirms_the_destination_before_handing_over_history() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let provider = dir.path().join("provider");
+  let h = Harness::for_agent(&fake, "codex", json!({ "env": { "FAKE_CODEX_PROVIDER_FILE": provider, "FAKE_SESSION_DIR": dir.path() } }));
+  let record = ran_once(&h, "/tmp").await;
+  std::fs::write(&provider, "second").unwrap();
+  let s = reopened(&h, record.clone()).await;
+  assert_eq!(view(&s)["status"], "error");
+  assert!(view(&s)["error"].as_str().unwrap().contains("Retry to start a thread on second"));
+  assert_eq!(s.to_record().acp_session_id, record.acp_session_id);
+  assert!(!s.to_record().history_pending);
+
+  // Switching back before Retry preserves native context and sends no transcript.
+  std::fs::write(&provider, "original").unwrap();
+  s.retry().await.unwrap();
+  assert_eq!(view(&s)["status"], "ready");
+  assert_eq!(s.to_record().acp_session_id, record.acp_session_id);
+  assert!(!s.to_record().history_pending);
+
+  std::fs::write(&provider, "second").unwrap();
+  s.reconnect().await.unwrap();
+  std::fs::write(&provider, "third").unwrap();
+  s.retry().await.unwrap();
+  assert_eq!(view(&s)["status"], "error");
+  assert!(view(&s)["error"].as_str().unwrap().contains("Retry to start a thread on third"));
+  assert_eq!(s.to_record().acp_session_id, record.acp_session_id);
+  s.retry().await.unwrap();
+  let rebound = s.to_record();
+  assert_eq!(view(&s)["status"], "ready");
+  assert_eq!(rebound.id, record.id);
+  assert_eq!(rebound.title, record.title);
+  assert_eq!(v(&rebound.turns), v(&record.turns));
+  assert_ne!(rebound.acp_session_id, record.acp_session_id);
+  assert!(rebound.history_pending);
+  prompt(&s, "continue").await;
+  let reply = agent_text(&last_turn(&view(&s)));
+  assert!(reply.contains("resource:acpira://history/") && reply.contains("hi"), "{reply}");
+  prompt(&s, "next").await;
+  assert!(!agent_text(&last_turn(&view(&s))).contains("resource:acpira://history/"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_typed_session_locked_is_reported_as_held_elsewhere() {
   let fake = fake_or_skip!();
   let dir = tempfile::Builder::new().prefix("acpira-locked-").tempdir().unwrap();

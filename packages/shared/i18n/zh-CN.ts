@@ -864,6 +864,7 @@ export const zhCN = {
   'host.regionUnsupported': 'Google 拒绝了请求：当前网络出口所在地区不支持 Gemini API（User location is not supported）。登录本身没问题，换到受支持地区的网络或代理出口后重试。',
   'host.cannotResume': '这个 agent 恢复不了老会话，只能看历史',
   'host.resumeFailed': '恢复会话失败（{error}）',
+  'host.retryProviderSwitch': '原线程使用 {from}。点「重试」会在 {to} 创建新线程，下一条消息会把本地对话历史发给 {to}。要继续使用原线程，请先切回 {from} 再重试。',
   'host.sessionLocked': '这个会话正被另一个窗口或实例占用（{error}）',
   'host.sessionElsewhere': '另一个 Acpira 引擎正打开着这个会话（另一个工作区或窗口，或更新后仍在收尾的旧版本）。在此接管即可继续，对方会变成只读。',
   'host.sessionTakenOver': '这个会话已被另一个 Acpira 引擎接管，这里变成只读。在此接管可以拿回来继续。',

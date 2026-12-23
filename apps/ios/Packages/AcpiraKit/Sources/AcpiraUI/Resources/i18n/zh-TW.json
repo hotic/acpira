@@ -832,6 +832,7 @@
   "host.regionUnsupported": "Google 拒絕了請求：目前網路出口所在地區不支援 Gemini API（User location is not supported）。登入本身沒問題，換到受支援地區的網路或代理出口後重試。",
   "host.cannotResume": "這個 agent 恢復不了舊工作階段，只能看歷史",
   "host.resumeFailed": "恢復工作階段失敗（{error}）",
+  "host.retryProviderSwitch": "原討論串使用 {from}。點選「重試」會在 {to} 建立新討論串，下一則訊息會將本機對話記錄傳給 {to}。若要沿用原討論串，請先切回 {from} 再重試。",
   "host.sessionLocked": "這個工作階段正被另一個視窗或實例佔用（{error}）",
   "host.sessionElsewhere": "另一個 Acpira 引擎正開著這個工作階段（另一個工作區或視窗，或更新後仍在收尾的舊版本）。在此接管即可繼續，對方會變成唯讀。",
   "host.sessionTakenOver": "這個工作階段已被另一個 Acpira 引擎接管，這裡變成唯讀。在此接管可以拿回來繼續。",
