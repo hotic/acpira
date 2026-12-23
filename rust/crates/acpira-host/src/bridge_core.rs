@@ -50,6 +50,46 @@ where
   }
 }
 
+/// Each interactive search surface owns its requests; peers multiplex independent clients through one list view.
+#[derive(Default)]
+struct SearchLane(parking_lot::Mutex<Option<(i64, tokio::task::AbortHandle)>>);
+
+impl SearchLane {
+  fn start(
+    self: &Arc<Self>, wire: Option<u64>, replace: bool, seq: i64, empty: fn(i64) -> HostMsg,
+    search: impl std::future::Future<Output = HostMsg> + Send + 'static, post: impl Fn(HostMsg) + Send + 'static,
+  ) {
+    if !replace {
+      spawn_on(wire, async move {
+        let reply = search.await;
+        post(reply);
+      });
+      return;
+    }
+    let mut pending = self.0.lock();
+    if let Some((old, task)) = pending.take() {
+      task.abort();
+      post(empty(old));
+    }
+    let lane = self.clone();
+    let task = spawn_on(wire, async move {
+      let reply = search.await;
+      let mut pending = lane.0.lock();
+      // Replacement and completion compete for one reply. An aborted task may already be finishing on another core.
+      if pending.as_ref().is_some_and(|(_, task)| task.id() == tokio::task::id()) {
+        pending.take();
+        drop(pending);
+        post(reply);
+      }
+    });
+    *pending = Some((seq, task.abort_handle()));
+  }
+
+  fn stop(&self) {
+    if let Some((_, task)) = self.0.lock().take() { task.abort(); }
+  }
+}
+
 pub struct BridgeCore {
   pub viewer: Arc<Viewer>,
   manager: Arc<SessionManager>,
@@ -91,6 +131,8 @@ pub struct BridgeCore {
   order: parking_lot::Mutex<()>,
   batch: parking_lot::Mutex<MsgBatch>,
   settings_sub: parking_lot::Mutex<Option<u64>>,
+  history_search: Arc<SearchLane>,
+  palette_search: Arc<SearchLane>,
   /// The stored session the page opens on, read from attach on (`ready` waits for this load instead of starting its own)
   preload: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
   /// Set by `dispose`; posts after it are dropped (`emit`)
@@ -177,6 +219,8 @@ impl BridgeCore {
       sent: Default::default(),
       batch: Default::default(),
       settings_sub: Default::default(),
+      history_search: Default::default(),
+      palette_search: Default::default(),
       preload: parking_lot::Mutex::new(preload),
       disposed: Default::default(),
       terminal_view: terminals.next_view(),
@@ -300,13 +344,17 @@ impl BridgeCore {
       }
       W::SearchFiles { query, seq } => self.on_search_files(query, seq).await?,
       W::SearchSessions { query, seq } => {
-        // Always answer, like searchFiles: the history list holds a promise per seq
-        let hits = manager.search_sessions_for(&self.viewer, &query).await;
-        self.post_now(HostMsg::SessionHits { seq, hits });
+        let (manager, viewer, core) = (manager.clone(), self.viewer.clone(), self.clone());
+        self.history_search.start(self.wire, !viewer.has_list_scope(), seq, |seq| HostMsg::SessionHits { seq, hits: vec![] },
+          async move { HostMsg::SessionHits { seq, hits: manager.search_sessions_for(&viewer, &query).await } }, move |m| core.post_now(m));
       }
       W::FindInSessions { query, seq, find } => {
-        let result = manager.find_sessions_for(&self.viewer, &query, find).await;
-        self.post_now(HostMsg::SessionMatches { seq, filtered: result.is_some(), hits: result.unwrap_or_default() });
+        let (manager, viewer, core) = (manager.clone(), self.viewer.clone(), self.clone());
+        self.palette_search.start(self.wire, !viewer.has_list_scope(), seq, |seq| HostMsg::SessionMatches { seq, filtered: true, hits: vec![] },
+          async move {
+            let result = manager.find_sessions_for(&viewer, &query, find).await;
+            HostMsg::SessionMatches { seq, filtered: result.is_some(), hits: result.unwrap_or_default() }
+          }, move |m| core.post_now(m));
       }
       // Always answered, so the page's copy never waits on a request nobody will reply to
       W::DiffSource { session_id, tool_call_id, nth, subagent_id, seq } => {
@@ -708,6 +756,8 @@ impl BridgeCore {
 
   pub fn dispose(&self) {
     *self.disposed.write() = true;
+    self.history_search.stop();
+    self.palette_search.stop();
     self.batch.lock().clear();
     if let Some(id) = self.settings_sub.lock().take() {
       self.settings.unsubscribe(id);
@@ -789,6 +839,42 @@ mod tests {
     #[cfg(unix)]
     assert_eq!(xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/dl\"", home), Some("/data/dl".into()));
     assert_eq!(xdg_download_dir("# none", home), None);
+  }
+
+  #[tokio::test]
+  async fn interactive_search_settles_replaced_seq_and_shared_peer_keeps_both() {
+    use super::{HostMsg, SearchLane};
+    use std::sync::Arc;
+    use tokio::sync::{mpsc, oneshot};
+
+    fn empty(seq: i64) -> HostMsg { HostMsg::SessionHits { seq, hits: vec![] } }
+    for replace in [true, false] {
+      let lane = Arc::new(SearchLane::default());
+      let (tx, mut replies) = mpsc::unbounded_channel();
+      let post = || {
+        let tx = tx.clone();
+        move |msg| if let HostMsg::SessionHits { seq, .. } = msg { tx.send(seq).unwrap(); }
+      };
+      let (started, ready) = oneshot::channel();
+      let (mut release, wait) = oneshot::channel();
+      lane.start(None, replace, 10, empty, async move {
+        started.send(()).unwrap();
+        wait.await.unwrap();
+        empty(10)
+      }, post());
+      ready.await.unwrap();
+      lane.start(None, replace, 11, empty, async { empty(11) }, post());
+      if replace { assert_eq!(replies.try_recv(), Ok(10)); }
+      assert_eq!(replies.recv().await, Some(11));
+      if replace {
+        tokio::time::timeout(std::time::Duration::from_secs(2), release.closed()).await.unwrap();
+      } else {
+        release.send(()).unwrap();
+        assert_eq!(replies.recv().await, Some(10));
+      }
+      drop(tx);
+      assert_eq!(replies.recv().await, None);
+    }
   }
 
   // A page's spawned task still answers to its window when it calls the platform later

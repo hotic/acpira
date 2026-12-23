@@ -25,6 +25,46 @@ use crate::store::record::{ImportedFrom, SessionRecord};
 use crate::store::session_digest::{self, DigestMeta};
 use crate::util::{clip, now_iso, random_uuid};
 
+fn merge_search_hits(mut local: Vec<SessionHit>, remote: Vec<SessionHit>) -> Vec<SessionHit> {
+  let mut known: HashSet<_> = local.iter().map(|h| h.id.clone()).collect();
+  local.extend(remote.into_iter().filter(|h| known.insert(h.id.clone())));
+  local
+}
+
+async fn find_with_hosts(
+  local: impl std::future::Future<Output = Option<Vec<SessionHit>>>,
+  remote: impl std::future::Future<Output = Vec<SessionHit>>,
+) -> Option<Vec<SessionHit>> {
+  // The store validates the expression on its first poll. Invalid input never waits for (or contacts) a peer.
+  let (hits, remote) = tokio::try_join!(biased; async { local.await.ok_or(()) }, async { Ok(remote.await) }).ok()?;
+  Some(merge_search_hits(hits, remote))
+}
+
+#[cfg(test)]
+mod find_tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn session_search_joins_both_sides_and_prefers_local_duplicates() {
+    let hit = |id, snippet| serde_json::from_value::<SessionHit>(serde_json::json!({ "id": id, "snippet": snippet })).unwrap();
+    let (a, wait_a) = tokio::sync::oneshot::channel();
+    let (b, wait_b) = tokio::sync::oneshot::channel();
+    let local = async { a.send(()).unwrap(); wait_b.await.unwrap(); Some(vec![hit("shared", "local")]) };
+    let peer = async { b.send(()).unwrap(); wait_a.await.unwrap(); vec![hit("shared", "remote"), hit("only", "first"), hit("only", "second")] };
+    let hits = tokio::time::timeout(std::time::Duration::from_secs(2), find_with_hosts(local, peer)).await.unwrap().unwrap();
+    assert_eq!(hits.iter().map(|h| (h.id.as_str(), h.snippet.as_str())).collect::<Vec<_>>(), [("shared", "local"), ("only", "first")]);
+  }
+
+  #[tokio::test]
+  async fn session_search_invalid_regex_returns_none_without_polling_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::transcript_store::TranscriptStore::new(dir.path().to_owned(), Arc::new(|_| {}), None);
+    let search = crate::store::session_search::SessionSearch::default();
+    let local = search.find(store, "[", SessionFindOptions { regex: true, ..Default::default() }, vec![], HashMap::new(), false);
+    assert!(find_with_hosts(local, async { panic!("invalid regex reached SSH") }).await.is_none());
+  }
+}
+
 // Agents reading other sessions (`session_library.rs`): this side supplies the summaries, snapshots and conversation hits
 impl SessionLibrary for SessionManager {
   fn search_sessions<'a>(&'a self, caller: &'a LibraryCaller, args: SessionSearchArgs) -> LibraryFuture<'a> {
@@ -159,8 +199,9 @@ impl SessionManager {
     if terms.is_empty() {
       return vec![];
     }
-    let hits = self.search_sessions(query).await;
+    let local = self.search_sessions(query);
     if viewer.has_list_scope() {
+      let hits = local.await;
       let mut snippets: HashMap<_, _> = hits.into_iter().map(|h| (h.id, h.snippet)).collect();
       let agents = self.agents();
       return self
@@ -182,10 +223,8 @@ impl SessionManager {
         .take(HITS_MAX)
         .collect();
     }
-    let mut hits = hits;
-    let mut known: HashSet<String> = hits.iter().map(|h| h.id.clone()).collect();
-    hits.extend(self.search_hosts(query, None).await.into_iter().filter(|h| known.insert(h.id.clone())));
-    hits
+    let (hits, remote) = tokio::join!(local, self.search_hosts(query, None));
+    merge_search_hits(hits, remote)
   }
 
   /// Only a peer's list view needs full summaries. Its query stops here, even when it has SSH connections of its own.
@@ -194,12 +233,9 @@ impl SessionManager {
     let mut sessions = self.sessions();
     sessions.retain(|s| s.remote_run != Some(true) && (!peer || !acpira_shared::remote::is_remote_folder(&s.cwd)));
     let names = self.agents().into_iter().map(|a| (a.id, a.name)).collect();
-    let mut hits = self.search.find(self.deps.store.clone(), query, options.clone(), sessions, names, peer).await?;
-    if !peer {
-      let mut known: HashSet<String> = hits.iter().map(|h| h.id.clone()).collect();
-      hits.extend(self.search_hosts(query, Some(&options)).await.into_iter().filter(|h| known.insert(h.id.clone())));
-    }
-    Some(hits)
+    let local = self.search.find(self.deps.store.clone(), query, options.clone(), sessions, names, peer);
+    if peer { return local.await; }
+    find_with_hosts(local, self.search_hosts(query, Some(&options))).await
   }
 
   /// `cwd`: the folder to list for (`folder_for`); nothing to list without one
