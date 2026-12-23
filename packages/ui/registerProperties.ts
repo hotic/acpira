@@ -26,6 +26,7 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   { name: '--fade-bottom', syntax: '<length>', inherits: false, initialValue: '0px' },
   { name: '--thread-fade-clear', syntax: '<length>', inherits: false, initialValue: '0px' },
   { name: '--thread-fade-span', syntax: '<length>', inherits: false, initialValue: '0px' },
+  { name: '--thread-dock-height', syntax: '<length>', inherits: false, initialValue: '0px' },
   { name: '--thread-tail-room', syntax: '<length>', inherits: false, initialValue: '0px' },
 
   // Sidebar folds change the inspector's limit on the shell. Inheriting the inputs or the result by default

@@ -139,18 +139,24 @@ export function useShellLayout(p: LayoutProps, hasInspector: boolean) {
   const threadContent = useRef<HTMLDivElement | null>(null);
   const toastLayer = useRef<HTMLDivElement | null>(null);
   useScrollReveal(root);
-  // The dock height becomes the transcript's scroll clearance and the toast offset. Both are written
-  // onto the consumers themselves: a custom property on their shared ancestor is inherited, so every
-  // dock resize — each frame of the fold animation — would restyle the whole transcript.
+  // Keep the connecting fade and toasts above the dock. Write directly to each consumer so folding
+  // the plan doesn't restyle the transcript on every frame.
+  const applyDockHeight = useCallback((height: number) => {
+    dockHeight.current = height;
+    const content = threadContent.current;
+    if (content) {
+      content.style.paddingBottom = threadClearance(height);
+      content.closest<HTMLElement>('[data-fade-host]')?.style.setProperty('--thread-dock-height', `${height}px`);
+    }
+    toastLayer.current?.style.setProperty('--thread-dock-height', `${height}px`);
+  }, []);
   const contentRef = useCallback((el: HTMLDivElement | null) => {
     threadContent.current = el;
     if (!el) return;
     // The dock survives a session switch; measure its new contents before the thread's first bottom pin.
     // Waiting for its observer gives the new thread the previous session's clearance for one painted frame.
-    dockHeight.current = Math.round(planDock.current?.getBoundingClientRect().height ?? 0);
-    el.style.paddingBottom = threadClearance(dockHeight.current);
-    toastLayer.current?.style.setProperty('--thread-dock-height', `${dockHeight.current}px`);
-  }, []);
+    applyDockHeight(Math.round(planDock.current?.getBoundingClientRect().height ?? 0));
+  }, [applyDockHeight]);
   const toastRef = useCallback((el: HTMLDivElement | null) => {
     toastLayer.current = el;
     if (el) el.style.setProperty('--thread-dock-height', `${dockHeight.current}px`);
@@ -161,16 +167,13 @@ export function useShellLayout(p: LayoutProps, hasInspector: boolean) {
     const sync = (entries?: ResizeObserverEntry[]) => {
       const height = Math.round(entries?.[0]?.borderBoxSize?.[0]?.blockSize ?? dock.offsetHeight);
       if (height === dockHeight.current) return;
-      dockHeight.current = height;
-      const content = threadContent.current;
-      if (content) content.style.paddingBottom = threadClearance(height);
-      toastLayer.current?.style.setProperty('--thread-dock-height', `${height}px`);
+      applyDockHeight(height);
     };
     sync();
     const observer = new ResizeObserver(sync);
     observer.observe(dock);
     return () => observer.disconnect();
-  }, []);
+  }, [applyDockHeight]);
   // The docked session column's width is the user's (drag its inner edge). CSS clamps it to the room the shell has, so a
   // window resize re-renders nothing; live drag widths go straight to the DOM and commit to state only on release.
   const [preferredSide, setPreferredSide] = usePreferredPaneWidth('sessionPaneW');

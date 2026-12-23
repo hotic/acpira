@@ -113,10 +113,9 @@
     }
     &::after {
       bottom: 0;
-      --thread-fade-clear: inherit;
       --fade-bottom: inherit;
       height: var(--fade-bottom);
-      background: linear-gradient(to top, var(--edge-surface) var(--thread-fade-clear, 0px), transparent);
+      background: linear-gradient(to top, var(--edge-surface), transparent);
     }
   }
   .acp-shell:not([data-backdrop]) :is(.thread-fade, .list-fade, .pane-fade):not([data-fade-host]) {
@@ -157,22 +156,26 @@
   --edge-right: max(0px, calc(var(--page) - 2 * var(--scrollbar)));
   --fade-top: var(--gap);
   --fade-bottom: calc(var(--thread-fade-clear, 0px) + var(--thread-fade-span, 0px));
-  [data-backdrop] & {
+  /* WebKit can paint ::after with the previous inherited fade height when the notice appears or the plan
+     changes size. During startup use the same direct mask as translucent skins, with the scrollbar left clear. */
+  [data-backdrop] &,
+  &:has(~ [data-plan-dock] > [data-session-connecting]) {
     mask-image: linear-gradient(to bottom, transparent, #000 var(--gap), #000 calc(100% - var(--thread-fade-clear, 0px) - var(--thread-fade-span, 0px)), transparent calc(100% - var(--thread-fade-clear, 0px))), linear-gradient(#000, #000);
     mask-size: 100% 100%, var(--scrollbar) 100%;
     mask-position: 0 0, 100% 0;
     mask-repeat: no-repeat;
   }
-  &[data-more-below],
-  &:has(~ [data-plan-dock] > [data-session-connecting]) {
+  /* Restore the regular strip directly from the scroll flag, without inheriting the last masked height. */
+  &[data-fade-host]::after { height: 0; }
+  &[data-more-below] {
     --thread-fade-span: var(--scroll-fade-size);
+    &[data-fade-host]::after { height: var(--scroll-fade-size); }
   }
-  &:has(~ [data-plan-dock] > [data-session-connecting]):not([data-more-below]) {
-    --thread-fade-clear: var(--gap);
-    --thread-fade-span: calc(var(--row) - var(--gap));
-  }
-  &[data-more-below]:has(~ [data-plan-dock] > [data-session-connecting]) {
-    --thread-fade-clear: calc(var(--row) + var(--spacing-gap-half));
+  &:has(~ [data-plan-dock] > [data-session-connecting]) {
+    /* Clear through the centred label plus 4px, even at the tail. The half-gap and any plan sit below the row. */
+    --thread-fade-clear: calc(var(--thread-dock-height, 0px) + var(--gap) / 2 + (max(var(--row), var(--text-2-lh)) + var(--text-2-lh)) / 2 + 4px);
+    --thread-fade-span: 14px;
+    &::before, &::after { content: none; }
   }
 }
 
