@@ -19,6 +19,13 @@ use crate::store::record::{ForkedFrom, SessionRecord};
 use crate::store::transcript_store::is_session_id;
 use crate::util::{clip, ms_of_iso, now_iso, random_uuid};
 
+/// Keep an omitted `branch` distinct from an explicit false when forwarding a fork to another engine.
+pub(super) struct ForkOptions {
+  pub turn_index: Option<i64>,
+  pub agent: Option<String>,
+  pub branch: Option<bool>,
+}
+
 /// Whether the preceding user prompt ran `/compact` (`Thread.tsx` `isCompacting`)
 fn is_compacting(prev: Option<&Turn>) -> bool {
   let Some(Turn::User(u)) = prev else { return false };
@@ -193,7 +200,7 @@ impl SessionManager {
         .values()
         .flatten()
         .any(|s| s.id == source_id && matches!(s.state, Some(SummaryState::Working | SummaryState::Waiting)));
-    self.fork_record(v, source, running, None, turn_index, agent, branch).await
+    self.fork_record(v, source, running, None, ForkOptions { turn_index, agent, branch: Some(branch) }).await
   }
 
   /// `fork_session` from the source's record. `host`: the source is a session of that SSH host's engine forked onto this
@@ -205,10 +212,10 @@ impl SessionManager {
     source: SessionRecord,
     running: bool,
     host: Option<&Arc<super::hosts::HostRun>>,
-    turn_index: Option<i64>,
-    agent: Option<String>,
-    branch: bool,
+    options: ForkOptions,
   ) -> Result<()> {
+    let ForkOptions { turn_index, agent, branch } = options;
+    let branch = branch.unwrap_or(false);
     let source_id = source.id.as_str();
     let idx = resolve_fork_turn(&source.turns, running, turn_index)?;
     let turn_index = idx as i64;
@@ -262,16 +269,21 @@ impl SessionManager {
       Some(_) => self.categories().host_filed.get(source_id).cloned(),
       None => source.category.clone(),
     };
-    // A sub-branch always attaches to the single top-level root (at most 1 level deep), even when forked from another sub-branch
+    // Keep inheriting an existing sub-branch's root only while that root still lives in the same visibility scope;
+    // once the root is deleted, archived, or moved elsewhere, the orphaned branch stands on its own as a new root.
+    let existing_root = source
+      .forked_from
+      .as_ref()
+      .and_then(|f| f.branch_of.as_deref())
+      .filter(|root_id| self.is_live_branch_root(root_id, &source, category.as_deref()));
     let branch_of = branch.then(|| {
-      source
-        .forked_from
-        .as_ref()
-        .and_then(|f| f.branch_of.clone())
+      existing_root
+        .map(str::to_owned)
         .unwrap_or_else(|| source.id.clone())
     });
-    // Avoid stacking repeated "Fork: " prefixes when creating another sub-branch from an existing sub-branch
-    let title = if branch && source.forked_from.as_ref().and_then(|f| f.branch_of.as_ref()).is_some() {
+    // Avoid stacking repeated "Fork: " / "分支：" prefixes when forking a session that already carries one (or spawning a peer branch)
+    let keep_title = (branch && existing_root.is_some()) || has_fork_prefix(&source.title);
+    let title = if keep_title {
       clip(&source.title, RENAME_MAX)
     } else {
       clip(&tp("session.forkTitle", &[("title", &source.title)]), RENAME_MAX)
@@ -400,6 +412,53 @@ impl SessionManager {
     }
     Ok(())
   }
+  /// True when `root_id` still exists under the same pin / archive / category / project scope as `source`.
+  /// Checks trash/deleting and mounted live state first so an immediately preceding archive, delete, pin, or move
+  /// on a live root is never stale behind `st.index` (closed records update `st.index` synchronously in `patch_record`).
+  fn is_live_branch_root(&self, root_id: &str, source: &SessionRecord, category: Option<&str>) -> bool {
+    {
+      let st = self.state.lock();
+      if st.trash.contains_key(root_id) || st.deleting.contains_key(root_id) {
+        return false;
+      }
+    }
+    let summary = self
+      .live(root_id)
+      .map(|l| l.summary())
+      .or_else(|| self.sessions().into_iter().find(|s| s.id == root_id));
+    let Some(root) = summary else { return false };
+    let cats = self.categories();
+    root.archived.unwrap_or(false) == source.archived.unwrap_or(false)
+      && root.pinned.unwrap_or(false) == source.pinned.unwrap_or(false)
+      && root.category.as_deref() == category
+      && cats.project_of(&root.cwd) == cats.project_of(&source.cwd)
+  }
+}
+
+/// Matches known localized `session.forkTitle` prefixes so repeated forks never stack "Fork: Fork: …".
+fn has_fork_prefix(title: &str) -> bool {
+  const KNOWN: &[&str] = &[
+    "fork:",
+    "分支：",
+    "分支:",
+    "フォーク：",
+    "フォーク:",
+    "포크:",
+    "포크：",
+    "bifurcación:",
+    "abzweigung:",
+    "bifurcation:",
+    "bifurcation :",
+    "ответвление:",
+  ];
+  let trimmed = title.trim_start();
+  let localized = tp("session.forkTitle", &[("title", "")]);
+  let localized = localized.trim();
+  if !localized.is_empty() && trimmed.starts_with(localized) {
+    return true;
+  }
+  let head: String = trimmed.chars().take(16).collect::<String>().to_lowercase();
+  KNOWN.iter().any(|prefix| head.starts_with(prefix))
 }
 
 #[cfg(test)]
@@ -468,5 +527,16 @@ mod tests {
     assert_eq!(resolve_fork_turn(&first_running, true, None).unwrap_err().to_string(), t("host.forkRunning"));
     let error_only = vec![user("hi"), agent_blocks(vec![], Some(TurnStop::Error))];
     assert_eq!(resolve_fork_turn(&error_only, false, None).unwrap(), 1);
+  }
+
+  #[test]
+  fn has_fork_prefix_detects_known_prefixes_case_insensitively() {
+    assert!(has_fork_prefix("Fork: Demo"));
+    assert!(has_fork_prefix("  fork: Demo"));
+    assert!(has_fork_prefix("分支：Art-Workspace"));
+    assert!(has_fork_prefix("分支: Art-Workspace"));
+    assert!(has_fork_prefix("Bifurcation : Test"));
+    assert!(!has_fork_prefix("Art-Workspace"));
+    assert!(!has_fork_prefix("Forklift notes"));
   }
 }

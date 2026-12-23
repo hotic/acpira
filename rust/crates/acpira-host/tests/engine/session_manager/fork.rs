@@ -348,15 +348,24 @@ async fn fork_branch_flattens_to_single_root_and_sibling_stays_independent() {
   let pushed_b2 = latest_pushed_sessions().into_iter().find(|s| s["id"] == b2.as_str()).expect("b2 in pushed sessions");
   assert_eq!(pushed_b2["branchOf"].as_str(), Some(root.as_str()));
 
-  // Choosing a parallel sibling session from inside a sub-branch detaches cleanly (branch_of is None)
+  // Choosing a parallel sibling session from inside a sub-branch detaches cleanly (branch_of is None) without stacking Fork: prefixes
   m.handle(json!({ "type": "forkSession", "sessionId": b2, "turnIndex": 1, "branch": false })).await;
   let sibling = m.active_id().unwrap();
   let rs = store.load(&sibling).await.unwrap();
   assert_eq!(rs.forked_from.as_ref().map(|f| f.session_id.as_str()), Some(b2.as_str()));
   assert_eq!(rs.forked_from.as_ref().and_then(|f| f.branch_of.as_deref()), None);
   assert_eq!(rs.summary().branch_of, None);
+  assert_eq!(rs.title, r2.title, "forking a session that already carries a Fork: prefix must not stack another prefix");
   let pushed_sib = latest_pushed_sessions().into_iter().find(|s| s["id"] == sibling.as_str()).expect("sibling in pushed sessions");
   assert!(pushed_sib.get("branchOf").is_none());
+
+  // Once the root is archived or deleted, an orphaned sub-branch stands on its own and becomes the new root for its sub-branches.
+  m.handle(json!({ "type": "archiveSession", "id": root, "archived": true })).await;
+  m.handle(json!({ "type": "forkSession", "sessionId": b1, "turnIndex": 1, "branch": true })).await;
+  let b_own = m.active_id().unwrap();
+  let r_own = store.load(&b_own).await.unwrap();
+  assert_eq!(r_own.forked_from.as_ref().and_then(|f| f.branch_of.as_deref()), Some(b1.as_str()));
+  assert_eq!(r_own.summary().branch_of.as_deref(), Some(b1.as_str()));
 
   // Reloading summaries via a fresh store index preserves branch_of accurately
   let fresh_store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);

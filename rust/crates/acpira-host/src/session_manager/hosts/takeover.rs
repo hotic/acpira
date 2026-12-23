@@ -22,7 +22,7 @@ use crate::acp::session::attachments::restore_drafts;
 use crate::acp::session::queue::QueuedEntry;
 use crate::i18n::{t, tp};
 use crate::remote::host_store::this_machine;
-use crate::session_manager::fork::{attachment_blob_slots, blob_slots, diff_slots};
+use crate::session_manager::fork::{ForkOptions, attachment_blob_slots, blob_slots, diff_slots};
 use crate::session_manager::leases::LeaseHold;
 use crate::session_manager::open::PromotePrompt;
 use crate::store::record::{CopyOf, SessionRecord};
@@ -472,7 +472,8 @@ impl SessionManager {
         Some(idx)
       };
       if let Some(i) = target_idx {
-        self.fork_record(v, source, running, Some(run), Some(i as i64), None, false).await?;
+        let options = ForkOptions { turn_index: Some(i as i64), agent: None, branch: None };
+        self.fork_record(v, source, running, Some(run), options).await?;
         self.prune_host_views();
         return Ok(());
       }

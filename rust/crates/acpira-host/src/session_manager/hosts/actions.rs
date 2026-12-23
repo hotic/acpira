@@ -11,6 +11,7 @@ use acpira_shared::remote::parse_remote_folder;
 use acpira_shared::transcript::SessionSummary;
 
 use super::{Asked, HostControls, HostRun, LIST_VIEW, NEW_WAIT, OPEN_WAIT, SessionManager, Shown, local_folder};
+use crate::session_manager::fork::ForkOptions;
 use crate::session_manager::{Viewer, is_forwarded, session_id_of};
 use crate::store::record::SessionRecord;
 
@@ -440,12 +441,13 @@ impl SessionManager {
           Some(a) => Some(a),
           None => self.host_agent(&run, session_id).await,
         };
+        let options = ForkOptions { turn_index: *turn_index, agent: agent.clone(), branch: *branch };
         if let Some(target) = target.as_deref()
           && self.runs_here_on_ssh(target, &run.alias).await
         {
-          return Some(self.fork_host_session(v, &run, session_id, *turn_index, agent.clone(), branch.unwrap_or(false)).await);
+          return Some(self.fork_host_session(v, &run, session_id, options).await);
         }
-        return Some(self.fork_on_host(v, &run, session_id, *turn_index, agent.clone(), *branch, target).await);
+        return Some(self.fork_on_host(v, &run, session_id, options, target).await);
       }
     }
     // Same-id local takeover:
@@ -560,18 +562,10 @@ impl SessionManager {
 
   /// Fork a host session onto this machine (`host_action`): the host's engine is asked for the record only, and the
   /// fork is this machine's own session in the host's folder
-  async fn fork_host_session(
-    self: &Arc<Self>,
-    v: &Arc<Viewer>,
-    run: &Arc<HostRun>,
-    id: &str,
-    turn_index: Option<i64>,
-    agent: Option<String>,
-    branch: bool,
-  ) -> Result<()> {
+  async fn fork_host_session(self: &Arc<Self>, v: &Arc<Viewer>, run: &Arc<HostRun>, id: &str, options: ForkOptions) -> Result<()> {
     let source = run.record(id).await?;
     let running = self.host_running(run, id);
-    self.fork_record(v, source, running, Some(run), turn_index, agent, branch).await
+    self.fork_record(v, source, running, Some(run), options).await
   }
 
   /// Fork a host session on its own SSH host (for an agent that does not run locally). Opens a dedicated host view
@@ -583,11 +577,10 @@ impl SessionManager {
     v: &Arc<Viewer>,
     run: &Arc<HostRun>,
     id: &str,
-    turn_index: Option<i64>,
-    agent: Option<String>,
-    branch: Option<bool>,
+    options: ForkOptions,
     target_agent: Option<String>,
   ) -> Result<()> {
+    let ForkOptions { turn_index, agent, branch } = options;
     let supports_branch = run.has_feature(super::FORK_BRANCH_FEATURE);
     if branch == Some(true) && !supports_branch {
       return Err(anyhow!(crate::i18n::tp("host.forkBranchUnsupported", &[("host", &run.alias)])));
