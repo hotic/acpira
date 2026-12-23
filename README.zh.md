@@ -1,12 +1,15 @@
-# Acpira
+<p align="center">
+  <img src="media/icon.png" alt="" width="96" height="96">
+</p>
+<h1 align="center">Acpira</h1>
+<p align="center"><strong>原生的编程 Agent 工作台。</strong></p>
 
-[![Release](https://img.shields.io/github/v/release/hotic/acpira?label=Release&color=2F81F7)](https://github.com/hotic/acpira/releases/latest)
-[![VS Marketplace](https://vsmarketplacebadges.dev/version/hotic.acpira.svg?label=VS%20Marketplace&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=hotic.acpira)
-[![Open VSX](https://img.shields.io/open-vsx/v/hotic/acpira?label=Open%20VSX&color=C160EF)](https://open-vsx.org/extension/hotic/acpira)
-[![JetBrains Plugin](https://img.shields.io/jetbrains/plugin/v/34192?label=JetBrains&color=FE315D)](https://plugins.jetbrains.com/plugin/34192-acpira)
-[![License](https://img.shields.io/github/license/hotic/acpira)](LICENSE)
-
-**原生的编程 Agent 工作台。**
+<p align="center">
+  <a href="https://open-vsx.org/extension/hotic/acpira"><img src="https://img.shields.io/open-vsx/v/hotic/acpira?label=Open%20VSX&amp;color=C160EF" alt="Open VSX"></a>
+  <a href="https://plugins.jetbrains.com/plugin/34192-acpira"><img src="https://img.shields.io/jetbrains/plugin/v/34192?label=JetBrains&amp;color=FE315D" alt="JetBrains Plugin"></a>
+  <a href="https://github.com/hotic/acpira/releases/latest"><img src="https://img.shields.io/badge/Android-APK-3DDC84" alt="Android: APK"></a>
+  <a href="https://testflight.apple.com/join/8Jt98JRD"><img src="https://img.shields.io/badge/iOS-TestFlight-007AFF" alt="iOS: TestFlight"></a>
+</p>
 
 Acpira 用 Rust 写成，通过 [ACP](https://agentclientprotocol.com) 让 Claude Code、Codex 用你自己的登录跑在各自的原生 Harness 上，也可以用自带的 Agent 对接任意模型 API。同一套引擎驱动原生桌面应用、VS Code、Cursor 和 IntelliJ IDEA 的扩展，以及配对使用的 iPhone 与 Android 应用。
 
