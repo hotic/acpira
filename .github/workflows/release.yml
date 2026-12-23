@@ -1017,7 +1017,7 @@ jobs:
           sha256sum --check vsix.sha256
           # One package per platform, each with its sidecar binary; there is no universal package
           for f in *.vsix; do
-            npx --yes @vscode/vsce@3.9.2 publish --packagePath "$f" --skip-duplicate
+            npx --yes @vscode/vsce@4.1.1 publish --packagePath "$f" --skip-duplicate
           done
 
   open-vsx:
