@@ -67,6 +67,13 @@ export const TurnActions = memo(function TurnActions({ turn, turnIndex, settings
       )}
       {ctx?.fork && ctx.agentId && (() => {
         const targets = forkTargets(ctx.agents ?? [], ctx.agentId);
+        const inBranch = Boolean(ctx.inBranch);
+        const agentItems = (branch: boolean) => targets.map(a => (
+          <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined}
+            onClick={() => ctx.fork!(turnIndex, a.id, branch)}>
+            <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
+          </DropdownMenu.Item>
+        ));
         const renderKind = (branch: boolean, label: string, icon: ReactNode) => {
           if (targets.length <= 1) {
             const only = targets[0];
@@ -86,12 +93,7 @@ export const TurnActions = memo(function TurnActions({ turn, turnIndex, settings
               </DropdownMenu.SubmenuTrigger>
               <DropdownMenu.Portal><DropdownMenu.Positioner side="inline-start" align="start" width="md"><DropdownMenu.Popup>
                 <div className="scroll-none flex max-h-pop flex-col overflow-y-auto">
-                  {targets.map(a => (
-                    <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined}
-                      onClick={() => ctx.fork!(turnIndex, a.id, branch)}>
-                      <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
-                    </DropdownMenu.Item>
-                  ))}
+                  {agentItems(branch)}
                 </div>
               </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
             </DropdownMenu.SubmenuRoot>
@@ -100,15 +102,19 @@ export const TurnActions = memo(function TurnActions({ turn, turnIndex, settings
         return (
           <DropdownMenu.Root open={forkOpen} onOpenChange={setForkOpen}>
             <DropdownMenu.Trigger render={
-              <IconButton size="sm" data-part="turn-fork" data-open={forkOpen || undefined} title={t('turn.fork')} aria-label={t('turn.fork')} aria-expanded={forkOpen}>
+              <IconButton size="sm" data-part="turn-fork" data-open={forkOpen || undefined} disabled={targets.length === 0} title={t('turn.fork')} aria-label={t('turn.fork')} aria-expanded={forkOpen}>
                 <GitBranch strokeWidth={1.5} />
               </IconButton>
             } />
-            <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="sm"><DropdownMenu.Popup>
+            <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width={inBranch ? 'md' : 'sm'}><DropdownMenu.Popup>
               {forkOpen && (
                 <div className="scroll-none flex max-h-pop flex-col overflow-y-auto">
-                  {renderKind(true, t('session.fork.branch'), <CornerDownRight strokeWidth={1.5} />)}
-                  {renderKind(false, t('session.fork.sibling'), <GitBranch strokeWidth={1.5} />)}
+                  {inBranch ? agentItems(true) : (
+                    <>
+                      {renderKind(true, t('session.fork.branch'), <CornerDownRight strokeWidth={1.5} />)}
+                      {renderKind(false, t('session.fork.sibling'), <GitBranch strokeWidth={1.5} />)}
+                    </>
+                  )}
                 </div>
               )}
             </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>

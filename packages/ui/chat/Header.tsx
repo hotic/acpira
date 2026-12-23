@@ -17,6 +17,8 @@ import { AgentMark } from './AgentMark';
 import { planName } from '../ui/AccountLabel';
 import { AccountPanel, hasAccountMenu, localLoginNeeded, localStateText } from './AccountPanel';
 import { SessionList, projectName } from './SessionList';
+import { hasLiveBranchRoot } from './forkBranches';
+import { projectOf as projectOfMeta } from './sessionTree';
 import { shortcutLabel, useDesktop } from '../desktop';
 import { cn } from '../ui/cn';
 import { SessionMenu, Submenu } from './SessionMenu';
@@ -31,6 +33,8 @@ export interface HeaderProps {
   // Pass a stable empty array when `sessionPanel !== 'hidden'` alongside `activeSession` so background session ticks skip Header.
   sessions: SessionSummary[];
   activeSession?: SessionSummary;
+  // Precomputed live branch-root status from Shell (avoids reading an intentionally empty `sessions` list when docked)
+  activeInBranch?: boolean;
   categories?: SessionCategories;
   agent: AgentInfo;
   agents: AgentInfo[];
@@ -82,7 +86,7 @@ export interface HeaderProps {
 // A narrow session panel gets a drawer toggle; collapsed navigation uses the history popover.
 // The person icon is the account layer's home (login state, switching, adding) for the current agent only; agents without accounts have no person icon.
 // The plus menu lists the enabled agents in the configured order (acpira.agentOrder / acpira.disabledAgents)
-export const Header = memo(function Header({ title, sessions, activeSession, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, runDevice, canTakeOverLocal, canFork, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView, forkAgentsFor }: HeaderProps) {
+export const Header = memo(function Header({ title, sessions, activeSession, activeInBranch, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, runDevice, canTakeOverLocal, canFork, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView, forkAgentsFor }: HeaderProps) {
   useLocale();
   const desktop = useDesktop();
   const narrowDesk = desktop && !!narrow;
@@ -289,6 +293,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
             onUnread={on.setSessionUnread ? unread => on.setSessionUnread!(activeSessionId, unread) : undefined}
             onFork={canFork && on.forkSession ? (a, b) => on.forkSession!(activeSessionId, undefined, a, b) : undefined}
             forkTargets={canFork && on.forkSession ? () => forkTargets(agents, activeSummary?.agent ?? agent.id) : undefined}
+            inBranch={activeInBranch ?? hasLiveBranchRoot(activeSummary, sessions, folder => projectOfMeta(categories?.projectMeta, folder))}
             onArchive={on.archiveSession ? archived => on.archiveSession!(activeSessionId, archived) : undefined}
             onExport={on.exportSession ? format => on.exportSession!(activeSessionId, format) : undefined}
             onCopy={on.copySession ? what => on.copySession!(activeSessionId, what) : undefined}

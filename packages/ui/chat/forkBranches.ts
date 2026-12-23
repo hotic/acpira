@@ -31,12 +31,35 @@ export function stripForkPrefix(title: string): string {
   return out || title;
 }
 
-// Whether `child` and `parent` sit in the same scope boundary (project, category, pin state) and may form a branch link
+// Whether `child` and `parent` sit in the same scope boundary (project, category, archive, pin state) and may form a branch link
 function sameBranchScope(child: SessionSummary, parent: SessionSummary, projectOf?: (cwd: string) => string): boolean {
   if (!!child.pinned !== !!parent.pinned) return false;
+  if (!!child.archived !== !!parent.archived) return false;
   if ((child.category ?? '') !== (parent.category ?? '')) return false;
   if (projectOf && projectOf(child.cwd) !== projectOf(parent.cwd)) return false;
   return true;
+}
+
+// True when `session` still attaches to a live ancestor in `list` within the same scope boundary.
+// Once the root is deleted, archived, or moved out of scope, an orphaned branch behaves as an independent top-level session.
+export function hasLiveBranchRoot(
+  session: SessionSummary | undefined,
+  list: readonly SessionSummary[],
+  projectOf?: (cwd: string) => string,
+): boolean {
+  if (!session?.branchOf) return false;
+  const byId = new Map(list.map(s => [s.id, s]));
+  const seen = new Set([session.id]);
+  let cur: string | undefined = session.branchOf;
+  while (cur) {
+    if (seen.has(cur)) return false;
+    seen.add(cur);
+    const parent = byId.get(cur);
+    if (!parent || !sameBranchScope(session, parent, projectOf)) return false;
+    if (!parent.branchOf) return true;
+    cur = parent.branchOf;
+  }
+  return false;
 }
 
 // Group a bucket's ordered sessions into a single-level forest: sessions with `branchOf` attach under their topmost

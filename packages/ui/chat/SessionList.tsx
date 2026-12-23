@@ -37,7 +37,8 @@ import { startOfDay, projectName, timeWidth, fmtTime } from './sessionTime';
 import { attachActiveScroll, Fold, LEAD_ROWS, CHUNK_ROWS, MorePageFold, RowChunk, FlipRows, useMorePages } from './SessionListMotion';
 import { aggregate, Item, RenameInput, RowActions } from './SessionRows';
 import { forkTargets } from './turnActionHelpers';
-import { renderFlatForkGroups, renderGroupedCut } from './ForkBranchTree';
+import { renderFlatForkGroups, renderGroupedCut, useForkBranchState, type BranchRootMeta } from './ForkBranchTree';
+import { hasLiveBranchRoot } from './forkBranches';
 import { RowIndent, ROW_INDENT_CLASS } from '../ui/StateMark';
 import { carryDrafts } from './pageDrag';
 import { PinDivider, SECTION_ACT, ROW_ACT, Section, FOLDED_KEY, storedFolds, SectionLabel, SectionActions, EmptyProjectRow, MoreRow, GroupHeader, MORE_MARKS, MORE_PAGE } from './SessionListSections';
@@ -55,14 +56,16 @@ const LIVE_KEEP = 5;
 const isLive = (s: SessionSummary) => s.state === 'working' || s.state === 'background';
 
 // What decides where every row sits; FlipRows measures only when it changed
-function layoutOf(tree: SessionTree, folded: string[], more: Map<string, number>, active?: string): string {
+function layoutOf(tree: SessionTree, folded: string[], more: Map<string, number>, active?: string, foldedBranches?: ReadonlySet<string>): string {
   const ids = (list: SessionSummary[]) => list.map(s => s.branchOf ? `${s.id}^${s.branchOf}` : s.id).join();
   const branchMore = [...more.entries()].filter(([k, v]) => k.startsWith('branch:') && v > 0).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join(',');
+  const branchFold = foldedBranches?.size ? [...foldedBranches].sort().join(',') : '';
   // Attention and pure live work have different caps; changing either can move rows across "more" (cutRows).
   const live = (list: SessionSummary[]) => list.filter(s => isLive(s) || needsAttention(s)).map(s => `${s.id}:${needsAttention(s) ? 'attention' : 'live'}`).join();
   return [
     folded.join(),
     branchMore,
+    branchFold,
     live(tree.chats),
     ...tree.projects.map(p => `${live(p.loose)};${p.categories.map(n => live(n.sessions)).join(',')}`),
     active,
@@ -248,6 +251,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   const marked = useRef<HTMLElement[]>([]);
   // Nav layout: the sections folded by their label, kept in the webview's state across reloads
   const [folded, setFolded] = useState<Section[]>(storedFolds);
+  const { foldedBranches, freshBranches, toggleBranchFold } = useForkBranchState(sessions, activeId, editing);
   // Desktop: per project, how many sessions past the latest few are shown. A click on the "more" row adds a page; with
   // nothing left to show it folds them all away again
   const listFade = useScrollFade<HTMLDivElement>();
@@ -633,6 +637,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     unread: (s, unread) => { onUnread?.(s.id, unread); patchSearch(s.id, { state: unread ? 'unread' : undefined, unread }); },
     fork: onFork ? (s, agent, branch) => onFork(s.id, agent, branch) : undefined,
     forkTargets: onFork ? s => forkTargets(forkAgentsFor ? forkAgentsFor(s.cwd) : agents, s.agent) : undefined,
+    toggleBranchFold,
     move: (s, to) => onMove?.(s.id, to),
     export: (s, format) => onExport?.(s.id, format),
     copy: (s, what) => onCopy?.(s.id, what),
@@ -649,7 +654,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     },
     dragEnd: () => { holdSession(undefined); end(); },
   };
-  const renderItem = (s: SessionSummary, inCategory = false, branchChild = false) => {
+  const renderItem = (s: SessionSummary, inCategory = false, branchChild = false, branchRoot?: BranchRootMeta) => {
     const cwd = projectOf(s.cwd);
     const chat = isChat(s.cwd);
     const rowIndent: RowIndent | undefined = flat || chat || (s.pinned && !pinnedHere(s))
@@ -657,6 +662,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
       : tree.grouped
         ? (inCategory ? 'nested' : 'project')
         : (inCategory ? 'category' : undefined);
+    const inBranch = branchChild || hasLiveBranchRoot(s, searched, projectOf);
     return (
       // A chat's row sits flush under its section label, like a pinned one, and names no project
       <Item
@@ -674,6 +680,10 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         model={view.model ? s.model?.name : undefined}
         indent={rowIndent}
         branchChild={branchChild}
+        inBranch={inBranch}
+        branchCount={branchRoot?.count}
+        branchFolded={branchRoot?.folded}
+        branchState={branchRoot?.state}
         editing={editing === s.id}
         dragging={dragged === s.id}
         actions={rowActions}
@@ -755,7 +765,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
 
   const forkCutOpts = (key: string, list: SessionSummary[], indent?: RowIndent) => ({
     key, list, indent, desktop, per: view.per, activeId, editingId: editing, keepSession, projectOf,
-    more, closingMore, liveKeep: LIVE_KEEP, needsAttention, isLive, nameOf, stepMore, renderItem,
+    more, closingMore, foldedBranches, freshBranches, toggleBranchFold, liveKeep: LIVE_KEEP, needsAttention, isLive, nameOf, stepMore, renderItem,
   });
 
   // A project's body: its loose sessions (the zone that takes a session out of its category), then its categories.
@@ -970,11 +980,11 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   const onEscape = (e: KeyboardEvent<HTMLDivElement>) => { if (e.key === 'Escape' && editing) { e.stopPropagation(); setEditing(undefined); } };
   const layoutActive = desktop ? activeId : undefined;
   const layout = useMemo(() => [
-    layoutOf(tree, folded, more, layoutActive), group, order, view.per,
+    layoutOf(tree, folded, more, layoutActive, foldedBranches), group, order, view.per,
     flatGroups.map(g => `${g.key}:${g.sessions.map(s => s.branchOf ? `${s.id}^${s.branchOf}` : s.id).join()}`).join(';'),
     sectionNodes.map(n => `${n.section.id}${n.section.collapsed ?? ''}:${n.projects.map(p => p.cwd).join()}`).join(';'),
     pluginRowsSignature(pluginRowGroups),
-  ].join('|'), [tree, folded, more, layoutActive, group, order, view.per, flatGroups, sectionNodes, pluginRowGroups]);
+  ].join('|'), [tree, folded, more, layoutActive, foldedBranches, group, order, view.per, flatGroups, sectionNodes, pluginRowGroups]);
 
   // Nav layout: the actions are rows of the column itself, and each section names itself in a quiet label. "New category"
   // has one home per scope: the section label when the list is the window's own project, the project rows when grouped.

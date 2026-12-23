@@ -36,9 +36,11 @@ export interface SessionMenuItemsProps {
   onPin: () => void;
   // "Mark as unread", or "mark as read" while the session carries the mark
   onUnread?: (unread: boolean) => void;
-  // Fork from the session's last forkable reply; `forkTargets` supplies the agent submenu when more than one is offered
+  // Fork from the session's last forkable reply; `forkTargets` supplies the agent submenu when more than one is offered.
+  // `inBranch`: true only when the session currently sits under a live visible branch root (skips kind choice and spawns a peer).
   onFork?: (agent?: AgentId, branch?: boolean) => void;
   forkTargets?: () => AgentInfo[];
+  inBranch?: boolean;
   // "Archive", or "unarchive" for an archived session; sits beside delete as its keeping alternative
   onArchive?: (archived: boolean) => void;
   // "Move to this project", only when the row offers it and there is no "move to project" submenu (which lists this project)
@@ -96,7 +98,7 @@ export const isUnread = (s: SessionSummary) => s.state === 'unread' || !!s.unrea
 // header and by the row's right-click menu; Base UI's context menu is built from the same Menu parts, so the rows are one set.
 // An item only renders when its handler exists; a separator only between two non-empty groups
 // `inWindow`: the desktop app, where "open in editor" opens the session in a window of its own
-function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, onPin, onUnread, onFork, forkTargets, onArchive, onMove, projects = [], onMoveTo, onExport, onCopy, onDelete, categories = [], onFile, onNewCategory }: SessionMenuItemsProps, inWindow = false): ReactElement[] {
+function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, onPin, onUnread, onFork, forkTargets, inBranch, onArchive, onMove, projects = [], onMoveTo, onExport, onCopy, onDelete, categories = [], onFile, onNewCategory }: SessionMenuItemsProps, inWindow = false): ReactElement[] {
   const subSide = inWindow ? 'inline-end' : 'inline-start';
   const top: ReactElement[] = [];
   if (onOpenInEditor) {
@@ -190,34 +192,47 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
       <DropdownMenu.Item key="text" title={t('session.export.textHint')} onClick={() => onExport('text')}><OptionContent icon={<LetterText strokeWidth={1.5} />}>{t('session.export.text')}</OptionContent></DropdownMenu.Item>,
     ]}</Submenu>);
   }
-  // Fork sits with copy and export: actions that derive from or carry the transcript out, separate from list management above
+  // Fork sits with copy and export: actions that derive from or carry the transcript out, separate from list management above.
+  // Top-level sessions choose sub-branch vs parallel session; an existing sub-branch can only spawn a peer branch under the same root, so it picks the agent directly.
   if (onFork) {
     const agents = forkTargets?.() ?? [];
-    const forkKind = (branch: boolean, label: string, icon: ReactElement): ReactElement => {
+    const nested = inBranch ?? Boolean(session.branchOf);
+    const agentItems = (branch: boolean) => agents.map(a => (
+      <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined}
+        onClick={() => onFork(a.id === session.agent ? undefined : a.id, branch)}>
+        <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
+      </DropdownMenu.Item>
+    ));
+    if (nested) {
       if (agents.length > 1) {
-        return (
-          <Submenu key={branch ? 'branch' : 'sibling'} side={subSide} icon={icon} label={label}>{
-            agents.map(a => (
-              <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined}
-                onClick={() => onFork(a.id === session.agent ? undefined : a.id, branch)}>
-                <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
-              </DropdownMenu.Item>
-            ))
-          }</Submenu>
+        middle.push(<Submenu key="fork" side={subSide} icon={<GitBranch strokeWidth={1.5} />} label={t('session.fork')}>{agentItems(true)}</Submenu>);
+      } else {
+        const only = agents[0];
+        middle.push(
+          <DropdownMenu.Item key="fork" disabled={!only || only.available === false} title={only?.available === false ? t('agent.notInstalled') : undefined}
+            onClick={() => only && onFork(only.id !== session.agent ? only.id : undefined, true)}>
+            <OptionContent icon={<GitBranch strokeWidth={1.5} />}>{t('session.fork')}</OptionContent>
+          </DropdownMenu.Item>,
         );
       }
-      const only = agents[0];
-      return (
-        <DropdownMenu.Item key={branch ? 'branch' : 'sibling'} disabled={!only || only.available === false} title={only?.available === false ? t('agent.notInstalled') : undefined}
-          onClick={() => only && onFork(only.id !== session.agent ? only.id : undefined, branch)}>
-          <OptionContent icon={icon}>{label}</OptionContent>
-        </DropdownMenu.Item>
-      );
-    };
-    middle.push(<Submenu key="fork" side={subSide} icon={<GitBranch strokeWidth={1.5} />} label={t('session.fork')}>{[
-      forkKind(true, t('session.fork.branch'), <CornerDownRight strokeWidth={1.5} />),
-      forkKind(false, t('session.fork.sibling'), <GitBranch strokeWidth={1.5} />),
-    ]}</Submenu>);
+    } else {
+      const forkKind = (branch: boolean, label: string, icon: ReactElement): ReactElement => {
+        if (agents.length > 1) {
+          return <Submenu key={branch ? 'branch' : 'sibling'} side={subSide} icon={icon} label={label}>{agentItems(branch)}</Submenu>;
+        }
+        const only = agents[0];
+        return (
+          <DropdownMenu.Item key={branch ? 'branch' : 'sibling'} disabled={!only || only.available === false} title={only?.available === false ? t('agent.notInstalled') : undefined}
+            onClick={() => only && onFork(only.id !== session.agent ? only.id : undefined, branch)}>
+            <OptionContent icon={icon}>{label}</OptionContent>
+          </DropdownMenu.Item>
+        );
+      };
+      middle.push(<Submenu key="fork" side={subSide} icon={<GitBranch strokeWidth={1.5} />} label={t('session.fork')}>{[
+        forkKind(true, t('session.fork.branch'), <CornerDownRight strokeWidth={1.5} />),
+        forkKind(false, t('session.fork.sibling'), <GitBranch strokeWidth={1.5} />),
+      ]}</Submenu>);
+    }
   }
   // Plugin pieces that take a dropped session (`drop`): the same call as dragging the row onto them, for the keyboard, a
   // touch screen, or a piece whose tab is not open. One piece is an item, more gather under a submenu

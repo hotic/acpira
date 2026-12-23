@@ -65,6 +65,8 @@ import { PluginViewGate } from '../plugins/PluginViewGate';
 import { backdropsShown, setBackdropCovered, useSkin } from '../plugins/skin';
 import { SessionRail, SlotPieces } from '../plugins/Pieces';
 import { hasForkableTurn, Thread } from './Thread';
+import { hasLiveBranchRoot } from '../chat/forkBranches';
+import { projectOf as projectOfMeta } from '../chat/sessionTree';
 import { useShellKeys } from './useShellKeys';
 import { useFolderDrop } from './useFolderDrop';
 import { useFileStager } from './fileStager';
@@ -611,6 +613,10 @@ export const Shell = memo(function Shell(p: ShellProps) {
     () => (p.activeSessionId ? p.sessions.find(s => s.id === p.activeSessionId) : undefined),
     [p.sessions, p.activeSessionId],
   );
+  const activeInBranch = useMemo(
+    () => hasLiveBranchRoot(activeSummary, p.sessions, folder => projectOfMeta(p.categories?.projectMeta, folder)),
+    [activeSummary, p.sessions, p.categories?.projectMeta],
+  );
   const {
     panelEnabled, panelRoot, filePanelRoot, openPlanInEditor, planDoc, filePreview, setFilePreview,
     openInEditor, openToolFile, toolFileActions,
@@ -704,7 +710,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
     localSsh: localSshFolder,
     blobUrl,
   }), [p.activeSessionId, subagentStore, on.observeSubagent, on.unobserveSubagent, onPermission, on.diffSource, on.stopCommand, p.canStopCommands, localSshFolder, blobUrl]);
-  const { sharePayload, setSharePayload, shareSelection, turnActions } = useShellSharing(p, held.turns, isPluginView, startAgents);
+  const { sharePayload, setSharePayload, shareSelection, turnActions } = useShellSharing(p, held.turns, isPluginView, startAgents, activeInBranch);
 
   const openGraph = useCallback(() => setGraphOpen(true), []);
   const toolbarStart = useMemo(() => (helpers > 0 ? (
@@ -863,6 +869,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               placeName={chatHere ? t('session.group.chats') : undefined}
               sessions={position === 'hidden' ? p.sessions : EMPTY_SESSIONS}
               activeSession={activeSummary}
+              activeInBranch={activeInBranch}
               categories={p.categories}
               agent={p.agent}
               agents={startAgents}

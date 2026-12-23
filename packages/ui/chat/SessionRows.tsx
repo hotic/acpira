@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
-import { Archive, ArchiveRestore, FolderInput, LoaderCircle, Pin, PinOff, WandSparkles } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronRight, FolderInput, GitBranch, LoaderCircle, Pin, PinOff, WandSparkles } from 'lucide-react';
 import type { AgentId, AgentInfo, SessionCategory, SessionSummary } from '@acpira/shared/transcript';
 import type { ExportFormat } from '@acpira/shared/protocol';
 import { foreignBrand } from '@acpira/shared/models';
@@ -79,6 +79,12 @@ interface ItemProps {
   indent?: RowIndent;
   // Rendered inside a single-level `.fork-tree` child list under its root session
   branchChild?: boolean;
+  // True only when this session still sits under a live visible branch root (skips fork kind picker)
+  inBranch?: boolean;
+  // Root row with visible sub-branches: Variant A leading icon toggle + folded trailing count & rollup state
+  branchCount?: number;
+  branchFolded?: boolean;
+  branchState?: Mark;
   editing: boolean;
   // What the row's controls do; the flags below say which of them it offers. A ref and plain flags, so the memo holds
   // across pushes
@@ -119,6 +125,7 @@ export interface RowActions {
   unread: (s: SessionSummary, unread: boolean) => void;
   fork?: (s: SessionSummary, agent?: AgentId, branch?: boolean) => void;
   forkTargets?: (s: SessionSummary) => AgentInfo[];
+  toggleBranchFold?: (rootId: string) => void;
   // No target: into this window's workspace ("move here")
   move: (s: SessionSummary, to?: MoveTarget) => void;
   export: (s: SessionSummary, format: ExportFormat) => void;
@@ -140,7 +147,7 @@ export interface RowActions {
 // (`mark-flip`, motion.css), so a pointer sweeping down the list flips nothing.
 // Memoized: a push re-renders only the rows whose summary (kept by reference while unchanged, App's reuseById) or
 // place-dependent props changed
-export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, branchChild, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, forkable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
+export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, branchChild, inBranch, branchCount, branchFolded, branchState, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, forkable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
   // Memo / a cached parent can skip this on a language switch: subscribe so the strings follow the new locale
   useLocale();
   // Unrelated pushes and replies to earlier renames must not replace the latest submitted title.
@@ -165,6 +172,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     onUnread: markable ? unread => actions.current.unread(s, unread) : undefined,
     onFork: forkable ? (agent, branch) => actions.current.fork?.(s, agent, branch) : undefined,
     forkTargets: forkable ? () => actions.current.forkTargets?.(s) ?? [] : undefined,
+    inBranch,
     onArchive: archivable ? archived => actions.current.archive(s, archived) : undefined,
     onMove: moveHere ? () => actions.current.move(s) : undefined,
     projects,
@@ -176,7 +184,10 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     onFile: fileable ? category => actions.current.file(s, category) : undefined,
     onNewCategory: fileable ? () => actions.current.newCategory(s) : undefined,
   };
-  const foreign = foreignBrand(s.agent, s.model);
+  const hasBranches = !!branchCount && branchCount > 0;
+  // When a root row carries sub-branches, its leading mark slot morphs into the fold chevron on hover (Variant A)
+  // rather than flipping to a secondary vendor mark so the two hover transitions never collide.
+  const foreign = hasBranches ? false : foreignBrand(s.agent, s.model);
   // Mount the 3D flip card lazily on hover hold / focus / menu open: idle foreign rows otherwise pin 3 GPU compositor layers
   // each in WebKit (where content-visibility: auto is disabled on [data-session]).
   const [flip, setFlip] = useState<'idle' | 'mount' | 'armed'>('idle');
@@ -266,16 +277,37 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
       )}
     >
       {/* The mark at 90 %: a filled vendor logo carries more ink than the outlined folder above it (picked over 100 / 86 % in
-          lab/desk-files.preview, 2026-10-24). Colour alpha avoids an opacity RenderLayer on every row. */}
-      <span data-mark className={cn(flipMounted && 'mark-flip', '-mr-gap-half flex size-lead shrink-0 items-center justify-center text-fg-3/75 transition-colors duration-150 group-hover:text-fg-3 group-focus-visible:text-fg-3 group-aria-selected:text-fg-3 group-data-[menu-open]:text-fg-3')}
-        title={s.model ? `${agentName}${t('common.metaSep')}${s.model.name}` : agentName}>
-        {flipMounted
-          ? <span className={cn('mark-flip-card', MARK_SIZE)} data-flip-armed={flipArmed || undefined}>
-            <AgentMark id={s.agent} name={agentName} className={MARK_SIZE} />
-            <ModelMark family={s.model!.name} brand={foreign} className={MARK_SIZE} />
+          lab/desk-files.preview, 2026-10-24). Colour alpha avoids an opacity RenderLayer on every row.
+          When this row is a branch root, hovering swaps the mark slot to a clickable fold chevron (Variant A); clicking the
+          title and rest of the row still opens the root session normally. */}
+      {hasBranches ? (
+        <button
+          type="button"
+          data-mark
+          data-branch-toggle={s.id}
+          aria-expanded={!branchFolded}
+          aria-label={branchFolded ? t('session.showMore', { n: branchCount }) : t('session.showLess')}
+          title={branchFolded ? t('session.showMore', { n: branchCount }) : t('session.showLess')}
+          onPointerDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); actions.current.toggleBranchFold?.(s.id); }}
+          className="fork-mark-toggle -mr-gap-half flex size-lead shrink-0 cursor-pointer items-center justify-center rounded-sm text-fg-3/75 transition-colors duration-150 hover:bg-active hover:text-fg-1 focus-visible:bg-active focus-visible:text-fg-1 group-hover:text-fg-2 group-aria-selected:text-fg-2"
+        >
+          <span className="fork-mark-agent"><AgentMark id={s.agent} name={agentName} className={MARK_SIZE} /></span>
+          <span className="fork-mark-chev">
+            <ChevronRight className={cn('size-3.5 transition-transform duration-(--dur-open) ease-out', !branchFolded && 'rotate-90')} strokeWidth={1.75} />
           </span>
-          : <AgentMark id={s.agent} name={agentName} className={MARK_SIZE} />}
-      </span>
+        </button>
+      ) : (
+        <span data-mark className={cn(flipMounted && 'mark-flip', '-mr-gap-half flex size-lead shrink-0 items-center justify-center text-fg-3/75 transition-colors duration-150 group-hover:text-fg-3 group-focus-visible:text-fg-3 group-aria-selected:text-fg-3 group-data-[menu-open]:text-fg-3')}
+          title={s.model ? `${agentName}${t('common.metaSep')}${s.model.name}` : agentName}>
+          {flipMounted
+            ? <span className={cn('mark-flip-card', MARK_SIZE)} data-flip-armed={flipArmed || undefined}>
+              <AgentMark id={s.agent} name={agentName} className={MARK_SIZE} />
+              <ModelMark family={s.model!.name} brand={foreign} className={MARK_SIZE} />
+            </span>
+            : <AgentMark id={s.agent} name={agentName} className={MARK_SIZE} />}
+        </span>
+      )}
       {editing
         ? <RenameInput initial={s.title}
           onSuggest={suggestible ? () => actions.current.suggestTitle?.(s) ?? Promise.resolve(undefined) : undefined}
@@ -294,12 +326,29 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
             {snippet && <span className="truncate text-3 text-fg-3"><Marked text={snippet} terms={terms} /></span>}
           </span>
         )}
+      {!editing && hasBranches && branchFolded && (
+        <button
+          type="button"
+          data-branch-chip={s.id}
+          aria-expanded={false}
+          aria-label={t('session.showMore', { n: branchCount })}
+          title={t('session.showMore', { n: branchCount })}
+          onPointerDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); actions.current.toggleBranchFold?.(s.id); }}
+          className="inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-chip px-1.5 text-3 text-fg-2 tabular-nums transition-colors hover:bg-chip-hover hover:text-fg-1 focus-visible:bg-chip-hover focus-visible:text-fg-1"
+        >
+          <GitBranch className="size-2.5" strokeWidth={1.75} />
+          <span>{branchCount}</span>
+        </button>
+      )}
       {!editing && (
-        <span className={cn(STACK, 'ml-auto shrink-0 items-center text-3 text-fg-3 tabular-nums')}>
+        <span className={cn(STACK, hasBranches && branchFolded ? 'shrink-0 items-center text-3 text-fg-3 tabular-nums' : 'ml-auto shrink-0 items-center text-3 text-fg-3 tabular-nums')}>
           <span className={cn('flex items-center justify-end gap-2', CONCEAL)}>
             {project && <span className="max-w-project truncate text-fg-3/70" title={s.cwd}>{project}</span>}
             {model && <span className="max-w-project truncate text-fg-3/70">{model}</span>}
-            {s.state && <StateMark state={s.state} unread={s.unread} wakeAt={s.wakeAt} />}
+            {branchFolded && branchState
+              ? <StateMark {...branchState} />
+              : s.state && <StateMark state={s.state} unread={s.unread} wakeAt={s.wakeAt} />}
             <span className="min-w-session-time text-right">{time}</span>
           </span>
           <span className={cn('flex items-center justify-end gap-0.5', REVEAL)}>

@@ -1,7 +1,7 @@
 import { Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { describe, expect, it } from 'vitest';
 import type { SessionSummary } from '@acpira/shared/transcript';
-import { BRANCH_CAP, cutBranches, flattenForkGroups, groupForkBranches, hasAnyBranchLink, stripForkPrefix } from './forkBranches';
+import { BRANCH_CAP, cutBranches, flattenForkGroups, groupForkBranches, hasAnyBranchLink, hasLiveBranchRoot, stripForkPrefix } from './forkBranches';
 import { renderFlatForkGroups, renderForkGroup, renderGroupedCut, type GroupedCutOptions } from './ForkBranchTree';
 import { needsAttention, orderedSessions } from './sessionNav';
 
@@ -128,22 +128,66 @@ describe('forkBranches', () => {
     expect(rendered.length).toBeLessThan(120);
   });
 
-  it('keeps React child keys stable when a branch moves between head and revealed slots', () => {
-    const childKeys = (el: ReactNode): string[] => {
-      const ul = el as ReactElement<{ children: ReactElement<{ children: [ReactNode, ReactElement<{ children: ReactNode }>] }> }>;
-      const innerUl = ul.props.children.props.children[1];
-      return Children.toArray(innerUl.props.children)
-        .filter((c): c is ReactElement => isValidElement(c))
-        .map(c => String(c.key));
-    };
+  it('treats orphaned or cross-scope branches as independent top-level sessions for hasLiveBranchRoot', () => {
+    const root = item('root', { cwd: '/Users/dev/repo' });
+    const liveChild = item('child', { cwd: '/Users/dev/repo', branchOf: 'root' });
+    const archivedRoot = item('aroot', { cwd: '/Users/dev/repo', archived: true });
+    const archivedOrphan = item('achild', { cwd: '/Users/dev/repo', branchOf: 'aroot' });
+    const deletedOrphan = item('dchild', { cwd: '/Users/dev/repo', branchOf: 'gone' });
+    const movedOrphan = item('mchild', { cwd: '/Users/dev/other', branchOf: 'root' });
+    const list = [root, liveChild, archivedRoot, archivedOrphan, deletedOrphan, movedOrphan];
+    const projectOf = (cwd: string) => cwd;
+    expect(hasLiveBranchRoot(liveChild, list, projectOf)).toBe(true);
+    expect(hasLiveBranchRoot(root, list, projectOf)).toBe(false);
+    expect(hasLiveBranchRoot(archivedOrphan, list, projectOf)).toBe(false);
+    expect(hasLiveBranchRoot(deletedOrphan, list, projectOf)).toBe(false);
+    expect(hasLiveBranchRoot(movedOrphan, list, projectOf)).toBe(false);
+  });
+
+  it('passes folded root metadata and mounts Fold closed when a branch root is folded', () => {
+    const root = item('root');
+    const b1 = item('b1', { branchOf: 'root', state: 'working' });
+    const b2 = item('b2', { branchOf: 'root' });
+    let capturedMeta: { count: number; folded: boolean; state?: { state: string } } | undefined;
+    const el = renderForkGroup(
+      { root, branches: [b1, b2], all: [root, b1, b2] },
+      false,
+      makeCutOpts([root, b1, b2], {
+        foldedBranches: new Set(['root']),
+        renderItem: (s, _inCat, _child, meta) => {
+          if (s.id === 'root') capturedMeta = meta;
+          return createElement('div', { key: s.id, 'data-id': s.id }, s.title);
+        },
+      }),
+    ) as ReactElement<{ children: ReactElement<{ children: [ReactNode, ReactElement<{ open: boolean }>] }> }>;
+    expect(capturedMeta?.count).toBe(2);
+    expect(capturedMeta?.folded).toBe(true);
+    expect(capturedMeta?.state?.state).toBe('working');
+    const foldEl = el.props.children.props.children[1];
+    expect(foldEl.props.open).toBe(false);
+  });
+
+  it('mounts MorePageFold pages for expanded branches inside the Fold body', () => {
     const root = item('root');
     const b1 = item('b1', { branchOf: 'root' });
     const b2 = item('b2', { branchOf: 'root' });
     const b3 = item('b3', { branchOf: 'root' });
     const more = new Map<string, number>([['branch:root', 1]]);
-    const before = childKeys(renderForkGroup({ root, branches: [b1, b2, b3], all: [root, b1, b2, b3] }, false, makeCutOpts([root, b1, b2, b3], { more })));
-    const after = childKeys(renderForkGroup({ root, branches: [b1, b3, b2], all: [root, b1, b3, b2] }, false, makeCutOpts([root, b1, b3, b2], { more })));
-    expect(before.find(k => k.endsWith('$b3'))).toBe(after.find(k => k.endsWith('$b3')));
-    expect(before.find(k => k.endsWith('$b2'))).toBe(after.find(k => k.endsWith('$b2')));
+    const el = renderForkGroup(
+      { root, branches: [b1, b2, b3], all: [root, b1, b2, b3] },
+      false,
+      makeCutOpts([root, b1, b2, b3], { more }),
+    ) as ReactElement<{ children: ReactElement<{ children: [ReactNode, ReactElement<{ open: boolean; children: () => ReactElement<{ children: ReactNode }> }>] }> }>;
+    const foldEl = el.props.children.props.children[1];
+    expect(foldEl.props.open).toBe(true);
+    const body = foldEl.props.children();
+    const rawChildren = Array.isArray(body.props.children) ? body.props.children.flat() : [body.props.children];
+    const keys = rawChildren
+      .filter((c): c is ReactElement => isValidElement(c))
+      .map(c => String(c.key));
+    expect(keys).toContain('b1');
+    expect(keys).toContain('b2');
+    expect(keys).toContain('bfold:0');
+    expect(keys).toContain('more');
   });
 });

@@ -6,5 +6,7 @@ import type { AgentId, AgentInfo, SessionControls } from '@acpira/shared/transcr
 export const TurnActionsContext = createContext<{
   sessionId: string; controls: SessionControls;
   fork?: (turnIndex: number, agent: AgentId, branch?: boolean) => void; agents?: AgentInfo[]; agentId?: AgentId;
+  // True when the active session is already a sub-branch: fork picks an agent directly to stay a peer under the same root
+  inBranch?: boolean;
   share?: (turnIndex: number, messageEl: HTMLElement) => void;
 } | undefined>(undefined);

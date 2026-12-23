@@ -60,48 +60,106 @@
     --elbow-fade: var(--stem-fade);
   }
 
-  /* Sidebar single-level fork branches (SessionList): a quiet 2px vertical thread rail dropping from the centre of the
-     root row's agent mark, fading in at top and extending toward the last branch row's bottom with a soft tail fade. */
+  /* Sidebar single-level fork branches (SessionList): one continuous 2px vertical thread rail dropping from the centre
+     of the root row's agent mark, fading in at top and softly out at bottom. Rendered on the collapsible branch body so
+     there are never inter-row 1px seams and the rail grows/shrinks smoothly with Fold and MorePageFold. */
   .fork-tree {
     --branch-line: 2px;
     --branch-color: color-mix(in srgb, var(--fg-1) 18%, var(--bg-0));
+    --branch-color-hot: color-mix(in srgb, var(--fg-1) 52%, var(--bg-0));
     --fork-root-pad: 24px;
     --fork-child-pad: 4px;
     --fork-elbow: 13px;
   }
   .fork-tree[data-indent="none"] { --fork-root-pad: 8px; }
   .fork-tree[data-indent="nested"] { --fork-root-pad: 40px; }
-  .fork-tree > li > ul {
-    --pl: var(--fork-elbow);
-    --stem-reach: max(0px, calc((var(--row) - var(--icon)) / 2 - var(--branch-line)));
-    margin-left: calc(var(--fork-root-pad) + var(--lead) / 2 - var(--branch-line) / 2);
-    padding-left: var(--pl);
-  }
-  .fork-tree ul > li::after {
+  .branch-tree.fork-tree ul > li::before,
+  .branch-tree.fork-tree ul > li::after {
     display: none;
   }
-  .fork-tree ul > li::before {
-    display: block;
-    top: 0;
-    bottom: 0;
+  .branch-tree.fork-tree .fork-tree-body {
+    position: relative;
+    --stem-reach: max(0px, calc((var(--row) - var(--icon)) / 2 - var(--branch-line)));
+    margin-left: calc(var(--fork-root-pad) + var(--lead) / 2 - var(--branch-line) / 2);
+    padding-left: var(--fork-elbow);
+  }
+  .branch-tree.fork-tree .fork-tree-body::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: calc(-1 * var(--stem-reach));
+    bottom: 1px;
     width: var(--branch-line);
     border-radius: 1px;
+    background: var(--branch-color);
+    pointer-events: none;
+    transition: background-color 160ms ease;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 min(10px, 28%), #000 calc(100% - min(16px, 32%)), transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 min(10px, 28%), #000 calc(100% - min(16px, 32%)), transparent 100%);
   }
-  .fork-tree ul > li:first-child::before {
+  .branch-tree.fork-tree .fork-tree-body:has(> .fork-rail-hit:hover)::before,
+  .branch-tree.fork-tree .fork-tree-body:has(> .fork-rail-hit:focus-visible)::before {
+    background: var(--branch-color-hot);
+  }
+  /* Invisible 14px click target sitting directly over the 2px vertical rail so long trees can be folded from anywhere along the trunk */
+  .fork-rail-hit {
+    position: absolute;
+    left: -6px;
     top: calc(-1 * var(--stem-reach));
-    mask-image: linear-gradient(to bottom, transparent, #000 10px, #000 100%);
+    bottom: 0;
+    width: 14px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    z-index: 2;
   }
-  .fork-tree ul > li:last-child::before {
-    bottom: 1px;
-    mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  /* Variant A root leading mark: quiet agent mark at rest, swaps smoothly to a fold chevron on row hover or button focus */
+  .fork-mark-toggle {
+    position: relative;
   }
-  .fork-tree ul > li:only-child::before {
-    top: calc(-1 * var(--stem-reach));
-    bottom: 1px;
-    mask-image: linear-gradient(to bottom, transparent 0%, #000 28%, #000 68%, transparent 100%);
+  .fork-mark-toggle .fork-mark-agent {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity 140ms ease, transform 160ms ease;
+  }
+  .fork-mark-toggle .fork-mark-chev {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transform: scale(0.84);
+    transition: opacity 140ms ease, transform 160ms ease;
+  }
+  .group:hover .fork-mark-toggle .fork-mark-agent,
+  .group:focus-within .fork-mark-toggle:focus-visible .fork-mark-agent,
+  .group[data-menu-open] .fork-mark-toggle .fork-mark-agent {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  .group:hover .fork-mark-toggle .fork-mark-chev,
+  .group:focus-within .fork-mark-toggle:focus-visible .fork-mark-chev,
+  .group[data-menu-open] .fork-mark-toggle .fork-mark-chev {
+    opacity: 1;
+    transform: scale(1);
   }
   .fork-tree-child-row {
     padding-left: var(--fork-child-pad);
     padding-right: 8px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fork-tree-body::before,
+    .fork-mark-toggle .fork-mark-agent,
+    .fork-mark-toggle .fork-mark-chev {
+      transition: none;
+    }
+  }
+  [data-motion="none"] .fork-tree-body::before,
+  [data-motion="none"] .fork-mark-toggle .fork-mark-agent,
+  [data-motion="none"] .fork-mark-toggle .fork-mark-chev {
+    transition: none;
   }
 }

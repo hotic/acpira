@@ -26,7 +26,7 @@ export function shareMetaAt({ title, agent, controls, turns, turnOffset, modelSh
 }
 
 // What a turn's action row and a text selection share: the capture, and the fork and share actions.
-export function useShellSharing(p: SharingProps, turns: Turn[], isPluginView: boolean, forkAgents?: AgentInfo[]) {
+export function useShellSharing(p: SharingProps, turns: Turn[], isPluginView: boolean, forkAgents?: AgentInfo[], inBranch = false) {
   const { on } = p;
   // Per-turn actions (copy / fork / share / stats): memoized like the other contexts so a stream push does not re-render consumers
   const [sharePayload, setSharePayload] = useState<SharePayload>();
@@ -58,14 +58,15 @@ export function useShellSharing(p: SharingProps, turns: Turn[], isPluginView: bo
     });
   }, []);
 
-  // Expose live `controls` and `agents` via getters backed by a ref so model/mode switches never invalidate
+  // Expose live `controls`, `agents` and `inBranch` via getters backed by a ref so model/mode switches never invalidate
   // TurnActionsContext and re-render Thread + every mounted TurnActions across the transcript.
-  const turnActionsLive = useRef({ controls: p.controls, agents: forkAgents ?? p.agents });
-  turnActionsLive.current = { controls: p.controls, agents: forkAgents ?? p.agents };
+  const turnActionsLive = useRef({ controls: p.controls, agents: forkAgents ?? p.agents, inBranch });
+  turnActionsLive.current = { controls: p.controls, agents: forkAgents ?? p.agents, inBranch };
   const turnActions = useMemo(() => p.activeSessionId ? {
     sessionId: p.activeSessionId,
     get controls() { return turnActionsLive.current.controls; },
     get agents() { return turnActionsLive.current.agents; },
+    get inBranch() { return turnActionsLive.current.inBranch; },
     agentId: p.agent.id,
     fork: !isPluginView && on.forkSession
       ? (turnIndex: number, agent: AgentId, branch?: boolean) => on.forkSession!(p.activeSessionId!, turnIndex, agent === p.agent.id ? undefined : agent, branch) : undefined,
