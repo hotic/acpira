@@ -40,31 +40,6 @@ async fn find_with_hosts(
   Some(merge_search_hits(hits, remote))
 }
 
-#[cfg(test)]
-mod find_tests {
-  use super::*;
-
-  #[tokio::test]
-  async fn session_search_joins_both_sides_and_prefers_local_duplicates() {
-    let hit = |id, snippet| serde_json::from_value::<SessionHit>(serde_json::json!({ "id": id, "snippet": snippet })).unwrap();
-    let (a, wait_a) = tokio::sync::oneshot::channel();
-    let (b, wait_b) = tokio::sync::oneshot::channel();
-    let local = async { a.send(()).unwrap(); wait_b.await.unwrap(); Some(vec![hit("shared", "local")]) };
-    let peer = async { b.send(()).unwrap(); wait_a.await.unwrap(); vec![hit("shared", "remote"), hit("only", "first"), hit("only", "second")] };
-    let hits = tokio::time::timeout(std::time::Duration::from_secs(2), find_with_hosts(local, peer)).await.unwrap().unwrap();
-    assert_eq!(hits.iter().map(|h| (h.id.as_str(), h.snippet.as_str())).collect::<Vec<_>>(), [("shared", "local"), ("only", "first")]);
-  }
-
-  #[tokio::test]
-  async fn session_search_invalid_regex_returns_none_without_polling_peer() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::store::transcript_store::TranscriptStore::new(dir.path().to_owned(), Arc::new(|_| {}), None);
-    let search = crate::store::session_search::SessionSearch::default();
-    let local = search.find(store, "[", SessionFindOptions { regex: true, ..Default::default() }, vec![], HashMap::new(), false);
-    assert!(find_with_hosts(local, async { panic!("invalid regex reached SSH") }).await.is_none());
-  }
-}
-
 // Agents reading other sessions (`session_library.rs`): this side supplies the summaries, snapshots and conversation hits
 impl SessionLibrary for SessionManager {
   fn search_sessions<'a>(&'a self, caller: &'a LibraryCaller, args: SessionSearchArgs) -> LibraryFuture<'a> {
@@ -334,5 +309,30 @@ impl SessionManager {
     if s.status() == SessionStatus::Ready && s.turn_count() == 0 {
       (self.deps.toast)("info", &t("host.importNoHistory"));
     }
+  }
+}
+
+#[cfg(test)]
+mod find_tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn session_search_joins_both_sides_and_prefers_local_duplicates() {
+    let hit = |id, snippet| serde_json::from_value::<SessionHit>(serde_json::json!({ "id": id, "snippet": snippet })).unwrap();
+    let (a, wait_a) = tokio::sync::oneshot::channel();
+    let (b, wait_b) = tokio::sync::oneshot::channel();
+    let local = async { a.send(()).unwrap(); wait_b.await.unwrap(); Some(vec![hit("shared", "local")]) };
+    let peer = async { b.send(()).unwrap(); wait_a.await.unwrap(); vec![hit("shared", "remote"), hit("only", "first"), hit("only", "second")] };
+    let hits = tokio::time::timeout(std::time::Duration::from_secs(2), find_with_hosts(local, peer)).await.unwrap().unwrap();
+    assert_eq!(hits.iter().map(|h| (h.id.as_str(), h.snippet.as_str())).collect::<Vec<_>>(), [("shared", "local"), ("only", "first")]);
+  }
+
+  #[tokio::test]
+  async fn session_search_invalid_regex_returns_none_without_polling_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::transcript_store::TranscriptStore::new(dir.path().to_owned(), Arc::new(|_| {}), None);
+    let search = crate::store::session_search::SessionSearch::default();
+    let local = search.find(store, "[", SessionFindOptions { regex: true, ..Default::default() }, vec![], HashMap::new(), false);
+    assert!(find_with_hosts(local, async { panic!("invalid regex reached SSH") }).await.is_none());
   }
 }

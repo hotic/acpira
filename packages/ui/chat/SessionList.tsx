@@ -34,7 +34,7 @@ import { clockRoot } from '../chrome/styleClock';
 import { useRemoteHostTargets } from '../remote/api';
 import { RemoteFolderIcon } from '../remote/RemoteFolderIcon';
 import { startOfDay, projectName, timeWidth, fmtTime } from './sessionTime';
-import { attachActiveScroll, Fold, LEAD_ROWS, CHUNK_ROWS, MorePageFold, RowChunk, FlipRows, useMorePages } from './SessionListMotion';
+import { attachActiveScroll, CHATS, Fold, isLive, layoutOf, LEAD_ROWS, CHUNK_ROWS, MorePageFold, RowChunk, FlipRows, useMorePages } from './SessionListMotion';
 import { aggregate, Item, RenameInput, RowActions } from './SessionRows';
 import { forkTargets } from './turnActionHelpers';
 import { renderFlatForkGroups, renderGroupedCut, useForkBranchState, type BranchRootMeta } from './ForkBranchTree';
@@ -53,28 +53,6 @@ const SEARCH_DEBOUNCE = 180;
 const LATEST = 5;
 // Pure running / background work stays outside "more" up to this many; sessions needing attention have no cap.
 const LIVE_KEEP = 5;
-const isLive = (s: SessionSummary) => s.state === 'working' || s.state === 'background';
-
-// What decides where every row sits; FlipRows measures only when it changed
-function layoutOf(tree: SessionTree, folded: string[], more: Map<string, number>, active?: string, foldedBranches?: ReadonlySet<string>): string {
-  const ids = (list: SessionSummary[]) => list.map(s => s.branchOf ? `${s.id}^${s.branchOf}` : s.id).join();
-  const branchMore = [...more.entries()].filter(([k, v]) => k.startsWith('branch:') && v > 0).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join(',');
-  const branchFold = foldedBranches?.size ? [...foldedBranches].sort().join(',') : '';
-  // Attention and pure live work have different caps; changing either can move rows across "more" (cutRows).
-  const live = (list: SessionSummary[]) => list.filter(s => isLive(s) || needsAttention(s)).map(s => `${s.id}:${needsAttention(s) ? 'attention' : 'live'}`).join();
-  return [
-    folded.join(),
-    branchMore,
-    branchFold,
-    live(tree.chats),
-    ...tree.projects.map(p => `${live(p.loose)};${p.categories.map(n => live(n.sessions)).join(',')}`),
-    active,
-    ids(tree.pinned),
-    `chats>${more.get(CHATS) ?? 0}>${ids(tree.chats.filter(s => s.pinned))}>${ids(tree.chats.filter(s => !s.pinned))}`,
-    ...tree.projects.map(p =>
-      `${p.cwd}>${p.open}${more.get(p.cwd) ?? 0}>${ids(p.pinned)}>${ids(p.loose)}>${p.categories.map(n => `${n.category.id}${n.open}${more.get(`cat:${n.category.id}`) ?? 0}:${ids(n.sessions)}`).join(';')}`),
-  ].join('|');
-}
 
 // The OS file manager's own name for showing a folder
 const revealLabel = () => t(macOS ? 'session.project.revealFinder' : windowsOS ? 'session.project.revealExplorer' : 'session.project.revealFolder');
@@ -180,8 +158,6 @@ type Over =
   | { kind: 'sectionGap'; before?: string; anchor: string; edge: 'top' | 'bottom' };
 // The [data-section] of the Projects section, the one holding the projects filed in no section
 const REST = 'rest';
-// The `more` key of the chats section (a project's is its folder)
-const CHATS = ' chats';
 
 const sameOver = (a?: Over, b?: Over) => JSON.stringify(a) === JSON.stringify(b);
 const newCategoryId = () => `c-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;

@@ -1,44 +1,46 @@
-/* Allow all six recent sessions to belong to different projects without moving the input. */
-.session-find-frame {
-  --find-head: calc(var(--ctl) + 2 * var(--card-corner) + 3px);
-  --find-heading: 27px;
-  --find-group-gap: 5px;
-  --find-row-pad: 3px;
-  --find-row: max(31px, var(--row), var(--text-2-lh) + 2 * var(--find-row-pad));
-  --find-hit: calc(var(--text-2-lh) + var(--text-3-lh) + 2px + 2 * var(--find-row-pad));
-  --find-height: min(100dvh - 2 * var(--gap), 6 * (var(--find-heading) + var(--find-row)) + 5 * var(--find-group-gap) + 2 * var(--card-corner) + var(--find-head));
-  height: min(100%, var(--find-height));
-  margin-block: auto;
-}
+@layer components {
+  /* Allow all six recent sessions to belong to different projects without moving the input. */
+  .session-find-frame {
+    --find-head: calc(var(--ctl) + 2 * var(--card-corner) + 3px);
+    --find-heading: 27px;
+    --find-group-gap: 5px;
+    --find-row-pad: 3px;
+    --find-row: max(31px, var(--row), var(--text-2-lh) + 2 * var(--find-row-pad));
+    --find-hit: calc(var(--text-2-lh) + var(--text-3-lh) + 2px + 2 * var(--find-row-pad));
+    --find-height: min(100dvh - 2 * var(--gap), 6 * (var(--find-heading) + var(--find-row)) + 5 * var(--find-group-gap) + 2 * var(--card-corner) + var(--find-head));
+    height: min(100%, var(--find-height));
+    margin-block: auto;
+  }
 
-.session-find-tags {
-  max-width: clamp(var(--hdr), 100% - 16em - 3 * var(--ctl-sm), 40%);
-}
-
-/* On a narrow sidebar, keep the query and matching switches together above the tags. */
-@container (max-width: 420px) {
   .session-find-tags {
-    order: 1;
-    flex-basis: 100%;
-    max-width: 100%;
+    max-width: clamp(var(--hdr), 100% - 16em - 3 * var(--ctl-sm), 40%);
   }
-  .session-find-bar:has(> .session-find-tags) + .session-find-panel {
-    --find-tag-row: calc(var(--ctl-sm) + var(--gap) / 2);
+
+  /* On a narrow sidebar, keep the query and matching switches together above the tags. */
+  @container (max-width: 420px) {
+    .session-find-tags {
+      order: 1;
+      flex-basis: 100%;
+      max-width: 100%;
+    }
+    .session-find-bar:has(> .session-find-tags) + .session-find-panel {
+      --find-tag-row: calc(var(--ctl-sm) + var(--gap) / 2);
+    }
   }
-}
 
-.session-find-panel {
-  flex-shrink: 0;
-  /* Leave a project heading and one two-line result visible under the filters. */
-  max-height: calc(var(--find-height) - var(--find-head) - var(--find-tag-row, 0px) - var(--find-heading) - var(--find-hit) - 2 * var(--card-corner));
-}
+  .session-find-panel {
+    flex-shrink: 0;
+    /* Leave a project heading and one two-line result visible under the filters. */
+    max-height: calc(var(--find-height) - var(--find-head) - var(--find-tag-row, 0px) - var(--find-heading) - var(--find-hit) - 2 * var(--card-corner));
+  }
 
-.session-find-panel[data-open] > div {
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
+  .session-find-panel[data-open] > div {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 
-[data-session-find] mark {
-  color: color-mix(in srgb, var(--warn) 72%, var(--fg-1));
-  background: transparent;
+  [data-session-find] mark {
+    color: color-mix(in srgb, var(--warn) 72%, var(--fg-1));
+    background: transparent;
+  }
 }

@@ -335,7 +335,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
           title={t('session.showMore', { n: branchCount })}
           onPointerDown={e => e.stopPropagation()}
           onClick={e => { e.stopPropagation(); actions.current.toggleBranchFold?.(s.id); }}
-          className="inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-chip px-1.5 text-3 text-fg-2 tabular-nums transition-colors hover:bg-chip-hover hover:text-fg-1 focus-visible:bg-chip-hover focus-visible:text-fg-1"
+          className="inline-flex h-4.5 shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-chip px-1.5 text-3 text-fg-2 tabular-nums transition-colors hover:bg-chip-hover hover:text-fg-1 focus-visible:bg-chip-hover focus-visible:text-fg-1"
         >
           <GitBranch className="size-2.5" strokeWidth={1.75} />
           <span>{branchCount}</span>

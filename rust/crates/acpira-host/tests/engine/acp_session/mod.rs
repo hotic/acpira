@@ -35,6 +35,7 @@ mod shared_mcp;
 mod ultracode;
 mod autonomous;
 mod late_reply;
+pub mod decision_fixture;
 mod hooks;
 pub mod plugin_runtime;
 

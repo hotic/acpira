@@ -1,8 +1,35 @@
 import { Component, createRef, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { SessionSummary } from '@acpira/shared/transcript';
 import type { PanelChildren } from '../ui/Collapsible';
 import { Fold as RowFold, MOVE_EASE, still } from '../ui/Fold';
+import { needsAttention } from './sessionNav';
+import type { SessionTree } from './sessionTree';
 
 export { still };
+export const isLive = (s: SessionSummary) => s.state === 'working' || s.state === 'background';
+// The `more` key of the chats section (a project's is its folder)
+export const CHATS = ' chats';
+
+// What decides where every row sits; FlipRows measures only when it changed
+export function layoutOf(tree: SessionTree, folded: string[], more: Map<string, number>, active?: string, foldedBranches?: ReadonlySet<string>): string {
+  const ids = (list: SessionSummary[]) => list.map(s => s.branchOf ? `${s.id}^${s.branchOf}` : s.id).join();
+  const branchMore = [...more.entries()].filter(([k, v]) => k.startsWith('branch:') && v > 0).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join(',');
+  const branchFold = foldedBranches?.size ? [...foldedBranches].sort().join(',') : '';
+  // Attention and pure live work have different caps; changing either can move rows across "more" (cutRows).
+  const live = (list: SessionSummary[]) => list.filter(s => isLive(s) || needsAttention(s)).map(s => `${s.id}:${needsAttention(s) ? 'attention' : 'live'}`).join();
+  return [
+    folded.join(),
+    branchMore,
+    branchFold,
+    live(tree.chats),
+    ...tree.projects.map(p => `${live(p.loose)};${p.categories.map(n => live(n.sessions)).join(',')}`),
+    active,
+    ids(tree.pinned),
+    `chats>${more.get(CHATS) ?? 0}>${ids(tree.chats.filter(s => s.pinned))}>${ids(tree.chats.filter(s => !s.pinned))}`,
+    ...tree.projects.map(p =>
+      `${p.cwd}>${p.open}${more.get(p.cwd) ?? 0}>${ids(p.pinned)}>${ids(p.loose)}>${p.categories.map(n => `${n.category.id}${n.open}${more.get(`cat:${n.category.id}`) ?? 0}:${ids(n.sessions)}`).join(';')}`),
+  ].join('|');
+}
 // The rows that move: sessions, project headers, section labels, the desktop's "more" row
 const MOVING_ROWS = '[data-session], [data-project-row], [data-section-row], [data-more]';
 

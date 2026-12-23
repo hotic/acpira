@@ -24,8 +24,7 @@ use crate::support::{Disposing, FakeAgent, Harness, expect_match};
 
 const VIRT: &str = "/acpira-virtual-host";
 
-#[path = "acp_session/decision_fixture.rs"]
-mod decision_fixture;
+use crate::acp_session::decision_fixture;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn decision_only_gate_on_ssh_uses_remote_rules_and_local_authorization() {

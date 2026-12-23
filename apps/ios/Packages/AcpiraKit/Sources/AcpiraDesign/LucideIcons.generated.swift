@@ -33,6 +33,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case calendar
   case calendarClock
   case camera
+  case caseSensitive
   case chartBarStacked
   case chartNoAxesColumn
   case check
@@ -173,6 +174,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case puzzle
   case qrCode
   case refreshCw
+  case regex
   case `repeat`
   case rocket
   case rotateCcw
@@ -220,6 +222,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case userRound
   case users
   case wandSparkles
+  case wholeWord
   case workflow
   case wrapText
   case wrench
@@ -264,6 +267,7 @@ extension LucideIcon {
     case .calendar: [.path("M8 2v3"), .path("M16 2v3"), .rect(x: 3, y: 3, width: 18, height: 18, rx: 2), .path("M3 9h18")]
     case .calendarClock: [.path("M16 14v2.2l1.6 1"), .path("M16 2v3"), .path("M21 7.338V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h2.338"), .path("M3 9h5.859"), .path("M8 2v3"), .circle(cx: 16, cy: 16, r: 6)]
     case .camera: [.path("M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"), .circle(cx: 12, cy: 13, r: 3)]
+    case .caseSensitive: [.path("m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"), .path("M22 9v7"), .path("M3.304 13h6.392"), .circle(cx: 18.5, cy: 12.5, r: 3.5)]
     case .chartBarStacked: [.path("M11 13v4"), .path("M15 5v4"), .path("M3 3v16a2 2 0 0 0 2 2h16"), .rect(x: 7, y: 13, width: 9, height: 4, rx: 1), .rect(x: 7, y: 5, width: 12, height: 4, rx: 1)]
     case .chartNoAxesColumn: [.path("M5 21v-6"), .path("M12 21V3"), .path("M19 21V9")]
     case .check: [.path("M20 6 9 17l-5-5")]
@@ -404,6 +408,7 @@ extension LucideIcon {
     case .puzzle: [.path("M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z")]
     case .qrCode: [.rect(x: 3, y: 3, width: 5, height: 5, rx: 1), .rect(x: 16, y: 3, width: 5, height: 5, rx: 1), .rect(x: 3, y: 16, width: 5, height: 5, rx: 1), .path("M21 16h-3a2 2 0 0 0-2 2v3"), .path("M21 21v.01"), .path("M12 7v3a2 2 0 0 1-2 2H7"), .path("M3 12h.01"), .path("M12 3h.01"), .path("M12 16v.01"), .path("M16 12h1"), .path("M21 12v.01"), .path("M12 21v-1")]
     case .refreshCw: [.path("M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"), .path("M21 3v5h-5"), .path("M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"), .path("M8 16H3v5")]
+    case .regex: [.path("M17 3v10"), .path("m12.67 5.5 8.66 5"), .path("m12.67 10.5 8.66-5"), .path("M9 17a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-2z")]
     case .`repeat`: [.path("m17 2 4 4-4 4"), .path("M3 11v-1a4 4 0 0 1 4-4h14"), .path("m7 22-4-4 4-4"), .path("M21 13v1a4 4 0 0 1-4 4H3")]
     case .rocket: [.path("M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"), .path("M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09"), .path("M9 12a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.4 22.4 0 0 1-4 2z"), .path("M9 12H4s.55-3.03 2-4c1.62-1.08 5 .05 5 .05")]
     case .rotateCcw: [.path("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"), .path("M3 3v5h5")]
@@ -451,6 +456,7 @@ extension LucideIcon {
     case .userRound: [.circle(cx: 12, cy: 8, r: 5), .path("M20 21a8 8 0 0 0-16 0")]
     case .users: [.path("M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"), .path("M16 3.128a4 4 0 0 1 0 7.744"), .path("M22 21v-2a4 4 0 0 0-3-3.87"), .circle(cx: 9, cy: 7, r: 4)]
     case .wandSparkles: [.path("m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"), .path("m14 7 3 3"), .path("M5 6v4"), .path("M19 14v4"), .path("M10 2v2"), .path("M7 8H3"), .path("M21 16h-4"), .path("M11 3H9")]
+    case .wholeWord: [.circle(cx: 7, cy: 12, r: 3), .path("M10 9v6"), .circle(cx: 17, cy: 12, r: 3), .path("M14 7v8"), .path("M22 17v1c0 .5-.5 1-1 1H3c-.5 0-1-.5-1-1v-1")]
     case .workflow: [.rect(x: 3, y: 3, width: 8, height: 8, rx: 2), .path("M7 11v4a2 2 0 0 0 2 2h4"), .rect(x: 13, y: 13, width: 8, height: 8, rx: 2)]
     case .wrapText: [.path("m16 16-3 3 3 3"), .path("M3 12h14.5a1 1 0 0 1 0 7H13"), .path("M3 19h6"), .path("M3 5h18")]
     case .wrench: [.path("M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z")]

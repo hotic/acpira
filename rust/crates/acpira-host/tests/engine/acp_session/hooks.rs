@@ -123,8 +123,7 @@ impl Project {
   }
 }
 
-#[path = "decision_fixture.rs"]
-mod decision_fixture;
+use super::decision_fixture;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn decision_only_gate_releases_after_one_correction() {
