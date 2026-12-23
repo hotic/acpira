@@ -217,15 +217,18 @@ impl Node {
 
   /// Incrementally encode this node's own turns inside `encode_for_view`, caching by `rev`.
   fn encode_own_turns(&mut self) -> &LiveTurns {
-    if !self.cached_own.as_ref().is_some_and(|(rev, _)| *rev == self.rev) {
+    if self.cached_own.as_ref().is_some_and(|(rev, _)| *rev != self.rev) {
+      self.cached_own = None;
+    }
+    let (_, turns) = self.cached_own.get_or_insert_with(|| {
       let live = match self.state.turns.split_last_mut() {
         Some((last, before)) => self.transcript_reuse.encode(before, Some(last)),
         None => self.transcript_reuse.encode(&[], None),
       };
       self.transcript_reuse.keep_turns(live.clone());
-      self.cached_own = Some((self.rev, live));
-    }
-    &self.cached_own.as_ref().expect("cached_own populated above").1
+      (self.rev, live)
+    });
+    turns
   }
 
   /// Encode this node's task prompt turn once inside `encode_for_view`.
