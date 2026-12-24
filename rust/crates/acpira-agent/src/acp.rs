@@ -175,6 +175,10 @@ pub const CLIENT_SETTINGS_META: &str = "acpira/clientSettings";
 /// A Sidekick prompt can require the exact provider/model pick, rather than allow reconciliation onto a default.
 pub const REQUIRED_MODEL_META: &str = "acpira/requiredModel";
 
+/// `_meta` of `session/prompt`: skip the agent's own first-prompt fast-model title call when the host mutes or owns
+/// titling (for example on forks or sessions already renamed before their first turn).
+pub const SKIP_TITLE_META: &str = "acpira/skipTitle";
+
 /// Notification from the engine: the settings were saved, so open sessions get their changed controls now rather than
 /// at the next once-a-second look (`Server::watch_controls`), which stays for edits the engine does not make
 pub const SETTINGS_CHANGED: &str = "_acpira/settingsChanged";

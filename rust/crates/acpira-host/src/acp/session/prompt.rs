@@ -386,6 +386,15 @@ impl AcpSession {
     let mut params = json!({ "sessionId": acp_id, "prompt": blocks });
     // Every turn names whose settings it reads: the session's sender may have changed since the last one
     self.with_client_settings(&mut params, &self.agent);
+    if self.agent == crate::acp::agents::registry::SELF_AGENT_ID {
+      let skip_title = {
+        let c = self.core.lock();
+        c.lineage.agent_title_muted || c.lineage.renamed
+      };
+      if skip_title {
+        params["_meta"][acpira_agent::acp::SKIP_TITLE_META] = json!(true);
+      }
+    }
     if let Some(policy) = self.deps.policy.compaction() {
       params["_meta"]["acpira/compaction"] = json!({ "auto": policy.auto, "atTokens": policy.at_tokens });
     }

@@ -367,10 +367,13 @@ impl AcpSession {
     self.after_prompt(auto, settled.stop);
   }
 
+  /// Name an external-agent session (when `autoTitle` is on and the CLI sent no title of its own) or a child-branch
+  /// session once after its first finished turn using the built-in fast model. Follows `sent_by` so SSH host sessions
+  /// driven from a client carrying its model settings use that client's fast model.
   fn maybe_auto_title(self: &Arc<Self>) {
     let Some(home) = self.deps.data_home.clone() else { return };
     let is_self = self.agent == crate::acp::agents::registry::SELF_AGENT_ID;
-    let (excerpt, prompt_title, client) = {
+    let (excerpt, prompt_title, source_turn_id, client) = {
       let mut c = self.core.lock();
       let is_branch = c.lineage.is_branch();
       let auto_allowed = if is_self { is_branch } else { self.deps.policy.auto_title() };
@@ -382,14 +385,16 @@ impl AcpSession {
         return;
       }
       let turns = c.lineage.title_turns(&c.state.turns);
-      let user_turns = turns.iter().filter(|t| is_title_user_turn(t)).count();
-      if user_turns == 0 {
+      let mut title_users = turns.iter().filter(|t| is_title_user_turn(t));
+      let Some(first_user) = title_users.next() else {
         return;
-      }
-      let excerpt = (user_turns == 1).then(|| title_excerpt(turns)).flatten();
+      };
+      let multiple = title_users.next().is_some();
+      let source_turn_id = first_user.as_user().and_then(|u| u.id.clone());
+      let excerpt = (!multiple).then(|| title_excerpt(turns)).flatten();
       c.lineage.auto_title_tried = true;
       let Some(excerpt) = excerpt else { return };
-      (excerpt, c.state.title.clone(), self.settings_from())
+      (excerpt, c.state.title.clone(), source_turn_id, self.settings_from())
     };
     let me = self.clone();
     tokio::spawn(async move {
@@ -408,7 +413,12 @@ impl AcpSession {
       }
       let applied = {
         let mut c = me.core.lock();
-        if c.lineage.renamed || c.lineage.agent_titled || c.state.title != prompt_title {
+        let current_first = c.lineage.title_turns(&c.state.turns).iter().find(|t| is_title_user_turn(t));
+        let same_source = match source_turn_id.as_deref() {
+          Some(id) => current_first.and_then(Turn::as_user).and_then(|u| u.id.as_deref()) == Some(id),
+          None => current_first.is_some_and(|t| t.as_user().and_then(|u| u.id.as_deref()).is_none()),
+        };
+        if c.lineage.renamed || c.lineage.agent_titled || c.state.title != prompt_title || !same_source {
           false
         } else {
           c.state.title = Some(title.clone());

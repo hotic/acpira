@@ -21,8 +21,15 @@ pub(crate) fn title_turns<'a>(turns: &'a [Turn], forked_from: Option<&ForkedFrom
   }
 }
 
+fn is_compact_user_turn(turn: &Turn) -> bool {
+  matches!(turn, Turn::User(u) if command_name(u.text.trim()) == Some("compact"))
+}
+
 pub(crate) fn is_title_user_turn(turn: &Turn) -> bool {
-  matches!(turn, Turn::User(u) if u.auto != Some(true) && command_name(u.text.trim()) != Some("compact"))
+  matches!(
+    turn,
+    Turn::User(u) if u.auto != Some(true) && u.plan_id.is_none() && command_name(u.text.trim()) != Some("compact")
+  )
 }
 
 /// Conversation excerpt for model-generated session renaming: user prompts and assistant replies only (no tool output or
@@ -42,11 +49,21 @@ pub(crate) fn title_excerpt(turns: &[Turn]) -> Option<String> {
       _ => said.push((user, body.to_owned())),
     }
   };
+  let mut skip_compact_reply = false;
   for turn in turns {
     match turn {
-      Turn::User(u) if is_title_user_turn(turn) => push(true, &u.text),
-      Turn::User(_) => {}
+      Turn::User(u) => {
+        skip_compact_reply = is_compact_user_turn(turn);
+        if is_title_user_turn(turn) {
+          push(true, &u.text);
+        }
+      }
       Turn::Agent(a) => {
+        let compact_reply = std::mem::take(&mut skip_compact_reply)
+          || a.command.as_ref().is_some_and(|c| c.name == "compact");
+        if compact_reply {
+          continue;
+        }
         for b in &a.blocks {
           match b {
             AgentBlock::Steer(s) => push(true, &s.text),
@@ -77,7 +94,11 @@ pub(crate) fn title_excerpt(turns: &[Turn]) -> Option<String> {
 pub(crate) fn suggest_title_excerpt(turns: &[Turn], forked_from: Option<&ForkedFrom>) -> Option<String> {
   let scoped = title_turns(turns, forked_from);
   if scoped.len() < turns.len() {
-    title_excerpt(scoped).or_else(|| title_excerpt(turns))
+    if scoped.iter().any(is_title_user_turn) {
+      title_excerpt(scoped)
+    } else {
+      title_excerpt(turns)
+    }
   } else {
     title_excerpt(turns)
   }
@@ -94,6 +115,10 @@ mod tests {
 
   fn auto_user(text: &str) -> Turn {
     Turn::User(UserTurn { text: text.into(), auto: Some(true), ..Default::default() })
+  }
+
+  fn plan_user(text: &str) -> Turn {
+    Turn::User(UserTurn { text: text.into(), plan_id: Some("plan-1".into()), ..Default::default() })
   }
 
   fn agent(markdown: &str) -> Turn {
@@ -193,5 +218,55 @@ mod tests {
     assert!(sibling_excerpt.contains("User: parent task"));
     assert!(sibling_excerpt.contains("User: debug retry timeout"));
     assert!(!sibling_excerpt.contains("/compact"));
+  }
+
+  #[test]
+  fn title_helpers_skip_plan_execution_compact_text_replies_and_blank_branch_fallback() {
+    let branch_origin = forked(1, Some("root"));
+
+    assert!(!is_title_user_turn(&plan_user("Implement the approved plan")));
+
+    let compact_with_text_reply = vec![
+      user("parent task"),
+      agent("parent answer"),
+      user("/compact"),
+      agent("Compacted conversation into a shorter summary."),
+    ];
+    let after_compact_text = suggest_title_excerpt(&compact_with_text_reply, Some(&branch_origin)).unwrap();
+    assert!(after_compact_text.contains("User: parent task"));
+    assert!(!after_compact_text.contains("Compacted conversation"));
+
+    let after_compact_then_real = vec![
+      user("parent task"),
+      agent("parent answer"),
+      user("/compact"),
+      agent("Compacted conversation into a shorter summary."),
+      user("fix reconnect loop"),
+      agent("Guarded stale process generation."),
+    ];
+    let diverged = suggest_title_excerpt(&after_compact_then_real, Some(&branch_origin)).unwrap();
+    assert!(diverged.contains("User: fix reconnect loop"));
+    assert!(diverged.contains("Assistant: Guarded stale process generation."));
+    assert!(!diverged.contains("Compacted conversation"));
+
+    // Once the user has sent a real branch turn (e.g. attachment-only cancelled before any reply text),
+    // suggest_title_excerpt must not leak the parent transcript as a fallback.
+    let attachment_only_cancelled = vec![
+      user("parent confidential topic"),
+      agent("parent answer"),
+      user(""),
+      Turn::Agent(AgentTurn::default()),
+    ];
+    assert_eq!(suggest_title_excerpt(&attachment_only_cancelled, Some(&branch_origin)), None);
+
+    let attachment_with_reply = vec![
+      user("parent confidential topic"),
+      agent("parent answer"),
+      user(""),
+      agent("The screenshot shows a layout overflow in the header."),
+    ];
+    let from_reply = suggest_title_excerpt(&attachment_with_reply, Some(&branch_origin)).unwrap();
+    assert!(from_reply.contains("layout overflow"));
+    assert!(!from_reply.contains("parent confidential topic"));
   }
 }
