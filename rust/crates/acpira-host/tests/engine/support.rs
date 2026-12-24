@@ -216,6 +216,7 @@ pub struct Harness {
 #[derive(Default)]
 pub struct TestPolicy {
   pub compaction: Option<CompactionFn>,
+  pub auto_title: bool,
   pub plan_auto_approve: bool,
   pub claim: Option<ClaimFn>,
   /// The CLIs a host-owned sidekick can run in
@@ -228,6 +229,10 @@ pub type ClaimFn = Arc<dyn Fn(&str) -> Result<u64, String> + Send + Sync>;
 impl SessionPolicy for TestPolicy {
   fn compaction(&self) -> Option<CompactionPolicy> {
     self.compaction.as_ref().map(|f| f())
+  }
+
+  fn auto_title(&self) -> bool {
+    self.auto_title
   }
 
   fn plan_auto_approve(&self, _agent: &str) -> bool {

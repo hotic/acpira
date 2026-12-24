@@ -77,6 +77,7 @@ use crate::acp::session::restore_turns::restore_interrupted_turns;
 use crate::acp::transcript::normalize::{NormalizeState, ToolCtx, runtime_info_of, sync_idle};
 use crate::acp::transcript::plan_snapshots::restore_plan_snapshots;
 use crate::acp::transcript::subagent_tree::SubagentTree;
+use crate::acp::transcript::title::{is_title_user_turn, title_turns};
 use crate::acp::transport::process::AgentProcess;
 use crate::acp::vendors::Vendor;
 use crate::acp::transport::rpc::BoxFuture;
@@ -267,6 +268,24 @@ pub(crate) struct Lineage {
 }
 
 impl Lineage {
+  pub fn is_branch(&self) -> bool {
+    self.forked_from.as_ref().is_some_and(|f| f.branch_of.is_some())
+  }
+
+  pub fn title_turns<'a>(&self, turns: &'a [Turn]) -> &'a [Turn] {
+    title_turns(turns, self.forked_from.as_ref())
+  }
+
+  pub fn needs_prompt_title(&self, title: Option<&str>, turns_before_push: &[Turn]) -> bool {
+    if self.renamed {
+      return false;
+    }
+    if title.is_none_or(|x| x.is_empty() || x == t("session.untitled")) {
+      return true;
+    }
+    self.is_branch() && !self.title_turns(turns_before_push).iter().any(is_title_user_turn)
+  }
+
   /// The transcript was cut back to `len` turns: a fork's copied prefix shrinks with it (-1 when none of it is left).
   /// The origin itself stays, since it still mutes the agent's titles
   pub fn truncated(&mut self, len: usize) {
@@ -595,7 +614,7 @@ impl AcpSession {
       {
         u.size = num(w);
       }
-      let has_turns = !turns.is_empty();
+      let auto_title_tried = title_turns(&turns, record.forked_from.as_ref()).iter().any(is_title_user_turn);
       let state = NormalizeState {
         turns,
         controls,
@@ -679,7 +698,7 @@ impl AcpSession {
             import_pending: record.import_pending,
             imported_from: record.imported_from,
             agent_titled: false,
-            auto_title_tried: has_turns,
+            auto_title_tried,
           },
           rev: 0,
           switching: false,

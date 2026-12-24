@@ -386,6 +386,15 @@ impl AcpSession {
     let mut params = json!({ "sessionId": acp_id, "prompt": blocks });
     // Every turn names whose settings it reads: the session's sender may have changed since the last one
     self.with_client_settings(&mut params, &self.agent);
+    if self.agent == crate::acp::agents::registry::SELF_AGENT_ID {
+      let skip_title = {
+        let c = self.core.lock();
+        c.lineage.agent_title_muted || c.lineage.renamed
+      };
+      if skip_title {
+        params["_meta"][acpira_agent::acp::SKIP_TITLE_META] = json!(true);
+      }
+    }
     if let Some(policy) = self.deps.policy.compaction() {
       params["_meta"]["acpira/compaction"] = json!({ "auto": policy.auto, "atTokens": policy.at_tokens });
     }
@@ -721,11 +730,16 @@ impl AcpSession {
     c.turn_failure = None;
     c.phase.cancelling = None;
     c.phase.staging_prompt = None;
+    let should_title = origin == Origin::User
+      && plan_id.is_none()
+      && !accepted.compacting
+      && c.lineage.needs_prompt_title(c.state.title.as_deref(), &c.state.turns);
     c.state.turns.push(Turn::User(std::mem::take(&mut accepted.user_turn)));
-    let untitled = c.state.title.as_deref().is_none_or(|x| x.is_empty() || x == t("session.untitled"));
-    if origin == Origin::User && plan_id.is_none() && untitled {
-      let summary = summarize_prompt(text, &accepted.prepared.attachments);
-      c.state.title = Some(crate::util::tidy_title(&summary, TITLE_MAX));
+    if should_title {
+      let next = crate::util::tidy_title(&summarize_prompt(text, &accepted.prepared.attachments), TITLE_MAX);
+      if !next.is_empty() {
+        c.state.title = Some(next);
+      }
     }
     let started_at = now_ms();
     let activity = activity_of(&c.state.turns);

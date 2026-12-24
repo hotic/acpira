@@ -139,7 +139,11 @@ pub async fn run(server: Arc<Server>, params: Value, cancel: Cancel) -> Result<V
   }
   // The first prompt also names the session, beside the turn and outside its cancel: a goal set by its objective; a
   // /compact and the other goal commands name nothing
-  if first && !compacting && params.get("_meta").and_then(|m| m.get(crate::acp::REQUIRED_MODEL_META)).and_then(Value::as_str).is_none() {
+  let skip_title = params.get("_meta").is_some_and(|m| {
+    m.get(crate::acp::REQUIRED_MODEL_META).and_then(Value::as_str).is_some()
+      || m.get(crate::acp::SKIP_TITLE_META).and_then(Value::as_bool) == Some(true)
+  });
+  if first && !compacting && !skip_title {
     let source = match (&command, kind) {
       (None, _) => Some(prompt.clone()),
       (Some(goal::Command::Set(objective)), Some(goal::Kind::Set)) => Some(json!([{ "type": "text", "text": objective }])),
