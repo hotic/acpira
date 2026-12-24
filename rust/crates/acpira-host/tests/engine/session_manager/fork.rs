@@ -375,3 +375,156 @@ async fn fork_branch_flattens_to_single_root_and_sibling_stays_independent() {
   assert_eq!(reloaded.iter().find(|s| s.id == sibling).and_then(|s| s.branch_of.as_deref()), None);
   m.dispose().await;
 }
+
+async fn titled_root(m: &Mgr, title: &str) -> String {
+  m.init().await;
+  m.new_session(None).await;
+  let root = m.active_id().unwrap();
+  m.handle(json!({ "type": "send", "text": "parent question" })).await;
+  m.handle(json!({ "type": "renameSession", "id": root, "title": title })).await;
+  assert_eq!(m.active().unwrap()["title"], title);
+  root
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_branch_titles_from_first_prompt_and_nested_branch_retitles_on_its_own_prompt() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  let root = titled_root(&m, "Root topic").await;
+
+  m.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": true })).await;
+  let b1 = m.active_id().unwrap();
+  assert_eq!(m.active().unwrap()["title"], "Fork: Root topic");
+  m.handle(json!({ "type": "send", "text": "investigate timeout" })).await;
+  assert_eq!(m.active().unwrap()["title"], "investigate timeout");
+  m.handle(json!({ "type": "send", "text": "follow up detail" })).await;
+  assert_eq!(m.active().unwrap()["title"], "investigate timeout");
+
+  m.handle(json!({ "type": "forkSession", "sessionId": b1, "turnIndex": 3, "branch": true })).await;
+  let nested = m.active_id().unwrap();
+  assert_ne!(nested, b1);
+  assert_eq!(m.active().unwrap()["title"], "investigate timeout");
+  m.handle(json!({ "type": "send", "text": "compare retry backoff" })).await;
+  assert_eq!(m.active().unwrap()["title"], "compare retry backoff");
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_branch_manual_rename_before_first_prompt_is_preserved() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  let root = titled_root(&m, "Root topic").await;
+
+  m.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": true })).await;
+  let b_renamed = m.active_id().unwrap();
+  m.handle(json!({ "type": "renameSession", "id": b_renamed, "title": "Custom branch name" })).await;
+  m.handle(json!({ "type": "send", "text": "prompt that must not overwrite" })).await;
+  assert_eq!(m.active().unwrap()["title"], "Custom branch name");
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_branch_skips_compact_before_first_user_prompt_title() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  let root = titled_root(&m, "Root topic").await;
+
+  m.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": true })).await;
+  assert_eq!(m.active().unwrap()["title"], "Fork: Root topic");
+  m.handle(json!({ "type": "send", "text": "/compact" })).await;
+  assert_eq!(m.active().unwrap()["title"], "Fork: Root topic");
+  m.handle(json!({ "type": "send", "text": "real branch prompt" })).await;
+  assert_eq!(m.active().unwrap()["title"], "real branch prompt");
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sibling_fork_keeps_provenance_title_after_prompting() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  let root = titled_root(&m, "Root topic").await;
+
+  m.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": false })).await;
+  assert_eq!(m.active().unwrap()["title"], "Fork: Root topic");
+  m.handle(json!({ "type": "send", "text": "sibling follow up" })).await;
+  assert_eq!(m.active().unwrap()["title"], "Fork: Root topic");
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopened_unprompted_child_branch_titles_on_first_prompt() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  let root = titled_root(&m, "Root topic").await;
+
+  m.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": true })).await;
+  let b_reopen = m.active_id().unwrap();
+  assert_eq!(m.active().unwrap()["title"], "Fork: Root topic");
+  m.dispose().await;
+
+  let m2 = Mgr::new(dir.path(), Opts::fake(&fake));
+  m2.init().await;
+  m2.handle(json!({ "type": "selectSession", "id": b_reopen })).await;
+  assert_eq!(m2.active().unwrap()["title"], "Fork: Root topic");
+  m2.handle(json!({ "type": "send", "text": "reopened branch topic" })).await;
+  assert_eq!(m2.active().unwrap()["title"], "reopened branch topic");
+  m2.handle(json!({ "type": "send", "text": "second reopened prompt" })).await;
+  assert_eq!(m2.active().unwrap()["title"], "reopened branch topic");
+  m2.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn suggest_session_title_scopes_child_branch_to_post_fork_turns_with_parent_fallback() {
+  use acpira_agent::mock::{self, MockModel};
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let server = MockModel::start();
+  let home = dir.path().join("lease-home");
+  std::fs::create_dir_all(&home).unwrap();
+  std::fs::write(
+    home.join("providers.json"),
+    json!({
+      "version": 1,
+      "fastModel": "mock/m1",
+      "providers": [{
+        "id": "mock",
+        "name": "Mock",
+        "format": "openai-chat",
+        "baseUrl": server.base_url(),
+        "models": [{ "id": "m1", "name": "Mock Fast", "context": 64000 }]
+      }]
+    })
+    .to_string(),
+  )
+  .unwrap();
+  std::fs::write(home.join("secrets.json"), json!({ "acpira.provider.mock": "sk-test" }).to_string()).unwrap();
+
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  let root = m.active_id().unwrap();
+  m.handle(json!({ "type": "send", "text": "parent confidential topic" })).await;
+  m.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": true })).await;
+  let branch = m.active_id().unwrap();
+
+  server.push(mock::text("Parent fallback title"));
+  let fallback = m.m.suggest_session_title(&branch).await.unwrap();
+  assert_eq!(fallback, "Parent fallback title");
+  let first_prompt = server.requests()[0].body["messages"][1]["content"].as_str().unwrap().to_owned();
+  assert!(first_prompt.starts_with("User: parent confidential topic\n\n"), "{first_prompt}");
+
+  m.handle(json!({ "type": "send", "text": "branch cache eviction" })).await;
+  server.push(mock::text("Branch cache eviction"));
+  let diverged = m.m.suggest_session_title(&branch).await.unwrap();
+  assert_eq!(diverged, "Branch cache eviction");
+  let second_prompt = server.requests()[1].body["messages"][1]["content"].as_str().unwrap().to_owned();
+  assert!(second_prompt.starts_with("User: branch cache eviction\n\n"), "{second_prompt}");
+  assert!(!second_prompt.contains("User: parent confidential topic"), "{second_prompt}");
+  assert!(!second_prompt.contains("Assistant: hello world"), "{second_prompt}");
+  m.dispose().await;
+}

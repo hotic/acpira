@@ -12,7 +12,7 @@ use super::leases::LeaseHold;
 use super::{SessionManager, TRASH_TTL, Trash, Viewer};
 use crate::acp::local_run::LocalRun;
 use crate::acp::session::AcpSession;
-use crate::acp::transcript::title::{SUGGEST_TITLE_SYSTEM, title_excerpt};
+use crate::acp::transcript::title::{SUGGEST_TITLE_SYSTEM, suggest_title_excerpt};
 use crate::acp::transport::rpc::BoxFuture;
 use crate::i18n::{t, tp};
 use crate::limits::RENAME_MAX;
@@ -76,7 +76,7 @@ impl SessionManager {
       return Err(anyhow!(t("session.suggestTitle.failed")));
     }
     let snap = self.snapshot(id).await?;
-    let Some(excerpt) = title_excerpt(&snap.turns) else {
+    let Some(excerpt) = suggest_title_excerpt(&snap.turns, snap.forked_from.as_ref()) else {
       return Err(anyhow!(t("session.suggestTitle.empty")));
     };
     let generated = acpira_agent::generate::generate(&self.deps.lease_root, None, SUGGEST_TITLE_SYSTEM, &excerpt, vec![], Some(512))

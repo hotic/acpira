@@ -721,11 +721,16 @@ impl AcpSession {
     c.turn_failure = None;
     c.phase.cancelling = None;
     c.phase.staging_prompt = None;
+    let should_title = origin == Origin::User
+      && plan_id.is_none()
+      && !accepted.compacting
+      && c.lineage.needs_prompt_title(c.state.title.as_deref(), &c.state.turns);
     c.state.turns.push(Turn::User(std::mem::take(&mut accepted.user_turn)));
-    let untitled = c.state.title.as_deref().is_none_or(|x| x.is_empty() || x == t("session.untitled"));
-    if origin == Origin::User && plan_id.is_none() && untitled {
-      let summary = summarize_prompt(text, &accepted.prepared.attachments);
-      c.state.title = Some(crate::util::tidy_title(&summary, TITLE_MAX));
+    if should_title {
+      let next = crate::util::tidy_title(&summarize_prompt(text, &accepted.prepared.attachments), TITLE_MAX);
+      if !next.is_empty() {
+        c.state.title = Some(next);
+      }
     }
     let started_at = now_ms();
     let activity = activity_of(&c.state.turns);

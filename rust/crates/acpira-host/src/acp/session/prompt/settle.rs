@@ -15,7 +15,7 @@ use crate::acp::session::queue::PromptSteerEnd;
 use crate::acp::session::turn_usage::prompt_usage_of;
 use crate::acp::session::{AcpSession, Core, num};
 use crate::acp::transcript::normalize::{apply_goal, apply_session_failure, end_turn_at, fail_turn};
-use crate::acp::transcript::title::{SUGGEST_TITLE_SYSTEM, title_excerpt};
+use crate::acp::transcript::title::{SUGGEST_TITLE_SYSTEM, is_title_user_turn, title_excerpt};
 use crate::acp::transport::rpc::RpcError;
 use crate::acp::vendors::antigravity::{self, GoalMarker, ReplyError};
 use crate::acp::vendors::{FailureLog, Vendor, claude_window, droid_usage, goal, kimi_failure, logged_failure, pi_failure, pi_usage};
@@ -367,28 +367,28 @@ impl AcpSession {
     self.after_prompt(auto, settled.stop);
   }
 
-  /// Name an external-agent session once after its first finished turn using the built-in fast model, when `autoTitle`
-  /// is on and the CLI did not send a `session_info_update` title of its own. Follows `sent_by` so SSH host sessions
-  /// driven from a client carrying its model settings use that client's fast model.
   fn maybe_auto_title(self: &Arc<Self>) {
-    if self.agent == crate::acp::agents::registry::SELF_AGENT_ID || !self.deps.policy.auto_title() {
-      return;
-    }
     let Some(home) = self.deps.data_home.clone() else { return };
+    let is_self = self.agent == crate::acp::agents::registry::SELF_AGENT_ID;
     let (excerpt, prompt_title, client) = {
       let mut c = self.core.lock();
-      if c.lineage.auto_title_tried {
+      let is_branch = c.lineage.is_branch();
+      let auto_allowed = if is_self { is_branch } else { self.deps.policy.auto_title() };
+      if !auto_allowed || c.lineage.auto_title_tried {
         return;
       }
+      if c.lineage.renamed || (!is_branch && c.lineage.agent_title_muted) || c.lineage.agent_titled {
+        c.lineage.auto_title_tried = true;
+        return;
+      }
+      let turns = c.lineage.title_turns(&c.state.turns);
+      let user_turns = turns.iter().filter(|t| is_title_user_turn(t)).count();
+      if user_turns == 0 {
+        return;
+      }
+      let excerpt = (user_turns == 1).then(|| title_excerpt(turns)).flatten();
       c.lineage.auto_title_tried = true;
-      if c.lineage.renamed || c.lineage.agent_title_muted || c.lineage.agent_titled {
-        return;
-      }
-      let user_turns = c.state.turns.iter().filter(|t| matches!(t, Turn::User(u) if u.auto != Some(true))).count();
-      if user_turns != 1 {
-        return;
-      }
-      let Some(excerpt) = title_excerpt(&c.state.turns) else { return };
+      let Some(excerpt) = excerpt else { return };
       (excerpt, c.state.title.clone(), self.settings_from())
     };
     let me = self.clone();

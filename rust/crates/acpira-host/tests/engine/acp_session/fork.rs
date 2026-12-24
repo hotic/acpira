@@ -479,3 +479,139 @@ async fn a_native_fork_reclaims_one_shot_lineage_after_empty_failure_and_skips_i
   assert!(!pi_wire.contains("Forked from acpira://session/") && !pi_wire.contains("acpira://lineage/"), "{pi_wire}");
   assert!(!pi_s.to_record().lineage_pending);
 }
+
+fn write_fast_provider(home: &std::path::Path, base_url: &str) {
+  std::fs::write(
+    home.join("providers.json"),
+    json!({
+      "version": 1,
+      "fastModel": "mock/m1",
+      "providers": [{
+        "id": "mock",
+        "name": "Mock",
+        "format": "openai-chat",
+        "baseUrl": base_url,
+        "models": [{ "id": "m1", "name": "Mock Fast", "context": 64000 }]
+      }]
+    })
+    .to_string(),
+  )
+  .unwrap();
+  std::fs::write(home.join("secrets.json"), json!({ "acpira.provider.mock": "sk-test" }).to_string()).unwrap();
+}
+
+fn parent_turns() -> Value {
+  json!([
+    { "role": "user", "text": "parent confidential topic" },
+    { "role": "agent", "blocks": [{ "type": "text", "markdown": "parent reply" }], "stop": "end_turn" },
+  ])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_branch_auto_titles_once_from_post_fork_turns_only() {
+  use acpira_agent::mock::{self, MockModel};
+
+  let fake = fake_or_skip!();
+  let server = MockModel::start();
+  let mut h = Harness::new(&fake, json!({}));
+  write_fast_provider(h.dir.path(), &server.base_url());
+  h.deps.data_home = Some(h.dir.path().to_path_buf());
+  h.deps.policy = Arc::new(TestPolicy { auto_title: true, ..TestPolicy::default() });
+
+  server.push(mock::text("Retry timeout fix"));
+  let branch_rec = fork_record(&h, parent_turns(), |r| {
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "root-id", "turnIndex": 1, "branchOf": "root-id" })).unwrap();
+    r.title = "Fork: parent confidential topic".into();
+  });
+  let branch = reopened(&h, branch_rec).await;
+  prompt(&branch, "branch retry timeout").await;
+  until(|| view(&branch)["title"] == "Retry timeout fix", 5000).await;
+
+  let reqs = server.requests();
+  assert_eq!(reqs.len(), 1);
+  let excerpt = reqs[0].body["messages"][1]["content"].as_str().unwrap();
+  assert!(excerpt.starts_with("User: branch retry timeout\n\n"), "{excerpt}");
+  assert!(!excerpt.contains("User: parent confidential topic"), "{excerpt}");
+  assert!(!excerpt.contains("Assistant: parent reply"), "{excerpt}");
+
+  prompt(&branch, "second branch turn").await;
+  assert_eq!(view(&branch)["title"], "Retry timeout fix");
+  assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_branch_manual_rename_beats_in_flight_auto_title() {
+  use acpira_agent::mock::{self, Gate, MockModel, Reply};
+
+  let fake = fake_or_skip!();
+  let server = MockModel::start();
+  let mut h = Harness::new(&fake, json!({}));
+  write_fast_provider(h.dir.path(), &server.base_url());
+  h.deps.data_home = Some(h.dir.path().to_path_buf());
+  h.deps.policy = Arc::new(TestPolicy { auto_title: true, ..TestPolicy::default() });
+
+  let gate = Gate::default();
+  server.push(Reply::Held(gate.clone(), Box::new(mock::text("Late generated title"))));
+  let raced_rec = fork_record(&h, parent_turns(), |r| {
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "root-id", "turnIndex": 1, "branchOf": "root-id" })).unwrap();
+    r.title = "Fork: parent confidential topic".into();
+  });
+  let raced = reopened(&h, raced_rec).await;
+  prompt(&raced, "raced branch task").await;
+  until(|| server.requests().len() == 1, 5000).await;
+  raced.rename("User custom title");
+  gate.open();
+  tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+  assert_eq!(view(&raced)["title"], "User custom title");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sibling_fork_never_triggers_host_auto_title() {
+  use acpira_agent::mock::MockModel;
+
+  let fake = fake_or_skip!();
+  let server = MockModel::start();
+  let mut h = Harness::new(&fake, json!({}));
+  write_fast_provider(h.dir.path(), &server.base_url());
+  h.deps.data_home = Some(h.dir.path().to_path_buf());
+  h.deps.policy = Arc::new(TestPolicy { auto_title: true, ..TestPolicy::default() });
+
+  let sibling_rec = fork_record(&h, parent_turns(), |r| {
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "root-id", "turnIndex": 1 })).unwrap();
+    r.title = "Fork: parent confidential topic".into();
+  });
+  let sibling = reopened(&h, sibling_rec).await;
+  prompt(&sibling, "sibling prompt").await;
+  tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+  assert_eq!(view(&sibling)["title"], "Fork: parent confidential topic");
+  assert!(server.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn builtin_agent_child_branch_auto_titles_when_external_auto_title_is_off() {
+  use acpira_agent::mock::{self, MockModel};
+  use acpira_host::acp::agents::registry::SELF_AGENT_ID;
+
+  let fake = fake_or_skip!();
+  let server = MockModel::start();
+  let mut h_self = Harness::for_agent(&fake, SELF_AGENT_ID, json!({}));
+  write_fast_provider(h_self.dir.path(), &server.base_url());
+  h_self.deps.data_home = Some(h_self.dir.path().to_path_buf());
+  h_self.deps.policy = Arc::new(TestPolicy { auto_title: false, ..TestPolicy::default() });
+
+  server.push(mock::text("Built-in branch summary"));
+  let self_branch_rec = fork_record(&h_self, parent_turns(), |r| {
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "root-id", "turnIndex": 1, "branchOf": "root-id" })).unwrap();
+    r.title = "Fork: parent confidential topic".into();
+  });
+  let self_branch = reopened(&h_self, self_branch_rec).await;
+  prompt(&self_branch, "builtin branch investigation").await;
+  until(|| view(&self_branch)["title"] == "Built-in branch summary", 5000).await;
+
+  let reqs = server.requests();
+  assert_eq!(reqs.len(), 1);
+  let excerpt = reqs[0].body["messages"][1]["content"].as_str().unwrap();
+  assert!(excerpt.starts_with("User: builtin branch investigation\n\n"), "{excerpt}");
+  assert!(!excerpt.contains("User: parent confidential topic"), "{excerpt}");
+  assert!(!excerpt.contains("Assistant: parent reply"), "{excerpt}");
+}
