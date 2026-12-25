@@ -224,6 +224,10 @@ export struct QuoteChip {
                 .fontColor($r('app.color.fg1'))
                 .maxLines(Cmp.quoteLines)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(t('quote.comment'))
+                .fontSize(Type.text3)
+                .fontColor($r('app.color.fg3'))
+                .margin({ top: Metrics.s2 })
               TextArea({ text: this.draft.staged[at]?.comment ?? '', placeholder: t('quote.commentPlaceholder') })
                 .fontSize(Type.text2)
                 .fontColor($r('app.color.fg_strong'))
@@ -233,7 +237,6 @@ export struct QuoteChip {
                 .padding(0)
                 .borderRadius(0)
                 .maxLines(Cmp.quoteCommentLines)
-                .margin({ top: Metrics.s1 })
                 .accessibilityText(t('quote.comment'))
                 .onChange((value: string) => this.comment(at, value))
             }

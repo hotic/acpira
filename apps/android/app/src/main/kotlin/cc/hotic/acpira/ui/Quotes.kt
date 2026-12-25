@@ -120,8 +120,9 @@ private fun QuoteCard(staged: List<Staged>, onStaged: (List<Staged>) -> Unit, on
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Metrics.s0_5)) {
           Text(t("quote.selected"), color = Palette.fg3, fontSize = Type.text3, lineHeight = Type.text3Line)
           Text(quote.text, color = Palette.fg1, fontSize = Type.text2, lineHeight = Type.text2Line, maxLines = QUOTE_LINES, overflow = TextOverflow.Ellipsis)
+          Text(t("quote.comment"), modifier = Modifier.padding(top = Metrics.s2), color = Palette.fg3, fontSize = Type.text3, lineHeight = Type.text3Line)
           // The comment as the field edits it; cleared, the quote goes out without one
-          Box(Modifier.padding(top = Metrics.s1)) {
+          Box {
             val comment = quote.comment.orEmpty()
             if (comment.isEmpty()) Text(t("quote.commentPlaceholder"), color = Palette.fg3, fontSize = Type.text2, lineHeight = Type.text2Line)
             BasicTextField(

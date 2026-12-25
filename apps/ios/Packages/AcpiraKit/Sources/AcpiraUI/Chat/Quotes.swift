@@ -395,17 +395,12 @@ private struct QuoteCard: View {
                   .foregroundStyle(Palette.fg1)
                   .lineLimit(5)
                   .fixedSize(horizontal: false, vertical: true)
-                if readOnly {
-                  // A sent quote shows its comment under a caption, as the desktop's receipt does
-                  if let note {
-                    Text(web: t("quote.comment"), paragraph: false).textStyle(TypeScale.text3).foregroundStyle(Palette.fg3)
-                      .padding(.top, Metrics.s2)
-                    Text(web: note)
-                      .textStyle(TypeScale.text2)
-                      .foregroundStyle(Palette.fg1)
-                      .fixedSize(horizontal: false, vertical: true)
-                  }
-                } else {
+                if !readOnly || note != nil {
+                  Text(web: t("quote.comment"), paragraph: false).textStyle(TypeScale.text3).foregroundStyle(Palette.fg3)
+                    .padding(.top, Metrics.s2)
+                    .accessibilityHidden(!readOnly)
+                }
+                if !readOnly {
                   TextField(text: comment(at), axis: .vertical) {
                     Text(web: t("quote.commentPlaceholder")).foregroundStyle(Palette.fg3)
                   }
@@ -413,7 +408,11 @@ private struct QuoteCard: View {
                   .foregroundStyle(Palette.fgStrong)
                   .lineLimit(1...4)
                   .accessibilityLabel(Text(web: t("quote.comment")))
-                  .padding(.top, Metrics.s1)
+                } else if let note {
+                  Text(web: note)
+                    .textStyle(TypeScale.text2)
+                    .foregroundStyle(Palette.fg1)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
               }
               .frame(maxWidth: .infinity, alignment: .leading)
