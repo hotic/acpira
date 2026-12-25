@@ -269,9 +269,9 @@ struct SessionListScreen: View {
               divider: i < entries.count - 1 && group.caption == nil && !pinEnd && branch == nil && !nextIsBranch,
               branchLine: branch, branchRoot: root, projects: projects)
           if pinEnd { PinRule() }
-        case .branchMore(let rootId, let more, let line):
-          let bKey = "branch:\(rootId)"
-          MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false, branchLine: line) {
+        case .branchMore(let more, let line):
+          let bKey = "branch:\(line.rootId)"
+          MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false, branchLine: line, onToggleBranch: toggleBranchFold) {
             if closeSwipe() { return }
             withAnimation(Motion.ease) { moreShown[bKey] = more.count == 0 ? nil : (moreShown[bKey] ?? 0) + Self.morePage }
           }
@@ -482,9 +482,9 @@ struct SessionListScreen: View {
           row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, nested: true, branchLine: branch, branchRoot: root, projects: projects)
             .modifier(zone(false))
             .dropMarks(hot: false, insert: entry.id == lastRow ? tail : nil)
-        case .branchMore(let rootId, let more, let line):
-          let bKey = "branch:\(rootId)"
-          MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: true, branchLine: line) {
+        case .branchMore(let more, let line):
+          let bKey = "branch:\(line.rootId)"
+          MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: true, branchLine: line, onToggleBranch: toggleBranchFold) {
             if closeSwipe() { return }
             withAnimation(Motion.ease) { moreShown[bKey] = more.count == 0 ? nil : (moreShown[bKey] ?? 0) + Self.morePage }
           }
@@ -522,9 +522,9 @@ struct SessionListScreen: View {
           switch entry {
           case .session(let s, let branch, let root):
             row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, branchLine: branch, branchRoot: root, projects: projects)
-          case .branchMore(let rootId, let more, let line):
-            let bKey = "branch:\(rootId)"
-            MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false, branchLine: line) {
+          case .branchMore(let more, let line):
+            let bKey = "branch:\(line.rootId)"
+            MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false, branchLine: line, onToggleBranch: toggleBranchFold) {
               if closeSwipe() { return }
               withAnimation(Motion.ease) { moreShown[bKey] = more.count == 0 ? nil : (moreShown[bKey] ?? 0) + Self.morePage }
             }
@@ -571,7 +571,7 @@ struct SessionListScreen: View {
                    branchLine: BranchLine? = nil, branchRoot: BranchRootMeta? = nil, snippet: String? = nil, terms: [String] = [], projects: [String]) -> some View {
     SessionRow(session: s, agentName: model.agent(s.agent).name, place: place, time: time, divider: divider,
                nested: nested, branchLine: branchLine, branchRoot: branchRoot,
-               onToggleBranch: branchRoot != nil ? { toggleBranchFold(s.id) } : nil,
+               onToggleBranch: toggleBranchFold,
                snippet: snippet, terms: terms,
                exact: filters.matchCase == true, markTitle: filters.source == nil,
                // The sidebar marks the chat currently displayed beside it

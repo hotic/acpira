@@ -63,16 +63,14 @@ export class SessionListRows {
   }
 }
 
-/** Position of a single-level fork branch row on its root's vertical trunk */
+/** The gutter folds the displayed root, even when the immediate parent is another child. */
 export class BranchLine {
-  first: boolean = false;
-  last: boolean = false;
-  parentTall: boolean = false;
+  rootId: string;
+  last: boolean;
 
-  constructor(first: boolean, last: boolean, parentTall: boolean = false) {
-    this.first = first;
+  constructor(rootId: string, last: boolean) {
+    this.rootId = rootId;
     this.last = last;
-    this.parentTall = parentTall;
   }
 }
 
@@ -235,7 +233,6 @@ export function groupForkBranches(sessions: SessionSummary[], projectOf?: (cwd: 
 export class ProjectBranchEntry {
   kind: string = 'session';
   session: SessionSummary | undefined = undefined;
-  rootId: string = '';
   rest: SessionSummary[] = [];
   branch: BranchLine | undefined = undefined;
   branchRoot: BranchRootMeta | undefined = undefined;
@@ -267,8 +264,7 @@ function flattenForkGroupEntries(
   groups: ForkGroup[],
   branchExtra: Map<string, number>,
   activeId: string | undefined,
-  foldedBranches?: Set<string>,
-  parentTall: boolean = false
+  foldedBranches?: Set<string>
 ): ProjectBranchEntry[] {
   const out: ProjectBranchEntry[] = [];
   for (let gi = 0; gi < groups.length; gi++) {
@@ -302,15 +298,14 @@ function flattenForkGroupEntries(
       const be = new ProjectBranchEntry();
       be.kind = 'session';
       be.session = bPage.rows[bi];
-      be.branch = new BranchLine(bi === 0, bi === total - 1, parentTall);
+      be.branch = new BranchLine(g.root.id, bi === total - 1);
       out.push(be);
     }
     if (bPage.canFold) {
       const me = new ProjectBranchEntry();
       me.kind = 'branchMore';
-      me.rootId = g.root.id;
       me.rest = bPage.rest;
-      me.branch = new BranchLine(bPage.rows.length === 0, true, parentTall);
+      me.branch = new BranchLine(g.root.id, true);
       out.push(me);
     }
   }
@@ -340,7 +335,7 @@ export function flatBranchEntries(
       return e;
     });
   }
-  return flattenForkGroupEntries(groupForkBranches(sessions, projectOf), branchExtra, activeId, foldedBranches, true);
+  return flattenForkGroupEntries(groupForkBranches(sessions, projectOf), branchExtra, activeId, foldedBranches);
 }
 
 /** Whole-tree outer cut + per-root branch cap (`BRANCH_CAP = 2`) mirroring `ForkBranchTree.tsx` */

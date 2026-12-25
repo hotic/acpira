@@ -75,8 +75,8 @@ class SessionListRows(sessions: List<SessionSummary>, cut: Int, extra: Int, acti
   }
 }
 
-/** Position of a single-level fork branch row on its root's vertical trunk */
-data class BranchLine(val first: Boolean, val last: Boolean, val parentTall: Boolean = false)
+/** The gutter folds the displayed root, even for a fork whose immediate parent is another child. */
+data class BranchLine(val rootId: String, val last: Boolean)
 
 /** One root session with its single-level sub-branches (`packages/ui/chat/forkBranches.ts`) */
 class ForkGroup(val root: SessionSummary, val branches: List<SessionSummary>) {
@@ -210,8 +210,8 @@ sealed interface ProjectListEntry {
     override val id: String get() = session.id
   }
 
-  data class BranchMore(val rootId: String, val rest: List<SessionSummary>, val line: BranchLine) : ProjectListEntry {
-    override val id: String get() = "branch-more:$rootId"
+  data class BranchMore(val rest: List<SessionSummary>, val line: BranchLine) : ProjectListEntry {
+    override val id: String get() = "branch-more:${line.rootId}"
   }
 }
 
@@ -241,7 +241,6 @@ fun flattenForkGroupEntries(
   branchExtra: Map<String, Int>,
   activeId: String?,
   foldedBranches: Set<String> = emptySet(),
-  parentTall: Boolean = false,
 ): List<ProjectListEntry> {
   val out = ArrayList<ProjectListEntry>(groups.size * 2)
   for (g in groups) {
@@ -257,10 +256,10 @@ fun flattenForkGroupEntries(
     val page = cutBranchTail(g.branches, branchExtra[bKey] ?: 0, activeId)
     val total = page.rows.size + if (page.canFold) 1 else 0
     page.rows.forEachIndexed { i, b ->
-      out.add(ProjectListEntry.Session(b, branch = BranchLine(first = i == 0, last = i == total - 1, parentTall = parentTall)))
+      out.add(ProjectListEntry.Session(b, branch = BranchLine(g.root.id, last = i == total - 1)))
     }
     if (page.canFold) {
-      out.add(ProjectListEntry.BranchMore(g.root.id, page.rest, BranchLine(first = page.rows.isEmpty(), last = true, parentTall = parentTall)))
+      out.add(ProjectListEntry.BranchMore(page.rest, BranchLine(g.root.id, last = true)))
     }
   }
   return out
@@ -275,7 +274,7 @@ fun flatBranchEntries(
   projectOf: (String) -> String,
 ): List<ProjectListEntry> {
   if (sessions.none { it.branchOf != null }) return sessions.map { ProjectListEntry.Session(it, branch = null) }
-  return flattenForkGroupEntries(groupForkBranches(sessions, projectOf), branchExtra, activeId, foldedBranches, parentTall = true)
+  return flattenForkGroupEntries(groupForkBranches(sessions, projectOf), branchExtra, activeId, foldedBranches)
 }
 
 /** Whole-tree outer cut + per-root branch cap (`BRANCH_CAP = 2`) mirroring `ForkBranchTree.tsx` */

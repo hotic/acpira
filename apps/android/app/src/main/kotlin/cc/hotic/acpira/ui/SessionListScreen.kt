@@ -618,10 +618,10 @@ private class ListScene(
             if (pinEnd) item(key = "pinEnd:${group.id}", contentType = "pinRule") { PinRule() }
           }
           is ProjectListEntry.BranchMore -> {
-            val bKey = "branch:${entry.rootId}"
+            val bKey = "branch:${entry.line.rootId}"
             val moreSummary = MoreSummary.of(entry.rest)
             item(key = "${group.id}:${entry.id}", contentType = "more") {
-              MoreRow(moreSummary, nameOf = model::agentName, tag = "more.$bKey", nested = false, branchLine = entry.line) {
+              MoreRow(moreSummary, nameOf = model::agentName, tag = "more.$bKey", nested = false, branchLine = entry.line, onToggleBranch = ::toggleBranch) {
                 if (!closeSwipe()) onMore(bKey, if (moreSummary.count == 0) null else (moreShown[bKey] ?: 0) + MORE_PAGE)
               }
             }
@@ -808,10 +808,10 @@ private class ListScene(
           modifier = Modifier.animateItem().then(zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null)))
       }
       is ProjectListEntry.BranchMore -> item(key = "p:$cwd:${entry.id}", contentType = "more") {
-        val bKey = "branch:${entry.rootId}"
+        val bKey = "branch:${entry.line.rootId}"
         val bExtra = moreShown[bKey] ?: 0
         val summary = MoreSummary.of(entry.rest)
-        MoreRow(summary, model::agentName, tag = "more:$bKey", nested = true, branchLine = entry.line,
+        MoreRow(summary, model::agentName, tag = "more:$bKey", nested = true, branchLine = entry.line, onToggleBranch = ::toggleBranch,
           modifier = Modifier.animateItem().then(zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null))) {
           if (!closeSwipe()) onMore(bKey, if (summary.count == 0) null else bExtra + MORE_PAGE)
         }
@@ -842,10 +842,10 @@ private class ListScene(
         SessionItem(entry.session, null, time.format(entry.session.updatedAt), divider = false, branchLine = entry.branch, branchRoot = entry.root, modifier = Modifier.animateItem())
       }
       is ProjectListEntry.BranchMore -> item(key = "c:${entry.id}", contentType = "more") {
-        val bKey = "branch:${entry.rootId}"
+        val bKey = "branch:${entry.line.rootId}"
         val bExtra = moreShown[bKey] ?: 0
         val summary = MoreSummary.of(entry.rest)
-        MoreRow(summary, model::agentName, nested = false, branchLine = entry.line, tag = "more:$bKey", modifier = Modifier.animateItem()) {
+        MoreRow(summary, model::agentName, nested = false, branchLine = entry.line, onToggleBranch = ::toggleBranch, tag = "more:$bKey", modifier = Modifier.animateItem()) {
           if (!closeSwipe()) onMore(bKey, if (summary.count == 0) null else bExtra + MORE_PAGE)
         }
       }
@@ -874,7 +874,7 @@ private class ListScene(
         SessionRow(
           s, agentName = model.agentName(s.agent), place = place, time = time, divider = divider, nested = nested,
           branchLine = branchLine, branchRoot = branchRoot,
-          onToggleBranch = if (branchRoot != null) { { if (!closeSwipe()) onToggleBranchFold(s.id) } } else null,
+          onToggleBranch = ::toggleBranch,
           snippet = snippet?.ifEmpty { null }, terms = answer?.literals?.get(s.id)?.let { listOf(it) } ?: request.terms, exact = request.exact,
           // The sidebar marks the chat open beside it (activeId is null on phones, never observing model.path)
           active = activeId == s.id,
@@ -896,6 +896,10 @@ private class ListScene(
 
   /** The by-project view, where rows drag (the other views have no project to drop on) */
   private val filing get() = byProject
+
+  private fun toggleBranch(rootId: String) {
+    if (!closeSwipe()) onToggleBranchFold(rootId)
+  }
 
   /** Puts a swiped row back; true when one stood open, so the tap that did it does nothing else */
   private fun closeSwipe(): Boolean {

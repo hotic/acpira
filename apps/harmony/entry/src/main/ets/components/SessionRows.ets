@@ -2,7 +2,7 @@ import { SessionSection, SessionSummary } from '../wire/Wire';
 import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
-import { BranchRootMeta, Pressing, remoteAlias, searchParts, sessionTimeSample, stripForkPrefix } from '../store/SessionLogic';
+import { BranchLine, BranchRootMeta, Pressing, remoteAlias, searchParts, sessionTimeSample, stripForkPrefix } from '../store/SessionLogic';
 import { AgentMark, Lucide } from './Glyphs';
 import { StateMark } from './StateMark';
 import { SessionMenu } from './SessionMenu';
@@ -52,17 +52,14 @@ export struct SessionRowItem {
   @Param exact: boolean = false;
   @Param divider: boolean = false;
   @Param nested: boolean = false;
-  @Param isBranch: boolean = false;
-  @Param branchFirst: boolean = false;
-  @Param branchLast: boolean = false;
-  @Param branchParentTall: boolean = false;
+  @Param branch: BranchLine | undefined = undefined;
   @Param branchRoot: BranchRootMeta | undefined = undefined;
   @Param active: boolean = false;
 
   /** A finger is down on the row */
   @Local pressed: boolean = false;
   @Event onOpen: (id: string) => void = () => {};
-  @Event onToggleBranch: () => void = () => {};
+  @Event onToggleBranch: (rootId: string) => void = () => {};
 
   @Builder
   menu() {
@@ -74,88 +71,126 @@ export struct SessionRowItem {
   }
 
   private displayTitle(): string {
-    if (!this.isBranch) {
+    if (this.branch === undefined) {
       return this.session.title;
     }
     return stripForkPrefix(this.session.title, t('session.forkTitle', new Map<string, string>([['title', '']])));
   }
 
+  private leading(): number {
+    return Metrics.pad + (this.nested ? ListMetrics.nest : 0);
+  }
+
+  private rowHeight(): number {
+    if (this.branch !== undefined) return Metrics.row;
+    return this.place === undefined && this.snippet === undefined ? ListMetrics.sheetRow : ListMetrics.sessionRow;
+  }
+
+  private toggleLabel(): string {
+    return this.branchRoot?.folded === true ?
+      t('session.showMore', new Map<string, string>([['n', `${this.branchRoot.count}`]])) : t('session.showLess');
+  }
+
+  private toggleInset(): number {
+    if (this.branchRoot?.folded === true) return Metrics.pad;
+    const hasState = this.session.state !== undefined && this.session.state.length > 0;
+    const stateWidth = hasState ? ListMetrics.stateSlot + (this.time === undefined ? 0 : Metrics.s2) : 0;
+    return Metrics.barCtl - stateWidth;
+  }
+
+  @Builder
+  metadata() {
+    if (this.branchRoot?.mark !== undefined) {
+      StateMark({ state: this.branchRoot.mark.state, unread: this.branchRoot.mark.unread, motion: this.model.motion })
+    } else if (this.session.state !== undefined && this.session.state.length > 0) {
+      StateMark({ state: this.session.state, unread: this.session.unread === true, motion: this.model.motion })
+    }
+    if (this.branchRoot?.folded === true) {
+      Row({ space: 3 }) {
+        Lucide({ name: 'gitBranch', tint: $r('app.color.fg2'), extent: 11 })
+        Text(`${this.branchRoot.count}`)
+          .fontSize(Type.text3)
+          .fontColor($r('app.color.fg2'))
+          .fontFeature('"tnum" on')
+          .maxLines(1)
+      }
+      .height(22)
+      .padding({ left: ListMetrics.s1_5, right: ListMetrics.s1_5 })
+      .backgroundColor($r('app.color.chip'))
+      .borderRadius(Metrics.rSm)
+    }
+    if (this.time !== undefined) {
+      Stack({ alignContent: Alignment.End }) {
+        Text(sessionTimeSample(currentLocale(), true))
+          .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+        Text(sessionTimeSample(currentLocale(), false))
+          .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+        Text(this.time)
+          .fontSize(Type.text3)
+          .fontColor($r('app.color.fg3'))
+          .fontFeature('"tnum" on')
+          .maxLines(1)
+      }
+    }
+  }
+
+  @Builder
+  agentMark() {
+    Stack() {
+      AgentMark({ agent: this.session.agent, name: this.model.agentName(this.session.agent), tint: $r('app.color.fg2'), extent: Metrics.rowMark })
+    }
+    .width(Metrics.lead)
+    .alignContent(Alignment.Start)
+  }
+
   build() {
     Stack({ alignContent: Alignment.Start }) {
-      if (this.isBranch) {
-        ForkBranchGuide({
-          baseLeading: Metrics.pad + (this.nested ? ListMetrics.nest : 0),
-          first: this.branchFirst,
-          last: this.branchLast,
-          parentTall: this.branchParentTall
-        })
+      if (this.active) {
+        Row() {
+          Column()
+            .height(this.rowHeight())
+            .layoutWeight(1)
+            .borderRadius(Metrics.rLg)
+            .backgroundColor($r('app.color.active'))
+        }
+        .padding({ left: Metrics.s2, right: Metrics.s2 })
+        .width('100%')
       }
-      Column() {
-        Row({ space: Metrics.gap }) {
-          // The bare mark; its column starts the slot, so the ink stands on the title's and captions' edge
-          Stack() {
-            AgentMark({ agent: this.session.agent, name: this.model.agentName(this.session.agent), tint: $r('app.color.fg2'), extent: Metrics.rowMark })
-          }
-          .width(Metrics.lead)
-          .alignContent(Alignment.Start)
-          Column({ space: ListMetrics.s0_5 }) {
+      // Sibling buttons keep the fold gesture out of the chat's click handler.
+      Row() {
+        if (this.branch !== undefined) {
+          ForkBranchGuide({ line: this.branch, nested: this.nested, onFold: this.onToggleBranch })
+        }
+        if (this.branchRoot !== undefined) {
+          Stack({ alignContent: Alignment.Start }) {
             Row() {
+              this.agentMark()
+            }
+            .padding({ left: this.leading(), right: Metrics.gap })
+            if (!this.branchRoot.folded) {
+              Column()
+                .width(ListMetrics.s0_5)
+                .height((this.rowHeight() - Metrics.rowMark) / 2)
+                .backgroundColor($r('app.color.line_strong'))
+                .position({ x: this.leading() + (Metrics.rowMark - ListMetrics.s0_5) / 2, y: (this.rowHeight() + Metrics.rowMark) / 2 })
+            }
+          }
+          .height(this.rowHeight())
+          .accessibilityText(this.toggleLabel())
+          .onClick(() => this.onToggleBranch(this.session.id))
+        }
+        Row({ space: Metrics.gap }) {
+          if (this.branchRoot === undefined) {
+            this.agentMark()
+          }
+          Column({ space: ListMetrics.s0_5 }) {
+            Row({ space: Metrics.s2 }) {
               Row() {
                 marked(this.displayTitle(), this.terms, this.exact, Type.text1, $r('app.color.fg_strong'), 1)
               }
               .layoutWeight(1)
-              // Mobile Variant A fold toggle: quiet chevron while expanded, `⑂ N` chip while folded
-              if (this.branchRoot !== undefined) {
-                Row({ space: 3 }) {
-                  if (this.branchRoot.folded) {
-                    Lucide({ name: 'gitBranch', tint: $r('app.color.fg2'), extent: 11 })
-                    Text(`${this.branchRoot.count}`)
-                      .fontSize(Type.text3)
-                      .fontColor($r('app.color.fg2'))
-                      .fontFeature('"tnum" on')
-                      .maxLines(1)
-                  } else {
-                    Lucide({ name: 'chevronDown', tint: $r('app.color.fg3'), extent: 12 })
-                  }
-                }
-                .height(22)
-                .padding({ left: this.branchRoot.folded ? 6 : 5, right: this.branchRoot.folded ? 6 : 5 })
-                .margin({ left: Metrics.s1 })
-                .backgroundColor(this.branchRoot.folded ? $r('app.color.chip') : Color.Transparent)
-                .borderRadius(Metrics.rSm)
-                .alignItems(VerticalAlign.Center)
-                .onClick(() => this.onToggleBranch())
-              }
-              // State mark sits before the time, as on the desktop, so times stay flush with the trailing edge
-              if (this.branchRoot !== undefined && this.branchRoot.folded && this.branchRoot.mark !== undefined) {
-                Stack() {
-                  StateMark({ state: this.branchRoot.mark.state, unread: this.branchRoot.mark.unread, motion: this.model.motion })
-                }
-                .width(ListMetrics.stateSlot)
-                .height(ListMetrics.stateSlot)
-                .margin({ left: Metrics.s2 })
-              } else if (this.session.state !== undefined && this.session.state.length > 0) {
-                Stack() {
-                  StateMark({ state: this.session.state, unread: this.session.unread === true, motion: this.model.motion })
-                }
-                .width(ListMetrics.stateSlot)
-                .height(ListMetrics.stateSlot)
-                .margin({ left: Metrics.s2 })
-              }
-              if (this.time !== undefined) {
-                // Reserves the locale's widest short time / month-day width so leading state marks sit on one vertical rail
-                Stack({ alignContent: Alignment.End }) {
-                  Text(sessionTimeSample(currentLocale(), true))
-                    .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
-                  Text(sessionTimeSample(currentLocale(), false))
-                    .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
-                  Text(this.time)
-                    .fontSize(Type.text3)
-                    .fontColor($r('app.color.fg3'))
-                    .fontFeature('"tnum" on')
-                    .maxLines(1)
-                }
-                .margin({ left: Metrics.s2 })
+              if (this.branchRoot === undefined) {
+                this.metadata()
               }
             }
             .width('100%')
@@ -177,18 +212,27 @@ export struct SessionRowItem {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
         }
-        .constraintSize({ minHeight: this.isBranch ? 40 : (this.place === undefined && this.snippet === undefined ? ListMetrics.sheetRow : ListMetrics.sessionRow) })
+        .constraintSize({ minHeight: this.rowHeight() })
         .padding({
-          left: Metrics.pad - Metrics.s2 + (this.nested ? ListMetrics.nest : 0) + (this.isBranch ? Metrics.lead + Metrics.gap : 0),
-          right: Metrics.pad - Metrics.s2,
+          left: this.branch !== undefined || this.branchRoot !== undefined ? 0 : this.leading(),
+          right: this.branchRoot !== undefined ? 0 : Metrics.pad,
           top: this.snippet === undefined ? 0 : Metrics.s2, bottom: this.snippet === undefined ? 0 : Metrics.s2
         })
-        .width('100%')
-        // The sidebar's open chat: the desktop column's fill, rounded and held in from both edges
-        .borderRadius(Metrics.rLg)
-        .backgroundColor(this.active ? $r('app.color.active') : Color.Transparent)
+        .layoutWeight(1)
+        .onClick(() => {
+          this.pressed = false;
+          this.onOpen(this.session.id);
+        })
+        if (this.branchRoot !== undefined) {
+          Row({ space: Metrics.s2 }) {
+            this.metadata()
+          }
+          .height(this.rowHeight())
+          .padding({ left: this.toggleInset(), right: Metrics.pad })
+          .accessibilityText(this.toggleLabel())
+          .onClick(() => this.onToggleBranch(this.session.id))
+        }
       }
-      .padding({ left: Metrics.s2, right: Metrics.s2 })
       .width('100%')
     }
     .id(`session:${this.session.id}`)
@@ -205,10 +249,6 @@ export struct SessionRowItem {
       } else if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
         this.pressed = false;
       }
-    })
-    .onClick(() => {
-      this.pressed = false;
-      this.onOpen(this.session.id);
     })
     .bindContextMenu(this.menu(), ResponseType.LongPress, {
       preview: MenuPreviewMode.NONE, enableArrow: false, backgroundColor: Color.Transparent, backgroundBlurStyle: BlurStyle.NONE
@@ -475,69 +515,43 @@ export struct SectionCaptionHeader {
   }
 }
 
-/**
- * Single-level rounded L-shaped trunk and fading elbow matching desktop `.branch-tree.fork-tree`.
- * Drawn with ArkUI layout primitives so dark and light themes read `$r('app.color.line_strong')` directly.
- */
+/** Every child owns its gutter up to the next mark. Only the final segment fades. */
 @ComponentV2
 export struct ForkBranchGuide {
-  @Param baseLeading: number = Metrics.pad;
-  @Param first: boolean = false;
-  @Param last: boolean = false;
-  @Param parentTall: boolean = false;
+  @Require @Param line: BranchLine;
+  @Param nested: boolean = false;
+  @Event onFold: (rootId: string) => void = () => {};
 
-  private topReach(): number {
-    if (!this.first) return 0;
-    const parentH = this.parentTall ? ListMetrics.sessionRow : ListMetrics.sheetRow;
-    return Math.max(0, (parentH - Metrics.rowMark) / 2 - 4);
+  private leading(): number {
+    return Metrics.pad + (this.nested ? ListMetrics.nest : 0);
   }
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      // Quiet 2vp vertical thread rail dropping from right beneath the parent mark, fading in at top and softly out at tail
-      Stack({ alignContent: Alignment.TopStart }) {
+      Stack() {
         Column()
-          .width(2)
+          .width('100%')
           .height('100%')
-          .borderRadius(1)
           .backgroundColor($r('app.color.line_strong'))
-        if (this.first && this.last) {
+        if (this.line.last) {
           Column()
             .width('100%')
             .height('100%')
             .linearGradient({
               angle: 180,
-              colors: [[Color.Transparent, 0.0], [Color.Black, 0.28], [Color.Black, 0.68], [Color.Transparent, 1.0]]
-            })
-            .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
-        } else if (this.first) {
-          Column()
-            .width('100%')
-            .height('100%')
-            .linearGradient({
-              angle: 180,
-              colors: [[Color.Transparent, 0.0], [Color.Black, 0.3], [Color.Black, 1.0]]
-            })
-            .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
-        } else if (this.last) {
-          Column()
-            .width('100%')
-            .height('100%')
-            .linearGradient({
-              angle: 180,
-              colors: [[Color.Black, 0.0], [Color.Black, 0.58], [Color.Transparent, 1.0]]
+              colors: [[Color.Black, 0.0], [Color.Black, 1 - Metrics.pad / Metrics.row], [Color.Transparent, 1.0]]
             })
             .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
         }
       }
-      .width(2)
-      .height(this.last ? (38 + this.topReach()) : (40 + this.topReach()))
-      .position({ x: this.baseLeading + Metrics.rowMark / 2 - 1, y: -this.topReach() })
+      .width(ListMetrics.s0_5)
+      .height(Metrics.row)
+      .position({ x: this.leading() + (Metrics.rowMark - ListMetrics.s0_5) / 2, y: 0 })
       .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
     }
-    .width(this.baseLeading + Metrics.lead + Metrics.gap)
-    .height('100%')
-    .clip(false)
-    .hitTestBehavior(HitTestMode.None)
+    .width(this.leading() + Metrics.lead + Metrics.gap)
+    .height(Metrics.row)
+    .accessibilityText(t('session.showLess'))
+    .onClick(() => this.onFold(this.line.rootId))
   }
 }

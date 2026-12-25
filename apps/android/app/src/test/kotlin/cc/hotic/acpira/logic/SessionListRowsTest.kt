@@ -8,6 +8,25 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SessionListRowsTest {
+  @Test fun nestedForkAndMoreGuttersFoldTheVisibleRootAndKeepItsWaitingMark() {
+    val sessions = listOf(
+      SessionSummary("nested", branchOf = "child", state = SessionState.waiting),
+      SessionSummary("child", branchOf = "root"),
+      SessionSummary("older", branchOf = "root"),
+      SessionSummary("root"), SessionSummary("other"),
+    )
+    fun rows(folded: Set<String>) = flatBranchEntries(sessions, emptyMap(), null, folded) { it }
+    val open = rows(emptySet())
+    assertEquals(listOf("root", "nested", "child", "branch-more:root", "other"), open.map { it.id })
+    val gutter = requireNotNull((open[1] as ProjectListEntry.Session).branch)
+    val more = (open[3] as ProjectListEntry.BranchMore).line
+    for (target in listOf(gutter.rootId, more.rootId)) {
+      val closed = rows(setOf(target))
+      assertEquals(listOf("root", "other"), closed.map { it.id })
+      assertEquals(SessionState.waiting, (closed.first() as ProjectListEntry.Session).root?.state)
+    }
+  }
+
   @Test fun pagingKeepsAttentionAndTheActiveSessionBeyondTheLiveCap() {
     val head = SessionSummary("head")
     val more = SessionSummary("more")

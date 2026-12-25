@@ -13,6 +13,31 @@ import Testing
     return result
   }
 
+  @Test func nestedForkAndMoreGuttersFoldTheVisibleRootAndKeepItsWaitingMark() throws {
+    var child = session("child")
+    child.branchOf = "root"
+    var nested = session("nested", state: .waiting)
+    nested.branchOf = child.id
+    var older = session("older")
+    older.branchOf = "root"
+    let sessions = [nested, child, older, session("root"), session("other")]
+    func rows(_ folded: Set<String>) -> [ProjectListEntry] {
+      flatBranchEntries(sessions, branchExtra: [:], activeId: nil, sending: [], foldedBranches: folded, projectOf: { $0 })
+    }
+    let open = rows([])
+    try #require(open.map(\.id) == ["root", "nested", "child", "branch-more:root", "other"])
+    guard case .session(_, let gutter?, _) = open[1], case .branchMore(_, let more) = open[3] else {
+      Issue.record("Expected a nested fork and a paged tail")
+      return
+    }
+    for target in [gutter.rootId, more.rootId] {
+      let closed = rows([target])
+      try #require(closed.map(\.id) == ["root", "other"])
+      guard case .session(_, _, let root?) = closed[0] else { Issue.record("Missing folded root"); return }
+      #expect(root.mark?.state == .waiting)
+    }
+  }
+
   @Test func keepsLiveAttentionAndActiveRowsWithoutUnfoldingOlderIdleRows() {
     let sessions = (0..<5).map { session("recent\($0)") } + [
       session("idle"), session("working", state: .working), session("background", state: .background),

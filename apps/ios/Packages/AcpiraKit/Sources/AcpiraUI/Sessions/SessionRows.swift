@@ -250,9 +250,9 @@ struct SessionRow<Items: View>: View {
   var nested = false
   /// Single-level fork sub-branch under its root session
   var branchLine: BranchLine? = nil
-  /// Present on a root row that has visible sub-branches: offers a compact trailing fold/expand toggle
+  /// A root folds from its agent mark or trailing metadata. Only the title area opens the chat.
   var branchRoot: BranchRootMeta? = nil
-  var onToggleBranch: (() -> Void)? = nil
+  var onToggleBranch: (String) -> Void
   /// A search's content hit: the text around the match, a line of its own under the place
   var snippet: String?
   /// A search's terms, marked in the title and the snippet
@@ -267,90 +267,72 @@ struct SessionRow<Items: View>: View {
   @Environment(\.sendingSessions) private var sending
 
   var body: some View {
-    let minH = branchLine != nil ? 40 : (place == nil && snippet == nil ? Metrics.sheetRow : Metrics.sessionRow)
+    let minH = branchLine != nil ? Metrics.row : (place == nil && snippet == nil ? Metrics.sheetRow : Metrics.sessionRow)
     let rowLeading = (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead + Metrics.gap : 0)
     Group {
-      if let root = branchRoot, let onToggleBranch {
-        HStack(alignment: .center, spacing: 0) {
-          Button(action: onSelect) {
-            HStack(alignment: .center, spacing: Metrics.gap) {
-              VendorMark(brand: session.agent, name: agentName, size: Metrics.rowMark, fit: true)
-                .foregroundStyle(Palette.fg2)
-                .frame(width: Metrics.rowMark, height: Metrics.lead)
-                .frame(width: Metrics.lead, alignment: .leading)
-              VStack(alignment: .leading, spacing: Metrics.s0_5) {
-                Text(marked(session.title, terms: markTitle ? terms : [], size: TypeScale.field.size, exact: exact)).lineLimit(1).truncationMode(.tail)
-                  .textStyle(TypeScale.field)
-                  .foregroundStyle(Palette.fgStrong)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                if let place {
-                  Text(web: place, paragraph: false).lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textStyle(TypeScale.text3)
-                    .foregroundStyle(Palette.fg3)
-                }
-                if let snippet {
-                  Text(marked(snippet, terms: terms, size: TypeScale.text3.size, exact: exact)).lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textStyle(TypeScale.text3)
-                    .foregroundStyle(Palette.fg2)
+      if let root = branchRoot {
+        let toggle = { onToggleBranch(session.id) }
+        let label = root.folded ? t("session.showMore", ["n": String(root.count)]) : t("session.showLess")
+        let leading = Metrics.pad + rowLeading
+        let hasState = session.state != nil && session.state != .unknown
+        let stateWidth = hasState ? Metrics.stateSlot + (time == nil ? 0 : Metrics.s2) : 0
+        HStack(spacing: 0) {
+          Button(action: toggle) {
+            agentMark
+              .padding(.leading, leading)
+              .padding(.trailing, Metrics.gap)
+              .frame(minHeight: minH)
+              .overlay(alignment: .bottomLeading) {
+                if !root.folded {
+                  // Draw inside the parent: a lazy child cannot reliably paint across a swipe boundary.
+                  Rectangle().fill(Palette.lineStrong)
+                    .frame(width: Metrics.s0_5, height: (minH - Metrics.rowMark) / 2)
+                    .padding(.leading, leading + (Metrics.rowMark - Metrics.s0_5) / 2)
                 }
               }
+              .contentShape(Rectangle())
+          }
+          .accessibilityLabel(Text(web: label))
+
+          Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: Metrics.s0_5) {
+              title
+              subtitles
             }
-            .padding(.leading, Metrics.pad + rowLeading)
-            .padding(.trailing, Metrics.s1)
-            .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
             .frame(maxWidth: .infinity, minHeight: minH, alignment: .leading)
             .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
 
-          // Mobile Variant A fold toggle: quiet chevron while expanded; chip `⑂ N` while folded
-          Button(action: onToggleBranch) {
-            HStack(spacing: 3) {
-              if root.folded {
-                Icon(.gitBranch, size: 11)
-                Text(verbatim: "\(root.count)")
-                  .textStyle(TypeScale.text3)
-                  .monospacedDigit()
-              } else {
-                Icon(.chevronDown, size: 12)
+          // Keep the former chevron and the space beside the count inside the same full-height target.
+          Button(action: toggle) {
+            HStack(spacing: Metrics.s2) {
+              if root.folded, let mark = root.mark {
+                StateMark(state: mark.state, unread: mark.unread, sending: mark.sending)
+              } else if let state = session.state, state != .unknown {
+                StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
               }
-            }
-            .foregroundStyle(root.folded ? Palette.fg2 : Palette.fg3)
-            .padding(.horizontal, root.folded ? 6 : 5)
-            .frame(minHeight: 22)
-            .background {
               if root.folded {
-                RoundedRectangle(cornerRadius: Metrics.rSm, style: .continuous).fill(Palette.chip)
+                HStack(spacing: 3) {
+                  Icon(.gitBranch, size: 11)
+                  Text(verbatim: "\(root.count)").textStyle(TypeScale.text3).monospacedDigit()
+                }
+                .foregroundStyle(Palette.fg2)
+                .padding(.horizontal, Metrics.s1_5)
+                .frame(minHeight: 22)
+                .background(RoundedRectangle(cornerRadius: Metrics.rSm, style: .continuous).fill(Palette.chip))
               }
+              if let time { SessionTimeLabel(text: time) }
             }
-            .frame(minWidth: 28, minHeight: minH)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.leading, root.folded ? Metrics.pad : Metrics.barCtl - stateWidth)
+            .padding(.trailing, Metrics.pad)
+            .frame(minHeight: minH)
             .contentShape(Rectangle())
           }
-          .buttonStyle(.plain)
-          .accessibilityLabel(Text(web: root.folded ? t("session.showMore", ["n": String(root.count)]) : t("session.showLess")))
-
-          if (root.folded && root.mark != nil) || (session.state != nil && session.state != .unknown) || time != nil {
-            Button(action: onSelect) {
-              HStack(alignment: .center, spacing: Metrics.s2) {
-                if root.folded, let mark = root.mark {
-                  StateMark(state: mark.state, unread: mark.unread, sending: mark.sending)
-                } else if let state = session.state, state != .unknown {
-                  StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
-                }
-                if let time { SessionTimeLabel(text: time) }
-              }
-              .padding(.leading, Metrics.s1)
-              .padding(.trailing, Metrics.pad)
-              .frame(minHeight: minH)
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-          } else {
-            Spacer().frame(width: Metrics.pad)
-          }
+          .accessibilityLabel(Text(web: label), isEnabled: time == nil && !hasState && !root.folded)
+          .accessibilityHint(Text(web: label))
         }
+        .buttonStyle(.plain)
         .background {
           if active {
             if inSidebar {
@@ -373,16 +355,10 @@ struct SessionRow<Items: View>: View {
           HStack(alignment: .center, spacing: Metrics.gap) {
             // The bare mark, its ink fitted and centred (logos sit off-centre in their own boxes). Its column starts the
             // slot, so the ink stands on the title's and captions' edge rather than centred a few points in
-            VendorMark(brand: session.agent, name: agentName, size: Metrics.rowMark, fit: true)
-              .foregroundStyle(Palette.fg2)
-              .frame(width: Metrics.rowMark, height: Metrics.lead)
-              .frame(width: Metrics.lead, alignment: .leading)
+            agentMark
             VStack(alignment: .leading, spacing: Metrics.s0_5) {
               HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
-                Text(marked(branchLine != nil ? stripForkPrefix(session.title) : session.title, terms: markTitle ? terms : [], size: TypeScale.field.size, exact: exact)).lineLimit(1).truncationMode(.tail)
-                  .textStyle(TypeScale.field)
-                  .foregroundStyle(Palette.fgStrong)
-                  .frame(maxWidth: .infinity, alignment: .leading)
+                title
                 // State mark sits before a fixed-width right-aligned time column, as on the desktop, so both the trailing
                 // times and the leading marks line up on straight vertical rails regardless of time length ("1:11" vs "17:05")
                 if let state = session.state, state != .unknown {
@@ -391,18 +367,7 @@ struct SessionRow<Items: View>: View {
                 }
                 if let time { SessionTimeLabel(text: time) }
               }
-              if let place {
-                Text(web: place, paragraph: false).lineLimit(1).truncationMode(.middle)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                  .textStyle(TypeScale.text3)
-                  .foregroundStyle(Palette.fg3)
-              }
-              if let snippet {
-                Text(marked(snippet, terms: terms, size: TypeScale.text3.size, exact: exact)).lineLimit(2)
-                  .frame(maxWidth: .infinity, alignment: .leading)
-                  .textStyle(TypeScale.text3)
-                  .foregroundStyle(Palette.fg2)
-              }
+              subtitles
             }
           }
           .padding(.leading, rowLeading)
@@ -410,11 +375,6 @@ struct SessionRow<Items: View>: View {
           .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
           // Branch children sit tighter (40pt) under their root so the whole tree reads as one compact unit
           .frame(minHeight: minH)
-          .overlay(alignment: .leading) {
-            if let line = branchLine {
-              ForkBranchGuide(line: line, baseLeading: Metrics.pad + (nested ? Metrics.nest : 0))
-            }
-          }
           .overlay(alignment: .bottom) {
             if divider {
               // From the text column, under the lead
@@ -425,11 +385,45 @@ struct SessionRow<Items: View>: View {
           .contentShape(Rectangle())
         }
         .buttonStyle(ListRowStyle(active: active))
+        .overlay(alignment: .leading) {
+          if let line = branchLine {
+            ForkBranchGuide(line: line, nested: nested, onFold: onToggleBranch)
+          }
+        }
       }
     }
-    .zIndex(branchLine?.first == true ? 1 : 0)
     .contextMenu { menu() }
   }
+
+  private var agentMark: some View {
+    VendorMark(brand: session.agent, name: agentName, size: Metrics.rowMark, fit: true)
+      .foregroundStyle(Palette.fg2)
+      .frame(width: Metrics.rowMark, height: Metrics.lead)
+      .frame(width: Metrics.lead, alignment: .leading)
+  }
+
+  private var title: some View {
+    Text(marked(branchLine != nil ? stripForkPrefix(session.title) : session.title, terms: markTitle ? terms : [], size: TypeScale.field.size, exact: exact)).lineLimit(1).truncationMode(.tail)
+      .textStyle(TypeScale.field)
+      .foregroundStyle(Palette.fgStrong)
+      .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder private var subtitles: some View {
+    if let place {
+      Text(web: place, paragraph: false).lineLimit(1).truncationMode(.middle)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textStyle(TypeScale.text3)
+        .foregroundStyle(Palette.fg3)
+    }
+    if let snippet {
+      Text(marked(snippet, terms: terms, size: TypeScale.text3.size, exact: exact)).lineLimit(2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textStyle(TypeScale.text3)
+        .foregroundStyle(Palette.fg2)
+    }
+  }
+
   @Environment(\.listInSidebar) private var inSidebar
 }
 
@@ -704,6 +698,7 @@ struct MoreRow: View {
   var nested = true
   /// When rendered as the tail of a root session's single-level sub-branch tree
   var branchLine: BranchLine? = nil
+  var onToggleBranch: ((String) -> Void)? = nil
   var action: () -> Void
 
   /// SessionList.tsx MORE_MARKS
@@ -745,68 +740,47 @@ struct MoreRow: View {
       // Its chevron on its sessions' marks
       .padding(.leading, (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead + Metrics.gap : 0))
       .padding(.horizontal, Metrics.pad)
-      .frame(minHeight: branchLine != nil ? 40 : Metrics.sheetRow)
-      .overlay(alignment: .leading) {
-        if let line = branchLine {
-          ForkBranchGuide(line: line, baseLeading: Metrics.pad + (nested ? Metrics.nest : 0))
-        }
-      }
+      .frame(minHeight: branchLine != nil ? Metrics.row : Metrics.sheetRow)
       .contentShape(Rectangle())
     }
     .buttonStyle(ListRowStyle(active: false))
-    .zIndex(branchLine?.first == true ? 1 : 0)
     .accessibilityLabel(Text(web: all ? t("session.showLess") : t("session.showMore", ["n": String(summary.count)])))
+    .overlay(alignment: .leading) {
+      if let line = branchLine, let onToggleBranch {
+        ForkBranchGuide(line: line, nested: nested, onFold: onToggleBranch)
+      }
+    }
   }
 }
 
-/// Single-level vertical thread rail under the root row's agent mark: a quiet 2pt hairline dropping from right beneath
-/// the parent mark, fading in at the top and extending toward the last branch row's bottom with a soft tail fade
-struct ForkBranchGuide: View {
+/// A sibling of the row button so the whole gutter, including the fading tail, consumes the tap.
+private struct ForkBranchGuide: View {
   let line: BranchLine
-  let baseLeading: CGFloat
+  let nested: Bool
+  let onFold: (String) -> Void
 
   var body: some View {
-    let trunkX = baseLeading + Metrics.rowMark / 2
-    let parentH = line.parentTall ? Metrics.sessionRow : Metrics.sheetRow
-    let reach: CGFloat = line.first ? max(0, (parentH - Metrics.rowMark) / 2 - 4) : 0
-    Canvas { ctx, size in
-      let topY: CGFloat = 0
-      let bottomY: CGFloat = line.last ? max(topY + 12, size.height - 2) : size.height
-      let stroke = StrokeStyle(lineWidth: 2, lineCap: .round)
-      let color = Palette.lineStrong
-      let shading: GraphicsContext.Shading = if line.first && line.last {
-        .linearGradient(
-          Gradient(stops: [
-            .init(color: color.opacity(0), location: 0),
-            .init(color: color, location: 0.28),
-            .init(color: color, location: 0.68),
-            .init(color: color.opacity(0), location: 1),
-          ]),
-          startPoint: CGPoint(x: trunkX, y: topY),
-          endPoint: CGPoint(x: trunkX, y: bottomY)
-        )
-      } else if line.first {
-        .linearGradient(
-          Gradient(colors: [color.opacity(0), color]),
-          startPoint: CGPoint(x: trunkX, y: topY),
-          endPoint: CGPoint(x: trunkX, y: min(bottomY, topY + 10))
-        )
-      } else if line.last {
-        .linearGradient(
-          Gradient(colors: [color, color.opacity(0)]),
-          startPoint: CGPoint(x: trunkX, y: max(topY, bottomY - 16)),
-          endPoint: CGPoint(x: trunkX, y: bottomY)
-        )
-      } else {
-        .color(color)
-      }
-      var rail = Path()
-      rail.move(to: CGPoint(x: trunkX, y: topY))
-      rail.addLine(to: CGPoint(x: trunkX, y: bottomY))
-      ctx.stroke(rail, with: shading, style: stroke)
+    let leading = Metrics.pad + (nested ? Metrics.nest : 0)
+    Button { onFold(line.rootId) } label: {
+      Rectangle().fill(Palette.lineStrong)
+        .frame(width: Metrics.s0_5)
+        .mask {
+          if line.last {
+            VStack(spacing: 0) {
+              Color.black
+              LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: Metrics.pad)
+            }
+          } else {
+            Color.black
+          }
+        }
+        .padding(.leading, leading + (Metrics.rowMark - Metrics.s0_5) / 2)
+        .frame(width: leading + Metrics.lead + Metrics.gap, alignment: .leading)
+        .contentShape(Rectangle())
     }
-    .padding(.top, -reach)
-    .allowsHitTesting(false)
+    .buttonStyle(.plain)
+    .accessibilityLabel(Text(web: t("session.showLess")))
   }
 }
 

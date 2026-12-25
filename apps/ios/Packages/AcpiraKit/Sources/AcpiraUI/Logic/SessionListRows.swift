@@ -22,12 +22,10 @@ struct SessionListRows {
   }
 }
 
-/// Position of a single-level fork branch row on its root's vertical trunk
+/// The gutter folds the displayed root, even if a nested fork's immediate parent is another child.
 struct BranchLine: Equatable {
-  let first: Bool
+  let rootId: String
   let last: Bool
-  /// True when the root row above carries a project subtitle (`Metrics.sessionRow` = 68pt vs single-line `Metrics.sheetRow` = 52pt)
-  var parentTall: Bool = false
 }
 
 /// One root session with its single-level sub-branches (`packages/ui/chat/forkBranches.ts`)
@@ -134,12 +132,12 @@ func groupForkBranches(_ sessions: [SessionSummary], projectOf: ((String) -> Str
 /// Flattened row entries yielded directly into the lazy session list so nested branches never allocate inner VStacks
 enum ProjectListEntry: Identifiable {
   case session(SessionSummary, branch: BranchLine?, root: BranchRootMeta? = nil)
-  case branchMore(rootId: String, summary: MoreSummary, line: BranchLine)
+  case branchMore(summary: MoreSummary, line: BranchLine)
 
   var id: String {
     switch self {
     case .session(let s, _, _): s.id
-    case .branchMore(let rootId, _, _): "branch-more:\(rootId)"
+    case .branchMore(_, let line): "branch-more:\(line.rootId)"
     }
   }
 }
@@ -159,7 +157,7 @@ private func cutBranchTail(_ branches: [SessionSummary], extra: Int, activeId: S
 
 /// Flatten already-grouped trees into lazy list entries with per-root branch folding
 func flattenForkGroupEntries(_ groups: [ForkGroup], branchExtra: [String: Int], activeId: String?,
-                             sending: Set<String>, foldedBranches: Set<String> = [], parentTall: Bool = false) -> [ProjectListEntry] {
+                             sending: Set<String>, foldedBranches: Set<String> = []) -> [ProjectListEntry] {
   var out: [ProjectListEntry] = []
   for g in groups {
     if g.branches.isEmpty {
@@ -179,11 +177,11 @@ func flattenForkGroupEntries(_ groups: [ForkGroup], branchExtra: [String: Int], 
     let page = cutBranchTail(g.branches, extra: branchExtra[bKey] ?? 0, activeId: activeId)
     let total = page.rows.count + (page.canFold ? 1 : 0)
     for (i, b) in page.rows.enumerated() {
-      out.append(.session(b, branch: BranchLine(first: i == 0, last: i == total - 1, parentTall: parentTall)))
+      out.append(.session(b, branch: BranchLine(rootId: g.root.id, last: i == total - 1)))
     }
     if page.canFold {
-      out.append(.branchMore(rootId: g.root.id, summary: MoreSummary(page.rest, sending: sending),
-                             line: BranchLine(first: page.rows.isEmpty, last: true, parentTall: parentTall)))
+      out.append(.branchMore(summary: MoreSummary(page.rest, sending: sending),
+                             line: BranchLine(rootId: g.root.id, last: true)))
     }
   }
   return out
@@ -196,7 +194,7 @@ func flatBranchEntries(_ sessions: [SessionSummary], branchExtra: [String: Int],
     return sessions.map { .session($0, branch: nil) }
   }
   let groups = groupForkBranches(sessions, projectOf: projectOf)
-  return flattenForkGroupEntries(groups, branchExtra: branchExtra, activeId: activeId, sending: sending, foldedBranches: foldedBranches, parentTall: true)
+  return flattenForkGroupEntries(groups, branchExtra: branchExtra, activeId: activeId, sending: sending, foldedBranches: foldedBranches)
 }
 
 /// Whole-tree outer cut + per-root branch cap (`BRANCH_CAP = 2`) mirroring `ForkBranchTree.tsx`
