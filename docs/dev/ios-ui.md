@@ -92,5 +92,5 @@ Observed in `AcpiraUI` with Xcode 27 and iOS 27. See [ios.md](ios.md) for the en
 
 - Deliberate: the Lightbox swipes through the session's images in reading order (`MediaLoader.entries`, each source once, so a repeated image opens at its first place); the desktop's shows one.
 - Deliberate: no auto-focused search in menus (the keyboard covers them); a queued prompt shows at the thread's end with a system menu, not the web's toolbar rows; Retry sits in the newest reply's row (Alert.tsx's rule).
-- Deliberate: a start with no prompt waiting shows in the navigation bar's title slot (`StartingTitle`), not as the web's row at the thread's end.
+- Deliberate: a start with no prompt waiting shows beside the navigation bar's back button (`StartingTitle`), not as the web's row at the thread's end.
 - Not ported: account choices on the session card, opening a plan file on the computer, a workflow task's agent count and links.

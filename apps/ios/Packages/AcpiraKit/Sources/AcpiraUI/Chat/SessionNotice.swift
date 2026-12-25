@@ -189,11 +189,8 @@ extension EnvironmentValues {
 /// How long the start may last before the pill shows
 private let startingDelay = Duration.milliseconds(400)
 
-/// The chat bar's title-slot pill: shows "Starting…" (ConnectingNotice at phone width) while a session starts with no
-/// reply to say it on once the start has taken a moment, and otherwise shows the machine running the session's engine
-/// (`RunLocation`) with a popover detailing the full topology (including SSH hops and local takeover). Sharing one slot
-/// keeps the two from colliding and lets a slow start settle into the engine pill in place.
-/// iOS 26 lays the title slot out beside the back button, not centred
+/// The status beside the system back button: a slow start or the machine running the session's engine.
+/// Tapping the machine opens its run location, including SSH hops and local takeover.
 struct StartingTitle: ViewModifier {
   /// The session is starting with no reply to say it on (status starting, not running, not a mirror). A flag rather
   /// than the session, so a streamed chunk does not rebuild the bar's items
@@ -212,80 +209,55 @@ struct StartingTitle: ViewModifier {
   @State private var late = false
   @State private var locationOpen = false
 
-  private enum PillState: Hashable {
-    case starting
-    case location(symbol: String, engine: String)
-  }
-
-  /// Wait-to-device morph: zero bounce, matching the app's fold and composer morph pace
-  private var pillAnimation: Animation? { motion ? Motion.open : nil }
-
   func body(content: Content) -> some View {
     let starting = active && (late || snapshot)
-    let pillState: PillState? = starting
-      ? .starting
-      : location.map { .location(symbol: $0.symbol, engine: $0.engine) }
-    let shown = !aside && pillState != nil
     content
       #if os(iOS)
-      // Its own glass, the height of the bar's buttons; the shared one would draw a second capsule around it.
-      // Keeping one capsule mounted lets its width morph smoothly between "Starting…" and the run-location label
-      // while the faces cross-blur inside, without tearing down the toolbar item or its glass layer.
-      .bareToolbarItem(placement: .title, shown: shown) {
-        if let pillState {
-          Button {
-            if !starting { locationOpen.toggle() }
-          } label: {
-            ZStack {
-              switch pillState {
-              case .starting:
-                HStack(spacing: Metrics.s2) {
-                  Orb()
-                  Text(web: t("devices.starting"), paragraph: false).lineLimit(1)
+      .toolbar {
+        if !aside && (starting || location != nil) {
+          ToolbarItem(placement: .topBarLeading) {
+            Button {
+              if !starting { locationOpen.toggle() }
+            } label: {
+              HStack(spacing: Metrics.s1_5) {
+                ZStack {
+                  if starting { Orb() }
+                  else if let location {
+                    Image(systemName: location.symbol).font(.system(size: Metrics.chevron, weight: .medium))
+                  }
                 }
-                .padding(.horizontal, Metrics.pad)
-                .fixedSize()
-                .pillFaceTransition(motion)
-              case .location(let symbol, let engine):
-                HStack(spacing: Metrics.s1_5) {
-                  Image(systemName: symbol)
-                    .font(.system(size: Metrics.chevron, weight: .medium))
-                    .fixedSize()
-                  Text(verbatim: engine)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                .frame(width: WebMetrics.lead, height: WebMetrics.lead)
+                // Measure both labels even during the fade; only the ink changes beside the back button.
+                ZStack(alignment: .leading) {
+                  Text(web: t("devices.starting"), paragraph: false)
+                    .opacity(starting ? 1 : 0).accessibilityHidden(!starting)
+                  Text(verbatim: location?.engine ?? "")
+                    .opacity(starting ? 0 : 1).accessibilityHidden(starting)
                 }
-                .id(pillState)
-                .padding(.horizontal, Metrics.s3)
-                .pillFaceTransition(motion)
+                .lineLimit(1)
               }
+              .textStyle(TypeScale.text3, weight: .medium)
+              .foregroundStyle(Palette.popFg2)
+              .animation(motion ? Motion.open : nil, value: starting)
             }
-            .textStyle(TypeScale.text3, weight: .medium)
-            .foregroundStyle(Palette.popFg2)
-            .frame(height: Metrics.glassCtl)
-            // Keep cross-blurring glyphs inside the morphing pill without clipping the glass edge or shadow
-            .clipShape(Capsule())
-          }
-          .buttonStyle(.plain)
-          .allowsHitTesting(!starting)
-          .glassSurface(starting ? .regular : .regular.interactive(), in: Capsule())
-          .contentShape(Capsule())
-          .animation(pillAnimation, value: pillState)
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel(Text(web: starting
-            ? t("notice.connecting", ["agent": chatAgent?.name ?? agent])
-            : (location?.spoken ?? "")))
-          .accessibilityAddTraits(starting ? .updatesFrequently : .isButton)
-          .accessibilityRemoveTraits(starting ? .isButton : .updatesFrequently)
-          .popover(isPresented: $locationOpen) {
-            if let location {
-              RunLocationCard(location: location, onTakeOverLocal: onTakeOverLocal.map { act in
-                {
-                  locationOpen = false
-                  act()
-                }
-              })
-              .presentationCompactAdaptation(.popover)
+            .barButtonBase(text: true)
+            .allowsHitTesting(!starting)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(web: starting
+              ? t("notice.connecting", ["agent": chatAgent?.name ?? agent])
+              : (location?.spoken ?? "")))
+            .accessibilityAddTraits(starting ? .updatesFrequently : .isButton)
+            .accessibilityRemoveTraits(starting ? .isButton : .updatesFrequently)
+            .popover(isPresented: $locationOpen) {
+              if let location {
+                RunLocationCard(location: location, onTakeOverLocal: onTakeOverLocal.map { act in
+                  {
+                    locationOpen = false
+                    act()
+                  }
+                })
+                .presentationCompactAdaptation(.popover)
+              }
             }
           }
         }
@@ -296,20 +268,9 @@ struct StartingTitle: ViewModifier {
       .task(id: active) {
         late = false
         guard active else { return }
-        try? await Task.sleep(for: startingDelay)
-        withAnimation(pillAnimation) { late = true }
+        do { try await Task.sleep(for: startingDelay) } catch { return }
+        late = true
       }
-  }
-}
-
-private extension View {
-  @ViewBuilder
-  func pillFaceTransition(_ motion: Bool) -> some View {
-    if motion {
-      transition(.blurReplace)
-    } else {
-      transition(.identity)
-    }
   }
 }
 

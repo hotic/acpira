@@ -51,10 +51,8 @@ struct ChatScreen: View {
       : RunLocation.resolve(cwd: cwd, remoteRun: remoteRun, agent: agentId,
                             agents: model.agents, computer: computer, runDevice: session?.runDevice)
     let barActions = headerActions(session, agent: agent, location: location)
-    // Keep the bar and run-location pill mounted from the first frame of push (even while the transcript loads from a
-    // summary) so the trailing capsule never materializes later and shoves the `.title` pill sideways mid-layout.
-    // Use a concrete ZStack (not Group): Group distributes .toolbar modifiers to each branch child, so switching from
-    // the loading placeholder to the thread tore down and remounted both the title pill and the trailing bar capsule.
+    // A concrete ZStack owns one toolbar through the push: Group would remount its items when the transcript
+    // replaces the loading placeholder. The summary already supplies the run location for the first frame.
     ZStack {
       if let session, let agent, let held {
         screen(session, agent: agent, summary: summary, sent: sent, held: held)
