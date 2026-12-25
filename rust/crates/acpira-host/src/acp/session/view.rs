@@ -390,17 +390,7 @@ impl AcpSession {
         }
       }
     };
-    let mut queued = queue_snapshot(&c);
-    // The accepted prompt is saved for recovery, but /compact still owns the wire. Keep the live reply at the tail
-    // and show the user's send ahead of later queue entries until open_turn publishes it with this same id.
-    if let Some(Turn::User(u)) = &c.pending_prompt
-      && u.auto != Some(true) && u.plan_id.is_none()
-      && let Some(id) = &u.id
-    {
-      queued.get_or_insert_with(Vec::new).insert(0, QueuedPrompt {
-        id: id.clone(), text: u.text.clone(), attachments: u.attachments.clone().unwrap_or_default(), sending: Some(true),
-      });
-    }
+    let queued = queue_snapshot(&c);
     let head = ViewRef {
       id: &self.id,
       agent: &self.agent,

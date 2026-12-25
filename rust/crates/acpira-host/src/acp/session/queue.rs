@@ -12,7 +12,7 @@ use crate::acp::session::attachments::{PreparedPrompt, prepare_prompt, restore_d
 use crate::acp::session::compaction::CompactionCompletion;
 use crate::acp::session::prompt::{Origin, Staged};
 use crate::acp::session::{AcpSession, Core};
-use crate::acp::transcript::normalize::{apply_goal, push_steer, reopen_idle};
+use crate::acp::transcript::normalize::{apply_goal, mark_responded, push_steer, reopen_idle};
 use crate::acp::transport::process::AgentProcess;
 use crate::acp::transport::rpc::{Handoff, RpcError};
 use crate::acp::vendors::{antigravity, claude_autonomous, steering};
@@ -83,6 +83,18 @@ pub(crate) struct PromptQueue {
 }
 
 impl PromptQueue {
+  /// Keep the recovery record of a pre-compaction queue entry in step with edits and removal.
+  fn sync_pending(&self, pending: &mut Option<Turn>, id: &str) {
+    let Some(Turn::User(user)) = pending else { return };
+    if user.id.as_deref() != Some(id) { return; }
+    if let Some(entry) = self.entries.iter().find(|q| q.id == id) {
+      user.text.clone_from(&entry.text);
+      user.attachments = (!entry.prepared.attachments.is_empty()).then(|| entry.prepared.attachments.clone());
+    } else {
+      *pending = None;
+    }
+  }
+
   /// The entry is on its way out (send-now or steer) and can no longer be edited or removed
   pub(crate) fn in_flight(&self, id: &str) -> bool {
     self.sending_id.as_deref() == Some(id) || self.steering_id.as_deref() == Some(id)
@@ -107,6 +119,9 @@ pub(crate) struct PeerTurn {
   /// A steer landed after the turn it aimed at had ended and the peer started a turn of its own (Codex `startedNewTurn`):
   /// the session stays running until the peer's thread reports idle
   pub detached: bool,
+  /// Steer block id that started a detached peer turn while the previous prompt had not yet settled locally:
+  /// `reopen_for_detached` uses it to locate and mark the closing prose ahead of the steer instead of the new tail
+  pub detached_steer: Option<String>,
   /// The detached turn is one the peer started with nothing on the wire (a Claude autonomous cycle,
   /// `vendors::claude_autonomous`): its result's `usage_update` ends it, and a stop settles it locally since no prompt
   /// response will
@@ -127,6 +142,68 @@ impl AcpSession {
       self.notify(p);
     }
     PreparedPrompt { problems: vec![], ..prepared }
+  }
+
+  /// Only /compact is on the wire: keep the typed prompt addressable by the normal queue actions. The record
+  /// keeps its recovery copy; hooks and fork history are applied once, to the text that actually goes out.
+  pub(super) async fn queue_for_compaction(self: &Arc<Self>, text: String, drafts: &[Draft], staged: Option<Staged>) -> Option<(String, Staged)> {
+    let stop = self.core.lock().phase.staging_stop.clone();
+    let stopped = stop.notified();
+    tokio::pin!(stopped);
+    stopped.as_mut().enable();
+    let edited = staged.as_ref().is_some_and(|s| s.edited);
+    if self.core.lock().phase.staging_aborted { self.drop_staged(); return None; }
+    let prepared = tokio::select! {
+      biased;
+      () = &mut stopped => { self.drop_staged(); return None },
+      p = async { match staged { Some(s) => s.prepared, None => self.stage(&text, drafts).await } } => p,
+    };
+    let id = {
+      let mut c = self.core.lock();
+      if c.phase.staging_aborted || c.status != SessionStatus::Ready {
+        drop(c);
+        self.drop_staged();
+        return None;
+      }
+      let mut user = match c.phase.staging_prompt.take() { Some(Turn::User(u)) => u, _ => UserTurn::default() };
+      let id = user.id.get_or_insert_with(random_uuid).clone();
+      user.text.clone_from(&text);
+      user.attachments = (!prepared.attachments.is_empty()).then(|| prepared.attachments.clone());
+      user.settings = Some(acpira_shared::turn_settings::capture_turn_settings(&c.state.controls));
+      let queued_rev = c.rev;
+      c.queue.entries.insert(0, QueuedEntry { id: id.clone(), text, prepared, queued_rev });
+      c.pending_prompt = Some(Turn::User(user));
+      c.phase.discard_staged();
+      self.log_usage_threshold(&c, "auto /compact before prompt");
+      self.bump(&mut c);
+      id
+    };
+    self.compact(true).await.ok();
+    {
+      let mut c = self.core.lock();
+      if c.pending_prompt.as_ref().and_then(Turn::as_user).and_then(|u| u.id.as_ref()) == Some(&id) {
+        let pending = c.pending_prompt.take();
+        if c.status != SessionStatus::Ready {
+          c.queue.entries.retain(|q| q.id != id);
+          c.state.turns.extend(pending);
+          self.touch(&mut c);
+          return None;
+        }
+        if c.queue.entries.first().is_some_and(|q| q.id == id) {
+          let entry = c.queue.entries.remove(0);
+          c.queue.sending_id = None;
+          c.phase.running = true;
+          c.phase.staging = true;
+          c.phase.staging_aborted = false;
+          c.phase.staging_prompt = pending;
+          self.bump(&mut c);
+          return Some((entry.text, Staged { id: Some(id), prepared: entry.prepared, edited, from_edit: false }));
+        }
+      }
+    }
+    // Removed or another row was moved ahead of it: FIFO owns the next send.
+    self.flush_queue();
+    None
   }
 
   /// The prompt a failed ultracode rebuild left without a native session (`rebuild_before_prompt`): its claim is undone
@@ -177,6 +254,40 @@ impl AcpSession {
       self.flush_queue();
     }
     Some(id)
+  }
+
+  /// Keep the origin on both the queued fallback and the accepted steer. Only the reply selected by
+  /// the user is shared, never the side thread's history, tools, permissions, or draft.
+  pub(crate) async fn accept_side_result(self: &Arc<Self>, source: &str, index: usize, started: i64, body: String) -> Result<()> {
+    let prefix = format!("side:{source}:{index}:{started}:");
+    let id = format!("{prefix}{}", random_uuid());
+    let text = format!("<side_chat_result>\n{body}\n</side_chat_result>");
+    let prepared = PreparedPrompt {
+      blocks: vec![serde_json::json!({"type":"text","text":text})],
+      attachments: vec![],
+      problems: vec![],
+    };
+    let running = {
+      let mut c = self.core.lock();
+      if !matches!(c.status, SessionStatus::Ready | SessionStatus::Starting) || self.handing_off.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(anyhow!(t("host.sessionBusyElsewhere")));
+      }
+      if c.queue.entries.iter().any(|q| q.id.starts_with(&prefix)) || c.state.turns.iter().rev().any(|turn| match turn {
+        Turn::User(u) => u.id.as_deref().is_some_and(|i| i.starts_with(&prefix)) && u.text == text,
+        Turn::Agent(a) => a.blocks.iter().any(|b| matches!(b, AgentBlock::Steer(s) if s.id.starts_with(&prefix) && s.text == text)),
+      }) {
+        return Ok(());
+      }
+      let queued_rev = c.rev;
+      c.queue.entries.push(QueuedEntry { id: id.clone(), text, prepared, queued_rev });
+      self.bump(&mut c);
+      c.phase.running
+    };
+    if running {
+      self.steer_entry(&id, false).await?;
+    }
+    self.flush_queue();
+    Ok(())
   }
 
   /// A prompt sent from the composer with steering on: while a turn runs it joins that turn over `_session/steering`
@@ -261,6 +372,8 @@ impl AcpSession {
     let before = c.queue.entries.len();
     c.queue.entries.retain(|q| q.id != id);
     if c.queue.entries.len() != before {
+      let Core { queue, pending_prompt, .. } = &mut *c;
+      queue.sync_pending(pending_prompt, id);
       self.touch(&mut c);
     }
   }
@@ -395,18 +508,25 @@ impl AcpSession {
           Some(outcome @ (steering::Outcome::Injected | steering::Outcome::StartedNewTurn)) => {
             let mut c = self.core.lock();
             c.queue.steering_id = None;
+            // Reopen before pushing the steer block so `mark_reply_final` still sees the settled turn's closing prose;
+            // if the old prompt is still settling locally (`phase.running`), remember the steer id so the deferred
+            // `reopen_for_detached` in `settle_at` marks the prose ahead of this steer rather than the new tail
+            let detached_steer = outcome == steering::Outcome::StartedNewTurn && c.peer.status_seen;
+            if detached_steer {
+              c.peer.detached = true;
+              self.reopen_for_detached(&mut c);
+            }
             if let Some(i) = c.queue.entries.iter().position(|q| q.id == id) {
               let entry = c.queue.entries.remove(i);
               let attachments = (!entry.prepared.attachments.is_empty()).then(|| entry.prepared.attachments.clone());
+              if detached_steer && c.phase.running && c.peer.detached_steer.is_none() {
+                c.peer.detached_steer = Some(entry.id.clone());
+              }
               push_steer(&mut c.state, SteerBlock { id: entry.id.clone(), text: entry.text.clone(), attachments });
               // Kept for a stop the steer is still unanswered at; a new turn of the peer's own has nothing to come back to
               if outcome == steering::Outcome::Injected {
                 c.queue.steered.push(entry);
               }
-            }
-            if outcome == steering::Outcome::StartedNewTurn && c.peer.status_seen {
-              c.peer.detached = true;
-              self.reopen_for_detached(&mut c);
             }
             self.bump(&mut c);
             drop(handoff);
@@ -552,10 +672,17 @@ impl AcpSession {
     }
     c.phase.running = true;
     reopen_idle(&mut c.state);
+    let steer_id = c.peer.detached_steer.take();
     if let Some(Turn::Agent(t)) = c.state.turns.last_mut() {
       let ended_at = t.ended_at.take();
       t.stop = None;
-      mark_reply_final(t, ended_at);
+      let before = steer_id
+        .as_deref()
+        .and_then(|id| t.blocks.iter().rposition(|b| matches!(b, AgentBlock::Steer(s) if s.id == id)));
+      mark_reply_final(t, before, ended_at);
+    }
+    if steer_id.is_some() {
+      mark_responded(&mut c.state);
     }
   }
 
@@ -570,6 +697,7 @@ impl AcpSession {
   /// `auto_compact` is false when a late reply closed on a mid-step timeout rather than a finished reply
   pub(crate) fn end_detached_at(self: &Arc<Self>, c: &mut Core, mut stop: TurnStop, at: Option<i64>, auto_compact: bool) {
     c.peer.detached = false;
+    c.peer.detached_steer = None;
     c.late.open = false;
     c.late.stirred = None;
     c.late.stirred_at = None;
@@ -604,6 +732,7 @@ impl AcpSession {
   /// prompt's turn is gated over both
   fn hand_over_autonomous(&self, c: &mut Core) {
     c.peer.detached = false;
+    c.peer.detached_steer = None;
     c.peer.autonomous = false;
     if c.hooks.before.is_none() {
       c.hooks.before = c.hooks.settled.take();
@@ -731,18 +860,19 @@ impl AcpSession {
     });
     if !has_content {
       c.queue.entries.remove(i);
-      self.touch(&mut c);
-      return Ok(());
+    } else {
+      c.queue.entries[i].text = text;
+      c.queue.entries[i].prepared = prepared;
     }
-    c.queue.entries[i].text = text;
-    c.queue.entries[i].prepared = prepared;
+    let Core { queue, pending_prompt, .. } = &mut *c;
+    queue.sync_pending(pending_prompt, id);
     self.touch(&mut c);
     Ok(())
   }
 }
 
 pub(crate) fn queue_snapshot(c: &Core) -> Option<Vec<QueuedPrompt>> {
-  let mut shown = c.queue.entries.iter().filter(|q| c.queue.hidden_id.as_ref() != Some(&q.id)).peekable();
+  let mut shown = c.queue.entries.iter().filter(|q| !q.id.starts_with("side:") && c.queue.hidden_id.as_ref() != Some(&q.id)).peekable();
   shown.peek()?;
   Some(
     shown
@@ -761,12 +891,13 @@ pub(crate) fn queue_snapshot(c: &Core) -> Option<Vec<QueuedPrompt>> {
 /// closing block keeps `ended_at` before the reopen clears `AgentTurn.ended_at`, so the clients keep it in view with
 /// its own duration and start a new stretch at what follows (`splitPlanSections`). Prose that already carries a phase
 /// keeps it; an earlier stretch's boundary is left alone
-fn mark_reply_final(t: &mut AgentTurn, ended_at: Option<i64>) {
+fn mark_reply_final(t: &mut AgentTurn, before: Option<usize>, ended_at: Option<i64>) {
   let mut stamped = false;
-  for block in t.blocks.iter_mut().rev() {
+  let end = before.map_or(t.blocks.len(), |b| b.min(t.blocks.len()));
+  for block in t.blocks[..end].iter_mut().rev() {
     match block {
       AgentBlock::Text(text) => {
-        if text.ended_at.is_some() {
+        if text.ended_at.is_some() || text.phase == Some(TextPhase::Commentary) {
           break;
         }
         if text.phase.is_none() {
@@ -788,6 +919,7 @@ fn mark_reply_final(t: &mut AgentTurn, ended_at: Option<i64>) {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::acp::transcript::normalize::NormalizeState;
 
   fn text(markdown: &str) -> AgentBlock {
     AgentBlock::Text(TextBlock { id: None, phase: None, markdown: markdown.into(), streaming: None, images: None, ended_at: None, resumed_at: None })
@@ -805,13 +937,52 @@ mod tests {
   fn reopening_marks_only_the_closing_prose_final() {
     let steer = AgentBlock::Steer(SteerBlock { id: "s1".into(), text: "and then".into(), attachments: None });
     let mut t = AgentTurn { blocks: vec![text("looking"), steer, text("done"), text("more")], ..Default::default() };
-    mark_reply_final(&mut t, Some(5000));
+    mark_reply_final(&mut t, None, Some(5000));
     assert_eq!(phases(&t), vec![None, Some(TextPhase::Final), Some(TextPhase::Final)]);
     assert_eq!(ends(&t), vec![None, None, Some(5000)]);
     // A second reopen marks only the new stretch's closing prose and leaves the first boundary untouched
     t.blocks.push(text("later"));
-    mark_reply_final(&mut t, Some(9000));
+    mark_reply_final(&mut t, None, Some(9000));
     assert_eq!(phases(&t), vec![None, Some(TextPhase::Final), Some(TextPhase::Final), Some(TextPhase::Final)]);
     assert_eq!(ends(&t), vec![None, None, Some(5000), Some(9000)]);
+  }
+
+  #[test]
+  fn mark_reply_final_ignores_trailing_commentary() {
+    let mut t = AgentTurn {
+      blocks: vec![AgentBlock::Text(TextBlock {
+        id: None,
+        phase: Some(TextPhase::Commentary),
+        markdown: "checking".into(),
+        streaming: None,
+        images: None,
+        ended_at: None,
+        resumed_at: None,
+      })],
+      ..Default::default()
+    };
+    mark_reply_final(&mut t, None, Some(5000));
+    assert_eq!(phases(&t), vec![Some(TextPhase::Commentary)]);
+    assert_eq!(ends(&t), vec![None]);
+  }
+
+  #[test]
+  fn deferred_reopen_targets_prose_ahead_of_detached_steer_and_stamps_resumed_at_for_new_tail() {
+    let steer = AgentBlock::Steer(SteerBlock { id: "s1".into(), text: "follow up".into(), attachments: None });
+    let mut s = NormalizeState::default();
+    s.turns.push(Turn::Agent(AgentTurn {
+      started_at: Some(1_000),
+      responded_at: Some(1_500),
+      blocks: vec![text("old reply"), steer, text("detached output")],
+      ..Default::default()
+    }));
+    let t = s.turns[0].as_agent_mut().unwrap();
+    let steer_idx = t.blocks.iter().rposition(|b| matches!(b, AgentBlock::Steer(s) if s.id == "s1"));
+    mark_reply_final(t, steer_idx, Some(5_000));
+    assert_eq!(phases(t), vec![Some(TextPhase::Final), None]);
+    assert_eq!(ends(t), vec![Some(5_000), None]);
+    mark_responded(&mut s);
+    let AgentBlock::Text(old_reply) = &s.turns[0].as_agent().unwrap().blocks[0] else { panic!("old reply") };
+    assert!(old_reply.resumed_at.expect("detached output stamps resumed_at") >= 5_000);
   }
 }

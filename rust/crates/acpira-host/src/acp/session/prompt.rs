@@ -180,6 +180,13 @@ impl AcpSession {
         compact_first
       }
     };
+    // Run hooks and consume one-shot fork context only for the payload still queued after /compact.
+    let (text, staged, compact_first) = if compact_first && origin == Origin::User && plan_id.is_none() {
+      let Some((text, staged)) = self.queue_for_compaction(text, &drafts, staged).await else { return };
+      (text, Some(staged), false)
+    } else {
+      (text, staged, compact_first)
+    };
     // A stop ends the staging at once instead of after whatever it waits on (an attachment read, a hook, an SSH host
     // that stopped answering), so everything awaited in here must be safe to drop midway. The waiter is registered
     // before the flag is read: a stop that landed during `rebuild_before_prompt` woke nobody
@@ -597,7 +604,7 @@ impl AcpSession {
 
   /// The prompt being staged is not going out (a stop, or the session closed meanwhile): its claim is undone and the
   /// queue moves on
-  fn drop_staged(self: &Arc<Self>) {
+  pub(super) fn drop_staged(self: &Arc<Self>) {
     self.log("prompt dropped: cancelled or closed while staging");
     let mut c = self.core.lock();
     c.phase.discard_staged();

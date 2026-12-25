@@ -61,8 +61,7 @@ private fun AppModel.editLastAgent(id: String, change: (AgentTurn) -> AgentTurn)
 }
 
 /**
- * Settings `steerQueued` on an agent that can steer, while a turn runs: a send joins the turn, and a queued row's send
- * steers it in (Shell.tsx `steering`)
+ * Whether an ordinary composer send should automatically steer the running turn.
  */
 fun AppModel.steering(id: String): Boolean = settings.steerQueued && views[id]?.canSteer == true && views[id]?.running == true
 
@@ -149,9 +148,9 @@ private fun AppModel.settlePlan(id: String, plan: String, status: String) {
 
 // Queue
 
-/** Send now: the running turn stops and the queued prompt goes at once; with steering on it joins the turn instead */
+/** The queue menu offers a manual steer even when automatic composer steering is off. */
 fun AppModel.sendQueued(id: String, item: String) {
-  if (steering(id) && post(WebviewMsg.SteerQueued(id, item))) return
+  if (views[id]?.running == true && views[id]?.canSteer == true && post(WebviewMsg.SteerQueued(id, item))) return
   if (post(WebviewMsg.SendQueued(id, item))) return
   val prompt = takeQueued(id, item) ?: return
   if (views[id]?.running == true) stop(id)

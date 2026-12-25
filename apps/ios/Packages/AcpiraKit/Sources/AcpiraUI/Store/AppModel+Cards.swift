@@ -48,8 +48,7 @@ extension AppModel {
     views[id] = view
   }
 
-  /// Settings `steerQueued` on an agent that can steer, while a turn runs: a send joins the turn, and a queued row's send
-  /// steers it in (Shell.tsx `steering`)
+  /// Whether an ordinary composer send should automatically steer the running turn.
   func steering(_ id: String) -> Bool {
     settings?.steerQueued == true && views[id]?.canSteer == true && views[id]?.running == true
   }
@@ -78,9 +77,9 @@ extension AppModel {
 
   // MARK: - Queue
 
-  /// Send now: the running turn stops and the queued prompt goes at once; with steering on it joins the turn instead
+  /// The queue menu offers a manual steer whenever the running agent takes one, even with automatic steering off.
   func sendQueued(_ id: String, item: String) {
-    if steering(id), post(.steerQueued(sessionId: id, id: item)) { return }
+    if views[id]?.running == true, views[id]?.canSteer == true, post(.steerQueued(sessionId: id, id: item)) { return }
     if post(.sendQueued(sessionId: id, id: item)) { return }
     guard let prompt = takeQueued(id, item) else { return }
     if views[id]?.running == true { stop(id) }

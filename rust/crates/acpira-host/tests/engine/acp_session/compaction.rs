@@ -150,17 +150,44 @@ async fn pre_send_compaction_keeps_the_follow_up_queued_until_its_own_turn() {
   let waiting = view(&s);
   expect_match(last_turn(&waiting), json!({ "role": "agent", "blocks": [{ "type": "compaction", "status": "in_progress" }] }));
   assert_eq!(user_texts(&s), ["big", "/compact"]);
-  expect_match(&waiting["queued"], json!([{ "text": "visible follow-up", "sending": true, "attachments": [{ "name": "note.txt" }] }]));
+  expect_match(&waiting["queued"], json!([{ "text": "visible follow-up", "attachments": [{ "name": "note.txt" }] }]));
+  assert_ne!(waiting["queued"][0]["sending"], true, "only /compact is on the wire");
   // The accepted payload survives a disconnect even though it isn't a sent turn on the live thread yet.
   expect_match(s.to_record().turns.last().unwrap(), json!({ "role": "user", "text": "visible follow-up" }));
+  let id = waiting["queued"][0]["id"].as_str().unwrap();
+  s.steer_queued(id).await.unwrap();
+  s.edit_queued(id, "revised follow-up".into(), vec![0], vec![]).await.unwrap();
+  expect_match(s.to_record().turns.last().unwrap(), json!({ "text": "revised follow-up" }));
   prompt(&s, "later queued message").await;
   s.set_config("effort".into(), "high".into()).await.ok();
   sent.await.unwrap();
   until(|| !s.is_running() && view(&s)["queued"].as_array().is_none_or(|q| q.is_empty()) && user_texts(&s).len() == 4, 5000).await;
-  assert_eq!(user_texts(&s), ["big", "/compact", "visible follow-up", "later queued message"]);
+  assert_eq!(user_texts(&s), ["big", "/compact", "revised follow-up", "later queued message"]);
+  expect_match(&view(&s)["turns"][4]["attachments"], json!([{ "name": "note.txt" }]));
   let finished = view(&s);
   assert_eq!(finished["turns"][4]["id"], waiting["queued"][0]["id"]);
   expect_match(&finished["turns"][5], json!({ "role": "agent", "stop": "end_turn" }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_pre_send_compaction_entry_does_not_resurrect_it() {
+  let fake = fake_or_skip!();
+  let (auto, policy) = switchable_compaction();
+  let h = Harness::with_compaction_fn(&fake, json!({ "env": { "FAKE_COMPACTION": "structured" } }), Some(policy));
+  let s = started(&h, "/tmp").await;
+  prompt(&s, "big").await;
+  auto.store(true, std::sync::atomic::Ordering::SeqCst);
+  let sent = tokio::spawn(s.prompt("withdrawn".into(), vec![], false, None, None));
+  until(|| h.logs().iter().any(|l| l.contains("waiting for compaction completion")), 5000).await;
+  let waiting = view(&s);
+  s.dequeue(waiting["queued"][0]["id"].as_str().unwrap());
+  assert!(view(&s)["queued"].is_null());
+  assert!(!s.to_record().turns.iter().any(|t| t.as_user().is_some_and(|u| u.text == "withdrawn")));
+  prompt(&s, "replacement").await;
+  s.set_config("effort".into(), "high".into()).await.unwrap();
+  tokio::time::timeout(std::time::Duration::from_secs(5), sent).await.unwrap().unwrap();
+  until(|| !s.is_running() && user_texts(&s).len() == 3, 5000).await;
+  assert_eq!(user_texts(&s), ["big", "/compact", "replacement"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

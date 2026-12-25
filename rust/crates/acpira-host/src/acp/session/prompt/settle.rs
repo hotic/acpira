@@ -516,6 +516,8 @@ impl AcpSession {
     // A steer's detached peer turn continues this one: it keeps running until the peer reports its thread idle
     if c.peer.detached && !failed {
       self.reopen_for_detached(c);
+    } else if failed {
+      c.peer.detached_steer = None;
     }
   }
 

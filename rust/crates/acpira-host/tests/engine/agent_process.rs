@@ -236,7 +236,8 @@ async fn pre_send_compaction_keeps_the_accepted_prompt_out_of_the_live_transcrip
     s.set_config("effort".into(), "low".into()).await.ok();
     let waiting = view(&s);
     let pending = &waiting["queued"][0];
-    expect_match(pending, json!({ "text": "follow-up", "sending": true }));
+    expect_match(pending, json!({ "text": "follow-up" }));
+    assert_ne!(pending["sending"], true, "{agent}: follow-up is editable during /compact");
     // The background acknowledgement is adapter prose; normalize shows it as the open compaction row
     expect_match(last_turn(&waiting), json!({ "role": "agent", "blocks": [{ "type": "compaction", "status": "in_progress" }] }));
     assert_eq!(done_count(&h), 2, "{agent}");

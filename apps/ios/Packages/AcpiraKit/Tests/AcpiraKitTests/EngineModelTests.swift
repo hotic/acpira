@@ -615,6 +615,16 @@ struct EngineModelTests {
     #expect(model.clockHeld == nil)
   }
 
+  @Test func queueMenuSteersEvenWithAutomaticSteeringOff() async throws {
+    let (model, wire) = try await connected()
+    model.settings?.steerQueued = false
+    push(wire, #"{"type":"sessionPatch","patch":{"id":"s1","base":1,"view":{"id":"s1","agent":"fake","rev":2,"running":true,"canSteer":true,"queued":[{"id":"q1","text":"follow-up"}]},"keep":1,"turns":[]}}"#)
+    try await until { model.views["s1"]?.rev == 2 }
+    model.sendQueued("s1", item: "q1")
+    try await until { wire.types.last == "webviewMessage:steerQueued" }
+    #expect(!wire.types.contains("webviewMessage:sendQueued"))
+  }
+
   /// The steer cards that end the thread's last turn
   func steers(_ view: SessionView) -> [SteerBlock] {
     guard case .agent(let turn)? = view.turns.last else { return [] }
@@ -949,12 +959,14 @@ struct EngineModelTests {
   @Test func transientEmptyHostControlsDoesNotEraseKnownOptions() async throws {
     let (model, wire) = try await connected()
     let cwd = "ssh://example-host/work"
-    push(wire, #"{"type":"controls","agent":"acpira","cwd":"\#(cwd)","controls":[{"id":"model","name":"Model","category":"model","value":"m1","options":[{"id":"m1","name":"M1"}]}],"commands":[]}"#)
+    push(wire, #"{"type":"controls","agent":"acpira","cwd":"\#(cwd)","controls":[{"id":"model","name":"Model","category":"model","value":"m1","options":[{"id":"m1","name":"M1"}]}],"modeState":{"modes":[{"id":"plan","name":"Plan"}],"modeId":"plan","options":[]},"commands":[]}"#)
     try await until { model.knownControls("acpira", cwd: cwd)?.count == 1 }
     push(wire, #"{"type":"controls","agent":"acpira","cwd":"\#(cwd)","controls":[],"commands":[]}"#)
     push(wire, #"{"type":"sessions","sessions":[]}"#)
     try await until { model.summaries.isEmpty }
     #expect(model.knownControls("acpira", cwd: cwd)?.first?.value == "m1")
+    #expect(model.controls(for: "acpira", cwd: cwd).modeId == "plan")
+    #expect(model.controls(for: "acpira", cwd: "ssh://another-host/work").modes.isEmpty)
   }
 
   /// Repeated `RootView` adoption (such as dismissing a `.fullScreenCover` re-firing `.onAppear`) must ignore the
