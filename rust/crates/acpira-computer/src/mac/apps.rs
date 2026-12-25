@@ -1,6 +1,7 @@
 //! The running apps, and what the driver needs to know about one before acting (hidden, frontmost, Chromium-based).
 
 use crate::apps::App;
+use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use std::ffi::{CStr, c_char, c_void};
@@ -84,6 +85,7 @@ unsafe extern "C" {
   fn CGRectMakeWithDictionaryRepresentation(dict: *mut AnyObject, rect: *mut super::overlay::Rect) -> bool;
   static kCGWindowBounds: *mut AnyObject;
   static kCGWindowIsOnscreen: *mut AnyObject;
+  static kCGWindowSharingState: *mut AnyObject;
   fn CGWindowListCreate(option: u32, relative_to: u32) -> *const c_void;
 }
 
@@ -93,35 +95,42 @@ pub fn input_stamp() -> [u32; 6] {
   [1, 3, 25, 10, 12, 22].map(|kind| unsafe { CGEventSourceCounterForEventType(1, kind) })
 }
 
-/// Live WindowServer bounds, including a covered window but excluding hidden, minimized and off-Space windows.
-/// Query just this id: accessibility move notifications can arrive only after the user lets go of the title bar.
-pub fn visible_bounds(window: u32) -> Option<super::overlay::Rect> {
+/// Read just this window's description while the owning array is alive.
+fn window_info<T>(window: u32, read: impl FnOnce(&AnyObject) -> Option<T>) -> Option<T> {
   /// `kCGWindowListOptionIncludingWindow`.
   const INCLUDING_WINDOW: u32 = 1 << 3;
   // SAFETY: the copy call returns a +1 array of dictionaries or null; lookups borrow from it.
   unsafe {
-    let list = CGWindowListCopyWindowInfo(INCLUDING_WINDOW, window);
-    if list.is_null() {
+    let list = Retained::from_raw(CGWindowListCopyWindowInfo(INCLUDING_WINDOW, window))?;
+    let entry: *mut AnyObject = msg_send![&*list, firstObject];
+    read(entry.as_ref()?)
+  }
+}
+
+/// Only an explicit `kCGWindowSharingNone` counts. A missing key or a closed window tells us nothing.
+pub fn sharing_disabled(window: u32) -> bool {
+  // SAFETY: the sharing state is a signed 32-bit CFNumber in the window dictionary.
+  window_info(window, |entry| unsafe {
+    let value: *mut AnyObject = msg_send![entry, objectForKey: kCGWindowSharingState];
+    let state: i32 = msg_send![value.as_ref()?, intValue];
+    Some(state)
+  }) == Some(0)
+}
+
+/// Live WindowServer bounds, including a covered window but excluding hidden, minimized and off-Space windows.
+/// Accessibility move notifications can arrive only after the user lets go of the title bar.
+pub fn visible_bounds(window: u32) -> Option<super::overlay::Rect> {
+  // SAFETY: the window dictionary owns the visibility flag and bounds dictionary.
+  window_info(window, |entry| unsafe {
+    let value: *mut AnyObject = msg_send![entry, objectForKey: kCGWindowIsOnscreen];
+    let visible: bool = !value.is_null() && msg_send![value, boolValue];
+    if !visible {
       return None;
     }
-    let read = || {
-      let entry: *mut AnyObject = msg_send![list, firstObject];
-      if entry.is_null() {
-        return None;
-      }
-      let value: *mut AnyObject = msg_send![entry, objectForKey: kCGWindowIsOnscreen];
-      let visible: bool = !value.is_null() && msg_send![value, boolValue];
-      if !visible {
-        return None;
-      }
-      let dict: *mut AnyObject = msg_send![entry, objectForKey: kCGWindowBounds];
-      let mut rect = super::overlay::Rect::default();
-      (!dict.is_null() && CGRectMakeWithDictionaryRepresentation(dict, &mut rect) && rect.size.w > 0.0 && rect.size.h > 0.0).then_some(rect)
-    };
-    let bounds = read();
-    let _: () = msg_send![list, release];
-    bounds
-  }
+    let dict: *mut AnyObject = msg_send![entry, objectForKey: kCGWindowBounds];
+    let mut rect = super::overlay::Rect::default();
+    (!dict.is_null() && CGRectMakeWithDictionaryRepresentation(dict, &mut rect) && rect.size.w > 0.0 && rect.size.h > 0.0).then_some(rect)
+  })
 }
 
 /// `orderWindow:relativeTo:` places a window once; raising the target later can cover its own frame. Ask for ids

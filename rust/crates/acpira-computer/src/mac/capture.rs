@@ -1,7 +1,7 @@
 //! A picture of one window. The window server hands over the window's own surface, so a window that is covered or
 //! behind others comes out whole.
 
-use super::private;
+use super::{apps, private};
 use crate::picture::{QUALITY, Shot, fit};
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::CFDictionary;
@@ -57,11 +57,21 @@ pub fn window(window: u32, points: (f64, f64)) -> Result<Shot, String> {
   if !allowed(false) {
     return Err("Screen Recording is not granted to the app that runs the agent, so windows cannot be pictured; reading and acting still work".into());
   }
-  let image = Owned(private::capture_window(window).ok_or("the window server has no picture of this window (it may be minimized or closed)")?);
+  // Ask WindowServer about sharing only when capture failed. A blank picture alone proves nothing.
+  let unavailable = |reason: &str| -> String {
+    if apps::sharing_disabled(window) {
+      "this window blocks screen capture. Use computer_observe to read any accessible controls instead.".into()
+    } else {
+      reason.into()
+    }
+  };
+  let Some(image) = private::capture_window(window).map(Owned) else {
+    return Err(unavailable("the window server has no picture of this window (it may be minimized or closed)"));
+  };
   // SAFETY: a live CGImage.
   let pixels = unsafe { (CGImageGetWidth(image.0), CGImageGetHeight(image.0)) };
   if pixels.0 == 0 || pixels.1 == 0 {
-    return Err("the window has no surface to picture".into());
+    return Err(unavailable("the window has no surface to picture"));
   }
   let (width, height, scale) = fit(points, pixels);
   // SAFETY: both keys are framework constants.
