@@ -54,7 +54,13 @@ function pickIn(root: HTMLElement | null): Picked | undefined {
 // away leaves the quote without one. `root` is the transcript content; selections elsewhere (composer, cards) are ignored.
 // Plugins add their own buttons after Acpira's (selection.actions, docs/dev/plugins.md Interface): a frame never sees the
 // page's selection, so the bar hands the selected text to the plugin's runtime method
-export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare }: { root: RefObject<HTMLElement | null>; session?: string; onShare?: (range: Range) => void }) {
+export type QuoteAction = Picked & { index?: number; button: string; divider: string; close: () => void };
+
+export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare, extra, floating }: {
+  root: RefObject<HTMLElement | null>; session?: string; onShare?: (range: Range) => void;
+  floating?: boolean;
+  extra?: (selection: QuoteAction) => React.ReactNode;
+}) {
   useLocale();
   const [picked, setPicked] = useState<Picked>();
   const pickedRef = useRef(picked);
@@ -210,7 +216,7 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
     const quote: QuoteDraft = { kind: 'quote', text: picked.text };
     // Hand off from the native selection before focusing the editor, so the two highlights never overlap.
     document.getSelection()?.removeAllRanges();
-    updateMainComposer(d => [...d, quote]);
+    updateMainComposer(d => [...d, quote], false, floating ? session : undefined);
     setAdded(quote);
   };
   const share = () => {
@@ -238,7 +244,7 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
   const comment = (value: string, images: Draft[]) => {
     const quote = added;
     if (quote && (value || images.length)) {
-      updateMainComposer(d => d.flatMap(x => (x === quote ? [value ? { ...quote, comment: value } : quote, ...images] : [x])));
+      updateMainComposer(d => d.flatMap(x => (x === quote ? [value ? { ...quote, comment: value } : quote, ...images] : [x])), false, floating ? session : undefined);
     }
     document.getSelection()?.removeAllRanges();
     close();
@@ -291,6 +297,7 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
                           </button>
                         </>
                       )}
+                      {picked && extra?.({ ...picked, index: turnOf(picked.range), button: BAR_BUTTON, divider: BAR_RULE, close })}
                       {session && actions.map(p => {
                         const key = `${p.plugin}/${p.id}`;
                         return (

@@ -474,6 +474,16 @@ pub struct AgentInstallProgress {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum HostMsg {
+  /// A floating chat has an independent patch base. Its snapshots never select the main viewer.
+  SideChat {
+    request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<ViewJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    patch: Option<RawJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+  },
   EditTurnResult {
     request_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -974,6 +984,7 @@ impl HostMsg {
       HostMsg::RemoteDir { .. } => "remoteDir",
       HostMsg::LocalDir { .. } => "localDir",
       HostMsg::TerminalOutput { .. } => "terminalOutput",
+      HostMsg::SideChat { .. } => "sideChat",
       HostMsg::TerminalState { .. } => "terminalState",
     }
   }
@@ -1100,8 +1111,22 @@ impl Serialize for RawJson {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SideChatOp {
+  Create { agent: String, #[serde(default)] blank: bool },
+  Open { id: String },
+  Close,
+  Handoff { id: String, turn_index: usize, text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum WebviewMsg {
+  SideChat {
+    session_id: String,
+    request_id: String,
+    op: SideChatOp,
+  },
   EditTurn {
     request_id: String,
     edit: EditTurnRequest,

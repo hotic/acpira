@@ -17,6 +17,8 @@ import { Header } from '../chat/Header';
 import { SessionList, projectName } from '../chat/SessionList';
 import { isChatFolder } from '../chat/sessionTree';
 import { HistoryComposerContext, HistoryContext } from '../chat/HistoryMessage';
+import { SideSourceContext } from '../chat/side/Receipt';
+import { useSideChat } from './useSideChat';
 import { QuoteToolbar } from '../chat/QuoteToolbar';
 import { Composer } from '../chat/Composer';
 import { ConnectingNotice, Notice, WatchStatus } from '../chat/Notice';
@@ -136,6 +138,18 @@ const MemoNotice = memo(function MemoNotice(props: ComponentProps<typeof Notice>
 const MemoQueue = memo(function MemoQueue(props: ComponentProps<typeof Queue>) {
   useLocale();
   return <Queue {...props} />;
+});
+
+const GraphEntry = memo(function GraphEntry({ helpers, graphOpen, openGraph }: { helpers: number; graphOpen: boolean; openGraph: () => void }) {
+  useLocale();
+  return (
+    <Chip narrow="icon" caret={false} className="shrink-0" icon={<Network strokeWidth={1.5} />}
+      aria-label={`${t('subagents.graph')} · ${t('subagents.entry', { n: helpers })}`}
+      title={`${t('subagents.graph')} · ${t('subagents.entry', { n: helpers })}`}
+      aria-haspopup="dialog" aria-expanded={graphOpen} onClick={openGraph}>
+      {t('subagents.entry', { n: helpers })}
+    </Chip>
+  );
 });
 
 // Chat and optional session column share one webview. Width determines docking in both host surfaces.
@@ -340,6 +354,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
     [p.agents, p.hostAgents, localFor, offersFor],
   );
   const startAgents = useMemo(() => agentsForCwd(p.cwd), [agentsForCwd, p.cwd]);
+  const side = useSideChat(p, handlers, startAgents, canSend && !isPluginView && !p.remoteAuth);
   const currentAgent = launchable(p.agents).some(x => x.id === p.agent.id && x.available !== false) ? p.agent.id : undefined;
   const folderAgent = useCallback((dir?: string): AgentId | undefined => (
     pickFolderAgent(p.agents, p.agent.id, dir ?? p.cwd, p.cwd, p.hostAgents, localFor(dir ?? p.cwd), offersFor(dir ?? p.cwd))
@@ -356,9 +371,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
     return p.runDevice && canTakeOverLocal && id ? () => on.takeOverLocal!(id) : on.takeOver;
   }, [p.canTakeOver, p.activeSessionId, p.runDevice, canTakeOverLocal, on.takeOverLocal, on.takeOver]);
   const locale = useLocale();
-  // A saved copy still needs the full takeover warning. A live feed keeps the same input, even across disconnects.
+  // Snapshots, live pushes and disconnects are views of the same remote session; keep its draft field mounted.
   const draftOnly = useMemo(() => {
-    if (!watching || isPluginView || !p.runDevice || p.runDevice.state === 'snapshot') return undefined;
+    if (!watching || isPluginView || !p.runDevice) return undefined;
     return {
       placeholder: t(takeOver ? 'composer.placeholder.takeOver' : 'composer.placeholder.draft'),
       toolbar: <WatchStatus device={p.runDevice} onTakeOver={takeOver} />,
@@ -529,7 +544,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
       toggleTerminal, openChanges, toggleBrowser, toggleQuickOpen, closePanelOrWindow,
     },
     state: {
-      sessions: p.sessions, categories: p.categories, activeSessionId: p.activeSessionId, pendingSessionId: p.pendingSessionId,
+      sessions: side.sessions, categories: p.categories, activeSessionId: p.activeSessionId, pendingSessionId: p.pendingSessionId,
       workspace: p.workspace, sessionScope: p.sessionScope, chats: p.chats,
       running: !watching && p.running, stoppable, turns: p.turns, subagents: p.subagents, hasQuestion: !!question,
       dismissInspector: overlayInspect, chatFindOpen: !!chatFind,
@@ -561,7 +576,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
       fill
       nav={nav}
       onNew={newFromPanel}
-      sessions={p.sessions}
+      sessions={side.sessions}
       agents={p.agents}
       forkAgentsFor={agentsForCwd}
       activeId={p.pendingSessionId ?? p.activeSessionId}
@@ -713,14 +728,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const { sharePayload, setSharePayload, shareSelection, turnActions } = useShellSharing(p, held.turns, isPluginView, startAgents, activeInBranch);
 
   const openGraph = useCallback(() => setGraphOpen(true), []);
-  const toolbarStart = useMemo(() => (helpers > 0 ? (
-    <Chip narrow="icon" caret={false} className="shrink-0" icon={<Network strokeWidth={1.5} />}
-      aria-label={`${t('subagents.graph')} · ${t('subagents.entry', { n: helpers })}`}
-      title={`${t('subagents.graph')} · ${t('subagents.entry', { n: helpers })}`}
-      aria-haspopup="dialog" aria-expanded={graphOpen} onClick={openGraph}>
-      {t('subagents.entry', { n: helpers })}
-    </Chip>
-  ) : false), [helpers, graphOpen, locale, openGraph]);
+  const toolbarStart = helpers > 0 && <GraphEntry helpers={helpers} graphOpen={graphOpen} openGraph={openGraph} />;
 
   const noticeAccounts = useMemo(() => p.accounts?.filter(x => x.agent === p.agent.id), [p.accounts, p.agent.id]);
   const onNoticeNewSession = useCallback(() => on.newSession(folderAgent(cwdRef.current)), [on.newSession, folderAgent]);
@@ -867,7 +875,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               projectPick={start.shown && p.cwd ? <ProjectPick cwd={p.cwd} projects={startProjects} home={p.home} onPick={cwd => startOver(folderAgent(cwd), cwd)} onOpenOther={on.pickFolder ? addProject : undefined}
                 chat={chatHere} chats={p.chats} onChat={p.chats && !chatHere ? startChat : undefined} /> : undefined}
               placeName={chatHere ? t('session.group.chats') : undefined}
-              sessions={position === 'hidden' ? p.sessions : EMPTY_SESSIONS}
+              sessions={position === 'hidden' ? side.sessions : EMPTY_SESSIONS}
               activeSession={activeSummary}
               activeInBranch={activeInBranch}
               categories={p.categories}
@@ -916,7 +924,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                       onClose={() => setChatFind(undefined)}
                     />
                   )}
-                  <QuoteToolbar root={threadContent} session={p.activeSessionId} onShare={shareSelection} />
+                  <QuoteToolbar root={threadContent} session={p.activeSessionId} onShare={shareSelection} extra={side.extra} />
                   <PlanDocumentContext.Provider value={planDoc}>
                     <HistoryContext.Provider value={history}>
                     <HistoryComposerContext.Provider value={history?.editing !== undefined ? composerProps : undefined}>
@@ -926,11 +934,13 @@ export const Shell = memo(function Shell(p: ShellProps) {
                           <SidekickModelsContext.Provider value={sidekickModels}>
                           <SidekickInlineContext.Provider value={sidekickInline}>
                           <PromptMarksContext.Provider value={promptMarks}>
+                          <SideSourceContext.Provider value={side.sources}>
                           <Thread session={p.activeSessionId} fontSizes={p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`} turns={held.turns} running={held.running} wide={wide} replayKey={p.replayKey} catchingUp={p.catchingUp} blobUrl={blobUrl} contentRef={contentRef} commands={p.commands} summons={summons}
                             subagents={p.subagents} onInspect={onInspect} onFailureAction={failureAction}
                             forkedFrom={p.forkedFrom} agents={p.agents} agentId={p.agent.id}
                             onPermission={onPermission} searchBridge={searchBridge}
                             earlier={p.earlier} beforePrepend={p.beforePrepend} onLoadEarlier={viewActive && !overlayInspect ? p.onLoadEarlier : undefined} />
+                          </SideSourceContext.Provider>
                           </PromptMarksContext.Provider>
                           </SidekickInlineContext.Provider>
                           </SidekickModelsContext.Provider>
@@ -1009,8 +1019,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
                           sidekickLive={false} promptHistory={recalledPrompts} toolbarStart={false} />
                       : p.pluginView?.gate ? <PluginViewGate pluginView={p.pluginView} /> : null)
                     : <Composer resetKey={p.activeSessionId} {...composerProps} draftOnly={draftOnly} draftKey={p.activeSessionId} sessionId={p.activeSessionId} main shareSelection={p.shareEditorSelection}
-                        sidekickLive={sidekickLive} promptHistory={recalledPrompts} toolbarStart={helpers > 0 && toolbarStart} />}
+                        sidekickLive={sidekickLive} promptHistory={recalledPrompts} toolbarStart={side.entry ? <>{side.entry}{toolbarStart}</> : toolbarStart} />}
                 </DockStack>
+                {side.windows}
               </div>
             </div>
             {/* The overlay inspector takes the whole column, header included, so the child's title replaces the session's */}
@@ -1102,7 +1113,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
         {editingProject && on.categoryOp && <ProjectDialog cwd={editingProject} meta={p.categories?.projectMeta?.[editingProject]} home={p.home}
           onPickFolder={on.pickFolder} onSave={op => on.categoryOp?.(op)} onRemove={() => on.categoryOp?.({ op: 'removeProject', cwd: editingProject })}
           onClose={() => setEditingProject(undefined)} />}
-        {findOpen && <SessionFindDialog sessions={p.sessions} agents={p.agents} activeId={p.pendingSessionId ?? p.activeSessionId}
+        {findOpen && <SessionFindDialog sessions={side.sessions} agents={p.agents} activeId={p.pendingSessionId ?? p.activeSessionId}
           cwd={p.cwd ?? p.workspace} categories={p.categories} chats={p.chats} initial={lastFind.current}
           search={on.findSessions} onSelect={openSession} onClose={draft => { lastFind.current = draft; setFindOpen(false); }} />}
         {quickOpen && (

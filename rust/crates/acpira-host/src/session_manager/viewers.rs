@@ -191,7 +191,7 @@ impl SessionManager {
     let cwd = self.cwd_in(shell);
     let deleting: HashSet<String> = self.state.lock().deleting.keys().cloned().collect();
     self.sessions().into_iter()
-      .find(|s| except != Some(s.id.as_str()) && !deleting.contains(&s.id) && (scope == "all" || in_workspace(&s.cwd, &cwd)))
+      .find(|s| s.side_chat_of.is_none() && except != Some(s.id.as_str()) && !deleting.contains(&s.id) && (scope == "all" || in_workspace(&s.cwd, &cwd)))
       .map(|s| s.id)
   }
 
@@ -243,6 +243,7 @@ impl SessionManager {
   }
 
   pub fn detach(&self, v: &Viewer) {
+    self.close_side_views(v);
     let previous = v.active_id();
     *v.sink.lock() = None;
     self.state.lock().viewers.retain(|x| x.id != v.id);
@@ -478,6 +479,9 @@ impl SessionManager {
       st.active_id = id;
       left
     };
+    if left.is_some() {
+      self.close_side_views(v);
+    }
     self.maybe_close_plugin_view(left.as_deref());
     self.sync_node_subs();
   }

@@ -159,3 +159,65 @@ async fn native_fork_attaches_one_shot_lineage_without_breaking_cached_prefix() 
   );
   m.dispose().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_chat_keeps_parent_selected_reuses_prefix_and_returns_only_the_chosen_text() {
+  #[cfg(unix)]
+  let root = tempfile::tempdir_in("/tmp").unwrap();
+  #[cfg(not(unix))]
+  let root = tempfile::tempdir().unwrap();
+  let work = tempfile::tempdir().unwrap();
+  let home = root.path().join("data");
+  let srv = MockModel::start();
+  fs::create_dir_all(home.join("agent/sessions")).unwrap();
+  fs::write(home.join("providers.json"),json!({"version":1,"fastModel":"off","providers":[{
+    "id":"mock","name":"Mock","format":"openai-responses","baseUrl":srv.base_url(),"models":[{"id":"gpt-6.3-astra","name":"Mock","context":64000}]
+  }]}).to_string()).unwrap();
+  fs::write(home.join("secrets.json"), json!({"acpira.provider.mock":"mock"}).to_string()).unwrap();
+  let opts =
+    Opts::with_agents(json!({"acpira":{"name":"Acpira","command":env!("CARGO_BIN_EXE_acpira"),"args":["agent","--home",home]}}), "acpira")
+      .cwd(work.path().to_str().unwrap())
+      .no_bus();
+  let m = Mgr::new(root.path(), opts);
+  m.init().await;
+  m.new_session(Some("acpira")).await;
+  let src = m.active_id().unwrap();
+  let original = send(&m, &srv, "main question", "main answer").await;
+  let side = |op: Value| json!({"type":"sideChat","sessionId":src,"requestId":"left","op":op});
+  m.handle(side(json!({"action":"create","agent":"acpira"}))).await;
+  let sessions = m.sessions();
+  let child = sessions.iter().find(|s| s["sideChatOf"] == src).unwrap_or_else(|| panic!("{sessions:?}, {:?}",m.logs()))["id"].clone();
+  let id = child.as_str().unwrap();
+  assert_eq!(m.active_id().as_ref(), Some(&src));
+  assert_eq!(m.view_of(id).unwrap()["turns"].as_array().unwrap().len(), 2);
+  let response = |answer: &str| output(vec![json!({"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":answer}],"status":"completed"})]);
+  srv.push(response("private detail. chosen excerpt."));
+  m.handle(json!({"type":"send","sessionId":child,"text":"private followup"})).await;
+  let branch = srv.requests().last().unwrap().body.clone();
+  assert_eq!(branch["prompt_cache_key"], original["prompt_cache_key"]);
+  let input = original["input"].as_array().unwrap();
+  assert_eq!(&branch["input"].as_array().unwrap()[..input.len()], input);
+  assert!(branch["input"].to_string().contains("main answer"));
+  assert_eq!(m.active().unwrap()["turns"].as_array().unwrap().len(), 2);
+  m.handle(side(json!({"action":"close"}))).await;
+  m.handle(side(json!({"action":"open","id":child}))).await;
+  assert!(last_turn(&m.view_of(id).unwrap()).to_string().contains("chosen excerpt"));
+  srv.push(response("main continued"));
+  let result = side(json!({"action":"handoff","id":child,"turnIndex":3,"text":"chosen excerpt."}));
+  m.handle(result.clone()).await;
+  for _ in 0..200 {
+    if last_turn(&m.active().unwrap()).to_string().contains("main continued") { break; }
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+  }
+  m.handle(result).await;
+  let main = m.active().unwrap();
+  assert_eq!(m.active_id().as_ref(), Some(&src));
+  assert_eq!(main["turns"][2]["auto"], true, "{main:?}, {:?}", m.logs());
+  assert!(main["turns"][2]["id"].as_str().unwrap().starts_with("side:"));
+  assert!(last_turn(&main).to_string().contains("main continued"));
+  let calls = srv.requests();
+  assert_eq!(calls.len(), 3);
+  let returned = calls.last().unwrap().body["input"].to_string();
+  assert!(returned.contains("chosen excerpt.") && !returned.contains("private"));
+  m.dispose().await;
+}

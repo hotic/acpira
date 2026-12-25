@@ -465,6 +465,7 @@ impl PluginSurfaces {
       None => {
         let epoch = self.next_epoch.fetch_add(1, Ordering::Relaxed);
         let sv = SessionView {
+          side_handoffs: Vec::new(),
           id: full_id.clone(),
           remote_auth: None,
           agent: "acpira".into(),

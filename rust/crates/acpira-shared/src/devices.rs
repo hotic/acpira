@@ -77,6 +77,7 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     | W::SetSessionCategory { .. }
     | W::CategoryOp { .. }
     | W::MoveSession { .. }
+    | W::SideChat { .. }
     | W::ForkSession { .. }
     | W::MarkAllRead => true,
     // Reads scoped to a session or its project, and what the composer needs

@@ -25,6 +25,7 @@ pub mod storage;
 mod unread;
 pub mod upkeep;
 mod viewers;
+mod side_chat;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -194,6 +195,9 @@ struct ObservedSubagent {
 
 #[derive(Default)]
 struct ViewerState {
+  // A floating window owns a regular viewer, with its own active id and patch base.
+  side_views: HashMap<String, Arc<Viewer>>,
+  is_side: bool,
   active_id: Option<String>,
   session_list: Option<acpira_shared::sidecar::SessionListScope>,
   last_sessions: Option<Vec<SessionSummary>>,
@@ -895,6 +899,7 @@ fn session_id_of(m: &WebviewMsg) -> Option<String> {
     | W::PluginMenu { session_id, .. }
     | W::BuildPlan { session_id, .. }
     | W::OpenPlan { session_id, .. }
+    | W::SideChat { session_id, .. }
     | W::ForkSession { session_id, .. }
     | W::ObserveSubagent { session_id, .. }
     | W::UnobserveSubagent { session_id, .. }

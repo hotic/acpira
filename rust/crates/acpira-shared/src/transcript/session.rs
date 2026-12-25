@@ -50,6 +50,8 @@ pub struct SessionSummary {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub branch_of: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub side_chat_of: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   pub state: Option<SummaryState>,
   /// Only beside `Background`: a turn ended there that nobody has looked at yet (`Unread` itself would read as finished)
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,6 +445,8 @@ pub struct SessionView {
   pub commands: Vec<SlashCommand>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub queued: Option<Vec<QueuedPrompt>>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub side_handoffs: Vec<String>,
   /// The agent takes `_session/steering` and honours its idle fallback: a queued prompt can join the running turn
   #[serde(default, skip_serializing_if = "is_false")]
   pub can_steer: bool,

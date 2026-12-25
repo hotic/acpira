@@ -217,8 +217,10 @@ impl SessionManager {
     let ForkOptions { turn_index, agent, branch } = options;
     let branch = branch.unwrap_or(false);
     let source_id = source.id.as_str();
-    let idx = resolve_fork_turn(&source.turns, running, turn_index)?;
-    let turn_index = idx as i64;
+    let side_chat = v.state.lock().is_side;
+    // A blank window, or one opened while the very first answer is streaming, has no completed prefix.
+    let cut = if side_chat && turn_index == Some(-1) { None } else { Some(resolve_fork_turn(&source.turns, running, turn_index)?) };
+    let turn_index = cut.map_or(-1, |i| i as i64);
     // Another agent only when it is one this engine can launch; naming the source's own agent is a plain fork
     let target = agent.filter(|a| a != &source.agent);
     if let Some(id) = &target
@@ -226,8 +228,8 @@ impl SessionManager {
     {
       return Err(anyhow!(tp("host.forkAgentUnknown", &[("agent", id)])));
     }
-    let model = target.as_ref().and_then(|_| fork_model_label(&source, idx));
-    let mut turns: Vec<Turn> = source.turns[..=idx].to_vec();
+    let model = target.as_ref().and(cut).and_then(|idx| fork_model_label(&source, idx));
+    let mut turns: Vec<Turn> = source.turns[..cut.map_or(0, |i| i + 1)].to_vec();
     // Live-only state does not travel
     for turn in turns.iter_mut().filter_map(Turn::as_agent_mut) {
       turn.activity = None;
@@ -246,7 +248,7 @@ impl SessionManager {
       .clone()
       .unwrap_or_default()
       .into_iter()
-      .filter(|n| n.core.turn_index as usize <= idx)
+      .filter(|n| cut.is_some_and(|idx| n.core.turn_index as usize <= idx))
       .map(|mut n| {
         if n.core.state == SubagentState::Running {
           n.core.state = SubagentState::Disconnected;
@@ -283,7 +285,9 @@ impl SessionManager {
     });
     // Avoid stacking repeated "Fork: " / "分支：" prefixes when forking a session that already carries one (or spawning a peer branch)
     let keep_title = (branch && existing_root.is_some()) || has_fork_prefix(&source.title);
-    let title = if keep_title {
+    let title = if side_chat {
+      t("session.untitled").to_string()
+    } else if keep_title {
       clip(&source.title, RENAME_MAX)
     } else {
       clip(&tp("session.forkTitle", &[("title", &source.title)]), RENAME_MAX)
@@ -305,15 +309,16 @@ impl SessionManager {
       archived: None,
       category,
       renamed: false,
-      history_pending: true,
+      history_pending: cut.is_some(),
       lineage_pending: false,
-      history_context: true,
+      history_context: cut.is_some(),
       forked_from: Some(ForkedFrom {
         session_id: source.id.clone(),
         turn_index,
         agent: target.as_ref().map(|_| source.agent.clone()),
         model,
         branch_of,
+        side_chat,
       }),
       import_pending: false,
       imported_from: None,
@@ -377,8 +382,12 @@ impl SessionManager {
       *blob = copied[&name].clone();
     }
     self.deps.store.flush(Arc::new(record.clone())).await?;
-    self.drop_empty_current(v).await;
+    if !side_chat {
+      self.drop_empty_current(v).await;
+    }
     let s = AcpSession::new(record, self.session_deps());
+    s.sent_by(&v.sent_from());
+    s.set_last_wire(v.wire());
     s.emit("session.created", || serde_json::json!({ "how": "fork", "forkedFrom": source_id }));
     // The target's controls the way new_session_for seeds them: its known controls with the remembered settings laid
     // over before the spawn (held, so a prompt sent while it spawns waits for them), adopted once it is up
@@ -392,7 +401,9 @@ impl SessionManager {
     self.state.lock().live.insert(s.id.clone(), s.clone());
     self.set_active(v, Some(s.id.clone()));
     self.process_change(&s.id);
-    if host.is_none() && target.is_none() && !running {
+    // Side chats may fork a settled, precisely addressed reply while later work is running.
+    // start_fork still checks the native session id, account, model and exact-cut capability.
+    if let Some(idx) = cut.filter(|_| host.is_none() && target.is_none() && (!running || side_chat)) {
       s.start_fork(&source, idx).await;
     } else {
       s.start().await;

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useState, type ReactElement } from 'react';
+import { cloneElement, useCallback, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement } from 'react';
 import { ChevronRight, Copy, Download, ExternalLink, FolderOpen, FolderTree, Grid2x2, AppWindow } from 'lucide-react';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { ImageRendering } from '@acpira/shared/settings';
@@ -173,6 +173,17 @@ export function FileMenu({ path, line, openInEditor, children }: {
   const actions = useContext(ToolFileActionsContext);
   const openFile = useContext(OpenToolFileContext);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Like SessionMenu, mount the menu on demand. Long press needs Base UI's touch listeners
+  // from the start. Leave rich links and custom triggers alone so they never remount.
+  const [armed, setArmed] = useState<{ x: number; y: number } | null>();
+  const trigger = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!armed) return;
+    trigger.current?.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, clientX: armed.x, clientY: armed.y, button: 2, buttons: 2,
+    }));
+    setArmed(null);
+  }, [armed]);
   if (!actions && !openInEditor) return children;
   const open = openInEditor ?? (actions?.openInEditor ? () => actions.openInEditor!(path, line) : openFile ? () => openFile(path, line) : undefined);
   const revealTree = actions?.revealInTree?.(path);
@@ -180,9 +191,20 @@ export function FileMenu({ path, line, openInEditor, children }: {
   const download = actions?.download ? () => actions.download!(path) : undefined;
   const copyFilePath = actions?.copyPath ? () => actions.copyPath!(path) : undefined;
   if (!actions?.openDefault && !open && !revealTree && !reveal && !download && !copyFilePath) return children;
+  if (armed === undefined && children.type === 'button' && !children.props.onContextMenu
+    && typeof navigator !== 'undefined' && navigator.maxTouchPoints === 0) {
+    return cloneElement(children, {
+      onContextMenu: (event: ReactMouseEvent) => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setArmed({ x: event.clientX, y: event.clientY });
+      },
+    });
+  }
   return (
     <ContextMenu.Root onOpenChange={setMenuOpen}>
-      <ContextMenu.Trigger render={children} />
+      <ContextMenu.Trigger ref={trigger} render={children} />
       <ContextMenu.Portal container={layer?.current ?? undefined}>
         <ContextMenu.Positioner className={positionerClass} collisionAvoidance={contextMenuCollision} collisionBoundary={layer?.current ?? undefined}>
           <ContextMenu.Popup finalFocus={false} className={popupClass} onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>

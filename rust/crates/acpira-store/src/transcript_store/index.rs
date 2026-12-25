@@ -201,6 +201,7 @@ impl TranscriptStore {
     base.category = fresh.category;
     base.model = fresh.model;
     base.branch_of = fresh.branch_of;
+    base.side_chat_of = fresh.side_chat_of;
     Some(base)
   }
 

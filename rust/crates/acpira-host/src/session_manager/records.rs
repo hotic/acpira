@@ -376,6 +376,10 @@ impl SessionManager {
       }
       for v in me.viewers_on(&id, None) {
         me.set_active(&v, None);
+        if v.state.lock().is_side {
+          v.emit(HostMsg::NoSession);
+          continue;
+        }
         match me.most_recent_except(v.shell.as_ref(), Some(&id)) {
           Some(next) => me.select_session_for(&v, &next).await,
           // A project shell whose last session went and that has no project left shows its empty state

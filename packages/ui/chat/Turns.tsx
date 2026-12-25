@@ -1,3 +1,4 @@
+import { SideReceipt } from './side/Receipt';
 import { Fragment, createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Check, ChevronRight, Compass, FileText, Hand, Info, ListTodo, MessageCircleQuestion, ShieldAlert, ShieldX, Shrink, TriangleAlert, X } from 'lucide-react';
 import type { AgentBlock, AgentTurn, CompactionBlock, FailureAction, NoticeBlock, PermissionBlock, SlashCommand, SteerBlock, ToolCallBlock, ToolKind, TurnSettings, UserTurn } from '@acpira/shared/transcript';
@@ -135,6 +136,7 @@ export function UserMessage({ turn, blobUrl, onEdit, commands, summons }: {
 function SteeredMessage({ block }: { block: SteerBlock }) {
   const blobUrl = useContext(BlobUrlContext);
   const turn = useMemo<UserTurn>(() => ({ role: 'user', text: block.text, ...(block.attachments ? { attachments: block.attachments } : {}) }), [block]);
+  if (block.id.startsWith('side:')) return <SideReceipt id={block.id} text={block.text} />;
   // A steered prompt belongs to the current exchange, but its card is still a user message.
   // Cancel the agent content inset so it shares the same edges as the original prompt card.
   return <div title={t('turns.steered')} className="steered-message -mx-pad flex min-w-0 flex-col"><UserMessage turn={turn} index={0} blobUrl={blobUrl} /></div>;
@@ -241,8 +243,7 @@ export const AgentMessage = memo(function AgentMessage({ turn, index, running, o
   // AIR sessionFailure notice actions (retry / sign in / new session), available on the last settled turn
   onFailureAction?: (action: FailureAction) => void;
   // Continues the turn above (a hidden continue, or the subagent report row): one row gap instead of a message gap.
-  // 'rows': right under rows that hold their own room (the report rows, an action row), so a reply that opens with a row
-  // (its fold head, a thought, a compaction) keeps a row's pitch
+  // 'rows': cancel the message gap before a leading row. A process head after reports adds its own half gap (chat.css).
   joined?: boolean | 'rows';
 }) {
   // memo keeps a row from rendering again; the locale context still reaches it after a language change
@@ -553,7 +554,7 @@ function Activity({ turn, running: working }: { turn: AgentTurn; running: boolea
     // Fade the complete label before collapsing its slot; clipping the row at the
     // same time would cut the text away during the first few frames of the exit.
     // The negative closing margin removes the parent's gap together with the row.
-    <div ref={ref} inert={!running} className={cn(
+    <div ref={ref} data-activity inert={!running} className={cn(
       'grid transition-[grid-template-rows,opacity,margin-bottom] duration-(--dur-open) ease-out',
       running ? 'grid-rows-[minmax(0,1fr)] opacity-100' : 'grid-rows-[minmax(0,0fr)] opacity-0 -mb-gap [transition-delay:var(--dur-open),0s,var(--dur-open)]',
     )}>
@@ -888,10 +889,11 @@ const SETTLE_MS = 400;
 function useProcessFolds(items: ProcessItem[], settle: boolean, live: boolean, following: boolean, memoryKey: string | undefined): AutoFoldStore {
   const { autoExpand } = useAppearance();
   const quiet = useContext(QuietEntranceContext);
-  const [rows, setRows] = useState<Record<string, boolean>>({});
+  const [rows] = useState(() => new Map<string, boolean>());
   const [store] = useState(() => new AutoFoldStore(() => {}));
   store.toggle = (id, next) => {
-    setRows(current => ({ ...current, [id]: next }));
+    rows.set(id, next);
+    store.set(id, next);
     if (memoryKey) rememberFold(`${memoryKey}:${id}`, next);
   };
   const [, wake] = useState(0);
@@ -907,7 +909,7 @@ function useProcessFolds(items: ProcessItem[], settle: boolean, live: boolean, f
   const first = doneAt.current === undefined || quiet.current;
   const { folds, open, wake: due } = foldStates({
     items, now, live: running, autoExpand: autoExpand === 'on', following, doneAt: doneAt.current ??= new Map(), first, held: held.current,
-    manual: id => rows[id] ?? (memoryKey ? rememberedFold(`${memoryKey}:${id}`) : undefined),
+    manual: id => rows.get(id) ?? (memoryKey ? rememberedFold(`${memoryKey}:${id}`) : undefined),
   });
   const next = running && !live ? Math.min(due, settleUntil.current) : due;
   held.current = open;

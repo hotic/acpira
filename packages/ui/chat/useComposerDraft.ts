@@ -13,10 +13,16 @@ interface Sink { update: (u: Update) => void; focus: () => void; empty?: () => b
 // The main composer (never an inline history / queue editor) also takes drafts from outside it: the editor's "Add to chat" and quotes
 // picked in the transcript. Updates made while no main composer is mounted wait for the next one
 let sink: Sink | undefined;
+const windows = new Map<string, Sink>();
 const pending: Update[] = [];
 let pendingFocus = false;
 
-export function updateMainComposer(update: Update, focus = false) {
+export function updateMainComposer(update: Update, focus = false, session?: string) {
+  if (session) {
+    const local = windows.get(session);
+    if (local) { local.update(update); if (focus) local.focus(); }
+    return;
+  }
   if (!sink) { pending.push(update); if (focus) pendingFocus = true; return; }
   sink.update(update);
   if (focus) sink.focus();
@@ -38,9 +44,10 @@ export function mainComposerEmpty(): boolean {
 export function writeMainComposer(text: string, replace: boolean, session?: string, attachments?: Draft[]) {
   const applyAttachments = attachments !== undefined && (replace || attachments.length > 0);
   if (session !== undefined) {
-    if (sink?.key === session) {
-      if (text || replace) sink.write?.(text, replace);
-      if (applyAttachments) sink.update(cur => (replace ? [...attachments!] : [...cur, ...attachments!]));
+    const target = windows.get(session) ?? (sink?.key === session ? sink : undefined);
+    if (target) {
+      if (text || replace) target.write?.(text, replace);
+      if (applyAttachments) target.update(cur => (replace ? [...attachments!] : [...cur, ...attachments!]));
       return;
     }
     const prev = DRAFTS.get(session);
@@ -72,7 +79,7 @@ function readDraft(draftKey?: string, editText?: string): DraftState {
   return { key: draftKey, text: parked?.text ?? editText ?? '', drafts: parked?.drafts ?? [], command: parked?.command };
 }
 
-export function useComposerDraft(draftKey?: string, editText?: string, main?: { focus: () => void; empty?: () => boolean; write?: (text: string, replace: boolean) => void }) {
+export function useComposerDraft(draftKey?: string, editText?: string, main?: { focus: () => void; empty?: () => boolean; write?: (text: string, replace: boolean) => void }, floating = false) {
   // An inline history editor parks under its own key too, so what was typed there outlives a click elsewhere and wins over the
   // original message text on the next open
   const [state, setState] = useState<DraftState>(() => readDraft(draftKey, editText));
@@ -122,11 +129,15 @@ export function useComposerDraft(draftKey?: string, editText?: string, main?: { 
   useEffect(() => {
     if (!isMain || !focus) return;
     const own: Sink = { update: u => setDrafts(u), focus, empty, write, get key() { return keyRef.current; } };
+    if (floating && draftKey) {
+      windows.set(draftKey, own);
+      return () => { if (windows.get(draftKey) === own) windows.delete(draftKey); };
+    }
     sink = own;
     for (const u of pending.splice(0)) setDrafts(u);
     if (pendingFocus) { pendingFocus = false; focus(); }
     return () => { if (sink === own) sink = undefined; };
-  }, [isMain, focus, empty, write, draftKey, setDrafts]);
+  }, [isMain, floating, focus, empty, write, draftKey, setDrafts]);
   return { text: current.text, setText, drafts: current.drafts, setDrafts, command: current.command, setCommand };
 }
 

@@ -18,6 +18,8 @@ import type { SubagentTranscriptStore } from '../chat/subagents/sidekickInlineCo
 export type BeforeHistoryPrepend = (chunk: SessionEarlier) => void;
 
 export interface ShellProps {
+  sideChats?: import('../chat/side/client').SideChatClient;
+  sideHandoffs?: string[];
   appearance: Appearance;
   theme: Theme;
   // Rendering preferences from the settings page (fixed theme, font sizes, diff markers, smoothing); the LAB leaves it out

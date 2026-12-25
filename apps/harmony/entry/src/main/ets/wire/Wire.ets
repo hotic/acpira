@@ -69,6 +69,7 @@ export interface SessionSummary {
   archived?: boolean;
   /** Root session id when this fork lives as a single-level sub-branch under it in the list */
   branchOf?: string;
+  sideChatOf?: string;
   state?: string;
   unread?: boolean;
   /** Only beside `working` and `waiting`: the turn in flight (transcriptCore.ts `SessionLive`) */
@@ -193,6 +194,7 @@ export interface SessionView {
   usage?: Usage;
   commands?: SlashCommand[];
   queued?: QueuedPrompt[];
+  sideHandoffs?: string[];
   canSteer?: boolean;
   goal?: SessionGoal;
   goalActions?: string[];
@@ -841,7 +843,7 @@ export function viewWithTurns(view: SessionView, turns: Turn[]): SessionView {
   const out: SessionView = {
     id: view.id, agent: view.agent, title: view.title, cwd: view.cwd, status: view.status, running: view.running,
     rev: view.rev, turns: turns, controls: view.controls, usage: view.usage, commands: view.commands, queued: view.queued,
-    canSteer: view.canSteer, goal: view.goal, goalActions: view.goalActions, subagents: view.subagents,
+    sideHandoffs: view.sideHandoffs, canSteer: view.canSteer, goal: view.goal, goalActions: view.goalActions, subagents: view.subagents,
     earlier: view.earlier, remoteAuth: view.remoteAuth
   };
   return out;

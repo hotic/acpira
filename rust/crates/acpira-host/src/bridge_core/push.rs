@@ -21,6 +21,12 @@ impl BridgeCore {
       return;
     }
     let _order = self.order.lock();
+    // Each side viewer already emits ordered deltas. Coalescing them would drop the base
+    // for the next patch, including the initial snapshot of a fast-starting child.
+    if matches!(m, HostMsg::SideChat { .. }) {
+      self.deliver(m);
+      return;
+    }
     let pushed = self.batch.lock().push(m);
     match pushed {
       Pushed::Flush(queued) => queued.into_iter().for_each(|m| self.deliver(m)),

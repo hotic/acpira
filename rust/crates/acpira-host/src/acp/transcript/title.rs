@@ -149,6 +149,7 @@ mod tests {
       turn_index,
       agent: None,
       model: None,
+      side_chat: false,
       branch_of: branch_of.map(str::to_owned),
     }
   }

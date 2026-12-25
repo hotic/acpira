@@ -682,6 +682,7 @@ data class SessionSummary(
   val category: String? = null,
   /** Root session id when this fork lives as a single-level sub-branch under it in the list; absent for sibling and legacy forks */
   val branchOf: String? = null,
+  val sideChatOf: String? = null,
   val state: SessionState? = null,
   /** Only beside `background`: a turn ended there that nobody has looked at yet */
   val unread: Boolean? = null,
@@ -878,6 +879,7 @@ data class SessionView(
   val usage: Usage? = null,
   val commands: List<SlashCommand> = emptyList(),
   val queued: List<QueuedPrompt>? = null,
+  val sideHandoffs: List<String>? = null,
   val canSteer: Boolean? = null,
   /** A running command row can be stopped on its own (`stopCommand`) */
   val canStopCommands: Boolean? = null,

@@ -8,6 +8,7 @@ import { parseRemoteFolder, runsHereOnSsh, setSshLocal } from '@acpira/shared/re
 import type { AgentInventory } from '@acpira/shared/inventory';
 import { isLocale, resolveLocale, type Locale } from '@acpira/shared/i18n/core';
 import { reuseById } from '@acpira/shared/reuse';
+import { SideChatClient } from './chat/side/client';
 import { applySessionsPatch } from '@acpira/shared/sessionPatch';
 import { effortLabel } from '@acpira/shared/composerControls';
 import { EarlierRequests, isPureTextStreamPatch, sessionAccess, SessionViews } from './sessionViews';
@@ -82,6 +83,7 @@ declare global {
 // Always through the memo: acquireVsCodeApi() throws when called twice, and other components (Link) reach the api via vscodeApi()
 const vscode = vscodeApi();
 const post = (m: WebviewMsg) => vscode.postMessage(m);
+const sideChats = new SideChatClient(post);
 // The desktop app's page (rust/crates/acpira-desktop/src/page.rs): its frame, start page and project registry (Shell's `desktop`)
 const desktop = desktopShell();
 // Before any engine (the first run, VS Code's tour tab) the shell's language is the page's until init brings the setting's
@@ -489,6 +491,7 @@ export function App() {
         case 'agentInstalls': setAgentInstalls(m.installs); break;
         case 'hidden': setHidden(m.hidden); break;
         // Keep unchanged turns / blocks by reference so memoized history skips re-rendering during streaming
+        case 'sideChat': sideChats.receive(m); break;
         case 'session':
           earlierRequests.settle(m.session.id);
           resyncAsked.current = false;
@@ -1045,6 +1048,7 @@ export function App() {
       onLoadEarlier={loadEarlier}
       beforePrepend={beforePrepend}
       running={session?.running ?? false}
+      sideChats={sideChats} sideHandoffs={session?.sideHandoffs}
       queued={session?.queued}
       goal={session?.goal}
       goalActions={session?.goalActions}

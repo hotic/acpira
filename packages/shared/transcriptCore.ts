@@ -717,6 +717,7 @@ export interface SessionSummary {
   category?: string;
   // Root session id when this fork lives as a single-level sub-branch under it in the list; absent for sibling and legacy forks
   branchOf?: string;
+  sideChatOf?: string;
   // background: the turn ended but a background task it started (background Bash, Monitor, a workflow) still runs
   state?: 'working' | 'waiting' | 'unread' | 'error' | 'background';
   // Only beside `background`: a turn ended there that nobody has looked at yet ('unread' itself would read as finished)

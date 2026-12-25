@@ -776,7 +776,7 @@ function joinsReply(turn: Turn | undefined): turn is UserTurn {
 }
 
 function clearsActions(turn: UserTurn): boolean {
-  return !turn.auto || (turn.autoReason === 'subagents' && shownReports(turn.text).length > 0);
+  return !turn.auto || !!turn.id?.startsWith('side:') || (turn.autoReason === 'subagents' && shownReports(turn.text).length > 0);
 }
 
 function hasActions(turn: AgentTurn, switchedAway: boolean, running: boolean, compacting: boolean, canFork: boolean): boolean {
@@ -810,5 +810,5 @@ function endsWithTurnActions(slot: ExchangeSlot | undefined, activeTurn: number,
 // relay's handback row already shows the return)
 export function isContinue(turn: UserTurn): boolean {
   return turn.auto === true && (turn.autoReason === 'accountSwitch' || turn.autoReason === 'retry' || turn.autoReason === 'gate' || (turn.autoReason === 'goal' && turn.goalContinue === true)
-    || (turn.autoReason === 'subagents' && shownReports(turn.text).length === 0));
+    || (turn.autoReason === 'subagents' && !turn.id?.startsWith('side:') && shownReports(turn.text).length === 0));
 }

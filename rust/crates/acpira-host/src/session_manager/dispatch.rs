@@ -487,6 +487,11 @@ impl SessionManager {
         self.emit_sessions();
       }
       W::MoveSession { id, cwd, category } => self.move_session(Some(v), &id, cwd, category).await?,
+      W::SideChat { session_id, request_id, op } => {
+        if let Err(e) = self.side_chat(v, &session_id, &request_id, op).await {
+          v.emit(HostMsg::SideChat { request_id, session: None, patch: None, error: Some(error_text(&e)) });
+        }
+      }
       W::ForkSession { session_id, turn_index, agent, branch } => self.fork_session(v, &session_id, turn_index, agent, branch.unwrap_or(false)).await?,
       W::ObserveSubagent { session_id, subagent_id } => {
         if let Some(s) = self.live(&session_id) {

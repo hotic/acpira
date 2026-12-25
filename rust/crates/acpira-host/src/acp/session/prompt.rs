@@ -523,8 +523,12 @@ impl AcpSession {
             Some(s) => s.prepared.attachments.clone(),
             None => drafts.iter().map(preview_attachment).collect(),
           };
+          let id = staged.and_then(|s| s.id.clone()).unwrap_or_else(random_uuid);
+          let side = id.starts_with("side:");
           c.phase.staging_prompt = Some(Turn::User(UserTurn {
-            id: Some(staged.and_then(|s| s.id.clone()).unwrap_or_else(random_uuid)),
+            auto: side.then_some(true),
+            auto_reason: side.then_some(AutoReason::Subagents),
+            id: Some(id),
             text: text.to_owned(),
             edited: staged.is_some_and(|s| s.edited),
             attachments: (!attachments.is_empty()).then_some(attachments),
@@ -665,7 +669,7 @@ impl AcpSession {
     let before = capture_turn_settings(&c.state.controls);
     let command = named_command(&c.state.commands, text).map(|x| x.name.clone());
     let command_name = command_name(text).map(str::to_owned);
-    let user_turn = match origin {
+    let mut user_turn = match origin {
       Origin::Compact => UserTurn { text: text.to_owned(), auto: Some(true), ..Default::default() },
       Origin::Continue | Origin::Retry | Origin::Gate | Origin::Goal | Origin::GoalContinue | Origin::Subagents => UserTurn {
         id: Some(random_uuid()),
@@ -693,6 +697,10 @@ impl AcpSession {
         ..Default::default()
       },
     };
+    if user_turn.id.as_deref().is_some_and(|id| id.starts_with("side:")) {
+      user_turn.auto = Some(true);
+      user_turn.auto_reason = Some(AutoReason::Subagents);
+    }
     Some(Accepted {
       user_turn,
       prepared,

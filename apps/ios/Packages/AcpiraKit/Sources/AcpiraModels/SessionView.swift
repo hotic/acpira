@@ -65,6 +65,7 @@ public struct SessionView: Codable, Hashable, Sendable, Identifiable {
   public var usage: Usage?
   public var commands: [SlashCommand]
   public var queued: [QueuedPrompt]?
+  public var sideHandoffs: [String]? = nil
   public var canSteer: Bool?
   /// A running command row can be stopped on its own (`stopCommand`)
   public var canStopCommands: Bool?

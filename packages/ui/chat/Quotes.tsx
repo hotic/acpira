@@ -1,4 +1,4 @@
-import { useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { createContext, useContext, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { Check, MessageSquareText, Pencil, Trash2 } from 'lucide-react';
 import type { Draft } from '@acpira/shared/transcript';
 import { t } from '../i18n';
@@ -11,6 +11,8 @@ import { Lightbox } from '../markdown/Lightbox';
 import { collectDrafts, collectImageSources, hiddenText, imageSources, pastedText, typeInto } from './drafts';
 
 type ImageDraft = Extract<Draft, { kind: 'image' }>;
+
+export const SideQuoteContext = createContext(false);
 
 export interface QuoteItem {
   text: string;
@@ -27,7 +29,7 @@ export function QuoteChip({ quotes, onEdit, onRemove }: {
   const [open, setOpen] = useState(false);
   // An edit in progress keeps the card open even when the pointer wanders off it
   const [editing, setEditing] = useState<number>();
-  const label = quotes.length === 1 ? t('quote.chipOne') : t('quote.chip', { n: quotes.length });
+  const label = useContext(SideQuoteContext) ? t('sideChat.selected', { n: quotes.length }) : quotes.length === 1 ? t('quote.chipOne') : t('quote.chip', { n: quotes.length });
   return (
     <Popover.Root open={open || editing !== undefined} onOpenChange={next => { setOpen(next); if (!next) setEditing(undefined); }}>
       <Popover.Trigger openOnHover delay={120} closeDelay={250}

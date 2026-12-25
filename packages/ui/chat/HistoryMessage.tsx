@@ -1,3 +1,4 @@
+import { SideReceipt } from './side/Receipt';
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { EditTurnRequest } from '@acpira/shared/protocol';
 import type { Draft, SlashCommand, UserTurn } from '@acpira/shared/transcript';
@@ -73,6 +74,7 @@ export const HistoryMessage = memo(function HistoryMessage(p: {
     animation.oncancel = done;
     return () => animation.cancel();
   }, [editing, motion]);
+  if (p.turn.id?.startsWith('side:')) return <SideReceipt id={p.turn.id} text={p.turn.text} />;
   if (p.turn.auto) return p.turn.autoReason === 'subagents' ? <SubagentsReported text={p.turn.text} /> : null;
   const editable = !!context?.editable;
   // An unsent edit closed by a click elsewhere keeps showing as edited (its text and the attachments it kept), so the
@@ -194,10 +196,9 @@ function SubagentsReported({ text }: { text: string }) {
   const reports = shownReports(text);
   if (!reports.length) return null;
   // Same inset and row height as an agent turn's rows (AgentMessage), so the lines stay inside the transcript column.
-  // A seam inside one exchange, not a message: one row gap after the reply above (`-mt-msg-join`), and the reply it
-  // wakes joins it the same way (`joined` in Shell.tsx)
+  // Keep the reports together. Only the lead agent's process head gets extra space below them (chat.css).
   return (
-    <div className="-mt-msg-join flex min-w-0 flex-col px-pad [--row:var(--chat-row)]">
+    <div data-subagent-reports className="-mt-msg-join flex min-w-0 flex-col px-pad [--row:var(--chat-row)]">
       {reports.map((r, i) => (
         <Row key={i} lead={<AgentMark id={r.agent} name={r.name} className="size-icon" />}>
           <span className="flex min-w-0 items-baseline gap-gap">

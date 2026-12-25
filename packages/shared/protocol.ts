@@ -342,6 +342,7 @@ export function isSafeExternalUrl(url: string): boolean {
 }
 
 export type HostMsg =
+  | { type: 'sideChat'; requestId: string; session?: SessionView; patch?: SessionPatch; error?: string }
   // The shell's attention chime (a `notify` platform request with `sound`): the page plays it, the shell picks one page to do so
   | { type: 'chime' }
   // The VS Code shell asks the page whether a URL answers from the user's machine (the page renders there even when the
@@ -532,7 +533,14 @@ export interface NativeSessionsState {
 // session — a late message must never land on whatever happens to be active. Absent (tests / scripts): the viewer's current
 // clientId (send, stop, permission, answer, steerQueued): set by a paired device, which resends with the same id after a
 // lost link; the engine running the session runs each id once
+export type SideChatOp =
+  | { action: 'create'; agent: string; blank?: boolean }
+  | { action: 'open'; id: string }
+  | { action: 'close' }
+  | { action: 'handoff'; id: string; turnIndex: number; text: string };
+
 export type WebviewMsg =
+  | { type: 'sideChat'; sessionId: string; requestId: string; op: SideChatOp }
   | { type: 'editTurn'; requestId: string; edit: EditTurnRequest }
   // patches: the page applies sessionPatch messages; without it every push is the whole view
   // window: the page takes a session view that starts at its tail (SessionView.earlier) and asks for the rest with

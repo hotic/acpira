@@ -74,6 +74,7 @@ export interface SessionView {
   commands: SlashCommand[];
   // Prompts sent while a turn was in progress, in send order; the first goes out when the turn ends
   queued?: QueuedPrompt[];
+  sideHandoffs?: string[];
   // The agent takes `_session/steering` and honours its idle fallback: a queued prompt can join the running turn
   canSteer?: boolean;
   // A running command row can be stopped on its own (`stopCommand`), the turn going on: the engine finds the command's

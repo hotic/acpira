@@ -80,6 +80,7 @@ impl AcpSession {
       archived: c.archived,
       category: c.category.clone(),
       branch_of: c.lineage.forked_from.as_ref().and_then(|f| f.branch_of.clone()),
+      side_chat_of: c.lineage.forked_from.as_ref().filter(|f| f.side_chat).map(|f| f.session_id.clone()),
       state: None,
       unread: None,
       question: None,
@@ -412,6 +413,7 @@ impl AcpSession {
       usage: c.state.usage.as_ref(),
       commands: &commands_raw,
       queued,
+      side_handoffs: c.queue.entries.iter().filter(|q| q.id.starts_with("side:")).map(|q| q.id.as_str()).collect(),
       can_steer: self.can_steer_of(&c),
       can_stop_commands: self.can_stop_commands_of(&c),
       goal: c.state.goal.as_ref(),
@@ -644,6 +646,8 @@ struct ViewRef<'a> {
   commands: &'a RawValue,
   #[serde(skip_serializing_if = "Option::is_none")]
   queued: Option<Vec<QueuedPrompt>>,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  side_handoffs: Vec<&'a str>,
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   can_steer: bool,
   #[serde(skip_serializing_if = "std::ops::Not::not")]

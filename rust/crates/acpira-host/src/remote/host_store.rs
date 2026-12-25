@@ -385,7 +385,7 @@ pub(crate) async fn preserve_branch(store: &TranscriptStore, local: &SessionReco
   branch.lineage_pending = false;
   branch.history_context = branch.history_pending;
   branch.forked_from = Some(crate::store::record::ForkedFrom {
-    session_id: local.id.clone(), turn_index: local.turns.len() as i64 - 1, agent: None, model: None, branch_of: None,
+    session_id: local.id.clone(), turn_index: local.turns.len() as i64 - 1, agent: None, model: None, side_chat: false, branch_of: None,
   });
   branch.created_at = crate::util::now_iso();
   branch.updated_at = branch.created_at.clone();

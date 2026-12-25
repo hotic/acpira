@@ -1,0 +1,193 @@
+/* The transparent stage never blocks clicks or scrolling on the parent thread. */
+.st-stage[data-side-stage] {
+  container: stage / size;
+  position: absolute;
+  inset: 0;
+  z-index: 11;
+  pointer-events: none;
+  --gutter: max(var(--scrollbar), calc(var(--page) - var(--scrollbar)));
+  --corner: calc(var(--card-corner) + 1px);
+  --muted: var(--fg-2);
+  --side-inset: var(--gutter);
+}
+.st-stage .st-pane { pointer-events: auto; }
+.st-pane .st-title {
+  display: flex;
+  align-items: center;
+  height: var(--hdr);
+  flex: none;
+  gap: var(--gap);
+  padding-inline: var(--gutter);
+}
+.st-timeline {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: 0 var(--gutter);
+}
+.st-column { padding-bottom: var(--pad); width: 100%; margin-inline: auto; }
+.st-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  container: chat / inline-size;
+  overflow: clip;
+}
+.st-stage .st-column { max-width: var(--chat-w); }
+.st-receipt { padding-inline: var(--pad); --row: var(--chat-row); }
+.st-stage .row-trailing { color: var(--muted); }
+.st-messages { display: flex; flex-direction: column; min-width: 0; gap: var(--msg-gap); }
+.st-messages:empty { display: none; }
+/* Align the sent quote chip with the message inset. */
+.st-stage .user-message-card:has(.gap-chip-gap button) { padding-top: calc(var(--pad) - var(--mark-overhang)); }
+.st-reply { display: flex; flex-direction: column; min-width: 0; }
+.st-reply .st-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(var(--gap) / 2);
+  padding: var(--gap) var(--corner) 0 var(--pad);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.st-actions [data-turn-actions] { margin: 0; padding: 0; opacity: 1; }
+.st-report { overflow-wrap: anywhere; padding-block: calc(var(--gap) / 2); }
+.st-report > button { margin-top: var(--gap); margin-left: calc(var(--spacing) * -1.5); }
+
+.st-stage [data-quote-toolbar] { white-space: nowrap; }
+/* Keep the menu chevron smaller than the action icon. */
+[data-quote-toolbar] [data-action=choose-acp] .st-caret { width: calc(3 * var(--spacing)); height: calc(3 * var(--spacing)); }
+.st-history-row {
+  --action-inset: calc((var(--row) - var(--ctl-sm)) / 2);
+  position: relative;
+  gap: var(--spacing);
+  padding-inline-end: var(--action-inset);
+  border-radius: var(--r-md);
+}
+.st-history-row:is(:hover, [data-edit]),
+[data-action=history]:not(:has(.st-history-row:hover)) .st-history-row:has(:focus-visible) { background: var(--hover); }
+.st-history-row .row-trailing { gap: calc(var(--spacing) / 2); }
+.st-history-row[data-edit=rename] { padding-inline-end: calc((var(--row) - var(--lead)) / 2); }
+.st-history-row[data-edit=delete] .row-trailing { gap: var(--spacing); }
+.st-history-row .st-open-chat::after { content: ""; position: absolute; inset: 0; }
+.st-history-row .row-trailing button {
+  position: relative;
+  border-radius: max(2px, calc(var(--r-md) - var(--action-inset)));
+}
+.st-history-row [data-action=delete]:is(:hover, :focus-visible) { color: var(--danger); }
+@media (hover: hover) {
+  .st-history-row:not(:hover, :has(:focus-visible), [data-edit]) .row-trailing,
+  [data-action=history]:has(.st-history-row:hover) .st-history-row:not(:hover, [data-edit]) .row-trailing {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+@container chat (width < 380px) {
+  .st-pane [data-quote-toolbar] > div > button:is([data-part=quote-add], [data-part=quote-share]) > svg { display: none; }
+}
+.st-pane[data-placement=floating] {
+  --natural-w: 506px;
+  --ww: min(var(--preferred-w, var(--natural-w)), calc(100% - 2 * var(--side-inset)));
+  --wh: min(max(314px, var(--preferred-h, var(--natural-h))), calc(100% - 2 * var(--side-inset)));
+  --natural-h: clamp(390px, 55%, 494px);
+  --home-x: calc(100% - var(--ww) - 2 * var(--side-inset) - var(--offset) * var(--ctl));
+  --home-y: calc(100% - var(--wh) - 4.5 * var(--ctl) - var(--offset) * var(--ctl));
+  position: absolute;
+  width: var(--ww);
+  height: var(--wh);
+  left: clamp(var(--side-inset), var(--wx, var(--home-x)), 100% - var(--ww) - var(--side-inset));
+  top: clamp(var(--side-inset), var(--wy, var(--home-y)), 100% - var(--wh) - var(--side-inset));
+  background: var(--bg-0);
+  border-radius: var(--r-lg);
+  box-shadow: inset 0 0 0 1px var(--conversation-line), var(--shadow);
+}
+.st-pane:is([data-slot="1"], [data-slot="3"], [data-slot="5"]) {
+  --home-x: calc(100% - 2 * var(--ww) - 3 * var(--side-inset) - var(--offset) * var(--ctl));
+}
+.st-stage[data-theme=dark] .st-pane[data-placement=floating] {
+  background: color-mix(in srgb, var(--bg-0), var(--fg-1) 3%);
+}
+.st-pane[data-placement=floating] .st-title {
+  --hdr: calc(var(--ctl-sm) + 2 * var(--gutter));
+  padding-left: var(--gutter);
+}
+.st-pane .sw-handle h2 { margin: 0; padding-inline-start: 2px; }
+.sw-edge { position: absolute; z-index: 15; touch-action: none; user-select: none; }
+.sw-edge:is([data-resize=n],[data-resize=s]) { inset-inline: var(--pad); height: var(--corner); }
+.sw-edge:is([data-resize=w],[data-resize=e]) { inset-block: var(--pad); width: var(--corner); }
+.sw-edge:is([data-resize=nw],[data-resize=ne],[data-resize=sw],[data-resize=se]) { width: var(--pad); height: var(--pad); }
+.sw-edge[data-resize^=n] { top: 0; }
+.sw-edge[data-resize^=s] { bottom: 0; }
+.sw-edge[data-resize$=w] { left: 0; }
+.sw-edge[data-resize$=e] { right: 0; }
+/* The first reply expands the draft upward. */
+.st-pane[data-placement=floating][data-empty] {
+  --draft-min: calc(var(--draft-h, 130px) + var(--ctl-sm) + 2 * var(--gutter));
+  --wh: min(max(var(--preferred-h, 0px), var(--draft-min)), calc(100% - 2 * var(--side-inset)));
+}
+/* A quoted draft and its close button share the top row. */
+.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) {
+  --draft-min: var(--draft-h, 120px);
+  background: var(--cmp-bg);
+}
+.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) .st-title {
+  display: contents;
+  --chip-inset: calc(var(--pad) - var(--mark-overhang));
+}
+.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) :is(.sw-handle, [data-action=hide]) {
+  position: absolute;
+  z-index: 2;
+  right: var(--chip-inset);
+  top: var(--chip-inset);
+}
+.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) .sw-handle {
+  inset: 0 var(--hdr) auto var(--gutter);
+  height: calc(var(--ctl-sm) + var(--chip-inset));
+}
+.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) .st-dock > .px-dock { padding: 0; }
+.st-pane[data-empty]:not([data-sized]) .composer-field > .gap-chip-gap { padding-right: var(--hdr); }
+.st-pane[data-empty]:not([data-sized]) .composer-field > .gap-chip-gap > * { position: relative; z-index: 3; }
+.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) [data-part=composer] {
+  box-shadow: none;
+  background: transparent;
+}
+.st-pane[data-empty] .st-column { padding: 0; }
+.st-pane .st-notice { color: var(--fg-2); padding-inline: calc(var(--gutter) + var(--pad)); }
+
+.st-pane[data-placement=floating][data-dragging] { will-change: left, top; }
+.sw-handle {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  gap: calc(var(--gap) / 2);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.st-pane[data-dragging] .sw-handle { cursor: grabbing; }
+.st-stage:has([data-dragging]) { user-select: none; -webkit-user-select: none; }
+@container stage (width < 1070px) {
+  .st-pane[data-slot][data-placement=floating] {
+    --natural-w: clamp(414px, 55%, 506px);
+    --home-x: calc(100% - var(--ww) - var(--side-inset) - var(--step) * var(--ctl));
+    --home-y: calc(100% - var(--wh) - 4.5 * var(--ctl) - var(--step) * var(--ctl));
+  }
+}
+@container stage (width < 710px) {
+  .st-pane[data-slot][data-placement=floating] {
+    --natural-w: min(476px, calc(100% - 2 * var(--side-inset)));
+    --natural-h: clamp(360px, 50%, 430px);
+    --home-y: calc(100% - var(--wh) - 5 * var(--ctl) - var(--step) * var(--hdr));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .st-pane[data-thread-page=branch] { animation: st-in var(--dur-open) ease-out backwards; }
+}
+@keyframes st-in { from { opacity: 0; transform: translateY(var(--enter-y)); } }

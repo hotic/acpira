@@ -528,3 +528,50 @@ async fn suggest_session_title_scopes_child_branch_to_post_fork_turns_with_paren
   assert!(!second_prompt.contains("Assistant: hello world"), "{second_prompt}");
   m.dispose().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_chat_steers_while_busy_or_waits_off_the_user_queue() {
+  let fake = fake_or_skip!();
+  for steering in [true, false] {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = fake.setting(json!({"env":{"FAKE_STEERING": if steering {"1"} else {""}}}));
+    let m = Mgr::new(dir.path(), Opts::with_agents(settings, "fake"));
+    m.init().await;
+    m.new_session(None).await;
+    let parent = m.active_id().unwrap();
+    m.handle(json!({"type":"send", "text":"previous topic"})).await;
+    let side = |op: Value| json!({"type":"sideChat","requestId":"overlay","sessionId":parent,"op":op});
+    m.handle(side(json!({"action":"create","agent":"fake","blank":true}))).await;
+    let child = m.sessions().into_iter().find(|s| s["sideChatOf"] == parent).unwrap()["id"].as_str().unwrap().to_owned();
+    assert_eq!(turns_len(m.view_of(&child)), 0);
+    m.handle(json!({"type":"send", "sessionId":child, "text":"isolated"})).await;
+    let running = m.spawn_handle(json!({"type":"send","text":"slow"}));
+    until(|| turns_len(m.active()) == 4, 5000).await;
+    let result = side(json!({"action":"handoff","id":child,"turnIndex":1,"text":"isolated"}));
+    m.handle(result.clone()).await;
+    let during = m.active().unwrap();
+    assert!(during["queued"].is_null());
+    assert_eq!(during["running"], true);
+    if steering {
+      assert!(during["sideHandoffs"].is_null());
+      assert!(last_turn(&during)["blocks"].as_array().unwrap().iter().any(|b| b["type"] == "steer" && b["text"].as_str().unwrap().contains("isolated")));
+    } else {
+      let queued = &during["sideHandoffs"][0];
+      assert!(queued.as_str().unwrap().starts_with("side:"));
+      m.handle(json!({"type":"dequeue","sessionId":parent,"id":queued})).await;
+      assert!(m.active().unwrap()["sideHandoffs"].is_null());
+      m.handle(result).await;
+    }
+    m.handle(side(json!({"action":"close"}))).await;
+    running.await.unwrap();
+    until(|| !m.active().unwrap()["running"].as_bool().unwrap_or(false), 5000).await;
+    let settled = m.active().unwrap();
+    assert!(settled["sideHandoffs"].is_null());
+    assert_eq!(turns_len(Some(settled.clone())), if steering { 4 } else { 6 });
+    if !steering {
+      assert_eq!(settled["turns"][4]["auto"], true);
+    }
+    assert_eq!(m.active_id().as_ref(), Some(&parent));
+    m.dispose().await;
+  }
+}
