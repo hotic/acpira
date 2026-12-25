@@ -20,7 +20,7 @@ import { earlierTurns, SessionView } from '../wire/Wire';
 import { turnKey } from '../store/Thread';
 import { captureShare, shareBlocks, shareMeta, SharePayload, SharePreview } from './ShareCard';
 import { CompactionRow, GoalMilestone, itemSig, NoticeRow, OutcomeRow, ProcessHistory, SteeredMessage } from './ProcessViews';
-import { folds, RowSpec, TapRow } from './Rows';
+import { AcpRow, folds, RowSpec, TapRow } from './Rows';
 import { ChildPermissions, DelegatedSubagents, SubagentGroup } from './SubagentViews';
 import { blockSig, ImageResults } from './ToolViews';
 
@@ -291,6 +291,11 @@ struct CodexMessage {
     return (this.turn.blocks ?? []).some((b: AgentBlock) => b.type === 'tool_call');
   }
 
+  @Computed
+  get steps(): Block[] {
+    return visibleSteps(this.split.foldSteps(), processLook.hidden);
+  }
+
   build() {
     Column({ space: Metrics.gap }) {
       // Goal milestones before anything else open the turn above the fold
@@ -298,10 +303,13 @@ struct CodexMessage {
         GoalMilestone({ block: b })
       }, (b: Block) => blockSig(b))
       // The step kinds switched off leave the fold; the head still counts the whole turn
-      CodexFold({
-        turn: this.turn, blocks: visibleSteps(this.split.process, processLook.hidden), running: this.running, hasTools: this.hasTools(), scopeKey: this.scopeKey,
-        replyBelow: this.split.reply.length > 0, replying: this.split.reply[this.split.reply.length - 1]?.streaming === true, now: this.now, delegations: this.delegations, all: this.all, models: this.models, onPermission: this.onPermission
-      })
+      OpeningProse({ split: this.split, onScreenshot: this.onScreenshot })
+      if (this.split.showsProcess(this.turn, this.running, this.steps, this.hasTools(), !processLook.hidden.includes('commentary'))) {
+        CodexFold({
+          turn: this.turn, blocks: this.steps, running: this.running, hasTools: this.hasTools(), scopeKey: this.scopeKey,
+          replyBelow: this.split.reply.length > 0, replying: this.split.reply[this.split.reply.length - 1]?.streaming === true, now: this.now, delegations: this.delegations, all: this.all, models: this.models, onPermission: this.onPermission
+        })
+      }
       ForEach(this.split.notices, (b: Block) => {
         NoticeRow({ block: b, scope: this.scopeKey, now: this.now })
       }, (b: Block) => blockSig(b))
@@ -331,6 +339,20 @@ struct CodexMessage {
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
+  }
+}
+
+@ComponentV2
+struct OpeningProse {
+  @Param split: CodexSplit = new CodexSplit();
+  @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
+
+  build() {
+    ForEach(processLook.hidden.includes('commentary') ? [] : this.split.process.slice(0, this.split.openingCount()), (b: Block) => {
+      if ((b.markdown ?? '').trim().length > 0) {
+        Prose({ markdown: b.markdown ?? '', streaming: b.streaming === true, streamBlock: b, onScreenshot: this.onScreenshot })
+      }
+    }, (b: Block, i: number) => `${i}:${blockSig(b)}`)
   }
 }
 
@@ -441,13 +463,11 @@ struct CodexFold {
     if (!(this.retired() && this.blocks.length === 0)) {
       Column() {
         if (!this.retired()) {
-          TapRow({
-            spec: this.head(), onTap: () => {
-              if (this.foldable()) {
-                folds.toggle(this.getUIContext(), `${this.scopeKey}:fold`, this.auto());
-              }
-            }
-          })
+          if (this.foldable()) {
+            TapRow({ spec: this.head(), onTap: () => folds.toggle(this.getUIContext(), `${this.scopeKey}:fold`, this.auto()) })
+          } else {
+            AcpRow({ spec: this.head() })
+          }
         }
         ForEach(this.parts, (part: FoldPart, i: number) => {
           if (part.kind === 'steer') {
@@ -727,8 +747,9 @@ export struct AgentHeadItem {
       ForEach(this.split.goalsLead, (b: Block) => {
         GoalMilestone({ block: b })
       }, (b: Block) => blockSig(b))
+      OpeningProse({ split: this.split })
       CodexFold({
-        turn: asTurn(this.turn), blocks: visibleSteps(this.split.process, processLook.hidden), running: false,
+        turn: asTurn(this.turn), blocks: visibleSteps(this.split.foldSteps(), processLook.hidden), running: false,
         hasTools: this.hasTools, scopeKey: `${this.scope}:${this.index}`, replyBelow: true, now: this.now,
         delegations: this.placement.byId, all: this.thread.subagents, models: this.sidekick, onPermission: this.onPermission
       })

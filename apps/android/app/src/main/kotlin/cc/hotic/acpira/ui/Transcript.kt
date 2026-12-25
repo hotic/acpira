@@ -386,29 +386,38 @@ private fun CodexMessage(
   val hasTools = remember(turn) { turn.blocks.any { it is ToolCallBlock } }
   // The step kinds switched off leave the fold; the head still counts the whole turn
   val hidden = LocalProcessPrefs.current.hidden
-  val process = remember(split, hidden) { cc.hotic.acpira.logic.visibleSteps(split.process, hidden) }
+  val showOpening = cc.hotic.acpira.logic.StepKind.commentary !in hidden
+  val process = remember(split, hidden) {
+    val steps = if (split.opening.isEmpty()) split.process else split.process.drop(split.opening.size)
+    cc.hotic.acpira.logic.visibleSteps(steps, hidden)
+  }
   // Goal milestones before anything else open the turn above the fold
   for (goal in split.goalsLead) GoalMilestone(goal)
-  CodexFold(turn, process, running, hasTools, key, now, replyBelow = split.reply.isNotEmpty(), replying = split.reply.lastOrNull()?.streaming == true)
+  if (showOpening) ReplyProse(split.opening, onScreenshot)
+  if (split.showsProcess(turn, running, process, hasTools, showOpening)) {
+    CodexFold(turn, process, running, hasTools, key, now, replyBelow = split.reply.isNotEmpty(), replying = split.reply.lastOrNull()?.streaming == true)
+  }
   for (n in split.notices) NoticeRow(n)
   if (subagents.isNotEmpty()) {
     cc.hotic.acpira.ui.subagents.SubagentGroup(subagents)
     cc.hotic.acpira.ui.subagents.ChildPermissions(subagents)
   }
-  for (reply in split.reply) {
-    // A selection in the reply quotes into the chat's composer (ui/Quotes.kt)
-    if (reply.markdown.isNotBlank()) {
-      CompositionLocalProvider(LocalMarkdownImages provides reply.images, LocalSelectionScreenshot provides onScreenshot) {
-        StreamProse(reply, Modifier.testTag("reply"), onQuote = LocalQuote.current)
-      }
-    }
-  }
+  ReplyProse(split.reply, onScreenshot)
   // A compaction run after the reply was written: a status row under it, outside the fold
   for (compaction in split.compactions) CompactionRow(compaction)
   // Later milestones (paused, met, cleared …) close the reply they followed
   for (goal in split.goals) GoalMilestone(goal)
   for (p in split.permissions.filter { it.planId == null }) PermissionCard(p) { onPermission(p.id, it) }
   if (!running) turnOutcome(turn)?.let { OutcomeRow(turn, it) }
+}
+
+@Composable
+private fun ReplyProse(blocks: List<TextBlock>, onScreenshot: ((AnnotatedString) -> Unit)?) {
+  for (reply in blocks) if (reply.markdown.isNotBlank()) {
+    CompositionLocalProvider(LocalMarkdownImages provides reply.images, LocalSelectionScreenshot provides onScreenshot) {
+      StreamProse(reply, Modifier.testTag("reply"), onQuote = LocalQuote.current)
+    }
+  }
 }
 
 /**
@@ -940,7 +949,7 @@ private fun FoldHead(turn: AgentTurn, running: Boolean, open: Boolean, foldable:
   val end = turn.endedAt
   val elapsed = if (!running && turn.startedAt != null && end != null && (since == null || end - since >= HALF_SECOND_MS)) elapsedLabel(turn) else null
   AcpRow(
-    Modifier.rowButton(if (foldable) open else null, onToggle).testTag("fold.head"),
+    (if (foldable) Modifier.rowButton(open, onToggle) else Modifier).testTag("fold.head"),
     lead = {
       val ink = LocalContentColor.current
       when {

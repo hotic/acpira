@@ -228,7 +228,7 @@ private func liveTurnRows(turn: AgentTurn, index: Int, scope: String, exchange: 
   let parts = TurnParts(turn, subagents: subagents, running: running)
   guard let split = parts.split, !split.reply.isEmpty else { return nil }
 
-  let hasHead = parts.hasHeadContent(running: running, subagents: subagents)
+  let hasHead = parts.hasHeadContent(turn: turn, running: running, subagents: subagents)
   let canTapActions = !last && actions && showsTurnActions(turn, running: running)
   var rows: [ThreadItem] = []
   var firstRow = true

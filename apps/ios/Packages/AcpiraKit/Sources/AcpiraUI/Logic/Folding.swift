@@ -55,6 +55,20 @@ public struct CodexSplit {
   public var goals: [GoalBlock] = []
   /// Compactions run after the reply, which follow it as status rows instead of swallowing it into the fold
   public var compactions: [CompactionBlock] = []
+
+  /// When the next action reclassifies already visible prose as history, keep its position above the fold.
+  var opening: ArraySlice<AgentBlock> { process.prefix { if case .text = $0 { true } else { false } } }
+
+  /// With prose on screen a bare Working row has nothing to report. Approval, question and retry still do.
+  func showsProcess(_ turn: AgentTurn, running: Bool, steps: [AgentBlock], hasTools: Bool, showOpening: Bool = true) -> Bool {
+    if hasTools || !steps.isEmpty { return true }
+    guard running else { return false }
+    func filled(_ text: TextBlock) -> Bool { text.markdown.contains { !$0.isWhitespace } }
+    let hasProse = reply.contains(where: filled) || (showOpening && opening.contains { if case .text(let t) = $0 { filled(t) } else { false } })
+    return !hasProse || turn.retry != nil || turn.blocks.contains {
+      switch $0 { case .permission: true; case .question(let q): q.outcome == nil; default: false }
+    }
+  }
 }
 
 /// splitCodexBlocks: the text after the last action stays outside the process fold; explicit phases win. Goal

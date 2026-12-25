@@ -264,13 +264,24 @@ struct CodexMessage: View {
     let split = splitCodexBlocks(turn.blocks.map(observedBlock), live: running)
     let hasTools = turn.blocks.contains { $0.toolCall != nil }
     // The kinds of step the reader left out drop before grouping (Turns.tsx); the head still names them live
-    let process = visibleSteps(split.process, hiding: prefs.hidden)
+    let opening = split.opening
+    let steps = opening.isEmpty ? split.process : Array(split.process.dropFirst(opening.count))
+    let process = visibleSteps(steps, hiding: prefs.hidden)
+    let quote = readOnly ? nil : QuoteAction(run: actions.quote)
     VStack(alignment: .leading, spacing: Metrics.gap) {
       if cut.opens {
         // Goal milestones before anything else (a `/goal` prompt's own "Goal set") open the turn above the fold
         ForEach(Array(split.goalsLead.enumerated()), id: \.offset) { _, goal in GoalRow(block: goal) }
-        CodexFold(turn: turn, blocks: process, running: working ?? running, hasTools: hasTools, stretch: stretch,
-                  replyBelow: !split.reply.isEmpty, replying: split.reply.last?.streaming == true)
+        if !prefs.hidden.contains(.commentary) {
+          ForEach(Array(opening.enumerated()), id: \.offset) { i, block in
+            if case .text(let text) = block { prose(text, at: i, quote: quote) }
+          }
+        }
+        if split.showsProcess(turn, running: working ?? running, steps: process, hasTools: hasTools,
+                              showOpening: !prefs.hidden.contains(.commentary)) {
+          CodexFold(turn: turn, blocks: process, running: working ?? running, hasTools: hasTools, stretch: stretch,
+                    replyBelow: !split.reply.isEmpty, replying: split.reply.last?.streaming == true)
+        }
         ForEach(split.notices, id: \.id) { NoticeRow(block: $0) }
         if !subagents.isEmpty {
           SubagentGroup(nodes: subagents)
@@ -279,18 +290,11 @@ struct CodexMessage: View {
       }
       // A long press on a block of the reply quotes it into the composer (Quotes.swift); a child's transcript has no
       // composer of its own to quote into
-      let quote = readOnly ? nil : QuoteAction(run: actions.quote)
       if cut == .headOnly {
         // The reply streams in separate rows below this head row
       } else if cut == .whole {
         ForEach(Array(split.reply.enumerated()), id: \.offset) { i, block in
-          EntranceOnce(id: itemEntrance(blockItemId(.text(block), at: i))) { StreamProse(block: block) }
-            .id(block.id)
-            .environment(\.quoteProse, quote)
-            .environment(\.selectionScreenshotTurn, screenshotTurn)
-            // The reply sits under the process fold and moves with every frame of its reveal. As a group it moves as
-            // one piece; without it each paragraph was recorded and its glyphs drawn again per frame (`ThreadItemView`)
-            .geometryGroup()
+          prose(block, at: i, quote: quote)
         }
       } else {
         // A settled reply's run, each text's share stacked as its whole Prose would be (its pacing long over)
@@ -313,6 +317,14 @@ struct CodexMessage: View {
         if !running && turnOutcome(turn) != nil { OutcomeRow(turn: turn) }
       }
     }
+  }
+
+  private func prose(_ text: TextBlock, at i: Int, quote: QuoteAction?) -> some View {
+    EntranceOnce(id: itemEntrance(blockItemId(.text(text), at: i))) { StreamProse(block: text) }
+      .id(text.id)
+      .environment(\.quoteProse, quote)
+      .environment(\.selectionScreenshotTurn, screenshotTurn)
+      .geometryGroup()
   }
 }
 
@@ -370,13 +382,12 @@ struct CodexFold: View {
     let parts = cut.parts
     // What the fold shows last: closed, only the parts outside the reveals stay (Turns.tsx `steerTail`)
     let tail = open ? parts.last : parts.last { if case .items = $0 { false } else { true } }
-    let animation: Animation? = motion ? (open ? Motion.processOpen : Motion.processClose) : nil
     if !(retired && blocks.isEmpty) {
       VStack(alignment: .leading, spacing: 0) {
         if !retired {
           EntranceOnce(id: "fold-head") { head(open: open, foldable: foldable) }
             // `-popup fold:N` reaches the process fold too, so a recording shows it open and close
-            .foldProbe { toggle(from: fold.wrappedValue ?? auto) }
+            .foldProbe { if foldable { toggle(from: fold.wrappedValue ?? auto) } }
         }
         if !blocks.isEmpty {
           VStack(alignment: .leading, spacing: 0) {
@@ -426,10 +437,14 @@ struct CodexFold: View {
             }
           }
           .environment(\.imageInFold, false)
+          .animation(processAnimation(open: open), value: open)
         }
       }
-      .animation(animation, value: open)
     }
+  }
+
+  private func processAnimation(open: Bool) -> Animation? {
+    motion ? (open ? Motion.processOpen : Motion.processClose) : nil
   }
 
   /// A tap on the head: the thread holds its offset, then the fold turns on its direction's curve
@@ -473,44 +488,44 @@ struct CodexFold: View {
   @ViewBuilder
   private func rowHead(open: Bool, foldable: Bool, running: Bool, activity: LiveActivity, outcome: String?, label: String,
                        elapsed: String?) -> some View {
-    Button { toggle(from: open) } label: {
-      Row {
-        if running {
-          switch activity.lead {
-          // A child's transcript is a pushed page with the root out of view, so its running turn takes the Orb too:
-          // one glyph says "working" on every screen
-          case .orb: Orb(paused: syncing)
-          case .hand: Icon(.hand, size: WebMetrics.icon)
-          case .question: Icon(.messageCircleQuestion, size: WebMetrics.icon)
-          case .plan: Icon(.listTodo, size: WebMetrics.icon)
-          }
-        } else {
-          Icon(turn.stop == .cancelled ? .x : outcome != nil ? .triangleAlert : .check)
+    let row = Row {
+      if running {
+        switch activity.lead {
+        // A child's transcript is a pushed page with the root out of view, so its running turn takes the Orb too:
+        // one glyph says "working" on every screen
+        case .orb: Orb(paused: syncing)
+        case .hand: Icon(.hand, size: WebMetrics.icon)
+        case .question: Icon(.messageCircleQuestion, size: WebMetrics.icon)
+        case .plan: Icon(.listTodo, size: WebMetrics.icon)
         }
-      } content: {
-        // The live counter rides with the label as one part, so it brings its own gap only once it shows
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-          HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
-            RowLabel(label, shimmer: running && activity.active && !syncing)
-            if running, let target = activity.target, !target.isEmpty { RowTarget(target, mono: activity.mono) }
-          }
-          .contentTransition(.opacity)
-          .animation(motion ? .easeOut(duration: Motion.dur) : nil, value: label)
-          .animation(motion ? .easeOut(duration: Motion.dur) : nil, value: activity.target)
-          // The clock stops while the plan card waits on the user
-          if running && !activity.quiet, let since = clockStart(turn) { LiveElapsed(since: since) }
+      } else {
+        Icon(turn.stop == .cancelled ? .x : outcome != nil ? .triangleAlert : .check)
+      }
+    } content: {
+      // The live counter rides with the label as one part, so it brings its own gap only once it shows
+      HStack(alignment: .firstTextBaseline, spacing: 0) {
+        HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
+          RowLabel(label, shimmer: running && activity.active && !syncing)
+          if running, let target = activity.target, !target.isEmpty { RowTarget(target, mono: activity.mono) }
         }
-        if let elapsed {
-          Text(web: elapsed).foregroundStyle(Palette.fg3).lineLimit(1)
-        }
-        if foldable {
-          FoldChevron(open: open)
-            .foregroundStyle(Palette.fg2)
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + WebType.text2.size * 0.35 }
-        }
+        // The clock stops while the plan card waits on the user
+        if running && !activity.quiet, let since = clockStart(turn) { LiveElapsed(since: since) }
+      }
+      if let elapsed {
+        Text(web: elapsed).foregroundStyle(Palette.fg3).lineLimit(1)
+      }
+      if foldable {
+        FoldChevron(open: open)
+          .animation(processAnimation(open: open), value: open)
+          .geometryGroup() // Rotate in place at the end of the new caption.
+          .foregroundStyle(Palette.fg2)
+          .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + WebType.text2.size * 0.35 }
       }
     }
-    .buttonStyle(RowButtonStyle())
+    // A button release can carry its own animation. Lay out the new words and clock together, even mid-fold.
+    .transaction(value: open) { $0.animation = nil }
+    if foldable { Button { toggle(from: open) } label: { row }.buttonStyle(RowButtonStyle()) }
+    else { row }
   }
 }
 

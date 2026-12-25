@@ -7,9 +7,9 @@ import UIKit
 @testable import AcpiraUI
 
 @MainActor @Suite(.serialized) struct FirstOutputTests {
-  /// A late phase / thought moves still-streaming prose out of the live reply cell. Sample the actual
-  /// glyphs below the working head: a re-mounted pacer used to draw zero ink there for several frames.
-  @Test(arguments: [true, false]) func firstWordsSurviveProcessHandoff(latePhase: Bool) async throws {
+  /// Sample the same line before and after new work: a new fold must neither push the words down
+  /// nor restart their pacer from zero, even if the source only now supplies the commentary phase.
+  @Test(arguments: ["tool", "phase", "thought"]) func firstWordsSurviveProcessHandoff(next: String) async throws {
     let control = TranscriptControl(), splits = LiveReplySplits()
     var session = SessionView(id: UUID().uuidString, agent: "codex", title: "", cwd: "", status: .ready)
     session.running = true
@@ -28,21 +28,37 @@ import UIKit
     host.view.layoutIfNeeded()
     let view = try #require(control.view)
     view.layoutIfNeeded()
-    let head = try #require(view.collectionViewLayout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)))
-    let strip = CGRect(x: 0, y: head.frame.maxY, width: view.bounds.width, height: 34)
+    let prompt = try #require(view.collectionViewLayout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+    let strip = CGRect(x: Metrics.pad, y: prompt.frame.maxY + WebMetrics.msgGap, width: 190, height: 24)
     var text = TextBlock(markdown: "Checking the project.", streaming: true)
     host.rootView = page([.text(text)])
     let baseline = try await settledInk(in: strip, of: view)
     let before = try #require(baseline, "The live reply never painted a settled first line")
 
-    if latePhase { text.phase = .commentary }
-    let thought = AgentBlock.thought(ThoughtBlock(text: "Next step.", startedAt: 1))
-    host.rootView = page(latePhase ? [.text(text)] : [.text(text), thought])
+    #expect(view.numberOfItems(inSection: 0) == 2) // Prompt and prose; no empty process cell.
+    if next == "tool" { capture(view, name: "01-prose") }
+    let blocks: [AgentBlock]
+    switch next {
+    case "phase": text.phase = .commentary; blocks = [.text(text)]
+    case "thought": blocks = [.text(text), .thought(ThoughtBlock(text: "Next step.", startedAt: 1))]
+    default: blocks = [.text(text), .toolCall(ToolCallBlock(id: "read", kind: .read, verb: "Read", target: "README.md", status: .in_progress))]
+    }
+    host.rootView = page(blocks)
     for _ in 0..<8 {
       host.view.layoutIfNeeded()
       #expect(ink(in: strip, of: view) >= before / 2)
       try await Task.sleep(for: .milliseconds(16))
     }
+    if next == "tool" { capture(view, name: "02-tool") }
+  }
+
+  private func capture(_ view: UIView, name: String) {
+    let frame = CGRect(origin: .zero, size: CGSize(width: view.bounds.width, height: 200))
+    let image = UIGraphicsImageRenderer(bounds: frame).image { ctx in
+      UIColor.white.setFill(); ctx.fill(frame)
+      view.layer.render(in: ctx.cgContext)
+    }
+    if let png = image.pngData() { Attachment.record(png, named: "\(name).png") }
   }
 
   /// Await actual glyphs before the handoff. A busy simulator can spend the old fixed sleep laying out
@@ -65,7 +81,7 @@ import UIKit
     return nil
   }
 
-  /// Sum the ink in the first line's band; it includes both reply and process insets but excludes the head.
+  /// Sum ink in the opening line's band, excluding tools appended below it.
   private func ink(in strip: CGRect, of view: UIView) -> Int {
     view.layoutIfNeeded()
     let width = Int(strip.width), height = Int(strip.height)

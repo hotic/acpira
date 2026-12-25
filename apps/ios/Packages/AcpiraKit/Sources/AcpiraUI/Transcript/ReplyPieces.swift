@@ -700,7 +700,7 @@ struct TurnParts {
     var out = turn
     for idx in replySet {
       if case .text(var tb) = out.blocks[idx] {
-        tb.markdown = "."
+        tb.markdown = tb.markdown.contains { !$0.isWhitespace } ? "." : ""
         // Keep the stream boundary for the folded caption; chunks still share the same sentinel.
         tb.images = nil
         out.blocks[idx] = .text(tb)
@@ -710,13 +710,12 @@ struct TurnParts {
   }
 
   /// Whether the turn's head (`ReplyCut.headOnly`) renders any visible content above the last stretch's reply
-  func hasHeadContent(running: Bool, subagents: [SubagentSummary]) -> Bool {
+  func hasHeadContent(turn: AgentTurn, running: Bool, subagents: [SubagentSummary]) -> Bool {
     if sections.count > 1 { return true }
     guard let last = sections.last, let split else { return false }
     if last.plan != nil { return true }
     if !split.goalsLead.isEmpty || !split.notices.isEmpty || !placeNodes(subagents, placed: placed).rest.isEmpty { return true }
     let hasTools = last.blocks.contains { $0.toolCall != nil }
-    let retired = !running && !hasTools && !split.process.contains { if case .compaction = $0 { false } else { true } }
-    return !(retired && split.process.isEmpty)
+    return split.showsProcess(turn, running: running, steps: split.process, hasTools: hasTools)
   }
 }

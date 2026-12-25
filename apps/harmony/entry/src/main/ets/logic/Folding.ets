@@ -42,6 +42,26 @@ export class CodexSplit {
   goalsLead: Block[] = [];
   goals: Block[] = [];
   compactions: Block[] = [];
+
+  // The first action can reclassify already visible prose as history; it stays above the fold.
+  openingCount(): number {
+    const i = this.process.findIndex((b: Block) => b.type !== 'text');
+    return i < 0 ? this.process.length : i;
+  }
+
+  foldSteps(): Block[] {
+    const n = this.openingCount();
+    return n === 0 ? this.process : this.process.slice(n);
+  }
+
+  showsProcess(turn: TurnX, running: boolean, steps: Block[], hasTools: boolean, showOpening: boolean): boolean {
+    if (hasTools || steps.length > 0) return true;
+    if (!running) return false;
+    const hasProse = this.reply.some((b: Block) => !isBlank(b.markdown)) ||
+      (showOpening && this.process.slice(0, this.openingCount()).some((b: Block) => !isBlank(b.markdown)));
+    return !hasProse || turn.retry !== undefined || this.permissions.length > 0 ||
+      (turn.blocks ?? []).some((b: Block) => b.type === 'question' && b.outcome === undefined);
+  }
 }
 
 /** isAdvisory: a notice that only informs, with nothing to act on and no known transient cause */

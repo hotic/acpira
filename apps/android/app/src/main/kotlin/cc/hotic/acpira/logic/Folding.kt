@@ -77,7 +77,17 @@ data class CodexSplit(
   val goalsLead: List<GoalBlock>,
   val goals: List<GoalBlock>,
   val compactions: List<CompactionBlock> = emptyList(),
-)
+) {
+  // Already visible prose keeps its place above the fold when the first action lands.
+  val opening = process.takeWhile { it is TextBlock }.filterIsInstance<TextBlock>()
+
+  fun showsProcess(turn: AgentTurn, running: Boolean, steps: List<AgentBlock>, hasTools: Boolean, showOpening: Boolean): Boolean {
+    if (hasTools || steps.isNotEmpty()) return true
+    if (!running) return false
+    val hasProse = reply.any { it.markdown.isNotBlank() } || (showOpening && opening.any { it.markdown.isNotBlank() })
+    return !hasProse || turn.retry != null || turn.blocks.any { it is PermissionBlock || it is QuestionBlock && it.outcome == null }
+  }
+}
 
 /** isAdvisory: a notice that only informs, with nothing to act on and no known transient cause */
 fun isAdvisory(n: NoticeBlock) = n.severity == "warning" && n.category == "unknown" && n.actions.isNullOrEmpty()

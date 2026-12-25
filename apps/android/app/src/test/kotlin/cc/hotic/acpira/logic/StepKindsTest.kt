@@ -1,6 +1,7 @@
 package cc.hotic.acpira.logic
 
 import cc.hotic.acpira.model.AgentBlock
+import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.CompactionBlock
 import cc.hotic.acpira.model.CompactionStatus
 import cc.hotic.acpira.model.GoalBlock
@@ -83,6 +84,23 @@ class StepKindsTest {
     assertEquals(id, (split(first, thought).process.first() as TextBlock).id)
     val next = split(first.copy(phase = "commentary"), thought, note.copy(phase = "final")).reply.single()
     assertTrue(next.id != id)
+  }
+
+  @Test fun openingProseStaysAboveTheFirstToolWithoutAnEmptyFold() {
+    for (phase in listOf(null, "commentary")) {
+      val first = note.copy(phase = phase, streaming = true)
+      val turn = AgentTurn(blocks = listOf(first))
+      val direct = splitCodexBlocks(turn.blocks, live = true)
+      assertEquals(listOf(first), direct.opening + direct.reply)
+      assertEquals(false, direct.showsProcess(turn, true, emptyList(), false, true))
+      val working = turn.copy(blocks = listOf(first, read))
+      val next = splitCodexBlocks(working.blocks, live = true)
+      assertEquals(listOf(first), next.opening)
+      assertEquals(listOf(read), next.process.drop(next.opening.size))
+      assertTrue(next.reply.isEmpty())
+    }
+    val waiting = AgentTurn()
+    assertTrue(splitCodexBlocks(waiting.blocks).showsProcess(waiting, true, emptyList(), false, true))
   }
 
   @Test fun stretchBoundariesCarryIndependentTiming() {
