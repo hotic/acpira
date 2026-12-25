@@ -489,9 +489,14 @@ mod tests {
     assert_eq!(variant_name(&pl, &lib, Some((&p, &m))), "base");
     let (p, m) = target("custom", "gw/gpt-6.2-sol");
     let c = compose(&pl, &lib, Some((&p, &m)));
-    assert_eq!((c.variant.as_str(), c.version.as_str()), ("gpt", "1"));
+    assert_eq!((c.variant.as_str(), c.version.as_str()), ("gpt-6.2", "1"));
     assert!(c.text.contains("## Execution\n- Bias toward action"));
     assert!(c.text.contains("Skip preemptive disclaimers"));
+    assert!(c.text.contains("ASD-STE100") && c.text.contains("one idea per sentence"));
+    for (id, expected) in [("gpt-6.2", "gpt-6.2"), ("gw/gpt-6-2-astra", "gpt-6.2"), ("gpt-6.1", "gpt"), ("gpt-6.20", "gpt")] {
+      let (p, m) = target("custom", id);
+      assert_eq!(variant_name(&pl, &lib, Some((&p, &m))), expected, "{id}");
+    }
     let (p, m) = target("custom", "gw/gpt-6.3-astra");
     let c = compose(&pl, &lib, Some((&p, &m)));
     assert_eq!((c.variant.as_str(), c.version.as_str()), ("gpt-6.3", "1"));
