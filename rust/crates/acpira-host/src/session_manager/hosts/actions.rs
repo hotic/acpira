@@ -307,6 +307,7 @@ impl SessionManager {
     let field = |k: &str| msg.get(k).cloned().unwrap_or(Value::Null);
     Some(HostControls {
       controls: serde_json::from_value(field("controls")).unwrap_or_default(),
+      mode_state: serde_json::from_value(field("modeState")).unwrap_or_default(),
       shapes: serde_json::from_value(field("shapes")).unwrap_or_default(),
       commands: serde_json::from_value(field("commands")).unwrap_or_default(),
     })

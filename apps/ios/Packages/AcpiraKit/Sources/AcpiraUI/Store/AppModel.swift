@@ -72,6 +72,7 @@ final class AppModel {
   var settings: SettingsView?
   /// Each agent's config controls as the engine last reported them (`controls`): the settings' model lists
   var agentControls: [AgentId: [ConfigControl]] = [:]
+  var draftModeStates: [String: SessionControls] = [:]
   /// Each agent's remembered per-model parameters, from the same answer (modelShapes.ts): a model picked on the new
   /// session page brings its own effort and Fast from here, as only a live session's set_config_option would
   var agentShapes: [AgentId: ModelShapes] = [:]
@@ -368,13 +369,14 @@ final class AppModel {
 
   // MARK: - Sessions
 
-  /// The controls a new session of `agent` starts with: those of its latest session while the app keeps its view, else
-  /// the engine's answer to `controls` (its probe or its newest session, `loadControls`), else in the demo a fixture of
-  /// that agent's or the showcase's. Only sessions opened on the phone are kept, so without the engine's answer a new
-  /// session showed no model chip until its first prompt had made it. Protocol modes come with a session only, so the
-  /// engine's answer has none
+  /// The executing engine supplies both config options and working modes. Older engines send only options, so a
+  /// kept view supplies modes when available. Demo drafts can also fall back to fixtures.
   func controls(for agent: AgentId, cwd: String = "") -> SessionControls {
-    // A host folder: a kept session there, else the engine's answer for that folder, never another machine's list
+    if var fresh = draftModeStates[hostControlsKey(agent, cwd) ?? agent] {
+      fresh.options = knownControls(agent, cwd: cwd) ?? []
+      return fresh
+    }
+    // Older engines do not send mode state. A host folder only uses a session from that folder.
     if let key = hostControlsKey(agent, cwd) {
       let kept = summaries.filter { $0.agent == agent && $0.cwd == cwd }.max { $0.updatedAt < $1.updatedAt }
         .flatMap { views[$0.id]?.controls }

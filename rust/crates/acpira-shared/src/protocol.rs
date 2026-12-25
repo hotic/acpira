@@ -18,7 +18,7 @@ use crate::storage::{StorageAction, StorageDetail, StorageOutcome, StorageView};
 use crate::usage::UsageView;
 use crate::transcript::{
   AccountInfo, AgentId, AgentInfo, CategoryOp, ConfigControl, DiffSource, Draft, NativeSessionInfo, QuestionAnswers,
-  SessionCategories, SessionSummary, SlashCommand, Turn, TurnSettings,
+  SessionCategories, SessionControls, SessionSummary, SlashCommand, Turn, TurnSettings,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -683,6 +683,9 @@ pub enum HostMsg {
   Controls {
     agent: AgentId,
     controls: Vec<ConfigControl>,
+    /// Mode fields only; config options travel once in `controls`. Absent on older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode_state: Option<SessionControls>,
     /// The agent's remembered per-model parameters, so a model picked on the settings page shows its own effort levels
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shapes: Option<ModelShapes>,

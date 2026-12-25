@@ -129,6 +129,7 @@ struct NewSessionScreen: View {
     // has started the CLI (the session's own list replaces them once it runs)
     .onChange(of: model.commands(for: draft.agent, cwd: draft.cwd), initial: true) { _, commands in form.session.commands = commands }
     .onChange(of: model.knownControls(draft.agent, cwd: draft.cwd), initial: true) { _, _ in followKnown() }
+    .onChange(of: model.draftModeStates[hostControlsKey(draft.agent, draft.cwd) ?? draft.agent]) { _, _ in followKnown() }
     // The built-in agent's answer shows no model source: until a pick the draft moves to an agent that can answer
     .onChange(of: model.lacksModel(draft.agent, cwd: draft.cwd), initial: true) { _, lacks in
       guard lacks, !form.agentPicked else { return }

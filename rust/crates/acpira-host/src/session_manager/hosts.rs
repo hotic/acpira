@@ -24,7 +24,7 @@ use acpira_shared::remote::{ConnectionView, format_remote_folder, parse_remote_f
 use acpira_shared::session_patch::{LastTurnParts, ViewParts};
 use acpira_shared::sidecar::SessionListScope;
 use acpira_shared::model_shapes::ModelShapes;
-use acpira_shared::transcript::{ConfigControl, SessionSummary, SlashCommand};
+use acpira_shared::transcript::{ConfigControl, SessionControls, SessionSummary, SlashCommand};
 
 use super::{SessionManager, Viewer, YIELD_SETTLE, remote_view};
 use crate::store::record::SessionRecord;
@@ -143,6 +143,7 @@ pub(super) struct HostRun {
 #[derive(Debug, Default)]
 pub struct HostControls {
   pub controls: Vec<ConfigControl>,
+  pub mode_state: Option<SessionControls>,
   pub shapes: Option<ModelShapes>,
   pub commands: Vec<SlashCommand>,
 }

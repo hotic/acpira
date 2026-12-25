@@ -70,11 +70,11 @@ export struct NewSession {
     if (goo.last === 'attach') {
       return attachBeans(goo, false, [], () => {});
     }
-    const choices = new ModelChoices(model.composer.controlsFor(agent), model.composer.hiddenFor(agent),
-      (id: string, value: string) => model.composer.setNewConfig(agent, id, value), agent);
+    const choices = new ModelChoices(model.composer.controlsFor(agent, this.cwd()), model.composer.hiddenFor(agent),
+      (id: string, value: string) => model.composer.setNewConfig(agent, id, value, this.cwd()), agent);
     return modelBeans(choices, goo, {
-      setMode: (mode: string) => model.composer.setNewMode(agent, mode),
-      setConfig: (id: string, value: string) => model.composer.setNewConfig(agent, id, value)
+      setMode: (mode: string) => model.composer.setNewMode(agent, mode, this.cwd()),
+      setConfig: (id: string, value: string) => model.composer.setNewConfig(agent, id, value, this.cwd())
     });
   }
 
@@ -85,10 +85,10 @@ export struct NewSession {
     }
     // The built-in agent without a model source is passed over while another agent can start (AppModel.lacksModel)
     const startable = this.model.startable();
-    const usable = startable.filter((a: AgentInfo) => !this.model.composer.lacksModel(a.id));
+    const usable = startable.filter((a: AgentInfo) => !this.model.composer.lacksModel(a.id, this.cwd()));
     const ready = usable.length > 0 ? usable : startable;
     const asked = this.args.agent;
-    if (asked !== undefined && asked.length > 0 && (ready.some((a: AgentInfo) => a.id === asked) || !this.model.composer.lacksModel(asked))) {
+    if (asked !== undefined && asked.length > 0 && (ready.some((a: AgentInfo) => a.id === asked) || !this.model.composer.lacksModel(asked, this.cwd()))) {
       return asked;
     }
     const newest = this.model.summaries.filter((s: SessionSummary) => ready.some((a: AgentInfo) => a.id === s.agent))
@@ -229,17 +229,17 @@ export struct NewSession {
             draft: this.model.composer.newDraft,
             pageHeight: this.pageHeight,
             placeholder: t('mobile.new.placeholder'),
-            controls: this.model.composer.controlsFor(this.agent()),
+            controls: this.model.composer.controlsFor(this.agent(), this.cwd()),
             agentId: this.agent(),
             hidden: this.model.composer.hiddenFor(this.agent()),
-            commands: this.model.composer.commandsFor(this.agent()),
+            commands: this.model.composer.commandsFor(this.agent(), this.cwd()),
             personas: this.model.composer.personas,
             goo: this.model.composer.newGoo,
             onSend: (text: string, staged: Attachment[]) => {
-              this.model.composer.prepareStart(this.agent(), staged);
+              this.model.composer.prepareStart(this.agent(), staged, this.cwd());
               this.onStart(this.agent(), this.cwd(), text);
             },
-            onSetMode: (mode: string) => this.model.composer.setNewMode(this.agent(), mode)
+            onSetMode: (mode: string) => this.model.composer.setNewMode(this.agent(), mode, this.cwd())
           })
         }
         .justifyContent(FlexAlign.Center)

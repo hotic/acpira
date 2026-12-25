@@ -15,6 +15,16 @@ use crate::llm::Item;
 use crate::modes;
 use crate::permission::Approval;
 
+/// The live picker and the engine's new-session preview share the visibility rules for working modes.
+pub fn mode_options(config: &Config, st: &SessionState, offers: impl Fn(&str) -> bool) -> Vec<Value> {
+  let listed = |id: &str| match id {
+    modes::RAW => config.raw_mode() || st.mode == modes::RAW,
+    modes::READ_ONLY => st.summoned || st.mode == modes::READ_ONLY,
+    _ => true,
+  };
+  modes::MODES.iter().filter(|m| offers(m.id) && listed(m.id)).map(|m| json!({ "id": m.id, "name": m.name, "description": m.description })).collect()
+}
+
 impl Server {
   /// The model a new session starts on: the profile's when it is configured, else the settings page's default
   pub(super) fn default_pick(&self, config: &Config) -> Option<String> {
@@ -29,13 +39,7 @@ impl Server {
   /// The mode picker: Raw mode only while the settings page offers it, Read-only only to a summoned session; either
   /// also while the session is in it
   fn mode_options(&self, config: &Config, st: &SessionState) -> Vec<Value> {
-    let listed = |id: &str| match id {
-      modes::RAW => config.raw_mode() || st.mode == modes::RAW,
-      modes::READ_ONLY => st.summoned || st.mode == modes::READ_ONLY,
-      _ => true,
-    };
-    let shown = |id: &str| self.offers_mode(id) && listed(id);
-    modes::MODES.iter().filter(|m| shown(m.id)).map(|m| json!({ "id": m.id, "name": m.name, "description": m.description })).collect()
+    mode_options(config, st, |id| self.offers_mode(id))
   }
 
   pub(super) fn modes_of(&self, config: &Config, st: &mut SessionState) -> Value {

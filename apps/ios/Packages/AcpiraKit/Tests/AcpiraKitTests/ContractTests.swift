@@ -716,7 +716,7 @@ enum ContractSamples {
     #"{"type":"accountActions","actions":[{"agent":"claude","via":"login","status":"pending"}]}"#,
     #"{"type":"hidden","hidden":{"claude":{"effort":["low"]}}}"#,
     #"{"type":"settings","settings":\#(settings),"locale":"zh-CN"}"#,
-    #"{"type":"controls","agent":"claude","controls":[{"id":"model","name":"Model","category":"model","options":[{"id":"opus","name":"Opus"}],"value":"opus"}],"shapes":{"opus":[{"id":"effort","name":"Effort","options":[{"id":"high","name":"High"}],"value":"high"}]},"commands":[{"name":"review","description":"Review the diff","input":{"hint":"path"}}],"cwd":"ssh://example-host/w"}"#,
+    #"{"type":"controls","agent":"claude","modeState":{"modes":[{"id":"plan","name":"Plan"}],"modeId":"plan","options":[]},"controls":[{"id":"model","name":"Model","category":"model","options":[{"id":"opus","name":"Opus"}],"value":"opus"}],"shapes":{"opus":[{"id":"effort","name":"Effort","options":[{"id":"high","name":"High"}],"value":"high"}]},"commands":[{"name":"review","description":"Review the diff","input":{"hint":"path"}}],"cwd":"ssh://example-host/w"}"#,
     #"{"type":"sessionHits","seq":3,"hits":[{"id":"s1","snippet":"… the zebracorn …"}]}"#,
     #"{"type":"sessionMatches","seq":4,"filtered":true,"hits":[{"id":"s1","snippet":"a Zebra","matched":"Zebra"}]}"#,
     #"{"type":"subagent","sessionId":"s1","subagentId":"n1","rev":3,"running":true,"turns":[{"role":"user","text":"look"},{"role":"agent","blocks":[{"type":"text","markdown":"found it"}]}]}"#,

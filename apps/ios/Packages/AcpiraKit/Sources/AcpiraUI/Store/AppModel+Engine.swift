@@ -149,7 +149,10 @@ extension AppModel {
       accounts = list
     case .settings(let next, _):
       settings = next
-    case let .controls(agent, controls, shapes, commands, cwd):
+    case let .controls(agent, controls, shapes, commands, cwd, modeState):
+      let target = cwd.flatMap { hostControlsKey(agent, $0) } ?? agent
+      if let modeState { draftModeStates[target] = modeState }
+      else if !controls.isEmpty { draftModeStates.removeValue(forKey: target) }
       if let cwd, let key = hostControlsKey(agent, cwd) {
         // Keep previously known non-empty options if a transient SSH hiccup returns an empty list.
         if controls.isEmpty, let existing = hostControls[key], !existing.options.isEmpty {
@@ -365,6 +368,7 @@ extension AppModel {
     accounts = previous.accounts
     settings = previous.settings
     agentControls = previous.agentControls
+    draftModeStates = previous.draftModeStates
     agentShapes = previous.agentShapes
     hostControls = previous.hostControls
     summaries = previous.summaries

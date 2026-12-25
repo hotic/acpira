@@ -249,6 +249,23 @@ async fn probe_controls_reads_the_current_config_options_and_is_preferred_until_
   m.dispose().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_draft_offers_the_same_approval_as_the_open_session() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let id = "antigravity";
+  let m = Mgr::new(dir.path(), Opts::with_agents(fake.setting_as(id, json!({ "env": { "FAKE_MIXED_MODES": "agy" } })), id));
+  m.init().await;
+  m.m.probe_controls(id).await;
+  let draft = m.m.known_controls(id).await.into_iter().find(|c| c.id == "approval");
+  m.new_session(Some(id)).await;
+  let live = m.active().unwrap()["controls"]["options"].as_array().unwrap().iter().find(|c| c["id"] == "approval").cloned().unwrap();
+  m.dispose().await;
+  assert_eq!(live["value"], "ask");
+  assert!(live["options"].as_array().unwrap().iter().any(|o| o["id"] == "full"));
+  assert_eq!(v(draft), live, "a fresh probe must expose the live approval choices before the first prompt");
+}
+
 // A pinned older session sits first in the list index, and an unprompted new session is dropped when switching away:
 // neither may cause known_controls to revert to the pinned session's stale model catalog
 #[tokio::test(flavor = "multi_thread")]

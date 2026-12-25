@@ -386,6 +386,7 @@ sealed interface HostMsg {
     val commands: List<SlashCommand>,
     val cwd: String? = null,
     val shapes: ModelShapes? = null,
+    val modeState: SessionControls? = null,
   ) : HostMsg
   /** The answer to searchSessions with the same seq; a lower seq is stale */
   data class SessionHits(val seq: Int, val hits: List<SessionHit>) : HostMsg
@@ -495,6 +496,7 @@ sealed interface HostMsg {
           list("commands", SlashCommand.serializer()),
           obj.string("cwd"),
           optional("shapes", shapesSerializer),
+          optional("modeState", SessionControls.serializer()),
         )
         "sessionHits" -> SessionHits(seq, list("hits", SessionHit.serializer()))
         "sessionMatches" -> SessionMatches(seq, list("hits", SessionMatch.serializer()), obj.bool("filtered") == true)

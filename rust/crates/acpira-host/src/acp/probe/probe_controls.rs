@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use acpira_shared::inventory::{AgentHealthStage, AgentRuntimeInfo};
-use acpira_shared::transcript::{ConfigControl, SessionControls, StrMap};
+use acpira_shared::transcript::{SessionControls, StrMap};
 
 use crate::acp::agents::pool::IdleHandlers;
 use crate::acp::agents::registry::AgentDef;
@@ -18,7 +18,7 @@ use crate::acp::transport::process::AgentSpawnError;
 use crate::store::transcript_store::LogFn;
 
 pub struct ProbeResult {
-  pub options: Vec<ConfigControl>,
+  pub controls: SessionControls,
   pub runtime: AgentRuntimeInfo,
 }
 
@@ -44,7 +44,7 @@ pub async fn probe_agent_controls(
   extra_env: Option<&StrMap>,
   log: LogFn,
   timeout: Option<Duration>,
-) -> Result<ProbeResult, ProbeFailure> {
+) -> Result<(SessionControls, AgentRuntimeInfo), ProbeFailure> {
   let timeout = timeout.unwrap_or(Duration::from_secs(20));
   let (l2, cmd) = (log.clone(), def.command.clone());
   let proc = spawn_agent(
@@ -74,7 +74,7 @@ pub async fn probe_agent_controls(
     refine_controls(def.protocol_id(), &mut controls.options, &facts);
     let summary: Vec<String> = controls.options.iter().map(|o| format!("{}({})", o.id, o.options.len())).collect();
     log(&format!("probe {}: session/new ok · options {}", def.command, if summary.is_empty() { "-".into() } else { summary.join(" ") }));
-    Ok::<_, anyhow::Error>(ProbeResult { options: controls.options, runtime: runtime_info_of(&proc.init) })
+    Ok::<_, anyhow::Error>((controls, runtime_info_of(&proc.init)))
   }
   .await;
   if let Some(sid) = &session_id

@@ -68,7 +68,7 @@ pub(crate) struct StalledStart {
 
 /// pi-acp 0.0.33 advertises its thinking levels twice, as modes and as the thought_level select: such modes select nothing
 /// of their own, whichever agent definition launched the adapter
-fn modes_mirror_reasoning(controls: &SessionControls) -> bool {
+pub(crate) fn modes_mirror_reasoning(controls: &SessionControls) -> bool {
   fn ids(options: &[SessionOption]) -> HashSet<&str> {
     options.iter().map(|o| o.id.as_str()).collect()
   }

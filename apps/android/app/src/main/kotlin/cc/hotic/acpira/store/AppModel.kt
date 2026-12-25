@@ -706,6 +706,7 @@ class AppModel(
 
   /** New-session controls by agent (HostMsg.Controls): the new session page's model chip before a session exists */
   val agentControls = mutableStateMapOf<String, List<ConfigControl>>()
+  private val draftModeStates = mutableStateMapOf<String, SessionControls>()
 
   /**
    * The engine's new-session controls for a folder on an SSH host, by [hostControlsKey]: there the agent may start in the
@@ -734,11 +735,12 @@ class AppModel(
 
   /**
    * The controls a new session of [agent] in [cwd] starts with (apps/ios AppModel `controls(for:)`): those of its latest
-   * session while a view of it is kept (modes included, which only a session brings), else the engine's answer
+   * session while a view of it is kept on older engines; newer engines send mode state with their answer
    * ([loadControls]), else in the demo a fixture of the agent's or the showcase's. A host folder reads a kept session
    * there or that folder's answer, never another machine's list
    */
   fun controlsFor(agent: String, cwd: String?): SessionControls {
+    draftModeStates[hostControlsKey(agent, cwd) ?: agent]?.let { return it.copy(options = knownControls(agent, cwd).orEmpty()) }
     hostControlsKey(agent, cwd)?.let { key ->
       val kept = summaries.filter { it.agent == agent && it.cwd == cwd }.maxByOrNull { it.updatedAt }?.let { views[it.id]?.controls }
       if (kept != null && kept.options.isNotEmpty()) return kept
@@ -958,6 +960,9 @@ class AppModel(
           agentControls[message.agent] = message.controls
         }
         val target = key ?: message.agent
+        val modes = message.modeState
+        if (modes != null) draftModeStates[target] = modes
+        else if (message.controls.isNotEmpty()) draftModeStates.remove(target)
         if (message.commands.isNotEmpty() || agentCommands[target].isNullOrEmpty()) agentCommands[target] = message.commands
         message.shapes?.let { agentShapes[target] = it }
       }
@@ -1057,6 +1062,7 @@ class AppModel(
   fun resume(from: AppModel) {
     agents = from.agents
     settings = from.settings
+    draftModeStates.putAll(from.draftModeStates)
     agentControls.putAll(from.agentControls); hostControls.putAll(from.hostControls); agentShapes.putAll(from.agentShapes); agentCommands.putAll(from.agentCommands)
     summaries = from.summaries
     from.views.forEach { (id, v) -> views[id] = v }

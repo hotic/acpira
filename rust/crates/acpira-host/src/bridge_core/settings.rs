@@ -76,7 +76,7 @@ impl BridgeCore {
       Some(folder) => manager.host_controls(&agent, folder, fresh == Some(true)).await,
       None => None,
     } {
-      self.post_now(HostMsg::Controls { agent, controls: c.controls, shapes: c.shapes, commands: c.commands, cwd });
+      self.post_now(HostMsg::Controls { agent, controls: c.controls, mode_state: c.mode_state, shapes: c.shapes, commands: c.commands, cwd });
       return Ok(());
     }
     self.post_now(manager.page_controls(&agent, fresh == Some(true), cwd).await);

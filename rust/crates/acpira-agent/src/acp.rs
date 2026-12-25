@@ -22,7 +22,7 @@ pub use crate::defs::{session_paths, sessions_root};
 mod options;
 mod sessions;
 
-pub use self::options::{ACPIRA_SERVER, APPROVAL, NO_SIDEKICK, Offers, SIDEKICK, SIDEKICK_EFFORT, SIDEKICK_FAST, config_options, sidekick_of};
+pub use self::options::{ACPIRA_SERVER, APPROVAL, NO_SIDEKICK, Offers, SIDEKICK, SIDEKICK_EFFORT, SIDEKICK_FAST, config_options, mode_options, sidekick_of};
 pub(crate) use self::options::{default_effort, reconcile};
 
 pub const PROTOCOL_VERSION: i64 = 1;

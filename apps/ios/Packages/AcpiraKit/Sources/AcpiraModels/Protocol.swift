@@ -667,7 +667,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
   /// An agent's model controls, answering the settings page's `controls` request; shapes: its remembered per-model ones;
   /// commands: the slash commands its newest session advertised, the new session page's `/` menu before a session runs;
   /// cwd: the request's, echoed (the answer is for a new session in that folder)
-  case controls(agent: AgentId, controls: [ConfigControl], shapes: ModelShapes? = nil, commands: [SlashCommand] = [], cwd: String? = nil)
+  case controls(agent: AgentId, controls: [ConfigControl], shapes: ModelShapes? = nil, commands: [SlashCommand] = [], cwd: String? = nil, modeState: SessionControls? = nil)
   /// The answer to searchSessions with the same seq; a lower seq is stale
   case sessionHits(seq: Int, hits: [SessionHit])
   case sessionMatches(seq: Int, hits: [SessionMatch], filtered: Bool)
@@ -777,7 +777,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
 
   private enum Keys: String, CodingKey {
     case type, state, agents, sessions, categories, session, patch, accounts, actions, hidden, settings, locale, agent
-    case controls, shapes, commands, cwd, seq, hits, filtered
+    case controls, shapes, commands, cwd, modeState, seq, hits, filtered
     case sessionId, subagentId, rev, running, turns, files, source, blob, size, markdown, error, entries, root, marks, text
     case hunks, id, data, title, cols, rows, replay, exit, requestId, undo, appearance, connections, path, parent, view, outcome
     case reason, chunk, evicted, inbound
@@ -809,7 +809,8 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case "controls":
       self = .controls(agent: try c.decode(String.self, forKey: .agent), controls: try c.decode([ConfigControl].self, forKey: .controls),
                        shapes: try c.decodeIfPresent(ModelShapes.self, forKey: .shapes),
-                       commands: try c.decodeIfPresent([SlashCommand].self, forKey: .commands) ?? [], cwd: try opt(.cwd))
+                       commands: try c.decodeIfPresent([SlashCommand].self, forKey: .commands) ?? [], cwd: try opt(.cwd),
+                       modeState: try c.decodeIfPresent(SessionControls.self, forKey: .modeState))
     case "sessionHits": self = .sessionHits(seq: try c.decode(Int.self, forKey: .seq), hits: try c.decode([SessionHit].self, forKey: .hits))
     case "sessionMatches":
       self = .sessionMatches(seq: try c.decode(Int.self, forKey: .seq), hits: try c.decode([SessionMatch].self, forKey: .hits),
@@ -879,7 +880,8 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case let .settings(settings, locale):
       try c.encode(settings, forKey: .settings)
       try c.encode(locale, forKey: .locale)
-    case let .controls(agent, controls, shapes, commands, cwd):
+    case let .controls(agent, controls, shapes, commands, cwd, modeState):
+      try c.encodeIfPresent(modeState, forKey: .modeState)
       try c.encode(agent, forKey: .agent)
       try c.encode(controls, forKey: .controls)
       try c.encodeIfPresent(shapes, forKey: .shapes)

@@ -438,7 +438,8 @@ impl SessionManager {
     // The capabilities the engine's initialize declares (`transport/process.rs`), so the preview has the live shape
     let options = config_options(&config, &crate::model_catalog::current(), &st, Offers { booleans: true, sidekick: true });
     let mut controls = SessionControls::default();
-    crate::acp::transcript::normalize::apply_config_options(&mut controls, &options);
+    let modes = serde_json::json!({ "currentModeId": acpira_agent::modes::AGENT, "availableModes": acpira_agent::acp::mode_options(&config, &st, |_| true) });
+    crate::acp::transcript::normalize::init_controls(&mut controls, Some(&modes), Some(&serde_json::Value::Array(options)));
     acpira_shared::model_sources::apply_model_sources(SELF_AGENT_ID, &mut controls.options, &Default::default());
     controls
   }
@@ -446,20 +447,17 @@ impl SessionManager {
   /// A settings read and a provider-save push must give the persona picker the same model list and parameters.
   pub(crate) async fn page_controls(self: &Arc<Self>, agent: &str, fresh: bool, cwd: Option<String>) -> HostMsg {
     // A manual refresh also probes the CLI for the inventory's version and health.
-    let probed = if fresh { Some(self.probe_controls(agent).await) } else { None };
+    if fresh { self.probe_controls(agent).await; }
     let commands = self.known_commands(agent).await;
     let saved = self.last_settings(agent).unwrap_or_default();
-    let (mut controls, mut shapes) = if agent == SELF_AGENT_ID {
-      // Build the current model's controls from the live provider catalog, including never-used models.
-      let c = self.builtin_controls(Some(&saved), None);
-      (c.options, Some(c.model_params))
-    } else {
-      let options = match probed {
-        Some(options) => options,
-        None => self.known_controls(agent).await,
-      };
-      (options, self.model_shapes(agent))
-    };
+    let mut snapshot = self.known_start_controls(agent, Some(&saved)).await;
+    let mut controls = std::mem::take(&mut snapshot.options);
+    let mut shapes = if agent == SELF_AGENT_ID { Some(std::mem::take(&mut snapshot.model_params)) } else { self.model_shapes(agent) };
+    snapshot.model_params.clear();
+    if let Some(id) = saved.mode_id.as_ref().filter(|id| snapshot.modes.iter().any(|m| &m.id == *id)) {
+      snapshot.mode_id = Some(id.clone());
+    }
+    let mode_state = (!snapshot.modes.is_empty() || !controls.is_empty()).then_some(snapshot);
     use acpira_shared::composer_controls::{is_model_config_control, is_reasoning_control};
     use acpira_shared::model_shapes::{offered_model, shape_for};
     let parameter = |c: &ConfigControl| is_reasoning_control(c) || is_model_config_control(c);
@@ -488,7 +486,7 @@ impl SessionManager {
     for c in &mut controls {
       if c.id == crate::acp::session::access::APPROVAL || (use_saved_params && parameter(c)) { restore(c, &saved.config); }
     }
-    HostMsg::Controls { agent: agent.to_owned(), controls, shapes, commands, cwd }
+    HostMsg::Controls { agent: agent.to_owned(), controls, mode_state, shapes, commands, cwd }
   }
 
   /// This agent's sessions newest-first, ignoring pins (`sort_index` puts pinned sessions first for the list UI).
@@ -511,7 +509,7 @@ impl SessionManager {
     if s.agent == SELF_AGENT_ID {
       return;
     }
-    let (mut options, runtime) = {
+    let (mut controls, runtime) = {
       let c = s.core.lock();
       if c.status != SessionStatus::Ready || c.picks.controls_missing {
         return;
@@ -523,56 +521,28 @@ impl SessionManager {
       let Some(runtime) = c.proc.as_ref().map(|p| crate::acp::transcript::normalize::runtime_info_of(&p.init)) else {
         return;
       };
-      (c.state.controls.options.clone(), runtime)
+      (c.state.controls.clone(), runtime)
     };
+    let options = &mut controls.options;
     options.retain(|o| !crate::acp::session::host_sidekick::ours(o));
     let vendor = Vendor::of(self.registry().protocol_id(&s.agent));
-    vendor.tidy_controls(&mut options);
-    crate::acp::vendors::codex_persistent::hide_cached(vendor, &mut options);
-    if options.is_empty() {
+    vendor.tidy_controls(options);
+    crate::acp::vendors::codex_persistent::hide_cached(vendor, options);
+    if options.is_empty() && controls.modes.is_empty() {
       return;
     }
     let mut st = self.state.lock();
-    let had_model = st.probed.get(&s.agent).is_some_and(|p| crate::acp::session::controls::has_model_control(&p.options));
-    if had_model && !crate::acp::session::controls::has_model_control(&options) {
+    let had_model = st.probed.get(&s.agent).is_some_and(|p| crate::acp::session::controls::has_model_control(&p.controls.options));
+    if had_model && !crate::acp::session::controls::has_model_control(options) {
       return;
     }
-    st.probed.insert(s.agent.clone(), crate::acp::probe::probe_controls::ProbeResult { options, runtime });
+    st.probed.insert(s.agent.clone(), crate::acp::probe::probe_controls::ProbeResult { controls, runtime });
   }
 
   /// The configOptions an agent offered most recently. Prefer a session that actually carries a model select over a
   /// newer degraded one (e.g. an Antigravity restore whose model catalog failed transiently) that only has `approval`.
   pub async fn known_controls(&self, agent: &str) -> Vec<ConfigControl> {
-    if agent == SELF_AGENT_ID {
-      return self.builtin_controls(None, None).options;
-    }
-    if let Some(p) = self.state.lock().probed.get(agent).filter(|p| !p.options.is_empty()) {
-      return p.options.clone();
-    }
-    let vendor = crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent));
-    let mut fallback: Option<Vec<ConfigControl>> = None;
-    let mut without_model = 0usize;
-    for id in self.recent_agent_sessions(agent) {
-      let mut options = match self.live(&id) {
-        Some(l) => l.agent_controls().options,
-        None => self.deps.store.load_controls(&id).await.map(|c| c.options).unwrap_or_default(),
-      };
-      vendor.tidy_controls(&mut options);
-      crate::acp::vendors::codex_persistent::hide_cached(vendor, &mut options);
-      if crate::acp::session::controls::has_model_control(&options) {
-        return options;
-      }
-      if !options.is_empty() {
-        if fallback.is_none() {
-          fallback = Some(options);
-        }
-        without_model += 1;
-        if without_model >= 5 {
-          break;
-        }
-      }
-    }
-    fallback.unwrap_or_default()
+    self.known_start_controls(agent, None).await.options
   }
 
   /// The CLIs a host-owned sidekick can run in (`acp/session/host_sidekick.rs`): every agent that is on and found, with
@@ -595,7 +565,7 @@ impl SessionManager {
         }
         continue;
       }
-      let mut options = self.state.lock().probed.get(&a.id).map(|p| p.options.clone()).unwrap_or_default();
+      let mut options = self.state.lock().probed.get(&a.id).map(|p| p.controls.options.clone()).unwrap_or_default();
       for s in index.iter().filter(|s| s.agent == a.id).take(RECORDS) {
         if crate::acp::session::controls::has_model_control(&options) {
           break;
@@ -664,46 +634,33 @@ impl SessionManager {
   }
 
   /// What a new session of this agent paints before session/new: the probe's or a stored session's options (the built-in
-  /// agent's from its settings), and the modes a stored session showed (protocol modes are never probed)
+  /// agent's from its settings), and the mode state from the same source
   pub(super) async fn known_start_controls(&self, agent: &str, settings: Option<&TurnSettings>) -> SessionControls {
-    let probed = if agent == SELF_AGENT_ID {
-      Some(self.builtin_controls(settings, None).options)
-    } else {
-      self.state.lock().probed.get(agent).filter(|p| !p.options.is_empty()).map(|p| p.options.clone())
-    };
+    if agent == SELF_AGENT_ID { return self.builtin_controls(settings, None); }
     let mut out = SessionControls::default();
-    let mut fallback: Option<Vec<ConfigControl>> = None;
-    let mut without_model = 0usize;
-    for id in self.recent_agent_sessions(agent) {
-      let controls = match self.live(&id) {
-        Some(l) => l.agent_controls(),
-        None => self.deps.store.load_controls(&id).await.unwrap_or_default(),
-      };
-      if out.modes.is_empty() && !controls.modes.is_empty() {
-        out.modes = controls.modes;
-        out.mode_config_id = controls.mode_config_id;
-      }
-      if probed.is_some() {
-        // The probe has the options: the newest session's modes are enough, older records are not worth loading
-        break;
-      }
-      if crate::acp::session::controls::has_model_control(&controls.options) {
-        out.options = controls.options;
-        fallback = None;
-        break;
-      }
-      if !controls.options.is_empty() {
-        if fallback.is_none() {
-          fallback = Some(controls.options);
-        }
-        without_model += 1;
-        if without_model >= 5 {
-          break;
+    let probed = self.state.lock().probed.get(agent).map(|p| p.controls.clone());
+    if let Some(c) = probed {
+      out = c;
+    } else {
+      let mut without_model = 0;
+      for id in self.recent_agent_sessions(agent) {
+        let c = match self.live(&id) {
+          Some(l) => l.agent_controls(),
+          None => self.deps.store.load_controls(&id).await.unwrap_or_default(),
+        };
+        if crate::acp::session::controls::has_model_control(&c.options) { out = c; break; }
+        if !c.options.is_empty() || !c.modes.is_empty() {
+          if without_model == 0 { out = c; }
+          without_model += 1;
+          if without_model == 5 { break; }
         }
       }
     }
-    if let Some(options) = probed.or(fallback) {
-      out.options = options;
+    // Grok supplies no native modes; use the same registry fallback as a live session.
+    if out.modes.is_empty() && let Some(def) = self.registry().try_get(agent) && !def.ignore_modes && let Some(syn) = &def.modes {
+      out.modes = syn.clone();
+      for mode in &mut out.modes { mode.description = mode.description.as_deref().map(crate::i18n::t_or); }
+      out.mode_id = out.modes.first().map(|m| m.id.clone());
     }
     let vendor = crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent));
     vendor.tidy_modes(&mut out.modes);
@@ -766,9 +723,17 @@ impl SessionManager {
     // A project shell without any project probes in the home directory, like a shell without a workspace always did
     let cwd = crate::workspace::process_folder(self.folder_for(None, None).unwrap_or_else(|| (self.deps.cwd)()));
     match probe_agent_controls(&def, &bin, &cwd, env.as_ref(), self.deps.log.clone(), None).await {
-      Ok(r) => {
+      Ok((mut controls, runtime)) => {
+        if def.ignore_modes || crate::acp::session::controls::modes_mirror_reasoning(&controls) {
+          controls.modes.clear();
+          controls.mode_id = None;
+          controls.mode_config_id = None;
+        } else if let Some(levels) = &def.access {
+          crate::acp::session::access::split(levels, &mut controls, &mut Default::default());
+        }
+        let r = crate::acp::probe::probe_controls::ProbeResult { controls, runtime };
         if agy {
-          let Some(model) = r.options.iter().find(|c| is_model_control(c) && !c.options.is_empty()) else {
+          let Some(model) = r.controls.options.iter().find(|c| is_model_control(c) && !c.options.is_empty()) else {
             self.log(&format!("probe {agent}: session/new returned no model options; keeping known controls"));
             self.warm(agent, acc);
             return self.known_controls(agent).await;
@@ -776,10 +741,10 @@ impl SessionManager {
           self.refresh_older_catalogs(agent, acc.as_deref(), model);
           // A chat's account need not be the one used by settings and new sessions.
           if acc != self.default_account(agent) {
-            return r.options;
+            return r.controls.options;
           }
         }
-        let options = r.options.clone();
+        let options = r.controls.options.clone();
         {
           let mut st = self.state.lock();
           st.probed.insert(agent.to_owned(), r);
@@ -862,6 +827,24 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn cold_draft_publishes_offered_modes_without_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = test_manager(dir.path());
+    let controls = serde_json::from_value(json!({"modes":[{"id":"build","name":"Build"},{"id":"plan","name":"Plan"}],
+      "modeId":"build","modeConfigId":"workflow"})).unwrap();
+    m.state.lock().probed.insert("opencode".into(), crate::acp::probe::probe_controls::ProbeResult { controls, runtime: Default::default() });
+    for (pick, expected) in [(None, "build"), (Some("plan"), "plan"), (Some("gone"), "build")] {
+      m.state.lock().prefs.last_settings.entry("opencode".into()).or_default().mode_id = pick.map(str::to_owned);
+      let HostMsg::Controls { mode_state: Some(state), .. } = m.page_controls("opencode", false, None).await else { panic!("missing mode state") };
+      assert_eq!(state.modes.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["build", "plan"]);
+      assert_eq!((state.mode_id.as_deref(), state.mode_config_id.as_deref()), (Some(expected), Some("workflow")));
+    }
+    let HostMsg::Controls { mode_state: Some(grok), .. } = m.page_controls("grok", false, None).await else { panic!("missing registry fallback") };
+    assert_eq!(grok.mode_id.as_deref(), Some("default"));
+    assert!(grok.modes.iter().any(|m| m.id == "yolo"));
+  }
+
+  #[tokio::test]
   async fn draft_model_and_effort_follow_the_saved_pick_not_the_probe() {
     let dir = tempfile::tempdir().unwrap();
     let m = test_manager(dir.path());
@@ -871,7 +854,7 @@ mod tests {
     ])).unwrap();
     {
       let mut st = m.state.lock();
-      st.probed.insert("fake".into(), crate::acp::probe::probe_controls::ProbeResult { options, runtime: Default::default() });
+      st.probed.insert("fake".into(), crate::acp::probe::probe_controls::ProbeResult { controls: SessionControls { options, ..Default::default() }, runtime: Default::default() });
       st.prefs.model_shapes = Some(serde_json::from_value(json!({"fake":{"b":[
         {"id":"effort","name":"Effort","category":"thought_level","value":"low","options":[{"id":"low","name":"Low"},{"id":"high","name":"High"}]}
       ]}})).unwrap());
@@ -890,7 +873,7 @@ mod tests {
       "id": "approval", "name": "Approval", "category": "_permission_mode", "value": "ask",
       "options": [{ "id": "ask", "name": "Ask" }, { "id": "full", "name": "Full access" }]
     }])).unwrap();
-    m.state.lock().probed.insert("antigravity".into(), crate::acp::probe::probe_controls::ProbeResult { options, runtime: Default::default() });
+    m.state.lock().probed.insert("antigravity".into(), crate::acp::probe::probe_controls::ProbeResult { controls: SessionControls { options, ..Default::default() }, runtime: Default::default() });
     for (pick, expected) in [(None, "ask"), (Some("full"), "full"), (Some("ask"), "ask"), (Some("retired"), "ask")] {
       if let Some(value) = pick {
         m.state.lock().prefs.last_settings.entry("antigravity".into()).or_default().config.insert("approval".into(), value.into());

@@ -1,7 +1,7 @@
 import type { ContextContent, ContextRaw, ContextReport } from './context';
 import type { RemoteAccessOp, RemoteAccessView } from './devices';
 import type { ConnectionOp, ConnectionView, InboundPeer, RemoteDirEntry, SshHost } from './remote';
-import type { AccountAction, AccountActionVia, AccountInfo, AddAccountVia, AgentId, AgentInfo, AgentInstallProgress, CategoryOp, ConfigControl, Draft, FullDiffSource, GoalAction, ImageDraft, NativeSessionInfo, QuestionAnswers, QueuedPrompt, SessionCategories, SessionSummary, SlashCommand, Turn, TurnSettings } from './transcriptCore';
+import type { AccountAction, AccountActionVia, AccountInfo, AddAccountVia, AgentId, AgentInfo, AgentInstallProgress, CategoryOp, ConfigControl, Draft, FullDiffSource, GoalAction, ImageDraft, NativeSessionInfo, QuestionAnswers, QueuedPrompt, SessionCategories, SessionControls, SessionSummary, SlashCommand, Turn, TurnSettings } from './transcriptCore';
 import type { SessionView } from './transcript';
 export type { AddAccountVia, AccountActionVia, AccountAction, AgentInstallProgress } from './transcriptCore';
 import type { Appearance, AxisKey } from './appearance';
@@ -460,7 +460,7 @@ export type HostMsg =
   // shapes: the agent's remembered per-model parameters (modelShapes.ts), so a model picked in settings shows its own efforts
   // `commands`: what the agent's newest session advertised, for a page with no session yet (the phone's new session page)
   // `cwd`: the request's, echoed; the answer is for a new session in that folder
-  | { type: 'controls'; agent: AgentId; controls: ConfigControl[]; shapes?: ModelShapes; commands?: SlashCommand[]; cwd?: string }
+  | { type: 'controls'; agent: AgentId; controls: ConfigControl[]; modeState?: SessionControls; shapes?: ModelShapes; commands?: SlashCommand[]; cwd?: string }
   // The sources that carry a logo of their own, on every page (unlike Providers, which Settings alone pulls):
   // optionBrand reads these to give a private model its mark, MarkSvg to draw it
   | { type: 'providerMarks'; marks: ProviderMark[] }

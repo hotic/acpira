@@ -55,6 +55,7 @@ export class ComposerState {
   readonly newDraft: ComposerDraft = new ComposerDraft();
   /** What a new session of an agent offers before it runs (`controls`), and the picks made on the new-session page */
   @Trace agentControls: Map<string, ConfigControl[]> = new Map<string, ConfigControl[]>();
+  @Trace private draftModes: Map<string, SessionControls> = new Map<string, SessionControls>();
   @Trace agentCommands: Map<string, SlashCommand[]> = new Map<string, SlashCommand[]>();
   @Trace private newPicks: Map<string, TurnSettings> = new Map<string, TurnSettings>();
   @Trace private shapes: Map<string, Record<string, ConfigControl[]>> = new Map<string, Record<string, ConfigControl[]>>();
@@ -94,30 +95,37 @@ export class ComposerState {
    * The controls a new session of `agent` starts with (AppModel.controls(for:)): the page's picks, else the open chat's
    * when it is that agent's, else the engine's answer, else (demo) the showcase fixture's
    */
-  controlsFor(agent: string): SessionControls {
-    this.askControls(agent);
+  controlsFor(agent: string, cwd?: string): SessionControls {
+    this.askControls(agent, cwd);
+    const key = this.draftKey(agent, cwd);
     const view = this.host.view;
     const demo = this.host.live ? undefined : fixtureView('showcase');
-    const kept = view?.agent === agent ? view.controls : demo?.agent === agent ? demo.controls : undefined;
-    const catalog = this.agentControls.get(agent);
-    const base: SessionControls = { modes: kept?.modes ?? [], modeId: kept?.modeId, modeConfigId: kept?.modeConfigId,
+    const kept = view?.agent === agent && (!cwd?.startsWith('ssh://') || view.cwd === cwd) ? view.controls : demo?.agent === agent ? demo.controls : undefined;
+    const catalog = this.agentControls.get(key);
+    const modes = this.draftModes.get(key) ?? kept;
+    const base: SessionControls = { modes: modes?.modes ?? [], modeId: modes?.modeId, modeConfigId: modes?.modeConfigId,
       options: catalog !== undefined && catalog.length > 0 ? catalog : kept?.options ?? [] };
-    const pick = this.newPicks.get(agent);
+    const pick = this.newPicks.get(key);
     if (pick === undefined) return base;
     const model = base.options.find(isModelControl);
     const id = model === undefined ? undefined : pick.config[model.id];
     if (id !== undefined && model !== undefined && id !== model.value && model.options.some((o) => o.id === id)) {
-      const shape = this.shapes.get(agent)?.[id] ?? [];
+      const shape = this.shapes.get(key)?.[id] ?? [];
       base.options = base.options.filter((c: ConfigControl) => !this.modelParameter(c)).concat(shape.filter((c: ConfigControl) => this.modelParameter(c)));
     }
     return controlsForTurn(base, pick);
   }
 
-  /** The engine's new-session controls for `agent`, asked once per wire */
-  private askControls(agent: string): void {
-    if (this.host.live && !this.controlsAsked.has(agent)) {
-      this.controlsAsked.add(agent);
-      this.host.post({ type: 'controls', agent: agent });
+  /** Remote draft previews and picks belong to the engine executing in that folder. */
+  private draftKey(agent: string, cwd?: string): string {
+    return cwd?.startsWith('ssh://') ? `${cwd}\n${agent}` : agent;
+  }
+
+  private askControls(agent: string, cwd?: string): void {
+    const key = this.draftKey(agent, cwd);
+    if (this.host.live && !this.controlsAsked.has(key)) {
+      this.controlsAsked.add(key);
+      this.host.post({ type: 'controls', agent: agent, cwd: key === agent ? undefined : cwd });
     }
   }
 
@@ -126,31 +134,34 @@ export class ComposerState {
    * first prompt can only fail, so a new session starts on it only when picked or when nothing else can start
    * (apps/ios AppModel `lacksModel`)
    */
-  lacksModel(agent: string): boolean {
+  lacksModel(agent: string, cwd?: string): boolean {
     if (agent !== BUILTIN_AGENT) {
       return false;
     }
-    this.askControls(agent);
-    const options = this.agentControls.get(agent);
+    this.askControls(agent, cwd);
+    const key = this.draftKey(agent, cwd);
+    const options = this.agentControls.get(key);
     return options !== undefined && options.length > 0 && !options.some(isModelControl);
   }
 
-  commandsFor(agent: string): SlashCommand[] {
+  commandsFor(agent: string, cwd?: string): SlashCommand[] {
     const view = this.host.view;
-    return this.agentCommands.get(agent) ?? (view !== undefined && view.agent === agent ? view.commands : undefined) ?? [];
+    return this.agentCommands.get(this.draftKey(agent, cwd)) ?? (view !== undefined && view.agent === agent && (!cwd?.startsWith('ssh://') || view.cwd === cwd) ? view.commands : undefined) ?? [];
   }
 
-  setNewMode(agent: string, mode: string): void {
+  setNewMode(agent: string, mode: string, cwd?: string): void {
+    const key = this.draftKey(agent, cwd);
     const next = new Map<string, TurnSettings>(this.newPicks);
-    next.set(agent, { modeId: mode, config: next.get(agent)?.config ?? {} });
+    next.set(key, { modeId: mode, config: next.get(key)?.config ?? {} });
     this.newPicks = next;
   }
 
-  setNewConfig(agent: string, id: string, value: string): void {
-    const shown = this.controlsFor(agent);
+  setNewConfig(agent: string, id: string, value: string, cwd?: string): void {
+    const key = this.draftKey(agent, cwd);
+    const shown = this.controlsFor(agent, cwd);
     const control = shown.options.find((c: ConfigControl) => c.id === id);
     if (control === undefined) return;
-    const before = this.newPicks.get(agent);
+    const before = this.newPicks.get(key);
     const config: Record<string, string> = {};
     const switchModel = isModelControl(control) && control.value !== value;
     for (const c of shown.options) {
@@ -159,14 +170,15 @@ export class ComposerState {
     }
     config[id] = value;
     const next = new Map<string, TurnSettings>(this.newPicks);
-    next.set(agent, { modeId: before?.modeId, config: config });
+    next.set(key, { modeId: before?.modeId, config: config });
     this.newPicks = next;
   }
 
   /** The new-session page's send: its attachments ride with the first prompt and its picks are set on the session */
-  prepareStart(agent: string, staged: Attachment[]): void {
-    const shown = this.controlsFor(agent);
-    const pick = this.newPicks.get(agent);
+  prepareStart(agent: string, staged: Attachment[], cwd?: string): void {
+    const key = this.draftKey(agent, cwd);
+    const shown = this.controlsFor(agent, cwd);
+    const pick = this.newPicks.get(key);
     const explicit: SessionControls = { modes: shown.modes, modeId: shown.modeId === pick?.modeId ? shown.modeId : undefined,
       options: shown.options.filter((c: ConfigControl) => c.value !== undefined && c.value === pick?.config[c.id]) };
     this.startExtras = { attachments: staged, controls: this.host.live ? explicit : shown };
@@ -234,6 +246,7 @@ export class ComposerState {
     this.forgetControlRequests();
     this.agentControls = new Map<string, ConfigControl[]>();
     this.agentCommands = new Map<string, SlashCommand[]>();
+    this.draftModes = new Map<string, SessionControls>();
     this.newPicks = new Map<string, TurnSettings>();
     this.shapes = new Map<string, Record<string, ConfigControl[]>>();
   }
@@ -521,22 +534,31 @@ export class ComposerState {
       this.files.receive(message.seq ?? -1, message.files ?? []);
     } else if (message.type === 'editTurnResult') {
       this.editAnswered(message.requestId ?? '', message.error);
-    } else if (message.type === 'controls' && message.agent !== undefined && message.cwd === undefined) {
+    } else if (message.type === 'controls' && message.agent !== undefined) {
+      const key = this.draftKey(message.agent, message.cwd);
+      const modes = new Map<string, SessionControls>(this.draftModes);
+      if (message.modeState !== undefined) modes.set(key, message.modeState);
+      else if ((message.controls?.length ?? 0) > 0) modes.delete(key);
+      this.draftModes = modes;
+      if (this.controlsAsked.has(key) && (message.controls?.length ?? 0) === 0 && !this.controlsAsked.has(`fresh:${key}`)) {
+        this.controlsAsked.add(`fresh:${key}`);
+        this.host.post({ type: 'controls', agent: message.agent, fresh: true, cwd: message.cwd });
+      }
       const shapes = new Map<string, Record<string, ConfigControl[]>>(this.shapes);
-      if (message.shapes !== undefined) shapes.set(message.agent, message.shapes); else shapes.delete(message.agent);
+      if (message.shapes !== undefined) shapes.set(key, message.shapes); else shapes.delete(key);
       this.shapes = shapes;
       const nextControls = message.controls ?? [];
-      const prevControls = this.agentControls.get(message.agent);
+      const prevControls = this.agentControls.get(key);
       if (nextControls.length > 0 || prevControls === undefined || prevControls.length === 0) {
         const controls = new Map<string, ConfigControl[]>(this.agentControls);
-        controls.set(message.agent, nextControls);
+        controls.set(key, nextControls);
         this.agentControls = controls;
       }
       const nextCommands = message.commands ?? [];
-      const prevCommands = this.agentCommands.get(message.agent);
+      const prevCommands = this.agentCommands.get(key);
       if (nextCommands.length > 0 || prevCommands === undefined || prevCommands.length === 0) {
         const commands = new Map<string, SlashCommand[]>(this.agentCommands);
-        commands.set(message.agent, nextCommands);
+        commands.set(key, nextCommands);
         this.agentCommands = commands;
       }
     }
