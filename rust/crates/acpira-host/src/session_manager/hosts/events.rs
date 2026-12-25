@@ -383,7 +383,7 @@ impl SessionManager {
         let previous = shown.iter().find(|(old, s)| old.as_str() != id && s.view_id == view_id).map(|(old, _)| old.clone());
         if let Some(old) = &previous {
           shown.remove(old);
-          shown.insert(id.to_owned(), Shown::new(view_id.to_owned()));
+          shown.insert(id.to_owned(), Shown::new(view_id.to_owned(), run.view_epoch));
         }
         previous
       };
@@ -435,7 +435,7 @@ impl SessionManager {
           }
           return;
         }
-        run.shown.lock().insert(id.to_owned(), Shown::new(view_id.to_owned()));
+        run.shown.lock().insert(id.to_owned(), Shown::new(view_id.to_owned(), run.view_epoch));
         if let Some(v) = viewer.and_then(|w| w.upgrade()) {
           self.set_active(&v, Some(id.to_owned()));
         }
@@ -651,6 +651,7 @@ mod tests {
   fn dummy_run() -> HostRun {
     HostRun {
       alias: "example-host".into(),
+      view_epoch: crate::acp::session::next_view_epoch(),
       publisher: Default::default(),
       out: Default::default(),
       up: tokio::sync::watch::Sender::new(true),

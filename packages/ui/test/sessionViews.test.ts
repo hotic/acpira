@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentBlock, AgentTurn, SessionSummary, SessionView, Turn } from '@acpira/shared/transcript';
 import type { SessionPatch } from '@acpira/shared/sessionPatch';
 import type { SessionEarlier } from '@acpira/shared/sessionWindow';
-import { EarlierRequests, isPureTextStreamPatch, SessionViews, VIEW_CACHE_ENTRIES } from '../sessionViews';
+import { EarlierRequests, isPureTextStreamPatch, sessionAccess, SessionViews, VIEW_CACHE_ENTRIES } from '../sessionViews';
 
 const user = (id: string): Turn => ({ role: 'user', id, text: id });
 function view(id: string, rev: number, turns: Turn[]): SessionView {
@@ -11,6 +11,28 @@ function view(id: string, rev: number, turns: Turn[]): SessionView {
 const ids = (v: SessionView) => v.turns.map(t => t.role === 'user' ? t.id : '');
 // A patch that keeps the base's turns and appends `turns`
 const patch = (id: string, base: number, rev: number, keep: number, turns: Turn[]): SessionPatch => ({ id, base, view: view(id, rev, []), keep, turns });
+
+describe('remote composer access', () => {
+  const snapshot = { name: 'Laptop', state: 'snapshot' } as const;
+  const live = { name: 'Laptop', state: 'live' } as const;
+
+  it('keeps draft access through live → idle disk copy → live; only control or takeover enables send', () => {
+    const watching = { status: 'readonly', runDevice: live, canTakeOver: true } as const;
+    const idle = { status: 'ready', runDevice: snapshot, standbyCopy: true } as const;
+    for (const frame of [watching, idle, { ...idle, status: 'readonly', canTakeOver: true } as const, watching]) {
+      expect(sessionAccess(frame)).toMatchObject({ status: 'readonly', canTakeOver: true });
+    }
+    expect(sessionAccess({ ...idle, status: 'auth_required' }).status).toBe('auth_required');
+    expect(sessionAccess({ ...idle, canTakeOver: false }).canTakeOver).toBe(false);
+    expect(sessionAccess({ status: 'ready', runDevice: { ...live, state: 'control' } }).status).toBe('ready');
+    expect(sessionAccess({ status: 'ready' })).toMatchObject({ status: 'ready', runDevice: undefined });
+  });
+
+  it('recognizes the older foreign-copy note without turning ordinary readonly history into a watched session', () => {
+    expect(sessionAccess({ status: 'readonly', errorNote: { key: 'host.sessionCopy', params: { machine: 'Laptop' } } }).runDevice).toEqual(snapshot);
+    expect(sessionAccess({ status: 'readonly' }).runDevice).toBeUndefined();
+  });
+});
 
 describe('page session view cache', () => {
   it('switching back to a kept session applies the patch against its kept view', () => {

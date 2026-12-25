@@ -15,6 +15,15 @@ use crate::session_manager::{Mgr, Opts};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn local_run_follows_the_owner_across_two_ssh_clients() {
+  exercise_live_feed(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn watch_card_takes_over_on_the_connected_computer() {
+  exercise_live_feed(true).await;
+}
+
+async fn exercise_live_feed(take_over_here: bool) {
   let fake = crate::fake_or_skip!();
   let lab = Lab::new();
   let _stop = StopEngines::for_lab(&lab);
@@ -75,19 +84,38 @@ async fn local_run_follows_the_owner_across_two_ssh_clients() {
   wait(&other, "frozen latest view", 8_000, || other.active().is_some_and(|v| v["runDevice"]["state"] == "disconnected" && v["turns"].to_string().contains("from observer"))).await;
   source.op(ConnectionOp::Connect { alias: alias.clone(), accept_new_machine: false }).await.unwrap();
   wait(&other, "resubscription", 20_000, || other.active().is_some_and(|v| v["runDevice"]["state"] == "control")).await;
-  source.op(ConnectionOp::SetSessionControl { alias, on: false }).await.unwrap();
+  source.op(ConnectionOp::SetSessionControl { alias: alias.clone(), on: false }).await.unwrap();
   wait(&other, "revoked while watching", 4_000, || other.active().is_some_and(|v| v["runDevice"]["state"] == "live" && v["status"] == "readonly")).await;
-  // Both clients in this test have the same physical machine id. Hand the session to the workspace engine
-  // itself (an unambiguous third identity), then verify that its native session has the final unsynced prompt.
-  let turn = owner.spawn_handle(json!({ "type": "send", "sessionId": id, "text": "slow tool" }));
-  wait(&other, "last tool", 5_000, || other.active().is_some_and(|v| v["turns"].to_string().contains("sleep 60"))).await;
-  owner.handle(json!({ "type": "send", "sessionId": id, "text": "queued on source" })).await;
-  wait(&other, "queue before handover", 5_000, || other.active().is_some_and(|v| v["queued"].to_string().contains("queued on source"))).await;
-  other.handle(json!({ "type": "takeOverSession", "sessionId": id, "local": false })).await;
-  wait(&other, "handover from the live owner", 20_000, || other.active().is_some_and(|v| v.get("runDevice").is_none() && v["status"] == "ready" && v["turns"].to_string().contains("slow tool"))).await;
-  turn.await.unwrap();
-  wait(&other, "transferred queue ran once", 10_000, || other.active().is_some_and(|v| v["running"] == false && v["turns"].as_array().unwrap().iter().filter(|t| t["text"] == "queued on source").count() == 1)).await;
-  wait(&owner, "former owner follows the new host", 10_000, || owner.m.live_session(&id).is_none() && owner.active().is_some_and(|v| v["remoteAuth"].is_object())).await;
+  if take_over_here {
+    // The phone watch card omits `local`. Taking over a live feed targets its paired engine even if new
+    // sessions default to the host. Reopen and send: a transient ready frame is not proof of ownership.
+    observer.op(ConnectionOp::SetLocalAgent { alias, agent: "fake".into(), on: Some(false) }).await.unwrap();
+    assert!(other.active().is_some_and(|v| v["canTakeOver"] == true && v["standbyCopy"].is_null()));
+    other.handle(json!({ "type": "takeOverSession", "sessionId": id })).await;
+    wait(&other, "watcher owns the session", 15_000, || other.m.live_session(&id).is_some() && other.active().is_some_and(|v| v["id"] == id && v["status"] == "ready" && v["remoteAuth"].is_null() && v["runDevice"].is_null())).await;
+    other.handle(json!({ "type": "deselectSession", "id": id })).await;
+    other.handle(json!({ "type": "selectSession", "id": id })).await;
+    other.handle(json!({ "type": "send", "sessionId": id, "text": "continue after takeover" })).await;
+    let saved = other.m.live_session(&id).unwrap().to_record();
+    assert_eq!(saved.cwd, folder);
+    let turns = json!(saved.turns);
+    assert!(turns.as_array().unwrap().iter().any(|t| t["text"] == "first"));
+    assert!(turns.as_array().unwrap().iter().any(|t| t["text"] == "continue after takeover"));
+    let standby: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(standby["copyOf"]["machine"], this_machine().0);
+  } else {
+    // Both clients in this test have the same physical machine id. Hand the session to the workspace engine
+    // itself (an unambiguous third identity), then verify that its native session has the final unsynced prompt.
+    let turn = owner.spawn_handle(json!({ "type": "send", "sessionId": id, "text": "slow tool" }));
+    wait(&other, "last tool", 5_000, || other.active().is_some_and(|v| v["turns"].to_string().contains("sleep 60"))).await;
+    owner.handle(json!({ "type": "send", "sessionId": id, "text": "queued on source" })).await;
+    wait(&other, "queue before handover", 5_000, || other.active().is_some_and(|v| v["queued"].to_string().contains("queued on source"))).await;
+    other.handle(json!({ "type": "takeOverSession", "sessionId": id, "local": false })).await;
+    wait(&other, "handover from the live owner", 20_000, || other.active().is_some_and(|v| v.get("runDevice").is_none() && v["status"] == "ready" && v["turns"].to_string().contains("slow tool"))).await;
+    turn.await.unwrap();
+    wait(&other, "transferred queue ran once", 10_000, || other.active().is_some_and(|v| v["running"] == false && v["turns"].as_array().unwrap().iter().filter(|t| t["text"] == "queued on source").count() == 1)).await;
+    wait(&owner, "former owner follows the new host", 10_000, || owner.m.live_session(&id).is_none() && owner.active().is_some_and(|v| v["remoteAuth"].is_object())).await;
+  }
   other.dispose().await;
   owner.dispose().await;
   observer.dispose();

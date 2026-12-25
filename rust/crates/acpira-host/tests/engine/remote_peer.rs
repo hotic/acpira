@@ -206,6 +206,21 @@ async fn a_cli_agent_in_a_host_folder_runs_in_the_hosts_engine_and_lists_here() 
   assert_eq!(m.active_id().as_deref(), Some(id.as_str()), "leaving the phone must keep the desktop's view");
   m.m.detach(&phone);
 
+  // The page has already filled its viewport above the opening tail. Detaching the last peer view must not
+  // shrink that window on return, even though the host sends a fresh snapshot to the new subscription.
+  use acpira_shared::session_patch::{Delivery, SentViews};
+  let mut page = SentViews::default();
+  let parts = || match m.m.session_msg(Some(&id)) {
+    Some(acpira_shared::protocol::HostMsg::Session { parts: Some(p), .. }) => p,
+    _ => panic!("missing host view"),
+  };
+  let budget = 128;
+  assert!(matches!(page.deliver_window(&parts(), budget), Delivery::Window(_)));
+  let opening = page.window_of(&id).unwrap();
+  page.earlier(&id, budget).expect("the viewport loaded earlier messages");
+  let filled = page.window_of(&id).unwrap();
+  assert_ne!(filled, opening);
+
   // Reopening a still-live session after its last peer view detached attaches a new view on the host. The list
   // subscription must hear that it was read, even though opening it does not start an agent or change its transcript.
   m.handle(json!({ "type": "deselectSession", "id": id })).await;
@@ -215,6 +230,9 @@ async fn a_cli_agent_in_a_host_folder_runs_in_the_hosts_engine_and_lists_here() 
   m.handle(json!({ "type": "selectSession", "id": id })).await;
   wait(&m, "the reopened host session", 5000, || m.active().is_some_and(|v| v["id"] == id.as_str())).await;
   wait(&m, "the list clearing the reopened session's unread mark", 5000, || state().is_null()).await;
+
+  assert!(matches!(page.deliver_window(&parts(), budget), Delivery::Patch(_)), "a reopen must patch the cached window");
+  assert_eq!(page.window_of(&id), Some(filled));
 
   // A deletion completes through the list view, so leaving the shown view cannot swallow its receipt. Undo still routes
   // to the host after the id has left its list (and the shown view was detached here).

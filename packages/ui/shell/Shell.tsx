@@ -1003,7 +1003,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                   {/* Sibling keys include the component role; duplicate session-only keys leave stale queue rows after reconciliation. */}
                   {/* The sidekick is the lead's own second hand: the model chip lights its half while it works, and only
                       summoned helpers count towards the graph's entry */}
-                  {watching && !draftOnly ? null : isPluginView
+                  {isPluginView
                     ? (pluginComposer
                       ? <Composer resetKey={p.activeSessionId} {...composerProps} draftKey={p.activeSessionId} sessionId={p.activeSessionId} main shareSelection={false}
                           sidekickLive={false} promptHistory={recalledPrompts} toolbarStart={false} />

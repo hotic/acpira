@@ -43,6 +43,9 @@ pub(super) enum HandOverReply {
   Skipped,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum CopyView { Standby, Feed }
+
 /// Outcome of the client-side `take_over_host_session`
 pub(super) enum TakeOverOutcome {
   /// Session is now locally owned and started (any restored queue flushes once ready)
@@ -272,14 +275,18 @@ impl SessionManager {
     run.lookup(id).await.map(|s| s.agent)
   }
 
-  /// True when the host's shown view for `id` reports it is a standby copy of another machine (`SessionView.standbyCopy`)
-  pub(super) fn host_is_standby_copy(&self, run: &HostRun, id: &str) -> bool {
+  /// Live feeds omit `standbyCopy` so a normal Send stays on their owner. A takeover click can still claim them.
+  pub(super) fn host_copy_view(&self, run: &HostRun, id: &str) -> Option<CopyView> {
     let shown = run.shown.lock();
-    let Some(parts) = shown.get(id).and_then(|s| s.parts.as_ref()) else { return false };
-    serde_json::from_str::<Value>(parts.0.head.get())
-      .ok()
-      .and_then(|h| h.get("standbyCopy").and_then(Value::as_bool))
-      == Some(true)
+    let parts = shown.get(id)?.parts.as_ref()?;
+    let head: Value = serde_json::from_str(parts.0.head.get()).ok()?;
+    if matches!(head["runDevice"]["state"].as_str(), Some("live" | "control")) && head["canTakeOver"] == true {
+      Some(CopyView::Feed)
+    } else if head["standbyCopy"] == true {
+      Some(CopyView::Standby)
+    } else {
+      None
+    }
   }
 
   fn host_shown_field(&self, run: &HostRun, id: &str, field: &str) -> Option<String> {

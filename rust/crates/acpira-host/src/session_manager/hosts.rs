@@ -99,6 +99,9 @@ pub(super) struct Hosts {
 
 pub(super) struct HostRun {
   alias: String,
+  /// Page revs come from this engine's monotonic mirror counter. Keep their epoch across peer view detach/reattach
+  /// so returning to the same session patches the window the reader filled instead of reopening its shorter tail.
+  view_epoch: u64,
   publisher: parking_lot::Mutex<publisher::Publisher>,
   /// Envelopes to the host's engine while it is connected
   out: parking_lot::Mutex<Option<mpsc::UnboundedSender<Value>>>,
@@ -185,8 +188,8 @@ struct Shown {
 }
 
 impl Shown {
-  fn new(view_id: String) -> Shown {
-    Shown { view_id, epoch: crate::acp::session::next_view_epoch(), host_rev: None, parts: None, msg: None, absent: HashSet::new() }
+  fn new(view_id: String, epoch: u64) -> Shown {
+    Shown { view_id, epoch, host_rev: None, parts: None, msg: None, absent: HashSet::new() }
   }
 
   /// Keep the host's view as `parts` (what its patches apply to) and build what pages get from it, without the
@@ -581,6 +584,7 @@ impl SessionManager {
         let items = self.cached_host_list(alias, folders.as_deref());
         let run = Arc::new(HostRun {
           alias: alias.to_owned(),
+          view_epoch: crate::acp::session::next_view_epoch(),
           publisher: parking_lot::Mutex::new(publisher::Publisher::new(control)),
           out: Default::default(),
           up: tokio::sync::watch::Sender::new(false),

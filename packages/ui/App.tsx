@@ -10,7 +10,7 @@ import { isLocale, resolveLocale, type Locale } from '@acpira/shared/i18n/core';
 import { reuseById } from '@acpira/shared/reuse';
 import { applySessionsPatch } from '@acpira/shared/sessionPatch';
 import { effortLabel } from '@acpira/shared/composerControls';
-import { EarlierRequests, isPureTextStreamPatch, SessionViews } from './sessionViews';
+import { EarlierRequests, isPureTextStreamPatch, sessionAccess, SessionViews } from './sessionViews';
 import { restoredStreamText } from './markdown/streamMotion';
 import type { BeforeHistoryPrepend } from './shell/ShellProps';
 import { BASE_APPEARANCE, type Appearance } from './appearance';
@@ -1033,14 +1033,12 @@ export function App() {
       agentInstall={shellAgentInstall}
       installingAgent={shellInstallingAgent}
       remoteAuth={!!session?.remoteAuth}
-      runDevice={session?.runDevice ?? (session?.standbyCopy ? { name: session.errorNote?.params?.machine ?? '', state: 'snapshot' } : undefined)}
+      {...sessionAccess(session)}
       hostAgents={session?.remoteAuth?.agents}
       hidden={hidden}
       title={session?.title ?? t('session.untitled')}
-      status={session?.status ?? 'starting'}
       error={session?.error}
       errorNote={session?.errorNote}
-      canTakeOver={session?.canTakeOver}
       authMethods={session?.authMethods}
       turns={session?.turns ?? EMPTY_TURNS}
       earlier={session?.earlier}

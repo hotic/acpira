@@ -146,7 +146,7 @@ impl SessionManager {
       feeds.remove(id);
       let token = feeds.next();
       feeds.watching.insert(id.into(), Follow {
-        wire, token, machine: owner.machine.clone(), control, view: Shown::new(String::new()), nodes: HashSet::new(),
+        wire, token, machine: owner.machine.clone(), control, view: Shown::new(String::new(), crate::acp::session::next_view_epoch()), nodes: HashSet::new(),
       });
       feeds.send(id, PeerRequest::Watch);
       drop(feeds);

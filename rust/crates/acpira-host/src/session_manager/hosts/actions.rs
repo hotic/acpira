@@ -10,6 +10,7 @@ use acpira_shared::protocol::{EditTurnRequest, HostMsg, SessionFindOptions, Sess
 use acpira_shared::remote::parse_remote_folder;
 use acpira_shared::transcript::SessionSummary;
 
+use super::takeover::CopyView;
 use super::{Asked, HostControls, HostRun, LIST_VIEW, NEW_WAIT, OPEN_WAIT, SessionManager, Shown, local_folder};
 use crate::session_manager::fork::ForkOptions;
 use crate::session_manager::{Viewer, is_forwarded, session_id_of};
@@ -454,8 +455,8 @@ impl SessionManager {
     // Same-id local takeover:
     // - Explicit (`local: true`): move this host session onto this machine with the same id (falling back to a local
     //   fork / new session only for older host engines without `sessionHandOver`).
-    // - Implicit (`local` unset) on a standby copy (`standbyCopy`) whose agent runs here: take over here instead of
-    //   promoting onto the SSH host (which may not have a login for that CLI).
+    // - The watch card's ordinary takeover means this connected computer on a live feed. An idle disk copy
+    //   follows its agent's routing preference; `local: false` explicitly targets the SSH host.
     if let W::TakeOverSession { session_id, local } = m
       && let Some(target) = session_id.clone().or_else(|| v.active_id())
     {
@@ -468,11 +469,14 @@ impl SessionManager {
         if *local == Some(true) {
           return Some(self.take_over_host_session(v, &run, &target, None, true, false).await.map(|_| ()));
         }
-        if self.host_is_standby_copy(&run, &target)
-          && run.has_feature(super::HANDOVER_FEATURE)
-          && let Some(agent) = self.host_agent(&run, &target).await
-          && self.runs_here_on_ssh(&agent, &run.alias).await
-        {
+        if local.is_none() && run.has_feature(super::HANDOVER_FEATURE) && match self.host_copy_view(&run, &target) {
+          Some(CopyView::Feed) => true,
+          Some(CopyView::Standby) => match self.host_agent(&run, &target).await {
+            Some(agent) => self.runs_here_on_ssh(&agent, &run.alias).await,
+            None => false,
+          },
+          None => false,
+        } {
           match self.take_over_host_session(v, &run, &target, None, true, true).await {
             Ok(super::TakeOverOutcome::Skipped) => {}
             Ok(_) => return Some(Ok(())),
@@ -487,7 +491,7 @@ impl SessionManager {
     if let W::Send { session_id, text, attachments, client_id, .. } = m
       && let Some(target) = session_id.clone().or_else(|| v.active_id())
       && let Some(run) = self.host_of(&target)
-      && self.host_is_standby_copy(&run, &target)
+      && self.host_copy_view(&run, &target) == Some(CopyView::Standby)
       && run.has_feature(super::HANDOVER_FEATURE)
       && let Some(agent) = self.host_agent(&run, &target).await
       && self.runs_here_on_ssh(&agent, &run.alias).await
@@ -683,7 +687,7 @@ impl SessionManager {
         }
         None => {
           let view_id = run.next_view_id();
-          shown.insert(id.to_owned(), Shown::new(view_id.clone()));
+          shown.insert(id.to_owned(), Shown::new(view_id.clone(), run.view_epoch));
           drop(shown);
           run.open_view(&view_id, json!({ "sessionList": { "folders": [] }, "session": id }));
           None

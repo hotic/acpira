@@ -3,6 +3,17 @@ import { applySessionPatch, hasTextDelta, type SessionPatch } from '@acpira/shar
 import { applySessionEarlier, type SessionEarlier } from '@acpira/shared/sessionWindow';
 import type { AgentTurn, SessionSummary, SessionView } from '@acpira/shared/transcript';
 
+// An idle foreign standby reports ready because the engine can promote it on send. That is still a saved copy,
+// not a transfer of control: present the same explicit takeover as its live feed, without altering the wire/patch base.
+export function sessionAccess(view?: Pick<SessionView, 'status' | 'standbyCopy' | 'runDevice' | 'canTakeOver' | 'errorNote'>) {
+  const status = view?.status ?? 'starting';
+  const copyNote = view?.errorNote?.key === 'host.sessionCopy' && status === 'readonly';
+  const runDevice = view?.runDevice ?? (view?.standbyCopy || copyNote
+    ? { name: view?.errorNote?.params?.machine ?? '', state: 'snapshot' as const } : undefined);
+  const idleCopy = status === 'ready' && view?.standbyCopy === true && view.runDevice?.state === 'snapshot';
+  return { runDevice, status: idleCopy ? 'readonly' as const : status, canTakeOver: view?.canTakeOver ?? (idleCopy || undefined) };
+}
+
 // Sessions whose last view the page keeps after switching away. At least the host's SENT_VIEWS_MAX
 // (rust/crates/acpira-shared/src/session_patch.rs): the host only patches against views it sent within its own bound, so
 // every view it may patch against is still here. Fewer would cost a resync round trip and a whole view
