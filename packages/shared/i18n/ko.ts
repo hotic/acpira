@@ -1239,7 +1239,7 @@ export const ko = {
   'settings.agentCpuCap': '에이전트 CPU 상한',
   'settings.agentCpuCap.desc': '에이전트 전체 CPU 상한, Windows 전용',
   'settings.agentPriority': '에이전트 우선순위',
-  'settings.agentPriority.desc': '새로 시작하는 에이전트 프로세스 우선순위, Windows 전용',
+  'settings.agentPriority.desc': '새로 시작한 에이전트와 그 자식 프로세스의 우선순위',
   'settings.agentPriority.belowNormal': '보통 이하',
   'settings.agentPriority.normal': '보통',
   'settings.proxy': '네트워크 프록시',

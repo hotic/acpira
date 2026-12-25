@@ -1226,7 +1226,7 @@
   "settings.agentCpuCap": "エージェントの CPU 上限",
   "settings.agentCpuCap.desc": "エージェント全体の CPU 上限、Windows のみ",
   "settings.agentPriority": "エージェントの優先度",
-  "settings.agentPriority.desc": "新しく起動するエージェントのプロセスの優先度、Windows のみ",
+  "settings.agentPriority.desc": "新しく起動したエージェントとその子プロセスの優先度",
   "settings.agentPriority.belowNormal": "通常以下",
   "settings.agentPriority.normal": "通常",
   "settings.proxy": "ネットワークプロキシ",

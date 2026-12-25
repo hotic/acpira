@@ -56,8 +56,7 @@ export const CODE_FONT_SIZE = { min: 9, max: 20, default: 12 } as const;
 // the engine applies it to the job object all agents run in
 export const AGENT_CPU_CAP = { min: 10, max: 100, default: 80 } as const;
 
-// Priority class of agent job objects on Windows: `belowNormal` keeps the desktop responsive, `normal` inherits the host's
-// priority so agents are not starved on heavily loaded machines
+// Scheduling of new agent process trees: `belowNormal` yields to the foreground, `normal` inherits the host's priority
 export type AgentPriority = 'belowNormal' | 'normal';
 export const AGENT_PRIORITIES: AgentPriority[] = ['belowNormal', 'normal'];
 
@@ -136,7 +135,7 @@ export interface SettingsView {
   subagentGroups: SubagentGroup[];
   // CPU hard cap over every agent process tree, percent of all cores (AGENT_CPU_CAP)
   agentCpuCap: number;
-  // Priority class applied to agent jobs on Windows (AGENT_PRIORITIES)
+  // Priority of newly started agent process trees (AGENT_PRIORITIES)
   agentPriority: AgentPriority;
   // `auto`, `off` or a proxy URL (DEFAULT_PROXY)
   proxy: string;

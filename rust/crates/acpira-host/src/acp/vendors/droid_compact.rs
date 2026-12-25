@@ -33,10 +33,7 @@ pub(crate) async fn run(spec: &SpawnSpec, sid: &str, instructions: &str, stop: o
     cmd.env_remove(key);
   }
   cmd.envs(&spec.env_set).current_dir(&spec.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-  #[cfg(windows)]
-  let (mut child, _job) = crate::platform::windows_process::spawn(&mut cmd).await?;
-  #[cfg(not(windows))]
-  let mut child = cmd.spawn()?;
+  let (mut child, _job) = crate::platform::agent_process::spawn(cmd).await?;
   let input = child.stdin.take().context("Missing Droid input")?;
   let output = child.stdout.take().context("Missing Droid output")?;
   let exchange = compact(input, output, sid, instructions);

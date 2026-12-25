@@ -1271,7 +1271,7 @@ export const en = {
   'settings.agentCpuCap': 'Agent CPU limit',
   'settings.agentCpuCap.desc': 'Total CPU cap for agents, Windows only',
   'settings.agentPriority': 'Agent priority',
-  'settings.agentPriority.desc': 'Process priority for new agents, Windows only',
+  'settings.agentPriority.desc': 'Priority for newly started agents and their child processes',
   'settings.agentPriority.belowNormal': 'Below normal',
   'settings.agentPriority.normal': 'Normal',
   'settings.proxy': 'Network proxy',

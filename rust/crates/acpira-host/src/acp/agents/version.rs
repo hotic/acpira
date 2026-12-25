@@ -72,10 +72,7 @@ pub(super) async fn run_version(binary: &str, def: &AgentDef, prefix: &str, cwd:
   cmd.envs(def.env.iter().flatten());
   #[cfg(unix)]
   cmd.process_group(0);
-  #[cfg(windows)]
-  let (mut child, _job) = crate::platform::windows_process::spawn(&mut cmd).await.ok()?;
-  #[cfg(not(windows))]
-  let mut child = cmd.spawn().ok()?;
+  let (mut child, _job) = crate::platform::agent_process::spawn(cmd).await.ok()?;
   #[cfg(unix)]
   let mut group = launch::ProbeGroup(child.id());
   let stdout = child.stdout.take()?;

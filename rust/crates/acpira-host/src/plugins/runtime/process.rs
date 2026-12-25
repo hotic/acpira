@@ -274,10 +274,7 @@ impl Runtimes {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    #[cfg(windows)]
-    let (mut child, job) = crate::platform::windows_process::spawn(&mut cmd).await.map_err(|e| format!("{e}"))?;
-    #[cfg(not(windows))]
-    let mut child = cmd.spawn().map_err(|e| format!("{e}"))?;
+    let (mut child, _job) = crate::platform::agent_process::spawn(cmd).await.map_err(|e| format!("{e}"))?;
     let stdin = child.stdin.take().ok_or("stdin is not piped")?;
     let stdout = child.stdout.take().ok_or("stdout is not piped")?;
     let stderr = child.stderr.take().ok_or("stderr is not piped")?;
@@ -289,7 +286,7 @@ impl Runtimes {
     let proc = Proc {
       child: parking_lot::Mutex::new(Some(child)),
       #[cfg(windows)]
-      job,
+      job: _job,
     };
     let deps = self.dependencies_of(want);
     let mut init = json!({

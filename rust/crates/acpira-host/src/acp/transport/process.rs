@@ -215,16 +215,13 @@ impl AgentProcess {
     for (k, v) in &spec.env_set {
       cmd.env(k, v);
     }
-    #[cfg(windows)]
-    let (mut child, job) = crate::platform::windows_process::spawn(&mut cmd).await.map_err(|e| anyhow::Error::new(AgentSpawnError::new(e, &spec.cwd)))?;
-    #[cfg(not(windows))]
-    let mut child = cmd.spawn().map_err(|e| anyhow::Error::new(AgentSpawnError::new(e, &spec.cwd)))?;
+    let (mut child, _job) = crate::platform::agent_process::spawn(cmd).await.map_err(|e| anyhow::Error::new(AgentSpawnError::new(e, &spec.cwd)))?;
     let pid = child.id();
     let signals = pid.map(|_pid| Signals {
       #[cfg(unix)]
       pid: _pid,
       #[cfg(windows)]
-      job,
+      job: _job,
       reaped: Arc::new(parking_lot::Mutex::new(false)),
     });
     if let (Some(pid), Some(sig)) = (pid, &signals) {

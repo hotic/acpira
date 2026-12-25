@@ -21,7 +21,7 @@ pub const MIN_COMPACT_AT_TOKENS: i64 = 10_000;
 pub const COMPACT_AT_MODEL: i64 = 0;
 /// Share of all logical cores every agent of an engine may use together, in percent; 100 lifts the cap (Windows only)
 pub const AGENT_CPU_CAP: (i64, i64, i64) = (10, 100, 80);
-/// Priority class applied to agent jobs on Windows (`belowNormal` yields to desktop work; `normal` inherits)
+/// Priority of new agent process trees (`belowNormal` yields to desktop work; `normal` inherits)
 pub const AGENT_PRIORITIES: [&str; 2] = ["belowNormal", "normal"];
 pub const DEFAULT_AGENT_PRIORITY: &str = "belowNormal";
 /// The `proxy` setting's default: the local 127.0.0.1:7890 proxy while it listens, the inherited environment otherwise
@@ -128,7 +128,7 @@ pub struct SettingsView {
   /// CPU hard cap over every agent process and its descendants, percent of all cores (`AGENT_CPU_CAP`, Windows job objects)
   #[serde(default = "default_agent_cpu_cap")]
   pub agent_cpu_cap: i64,
-  /// Priority class for agent process jobs on Windows (`AGENT_PRIORITIES`: `belowNormal` or `normal`)
+  /// Priority for newly started agent process trees (`AGENT_PRIORITIES`)
   #[serde(default = "default_agent_priority")]
   pub agent_priority: String,
   /// Network route of agents, installers and downloads: `auto`, `off` or a proxy URL (`proxy_setting`)

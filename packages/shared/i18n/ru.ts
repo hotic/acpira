@@ -1273,7 +1273,7 @@ export const ru = {
   'settings.agentCpuCap': 'Лимит CPU для агентов',
   'settings.agentCpuCap.desc': 'Предел CPU для агентов, только Windows',
   'settings.agentPriority': 'Приоритет агентов',
-  'settings.agentPriority.desc': 'Приоритет процессов новых агентов, только Windows',
+  'settings.agentPriority.desc': 'Приоритет вновь запущенных агентов и их дочерних процессов',
   'settings.agentPriority.belowNormal': 'Ниже обычного',
   'settings.agentPriority.normal': 'Обычный',
   'settings.proxy': 'Сетевой прокси',

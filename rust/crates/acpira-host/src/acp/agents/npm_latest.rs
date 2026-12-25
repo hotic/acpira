@@ -85,6 +85,7 @@ async fn lookup(package: &str, os: Os) -> Option<semver::Version> {
   let npm = super::registry::resolve_command("npm", &[], os, &super::launch::ProcessEnv).await?;
   let mut cmd = super::launch::command(&npm, &["view".into(), format!("{package}@latest"), "version".into()]);
   cmd.env("npm_config_update_notifier", "false").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+  crate::platform::agent_process::configure(&mut cmd);
   let out = tokio::time::timeout(TIMEOUT, cmd.output()).await.ok()?.ok()?;
   if !out.status.success() {
     return None;

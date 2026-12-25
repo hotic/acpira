@@ -330,6 +330,7 @@ async fn run(bin: &str, args: &[&str], env: &[(&str, &Path)], timeout: Duration)
   for (k, v) in env {
     cmd.env(k, v);
   }
+  crate::platform::agent_process::configure(&mut cmd);
   let out = tokio::time::timeout(timeout, cmd.output()).await.map_err(|_| anyhow!("timed out"))??;
   if !out.status.success() {
     return Err(anyhow!("exit {:?}", out.status.code()));

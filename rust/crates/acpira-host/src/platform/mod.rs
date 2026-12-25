@@ -1,5 +1,6 @@
 //! OS primitives shared by the engine's account, storage and protocol layers.
 
+pub(crate) mod agent_process;
 pub mod command;
 #[cfg(windows)]
 pub mod credentials;

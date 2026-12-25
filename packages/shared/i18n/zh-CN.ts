@@ -1278,7 +1278,7 @@ export const zhCN = {
   'settings.agentCpuCap': 'CPU 上限',
   'settings.agentCpuCap.desc': '所有 agent 进程加起来最多用多少 CPU，只在 Windows 上生效',
   'settings.agentPriority': '进程优先级',
-  'settings.agentPriority.desc': '新启动的 agent 进程优先级，只在 Windows 上生效',
+  'settings.agentPriority.desc': '新启动的 agent 及其子进程的优先级',
   'settings.agentPriority.belowNormal': '低于正常',
   'settings.agentPriority.normal': '正常',
   'settings.proxy': '网络代理',

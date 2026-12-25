@@ -178,10 +178,7 @@ async fn probe(l: Launch) -> Option<Split> {
   }
   #[cfg(unix)]
   cmd.process_group(0);
-  #[cfg(windows)]
-  let (mut child, _job) = crate::platform::windows_process::spawn(&mut cmd).await.ok()?;
-  #[cfg(not(windows))]
-  let mut child = cmd.spawn().ok()?;
+  let (mut child, _job) = crate::platform::agent_process::spawn(cmd).await.ok()?;
   #[cfg(unix)]
   let mut group = crate::acp::agents::launch::ProbeGroup(child.id());
   let mut stdout = child.stdout.take()?.take(OUTPUT_LIMIT + 1);

@@ -328,6 +328,8 @@ fn usage_command(bin: &str, home: Option<&Path>, os: crate::platform::command::O
       cmd.env(SSH_ENV[0], SSH_STAND_IN);
     }
   }
+  #[cfg(unix)]
+  cmd.process_group(0);
   cmd
 }
 
@@ -335,13 +337,8 @@ fn usage_command(bin: &str, home: Option<&Path>, os: crate::platform::command::O
 async fn usage(bin: &str, home: Option<&Path>) -> Result<Value> {
   use tokio::io::AsyncReadExt;
 
-  let mut cmd = usage_command(bin, home, crate::platform::command::Os::current());
-  #[cfg(unix)]
-  cmd.process_group(0);
-  #[cfg(windows)]
-  let (mut child, _job) = crate::platform::windows_process::spawn(&mut cmd).await?;
-  #[cfg(not(windows))]
-  let mut child = cmd.spawn()?;
+  let cmd = usage_command(bin, home, crate::platform::command::Os::current());
+  let (mut child, _job) = crate::platform::agent_process::spawn(cmd).await?;
   #[cfg(unix)]
   let mut group = crate::acp::agents::launch::ProbeGroup(child.id());
   let mut stdout = child.stdout.take().ok_or_else(|| anyhow!("agy /usage stdout is not piped"))?.take(USAGE_OUTPUT_LIMIT + 1);

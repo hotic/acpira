@@ -99,6 +99,7 @@ impl StdioChild {
       cmd.env(k, v);
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    crate::platform::agent_process::configure(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| format!("failed to start MCP server `{}` ({}): {e}", spec.name, spec.command))?;
     let stdin = child.stdin.take().ok_or_else(|| format!("MCP server `{}` has no stdin pipe", spec.name))?;
     let stdout = child.stdout.take().ok_or_else(|| format!("MCP server `{}` has no stdout pipe", spec.name))?;

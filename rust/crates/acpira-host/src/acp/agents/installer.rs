@@ -81,6 +81,7 @@ pub async fn probe_npm_prefix(os: Os) -> Option<bool> {
   }
   let mut cmd = super::launch::command(&npm, &["prefix".into(), "-g".into()]);
   cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+  crate::platform::agent_process::configure(&mut cmd);
   let out = tokio::time::timeout(Duration::from_secs(15), cmd.output()).await.ok()?.ok()?;
   let prefix = String::from_utf8_lossy(&out.stdout).trim().to_owned();
   if !out.status.success() || prefix.is_empty() {
@@ -384,10 +385,7 @@ pub async fn run(plan: &Plan, cancel: Cancel, log: Arc<Mutex<Log>>, update: impl
   cmd.current_dir(crate::store::data_dir::home_dir()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
   #[cfg(unix)]
   cmd.process_group(0);
-  #[cfg(windows)]
-  let spawned = crate::platform::windows_process::spawn(&mut cmd).await;
-  #[cfg(not(windows))]
-  let spawned = cmd.spawn().map(|child| (child, ()));
+  let spawned = crate::platform::agent_process::spawn(cmd).await;
   let (mut child, job) = match spawned {
     Ok(c) => c,
     Err(e) => return Outcome::Spawn(format!("{}: {e}", plan.program)),

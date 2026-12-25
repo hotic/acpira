@@ -49,10 +49,7 @@ pub async fn authenticated(base_args: &[String], def_env: Option<&StrMap>, binar
   }
   #[cfg(unix)]
   cmd.process_group(0);
-  #[cfg(windows)]
-  let (mut child, _job) = crate::platform::windows_process::spawn(&mut cmd).await?;
-  #[cfg(not(windows))]
-  let mut child = cmd.spawn()?;
+  let (mut child, _job) = crate::platform::agent_process::spawn(cmd).await?;
   #[cfg(unix)]
   let mut group = launch::ProbeGroup(child.id());
   let mut stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("Claude auth status stdout is not piped"))?.take(OUTPUT_LIMIT + 1);

@@ -162,10 +162,7 @@ pub(crate) async fn run_child(mut cmd: tokio::process::Command, label: &str, tim
   // A process group of its own: a timed-out command's children go with it
   #[cfg(unix)]
   cmd.process_group(0);
-  #[cfg(windows)]
-  let spawned = crate::platform::windows_process::spawn(&mut cmd).await;
-  #[cfg(not(windows))]
-  let spawned = cmd.spawn().map(|child| (child, ()));
+  let spawned = crate::platform::agent_process::spawn(cmd).await;
   let (mut child, _job) = match spawned {
     Ok(c) => c,
     Err(e) => return Err(format!("could not start `{label}`: {e}")),

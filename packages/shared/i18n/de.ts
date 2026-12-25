@@ -1248,7 +1248,7 @@ export const de = {
   'settings.agentCpuCap': 'CPU-Grenze für Agenten',
   'settings.agentCpuCap.desc': 'CPU-Obergrenze aller Agenten, nur Windows',
   'settings.agentPriority': 'Priorität für Agenten',
-  'settings.agentPriority.desc': 'Prozesspriorität neuer Agenten, nur Windows',
+  'settings.agentPriority.desc': 'Priorität neu gestarteter Agenten und ihrer Kindprozesse',
   'settings.agentPriority.belowNormal': 'Niedriger als normal',
   'settings.agentPriority.normal': 'Normal',
   'settings.proxy': 'Netzwerk-Proxy',

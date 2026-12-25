@@ -67,6 +67,7 @@ impl HostRuntime {
   pub async fn create(platform: Arc<SidecarPlatform>, root: PathBuf, bridge_exe: Option<String>) -> Result<Arc<HostRuntime>> {
     // Shared settings first: everything below reads settings through the platform
     platform.use_shared(Arc::new(crate::store::shared_settings::SharedSettings::open(&root))).await;
+    Self::apply_agent_priority(&platform);
     let p = platform.clone();
     let log: LogFn = Arc::new(move |line: &str| p.log(line));
     let vault = Arc::new(FileVault::new(root.join("secrets.json"), log.clone()));
@@ -494,7 +495,6 @@ impl HostRuntime {
     let settings = Arc::downgrade(&runtime.settings);
     set_wire_locale(Arc::new(move |wire| settings.upgrade().map(|s| s.locale_for(Some(wire)))));
     runtime.apply_cpu_cap();
-    runtime.apply_agent_priority();
     crate::net_proxy::set_setting(&runtime.settings.view().proxy);
     // Whether npm's global prefix is writable decides the copyable install line of the npm agents (installer.rs)
     let rt = runtime.clone();
@@ -514,13 +514,11 @@ impl HostRuntime {
     crate::platform::windows_process::set_cpu_cap(self.settings.view().agent_cpu_cap as u32);
   }
 
-  /// The `agentPriority` setting onto agent process jobs (Windows only; elsewhere the setting is inert)
-  fn apply_agent_priority(&self) {
-    #[cfg(windows)]
-    {
-      use crate::platform::windows_process::{AgentPriority, set_agent_priority};
-      set_agent_priority(AgentPriority::from_setting(&self.settings.view().agent_priority));
-    }
+  /// Apply before resident plugins start as well as when the setting changes.
+  fn apply_agent_priority(platform: &SidecarPlatform) {
+    use crate::platform::agent_process::{AgentPriority, set_agent_priority};
+    let setting = platform.read_setting("agentPriority");
+    set_agent_priority(AgentPriority::from_setting(setting.as_ref().and_then(Value::as_str).unwrap_or_default()));
   }
 
   async fn reload_agent_config(&self, polling: bool) -> Result<()> {
@@ -625,7 +623,7 @@ impl HostRuntime {
     }
     if affects(Some("agentPriority")) {
       // Warm processes keep the priority class they were spawned with; drop them so the next session gets the new one
-      self.apply_agent_priority();
+      Self::apply_agent_priority(&self.platform);
       self.manager.invalidate_warm_pool();
     }
     if affects(Some("proxy")) {

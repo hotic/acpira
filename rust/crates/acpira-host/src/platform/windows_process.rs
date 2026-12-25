@@ -7,7 +7,7 @@
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
@@ -29,49 +29,12 @@ use windows_sys::Win32::System::Threading::{
 
 /// Overrides `agentCpuCap`: 1-99 caps at that percentage, 0 or 100 lifts it (priority follows `ACPIRA_AGENT_PRIORITY` / `agentPriority`)
 pub const CPU_CAP_ENV: &str = "ACPIRA_AGENT_CPU_CAP";
-/// Overrides `agentPriority`: `normal` inherits the parent's priority, `belowNormal` holds agents below normal
-pub const PRIORITY_ENV: &str = "ACPIRA_AGENT_PRIORITY";
-
-/// Priority class applied to agent jobs on Windows
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentPriority {
-  BelowNormal,
-  Normal,
-}
-
-impl AgentPriority {
-  /// Parses the `agentPriority` setting value, defaulting to `BelowNormal`
-  pub fn from_setting(value: &str) -> Self {
-    if value == "normal" { Self::Normal } else { Self::BelowNormal }
-  }
-
-  /// Parses an `ACPIRA_AGENT_PRIORITY` override (`None` when unrecognized)
-  pub fn parse_override(value: &str) -> Option<Self> {
-    let normalized = value.trim().to_ascii_lowercase().replace(['-', '_'], "");
-    match normalized.as_str() {
-      "normal" => Some(Self::Normal),
-      "belownormal" | "below" => Some(Self::BelowNormal),
-      _ => None,
-    }
-  }
-
-  fn to_u8(self) -> u8 {
-    match self {
-      Self::BelowNormal => 0,
-      Self::Normal => 1,
-    }
-  }
-
-  fn from_u8(v: u8) -> Self {
-    if v == 1 { Self::Normal } else { Self::BelowNormal }
-  }
-}
+pub use super::agent_process::{AgentPriority, PRIORITY_ENV, set_agent_priority};
+use super::agent_process::effective_priority;
 
 /// The share of the whole machine (every logical core) all agents of this process may use together, in percent, as the
 /// settings last gave it; 0 when lifted
 static SETTING: AtomicU32 = AtomicU32::new(acpira_shared::settings::AGENT_CPU_CAP.2 as u32);
-/// The `agentPriority` setting as last applied (0 = BelowNormal, 1 = Normal)
-static PRIORITY_SETTING: AtomicU8 = AtomicU8::new(0);
 static PARENT: OnceLock<Option<OwnedHandle>> = OnceLock::new();
 /// Serializes CPU rate control updates and tracks whether the parent job currently has rate control enabled.
 /// Turning rate control off on a job that never had it enabled fails with ERROR_INVALID_PARAMETER (87).
@@ -91,14 +54,6 @@ fn set_info<T>(job: &OwnedHandle, class: JOBOBJECTINFOCLASS, info: &T) -> io::Re
     return Err(io::Error::last_os_error());
   }
   Ok(())
-}
-
-fn effective_priority() -> AgentPriority {
-  std::env::var(PRIORITY_ENV)
-    .ok()
-    .as_deref()
-    .and_then(AgentPriority::parse_override)
-    .unwrap_or_else(|| AgentPriority::from_u8(PRIORITY_SETTING.load(Ordering::Relaxed)))
 }
 
 /// Below normal priority for every process in the job unless `AgentPriority::Normal` is active
@@ -156,8 +111,7 @@ pub fn set_cpu_cap(percent: u32) {
 
 /// The `agentPriority` setting. Newly spawned agents inherit it; switching back to `BelowNormal` also lowers running
 /// agents immediately via the shared parent job, while raising to `Normal` applies to agents started afterwards.
-pub fn set_agent_priority(priority: AgentPriority) {
-  PRIORITY_SETTING.store(priority.to_u8(), Ordering::Relaxed);
+pub(super) fn refresh_priority() {
   if let Some(Some(job)) = PARENT.get()
     && let Err(e) = set_info(job, JobObjectExtendedLimitInformation, &limits(0, effective_priority()))
   {
