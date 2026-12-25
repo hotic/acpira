@@ -111,6 +111,8 @@ struct TranscriptCollection: UIViewRepresentable {
     view.delaysContentTouches = false
     // The insets come from SwiftUI's safe area (the bars and docks), so the system adds nothing of its own
     view.contentInsetAdjustmentBehavior = .never
+    view.allowEstimatedInitialBottom = true
+    view.initialEstimatedSectionInsets = Metrics.padY + WebMetrics.msgGap
     // The page's own fade covers the top (`TopFade`); the composer's glass covers the bottom
     // (iOS 26 edge effects; iOS 18 draws none)
     if #available(iOS 26, *) {

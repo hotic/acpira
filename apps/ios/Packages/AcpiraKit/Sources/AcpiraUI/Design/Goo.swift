@@ -204,9 +204,9 @@ private struct GooGlass: View, Animatable {
   }
 
   var body: some View {
-    let frames = GooGeometry.frames(pieces, progress, chip: chip.size, seed: seed)
     ZStack(alignment: .topLeading) {
       if progress[0] > GooGeometry.gone {
+        let frames = GooGeometry.frames(pieces, progress, chip: chip.size, seed: seed)
         // Plain views under the glass: a panel growing out of its bean fills with the page's colour, so the title or
         // the transcript behind it no longer reads through its rows
         ForEach(pieces.indices, id: \.self) { i in
@@ -261,9 +261,9 @@ private struct GooControls: View, Animatable {
   }
 
   var body: some View {
-    let frames = GooGeometry.frames(pieces, progress, chip: chip.size, seed: seed)
     ZStack(alignment: .topLeading) {
       if progress[0] > GooGeometry.gone {
+        let frames = GooGeometry.frames(pieces, progress, chip: chip.size, seed: seed)
         Color.clear
           .contentShape(Rectangle())
           .ignoresSafeArea()

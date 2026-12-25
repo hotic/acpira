@@ -181,6 +181,8 @@ public struct Disclosure<Label: View, Trailing: View, Content: View>: View {
         } trailing: {
           trailing()
         }
+        // A status refresh can land with the tap. Keep the fold's spring out of the heading's text.
+        .transaction(value: isOpen) { $0.animation = nil }
       }
       .buttonStyle(RowButtonStyle())
       .accessibilityAddTraits(.isButton)

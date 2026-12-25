@@ -752,7 +752,10 @@ struct CodeSurface: View {
       // A custom TextRenderer allocates a texture as wide as the longest unwrapped line; if allocation fails,
       // the whole block draws blank inside a live scroll view. Keep the mono metrics with native drawing.
       Text(usable == nil ? CJKWidth.attributed(text, size: WebType.mono.size, paragraph: false)
-           : codeSource(text, tokenized: usable?.text, lines: usable?.lines, size: WebType.mono.size))
+           : (usable?.text == text && language != nil
+              ? SyntaxHighlighter.shared.cachedAttributed(text, language: language!, theme: theme,
+                                                          lines: usable!.lines, size: WebType.mono.size)
+              : codeSource(text, tokenized: usable?.text, lines: usable?.lines, size: WebType.mono.size)))
         .inlineFont(WebType.mono)
         .lineBox(WebType.mono)
         .foregroundStyle(Palette.fg1)

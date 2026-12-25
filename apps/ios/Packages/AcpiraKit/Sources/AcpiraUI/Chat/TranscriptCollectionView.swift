@@ -130,6 +130,11 @@ class TranscriptCollectionView: UICollectionView {
 
   /// A row's height before it is first measured; rows still at it are no reading position (`firstVisibleItem`)
   static let estimatedRowHeight: CGFloat = 120
+  /// Enables arithmetic bottom pre-positioning before the first `super.layoutSubviews()` when the production
+  /// compositional layout has not yet populated `collectionViewContentSize` (`TranscriptCollection.makeUIView`).
+  var allowEstimatedInitialBottom = false
+  /// Combined vertical section content insets of the production layout (`Metrics.padY + WebMetrics.msgGap`).
+  var initialEstimatedSectionInsets: CGFloat = 0
 
   private struct ReaderAnchor {
     let indexPath: IndexPath
@@ -339,6 +344,29 @@ class TranscriptCollectionView: UICollectionView {
     // A fold above the reader moves the last visible row's end. A correction below it leaves that end in place.
     let lastCell = bottomGlide == nil ? nil : cells.max { $0.frame.maxY < $1.frame.maxY }
     let lastEnd = lastCell?.frame.maxY
+    // Pre-position near the bottom before the first `super.layoutSubviews()` so opening a long thread does not
+    // instantiate and measure throwaway top-of-thread cells only to discard them in `settleAtBottom()`.
+    if needsInitialBottomPosition, window != nil, bounds.width > 0, bounds.height > 0, room > 0,
+       !readerMoving, pendingReaderAnchor == nil,
+       numberOfSections > 0, numberOfItems(inSection: 0) > 0 {
+      let layoutHeight = collectionViewLayout.collectionViewContentSize.height
+      let estimatedHeight: CGFloat
+      if layoutHeight > 0 {
+        estimatedHeight = layoutHeight
+      } else if allowEstimatedInitialBottom {
+        estimatedHeight = CGFloat(numberOfItems(inSection: 0)) * Self.estimatedRowHeight + initialEstimatedSectionInsets
+      } else {
+        estimatedHeight = 0
+      }
+      if estimatedHeight > 0 {
+        let target = max(-adjustedContentInset.top, estimatedHeight - bounds.height + adjustedContentInset.bottom)
+        if abs(contentOffset.y - target) > 0.5 {
+          isRestoringBottomAnchor = true
+          contentOffset.y = target
+          isRestoringBottomAnchor = false
+        }
+      }
+    }
     // UIKit animates self-sizing cell changes; streamed text then draws over the next row while frames ease into
     // place. Resize in the frame the content changes; following is the glide's job
     UIView.performWithoutAnimation { super.layoutSubviews() }

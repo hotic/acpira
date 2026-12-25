@@ -30,19 +30,14 @@ struct ConnectedRail: ViewModifier {
   func body(content: Content) -> some View {
     content
       .backgroundPreferenceValue(RailLeadKey.self) { leads in
-        GeometryReader { proxy in
-          let segments = Self.segments(leads, in: proxy, endAtLastRow: endAtLastRow)
-          ForEach(segments.indices, id: \.self) { i in
-            RailSegment(segment: segments[i], color: color)
-          }
-        }
-        // Opening shows the rail at once (it follows the panel as it grows); closing fades it on the close curve
-        // while the panel retracts, as `[data-retracting]` does
-        .opacity(enabled ? 1 : 0)
-        .animation(enabled || !motion ? nil : Motion.close, value: enabled)
-        // `.connected-rail:has(> .process-row-enter) > .rail-segment`: enters with the file rows
-        .rowEnterFade(Motion.rowEnterFile)
-        .allowsHitTesting(false)
+        RailBackdrop(enabled: enabled, endAtLastRow: endAtLastRow, color: color, leads: leads,
+                     opacity: enabled ? 1 : 0)
+          // Opening shows the rail at once (it follows the panel as it grows); closing fades it on the close curve
+          // while the panel retracts, as `[data-retracting]` does, then unmounts the GeometryReader once invisible.
+          .animation(enabled || !motion ? nil : Motion.close, value: enabled)
+          // Keep `.rowEnterFade` on the stable outer backdrop identity so reopening mid-close never replays entrance fade.
+          .rowEnterFade(Motion.rowEnterFile)
+          .allowsHitTesting(false)
       }
       .transformPreference(RailLeadKey.self) { $0 = [] }
   }
@@ -68,6 +63,35 @@ struct ConnectedRail: ViewModifier {
       }
     }
     return out
+  }
+}
+
+/// Animatable rail layer that skips GeometryReader and segment calculation while stably closed, and keeps
+/// live geometry tracking throughout the `Motion.close` fade before unmounting at opacity 0.
+private struct RailBackdrop: View, Animatable {
+  let enabled: Bool
+  let endAtLastRow: Bool
+  let color: Color
+  let leads: [RailLead]
+  var opacity: Double
+
+  var animatableData: Double {
+    get { opacity }
+    set { opacity = newValue }
+  }
+
+  var body: some View {
+    if (!enabled && opacity <= 0) || leads.isEmpty {
+      EmptyView()
+    } else {
+      GeometryReader { proxy in
+        let segments = ConnectedRail.segments(leads, in: proxy, endAtLastRow: endAtLastRow)
+        ForEach(segments.indices, id: \.self) { i in
+          RailSegment(segment: segments[i], color: color)
+        }
+      }
+      .opacity(opacity)
+    }
   }
 }
 

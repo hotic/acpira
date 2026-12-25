@@ -230,6 +230,7 @@ struct PlanDetails<Label: View, Trailing: View>: View {
   let trailing: Trailing
   @State private var manual: Bool?
   @Environment(\.preOpen) private var preOpen
+  @Environment(\.motionEnabled) private var motion
 
   init(entries: [PlanEntry], @ViewBuilder label: () -> Label, @ViewBuilder trailing: () -> Trailing) {
     self.entries = entries; self.label = label(); self.trailing = trailing()
@@ -249,6 +250,7 @@ struct PlanDetails<Label: View, Trailing: View>: View {
         .fixedSize()
       Icon(.chevronDown, size: WebMetrics.icon)
         .rotationEffect(.degrees(open ? 180 : 0))
+        .animation(foldAnimation(opening: open, motion: motion), value: open)
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + WebType.text2.size * 0.35 }
     } trailing: {
       trailing

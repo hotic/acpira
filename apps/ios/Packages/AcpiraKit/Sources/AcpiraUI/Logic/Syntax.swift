@@ -71,6 +71,17 @@ nonisolated final class SyntaxHighlighter: @unchecked Sendable {
   private var cache: [String: [[CodeToken]]] = [:]
   private var order: [String] = []
   private static let cacheSize = 200
+  private struct AttributedKey: Hashable {
+    var theme: CodeTheme
+    var language: String
+    var size: CGFloat
+    var text: String
+  }
+  private var attributedCache: [AttributedKey: AttributedString] = [:]
+  private var attributedOrder: [(key: AttributedKey, bytes: Int)] = []
+  private var attributedBytes = 0
+  private static let maxAttributedEntries = 128
+  private static let maxAttributedBytes = 256 * 1024
   /// Keep both JavaScript work and retained streaming snapshots bounded, even for a single huge line.
   static let maxSourceBytes = 8 * 1024
   /// shiki's per-line `tokenizeTimeLimit` in seconds (scripts/export/ios-shiki.ts)
@@ -111,6 +122,41 @@ nonisolated final class SyntaxHighlighter: @unchecked Sendable {
     let key = "\(theme.rawValue)\u{0}\(language)\u{0}\(code)"
     cacheLock.lock(); defer { cacheLock.unlock() }
     return cache[key]
+  }
+
+  /// Cached final colored `AttributedString` for exact-match cached tokenizations so scrolling back past fenced code
+  /// avoids rebuilding hundreds of colored runs on the main thread. Bounded by 128 entries and 256 KiB of source UTF-8
+  /// bytes, and only populated from the canonical cached token lines (skipping truncated/uncached results).
+  @MainActor
+  func cachedAttributed(_ text: String, language: String, theme: CodeTheme,
+                        lines: [[CodeToken]], size: CGFloat) -> AttributedString {
+    let byteCount = text.utf8.count
+    guard byteCount <= Self.maxSourceBytes else {
+      return codeSource(text, tokenized: text, lines: lines, size: size)
+    }
+    let tokenKey = "\(theme.rawValue)\u{0}\(language)\u{0}\(text)"
+    let key = AttributedKey(theme: theme, language: language, size: size, text: text)
+    let (hit, cachedTokens): (AttributedString?, [[CodeToken]]?) = cacheLock.withLock {
+      if let cached = attributedCache[key] { return (cached, nil) }
+      return (nil, cache[tokenKey])
+    }
+    if let hit { return hit }
+    guard let cachedTokens else {
+      return codeSource(text, tokenized: text, lines: lines, size: size)
+    }
+    let built = codeSource(text, tokenized: text, lines: cachedTokens, size: size)
+    cacheLock.withLock {
+      guard attributedCache[key] == nil else { return }
+      attributedCache[key] = built
+      attributedOrder.append((key, byteCount))
+      attributedBytes += byteCount
+      while attributedOrder.count > Self.maxAttributedEntries || attributedBytes > Self.maxAttributedBytes {
+        let evicted = attributedOrder.removeFirst()
+        attributedCache.removeValue(forKey: evicted.key)
+        attributedBytes -= evicted.bytes
+      }
+    }
+    return built
   }
 
   /// The context with `language` loaded (lock held)
