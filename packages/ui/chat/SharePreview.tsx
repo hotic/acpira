@@ -47,7 +47,7 @@ export function ShareCard({ ref, meta, node, children }: {
       ref={ref}
       data-share-card
       style={vendorColor ? ({ '--share-tint': vendorColor } as CSSProperties) : undefined}
-      className="acp-share-card flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-conversation-line px-share-frame pt-share-frame pb-gap-half text-fg-1"
+      className="acp-share-card flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-conversation-line px-share-frame pt-share-frame pb-px text-fg-1"
     >
       <div
         data-share-body
@@ -57,7 +57,7 @@ export function ShareCard({ ref, meta, node, children }: {
       </div>
       <div
         data-share-watermark
-        className="flex min-w-0 items-center justify-between gap-gap px-share-mark-x pt-pad pb-gap text-4 text-fg-2 opacity-85 select-none"
+        className="flex min-w-0 items-center justify-between gap-gap px-share-mark-x py-pad text-4 text-fg-2 opacity-85 select-none"
       >
         <div className="flex min-w-0 items-center gap-chip-gap">
           <MarkSvg id="acpira" name="Acpira" className="size-icon shrink-0 text-fg-3" />

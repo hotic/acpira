@@ -35,6 +35,10 @@
     will-change: transform;
     animation: bb-rotor-spin 1.96s steps(60, end) infinite;
   }
+  [data-part="composer-beam"][data-bb="md"][data-bb-mono] .bb-rotor {
+    animation-duration: 3.92s;
+    animation-timing-function: steps(120, end);
+  }
   html[data-macos-webkit] .bb[data-bb="md"][data-bb-mono] .bb-rotor { animation-timing-function: linear; }
   html[data-window-blurred] .bb[data-bb="md"][data-bb-mono] .bb-rotor { animation-play-state: paused !important; }
   /* Colored md (ocean / colorful) preserves the fixed perimeter colour blobs and hue swing; pause infinite loops when unfocused while letting one-shot bb-in/bb-out complete smoothly. */
