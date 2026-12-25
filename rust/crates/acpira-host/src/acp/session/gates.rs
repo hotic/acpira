@@ -10,7 +10,7 @@ use acpira_shared::transcript::*;
 
 use crate::acp::session::updates::current_turn_index;
 use crate::acp::session::{AcpSession, Core};
-use crate::acp::transcript::normalize::{NormalizeState, activity_of};
+use crate::acp::transcript::normalize::{NormalizeState, activity_of, mark_question_settled};
 use crate::acp::transcript::subagent_tree::RouteCtx;
 use crate::acp::vendors::{Vendor, antigravity};
 
@@ -229,6 +229,7 @@ fn settle_question(
     if images.is_some() {
       q.answer_images = images;
     }
+    mark_question_settled(state, ti, &p.block_id);
     let activity = activity_of(&state.turns);
     if let Some(Turn::Agent(turn)) = state.turns.get_mut(ti) {
       turn.activity = activity;

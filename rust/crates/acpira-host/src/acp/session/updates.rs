@@ -518,7 +518,13 @@ impl AcpSession {
         } else if kind == "tool_call_update" {
           if let Some((_, bi)) = tool_loc_before.filter(|_| same_block_count) {
             let mut d = acpira_shared::session_patch::DirtyTurns::CLEAN;
-            d.mark_live_block(bi);
+            // A paired question tool moving to `failed` becomes visible in `splitPlanSections` and can stamp an
+            // earlier final/plan stretch boundary inside `mark_responded`
+            if u.get("status").and_then(Value::as_str) == Some("failed") {
+              d.mark_live_block(0);
+            } else {
+              d.mark_live_block(bi);
+            }
             if head_changed {
               d.mark_live_head();
             }

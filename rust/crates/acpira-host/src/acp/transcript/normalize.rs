@@ -93,6 +93,10 @@ pub struct NormalizeState {
   /// Tool call id → when a pending call last got its input, the start of a call that never reports `in_progress`
   /// (`tool_call::time_tool`)
   pub pending_input: HashMap<String, i64>,
+  /// Last chunk timestamp of each live `TextPhase::Final` block: `(turn_started_at, block_idx) -> timestamp_ms`.
+  /// Kept off `TextBlock` while streaming so `text_delta` / `pure_tail_chunk` stay fast, and stamped onto
+  /// `TextBlock.ended_at` only if another stretch opens after that exact block.
+  pub final_text_at: HashMap<(i64, usize), i64>,
   /// Non-generation stretches of the live turn (`idle.rs`)
   pub idle: IdleState,
 }
@@ -164,6 +168,7 @@ pub fn push_steer(s: &mut NormalizeState, block: SteerBlock) {
   let i = current_agent_turn(s);
   seal(s, i);
   agent(s, i).blocks.push(AgentBlock::Steer(block));
+  mark_responded(s);
 }
 
 pub fn text_of_content(c: &Value) -> String {
@@ -200,6 +205,17 @@ pub fn apply_update(s: &mut NormalizeState, u: &Value) -> bool {
   changed
 }
 
+/// A non-failed tool call paired with a `QuestionBlock` (`tool_call_id`): all four clients omit it in
+/// `splitPlanSections` so the question card owns the interaction; failed calls stay visible as diagnostics
+fn is_hidden_question_tool(blocks: &[AgentBlock], b: &AgentBlock) -> bool {
+  matches!(
+    b,
+    AgentBlock::ToolCall(tc)
+      if tc.status != ToolStatus::Failed
+        && blocks.iter().any(|q| matches!(q, AgentBlock::Question(q) if q.tool_call_id.as_deref() == Some(tc.id.as_str())))
+  )
+}
+
 /// Work that opens a new stretch after a final reply or plan card (mirrors `planSections.ts` `startsStretch`)
 pub(crate) fn starts_stretch(b: &AgentBlock) -> bool {
   match b {
@@ -210,30 +226,205 @@ pub(crate) fn starts_stretch(b: &AgentBlock) -> bool {
   }
 }
 
-/// Stamp the live prompt's first output (and each reopened or post-plan stretch's first output): the first update that
-/// leaves a block in that stretch. Usage, command and config updates add no block and keep the clock waiting; replayed
-/// turns have no `started_at` and are never stamped
+/// Like [`starts_stretch`], omitting non-failed tool calls owned by a `QuestionBlock` (mirrors `splitPlanSections`)
+fn starts_stretch_in(blocks: &[AgentBlock], b: &AgentBlock) -> bool {
+  !is_hidden_question_tool(blocks, b) && starts_stretch(b)
+}
+
+/// Whether `b` opens a new stretch after a `TextPhase::Final` block (`splitPlanSections` replaces `replied` on another
+/// `final` text rather than splitting between two consecutive final blocks)
+pub(crate) fn opens_stretch_after_final(blocks: &[AgentBlock], b: &AgentBlock) -> bool {
+  starts_stretch_in(blocks, b) && !matches!(b, AgentBlock::Text(tx) if tx.phase == Some(TextPhase::Final))
+}
+
+/// Agent output that starts the new stretch's clock (mirrors `responded_at`: excludes user steers, settled question
+/// receipts, and hidden question tool calls so user-input wait is not counted as agent work)
+fn starts_stretch_clock_in(blocks: &[AgentBlock], b: &AgentBlock) -> bool {
+  starts_stretch_in(blocks, b) && !matches!(b, AgentBlock::Steer(_) | AgentBlock::Question(_))
+}
+
+/// Stamp the live prompt's first output (and each reopened, mid-turn final, or post-plan stretch's boundary times):
+/// the first update that leaves a block in that stretch. Usage, command and config updates add no block and keep the
+/// clock waiting; replayed turns have no `started_at` and are never stamped
 pub fn mark_responded(s: &mut NormalizeState) {
-  let Some(Turn::Agent(t)) = s.turns.last_mut() else { return };
-  if t.started_at.is_none() || t.stop.is_some() || t.ended_at.is_some() {
+  let NormalizeState { turns, final_text_at, .. } = s;
+  let Some(Turn::Agent(t)) = turns.last_mut() else { return };
+  let Some(started_at) = t.started_at else { return };
+  if t.stop.is_some() || t.ended_at.is_some() {
     return;
   }
   if t.responded_at.is_none() && t.blocks.iter().any(|b| !matches!(b, AgentBlock::Steer(_))) {
     t.responded_at = Some(now_ms());
   }
-  mark_stretch_resumed(t);
+  mark_stretch_boundaries(t, started_at, final_text_at);
 }
 
-/// Stamp `resumed_at` on the latest stretch boundary (`TextBlock` marked final with `ended_at`, or `PlanDocumentBlock`)
-/// once real work lands after it
-fn mark_stretch_resumed(t: &mut AgentTurn) {
+/// Record the preceding final reply's end time on disk as soon as a pending question opens (so a host restart while
+/// waiting on the card keeps the observed stretch end instead of losing it or inventing one from `updated_at`), and
+/// undo any premature `resumed_at` stamped when a question's paired `tool_call` arrived ahead of the card
+pub(crate) fn mark_question_opened(s: &mut NormalizeState, q_idx: usize) {
+  let NormalizeState { turns, final_text_at, .. } = s;
+  let Some(Turn::Agent(t)) = turns.last_mut() else { return };
+  let Some(started_at) = t.started_at else { return };
+  if t.stop.is_some() || t.ended_at.is_some() {
+    return;
+  }
+  let open = matches!(t.blocks.get(q_idx), Some(AgentBlock::Question(q)) if q.outcome.is_none());
+  if !open {
+    return;
+  }
+  for idx in (0..q_idx).rev() {
+    match &t.blocks[idx] {
+      AgentBlock::Text(tx) if tx.phase == Some(TextPhase::Final) => {
+        let tail = &t.blocks[idx + 1..];
+        let opened = tail.iter().any(|b| opens_stretch_after_final(&t.blocks, b));
+        let has_work = tail.iter().any(|b| starts_stretch_clock_in(&t.blocks, b));
+        let ended = if tx.ended_at.is_none() {
+          let now = now_ms();
+          let floor = t.responded_at.unwrap_or(started_at);
+          let recorded = final_text_at.remove(&(started_at, idx));
+          Some(recorded.unwrap_or(now).max(floor).min(now))
+        } else {
+          None
+        };
+        if let AgentBlock::Text(tx) = &mut t.blocks[idx] {
+          if let Some(end) = ended {
+            tx.ended_at = Some(end);
+            if tx.streaming == Some(true) {
+              tx.streaming = Some(false);
+            }
+          }
+          if !opened || !has_work {
+            tx.resumed_at = None;
+          }
+        }
+        break;
+      }
+      AgentBlock::PlanDocument(plan) => {
+        if plan.resumed_at.is_some() {
+          let tail = &t.blocks[idx + 1..];
+          let approval_id = plan.approval_tool_call_id.as_deref();
+          let has_work = tail.iter().any(|b| {
+            starts_stretch_clock_in(&t.blocks, b) && !matches!(b, AgentBlock::ToolCall(tc) if approval_id == Some(tc.id.as_str()))
+          });
+          if !has_work && let AgentBlock::PlanDocument(plan) = &mut t.blocks[idx] {
+            plan.resumed_at = None;
+          }
+        }
+        break;
+      }
+      b if opens_stretch_after_final(&t.blocks, b) => break,
+      _ => {}
+    }
+  }
+}
+
+/// Close a `TextPhase::Final` boundary after question `question_id` settles on `turn_idx` (including when
+/// `cancel_turn_cards` cancels a trailing pending question right after `end_turn_at`)
+pub(crate) fn mark_question_settled(s: &mut NormalizeState, turn_idx: usize, question_id: &str) {
+  let NormalizeState { turns, final_text_at, .. } = s;
+  let last = turn_idx + 1 == turns.len();
+  let Some(Turn::Agent(t)) = turns.get_mut(turn_idx) else { return };
+  let Some(started_at) = t.started_at else { return };
+  let Some(q_idx) = t.blocks.iter().rposition(|b| matches!(b, AgentBlock::Question(q) if q.id == question_id)) else {
+    return;
+  };
+  let live = last && t.stop.is_none() && t.ended_at.is_none();
+  let ceiling = if live { now_ms() } else if let Some(end) = t.ended_at { end } else { return };
+  // Scan backwards from the settled question itself so a later final block (`F1 -> Q -> F2`) cannot mask `F1`
+  for idx in (0..q_idx).rev() {
+    match &t.blocks[idx] {
+      AgentBlock::Text(tx) if tx.phase == Some(TextPhase::Final) => {
+        let floor = t.responded_at.unwrap_or(started_at);
+        let ended = if tx.ended_at.is_none() {
+          let recorded = final_text_at.remove(&(started_at, idx));
+          Some(recorded.unwrap_or(ceiling).max(floor).min(ceiling))
+        } else {
+          None
+        };
+        let next_end = t.blocks[q_idx + 1..]
+          .iter()
+          .position(|b| matches!(b, AgentBlock::PlanDocument(_)))
+          .map_or(t.blocks.len(), |off| q_idx + 1 + off);
+        // If agent work already sits after `q_idx` (e.g. `F1 -> pending Q -> F2`, then `Q` settles), start the
+        // newly split stretch at that work's recorded time (if it was an already-streamed final block) or `ceiling`
+        let resumed = if live && tx.resumed_at.is_none() {
+          t.blocks[q_idx + 1..next_end]
+            .iter()
+            .enumerate()
+            .find(|(_, b)| starts_stretch_clock_in(&t.blocks, b))
+            .map(|(off, _)| {
+              let work_idx = q_idx + 1 + off;
+              let min_start = ended.or(tx.ended_at).unwrap_or(ceiling);
+              let at = final_text_at.get(&(started_at, work_idx)).copied().unwrap_or(ceiling);
+              at.max(min_start).min(ceiling)
+            })
+        } else {
+          None
+        };
+        if let AgentBlock::Text(tx) = &mut t.blocks[idx] {
+          if let Some(end) = ended {
+            tx.ended_at = Some(end);
+            if tx.streaming == Some(true) {
+              tx.streaming = Some(false);
+            }
+          }
+          if let Some(resumed) = resumed {
+            tx.resumed_at = Some(resumed);
+          }
+        }
+        break;
+      }
+      AgentBlock::PlanDocument(_) => break,
+      b if opens_stretch_after_final(&t.blocks, b) => break,
+      _ => {}
+    }
+  }
+}
+
+/// Stamp `ended_at` / `resumed_at` on the latest stretch boundary (`TextBlock` marked final, or `PlanDocumentBlock`).
+///
+/// A mid-turn `phase: final` block from Codex (`_meta.jetbrains.air.phase: "final_answer"`) carries no `ended_at`
+/// until something that opens a new stretch (`opens_stretch_after_final`) lands after it (an async question's
+/// follow-up tool, a settled question, a steered prompt, or further work). Its `ended_at` records when that exact
+/// final block finished streaming (`final_text_at`), never a later user wait; `resumed_at` lands on the first agent
+/// output of the new stretch (`starts_stretch_clock_in`), matching `AgentTurn.responded_at`.
+fn mark_stretch_boundaries(t: &mut AgentTurn, started_at: i64, final_text_at: &mut HashMap<(i64, usize), i64>) {
   for idx in (0..t.blocks.len()).rev() {
     match &t.blocks[idx] {
-      AgentBlock::Text(tx) if tx.phase == Some(TextPhase::Final) && tx.ended_at.is_some() => {
-        if tx.resumed_at.is_none() && t.blocks[idx + 1..].iter().any(starts_stretch)
-          && let AgentBlock::Text(tx) = &mut t.blocks[idx]
-        {
-          tx.resumed_at = Some(now_ms());
+      AgentBlock::Text(tx) if tx.phase == Some(TextPhase::Final) => {
+        let tail = &t.blocks[idx + 1..];
+        let opened = tail.iter().any(|b| opens_stretch_after_final(&t.blocks, b));
+        // A `final` block with no stretch-opening work after it (`F2` at the tail, or `F1 -> pending Q -> F2`) is not
+        // an open split yet: keep scanning backwards so an earlier opened boundary (e.g. `final -> steer -> final`, or
+        // `PlanDocument -> final`) still gets its `resumed_at` stamped without prematurely timing `F1`
+        if !opened {
+          continue;
+        }
+        let has_work = tail.iter().any(|b| starts_stretch_clock_in(&t.blocks, b));
+        let needs_end = tx.ended_at.is_none() && opened;
+        let needs_resume = tx.resumed_at.is_none() && has_work;
+        if needs_end || needs_resume {
+          let now = now_ms();
+          let ended = if needs_end {
+            let recorded = final_text_at.remove(&(started_at, idx));
+            let floor = t.responded_at.unwrap_or(started_at);
+            Some(recorded.unwrap_or(now).max(floor).min(now))
+          } else {
+            None
+          };
+          if let AgentBlock::Text(tx) = &mut t.blocks[idx] {
+            if let Some(end) = ended {
+              tx.ended_at = Some(end);
+              if tx.streaming == Some(true) {
+                tx.streaming = Some(false);
+              }
+            }
+            if needs_resume {
+              let min_start = tx.ended_at.unwrap_or(now);
+              tx.resumed_at = Some(now.max(min_start));
+            }
+          }
         }
         break;
       }
@@ -241,14 +432,17 @@ fn mark_stretch_resumed(t: &mut AgentTurn) {
         if plan.resumed_at.is_none() {
           let tail = &t.blocks[idx + 1..];
           let waiting = tail.iter().any(|b| matches!(b, AgentBlock::Permission(p) if p.plan_id.as_deref() == Some(plan.id.as_str())));
-          let pre_approval = matches!(plan.status, PlanDocStatus::Draft | PlanDocStatus::Ready);
           let approval_id = plan.approval_tool_call_id.as_deref();
+          // Exclude the plan's own approval tool call even after `status` flips to Approved, so a steer before any
+          // post-approval model output does not start the continuation clock on the old `exit_plan_mode` row
           let started = !waiting
             && tail.iter().any(|b| {
-              starts_stretch(b) && !(pre_approval && matches!(b, AgentBlock::ToolCall(tc) if approval_id == Some(tc.id.as_str())))
+              starts_stretch_clock_in(&t.blocks, b) && !matches!(b, AgentBlock::ToolCall(tc) if approval_id == Some(tc.id.as_str()))
             });
           if started && let AgentBlock::PlanDocument(plan) = &mut t.blocks[idx] {
-            plan.resumed_at = Some(now_ms());
+            let now = now_ms();
+            let min_start = plan.ended_at.unwrap_or(now);
+            plan.resumed_at = Some(now.max(min_start));
           }
         }
         break;
@@ -313,14 +507,23 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
         Some("final_answer") => Some(TextPhase::Final),
         _ => None,
       };
-      let NormalizeState { turns, ctx, .. } = s;
-      if let Some(AgentBlock::Text(last)) = turns[i].as_agent_mut().and_then(|t| t.blocks.last_mut())
+      let NormalizeState { turns, ctx, final_text_at, .. } = s;
+      if let Some(t) = turns[i].as_agent_mut()
+        && let Some(AgentBlock::Text(last)) = t.blocks.last_mut()
         && last.streaming == Some(true)
         && last.phase == phase
       {
         let from = last.markdown.len();
         last.markdown.push_str(&text);
         resolve_markdown_images(last, from, ctx);
+        let block_idx = t.blocks.len() - 1;
+        if phase == Some(TextPhase::Final)
+          && t.stop.is_none()
+          && t.ended_at.is_none()
+          && let Some(started_at) = t.started_at
+        {
+          final_text_at.insert((started_at, block_idx), now_ms());
+        }
         return true;
       }
       // Whitespace alone opens no reply: it would seal the thought before it for an invisible block
@@ -338,7 +541,17 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
         resumed_at: None,
       };
       resolve_markdown_images(&mut block, 0, &s.ctx);
-      agent(s, i).blocks.push(AgentBlock::Text(block));
+      let live_block = {
+        let t = agent(s, i);
+        let block_idx = t.blocks.len();
+        t.blocks.push(AgentBlock::Text(block));
+        t.started_at.filter(|_| t.stop.is_none() && t.ended_at.is_none()).map(|s| (s, block_idx))
+      };
+      if phase == Some(TextPhase::Final)
+        && let Some((started_at, block_idx)) = live_block
+      {
+        s.final_text_at.insert((started_at, block_idx), now_ms());
+      }
       true
     }
     "agent_thought_chunk" => {
@@ -1171,5 +1384,264 @@ mod stretch_timing_tests {
     }));
     end_turn_at(&mut s2, TurnStop::EndTurn, Some(base + 11_000));
     assert_eq!(s2.turns[0].as_agent().unwrap().ended_at, Some(base + 12_000));
+  }
+
+  fn air_chunk(phase: &str, text: &str) -> Value {
+    json!({
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": text },
+      "_meta": { "jetbrains": { "air": { "version": 1, "phase": phase } } },
+    })
+  }
+
+  fn question_block(id: &str, tool_call_id: Option<&str>, outcome: Option<QuestionOutcome>) -> AgentBlock {
+    AgentBlock::Question(QuestionBlock {
+      id: id.into(),
+      tool_call_id: tool_call_id.map(str::to_owned),
+      message: None,
+      questions: vec![],
+      outcome,
+      answers: None,
+      images: None,
+      answer_images: None,
+    })
+  }
+
+  #[test]
+  fn mid_turn_final_answer_stamps_ended_at_and_resumed_at_when_work_continues() {
+    let base = now_ms() - 60_000;
+    let mut s = live_state(base);
+    apply_update(&mut s, &air_chunk("commentary", "Investigating."));
+    apply_update(&mut s, &air_chunk("final_answer", "Which spot flashed? Keeping tests running."));
+    // Simulate time passing between the final_answer completing and the follow-up tool call arriving
+    let final_finished = base + 15_000;
+    s.final_text_at.insert((base, 1), final_finished);
+    let q_idx = s.turns[0].as_agent().unwrap().blocks.len();
+    s.turns[0].as_agent_mut().unwrap().blocks.push(question_block("q-1", None, None));
+    mark_question_opened(&mut s, q_idx);
+
+    // Pending question persists the reply's observed end time on disk (for restart safety) without opening a stretch
+    let AgentBlock::Text(mid) = &s.turns[0].as_agent().unwrap().blocks[1] else { panic!("final text") };
+    assert_eq!((mid.ended_at, mid.resumed_at), (Some(final_finished), None));
+
+    // Follow-up work (Codex async question continuation) opens the second stretch and times both sides
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run", "kind": "execute", "status": "in_progress" }));
+    let AgentBlock::Text(mid) = &s.turns[0].as_agent().unwrap().blocks[1] else { panic!("final text") };
+    assert_eq!(mid.ended_at, Some(final_finished));
+    let resumed = mid.resumed_at.expect("second stretch resumed_at");
+    assert!(resumed > final_finished, "resumed_at ({resumed}) should follow final_finished ({final_finished})");
+
+    // Trailing final_answer at the real end of the turn stays unstamped
+    apply_update(&mut s, &air_chunk("final_answer", "Fixed."));
+    end_turn(&mut s, TurnStop::EndTurn);
+    let turn_end = s.turns[0].as_agent().unwrap().ended_at.expect("turn ended_at");
+    assert!(turn_end >= resumed, "turn_end ({turn_end}) >= resumed ({resumed})");
+    let blocks = &s.turns[0].as_agent().unwrap().blocks;
+    let AgentBlock::Text(tail) = blocks.last().unwrap() else { panic!("tail final") };
+    assert_eq!((tail.ended_at, tail.resumed_at), (None, None));
+  }
+
+  #[test]
+  fn mid_turn_final_answer_followed_by_steer_or_settled_question_times_stretch_without_counting_user_wait() {
+    let base = now_ms() - 60_000;
+    let mut s = live_state(base);
+    apply_update(&mut s, &air_chunk("final_answer", "First reply."));
+    let first_end = base + 10_000;
+    s.final_text_at.insert((base, 0), first_end);
+
+    // A steer closes stretch 1 at the reply's own end time and waits for agent output before stamping resumed_at
+    push_steer(&mut s, SteerBlock { id: "s1".into(), text: "actually check mobile".into(), attachments: None });
+    let AgentBlock::Text(first) = &s.turns[0].as_agent().unwrap().blocks[0] else { panic!("first final") };
+    assert_eq!(first.ended_at, Some(first_end));
+    assert_eq!(first.resumed_at, None);
+
+    // A direct final_answer reply to the steer must still stamp resumed_at on the earlier boundary
+    apply_update(&mut s, &air_chunk("final_answer", "Second reply."));
+    // Place stretch 2 monotonically inside [first_end, now] before simulating a further user wait on q-2
+    let first_resumed = base + 18_000;
+    if let AgentBlock::Text(first) = &mut s.turns[0].as_agent_mut().unwrap().blocks[0] {
+      assert!(first.resumed_at.expect("post-steer resumed_at") >= first_end);
+      first.resumed_at = Some(first_resumed);
+    }
+    let blocks = &s.turns[0].as_agent().unwrap().blocks;
+    let AgentBlock::Text(second) = &blocks[2] else { panic!("second final") };
+    assert_eq!((second.ended_at, second.resumed_at), (None, None));
+
+    // Same for a synchronous question settled after a user wait, then answered by a direct final_answer
+    let second_end = base + 25_000;
+    s.final_text_at.insert((base, 2), second_end);
+    s.turns[0].as_agent_mut().unwrap().blocks.push(question_block("q-2", None, None));
+    if let Some(AgentBlock::Question(q)) = s.turns[0].as_agent_mut().unwrap().blocks.last_mut() {
+      q.outcome = Some(QuestionOutcome::Answered);
+    }
+    mark_question_settled(&mut s, 0, "q-2");
+    let AgentBlock::Text(second) = &s.turns[0].as_agent().unwrap().blocks[2] else { panic!("second final") };
+    assert_eq!(second.ended_at, Some(second_end));
+    assert_eq!(second.streaming, Some(false));
+    assert_eq!(second.resumed_at, None);
+
+    apply_update(&mut s, &air_chunk("final_answer", "Third reply."));
+    let AgentBlock::Text(second) = &s.turns[0].as_agent().unwrap().blocks[2] else { panic!("second final") };
+    let second_resumed = second.resumed_at.expect("post-question resumed_at");
+    assert!(first_end <= first_resumed && first_resumed <= second_end && second_end <= second_resumed,
+      "monotonic stretch bounds failed: {first_end} <= {first_resumed} <= {second_end} <= {second_resumed}");
+  }
+
+  #[test]
+  fn paired_question_tool_does_not_start_stretch_clock_early_and_failed_tool_reopens_it() {
+    let base = now_ms() - 60_000;
+    let mut s = live_state(base);
+    apply_update(&mut s, &air_chunk("final_answer", "Which target?"));
+    let reply_end = base + 10_000;
+    s.final_text_at.insert((base, 0), reply_end);
+
+    // Ask-user tool arrives before its paired QuestionBlock: mark_responded initially sees an ordinary tool call
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "ask-1", "title": "AskUserQuestion", "kind": "other", "status": "in_progress" }));
+    // Pairing the QuestionBlock clears the premature resumed_at while preserving the reply's observed end time on disk
+    let q_idx = s.turns[0].as_agent().unwrap().blocks.len();
+    s.turns[0].as_agent_mut().unwrap().blocks.push(question_block("q-1", Some("ask-1"), None));
+    mark_question_opened(&mut s, q_idx);
+    let AgentBlock::Text(first) = &s.turns[0].as_agent().unwrap().blocks[0] else { panic!("first final") };
+    assert_eq!((first.ended_at, first.resumed_at), (Some(reply_end), None));
+
+    // User answers after a wait -> first gets reply_end (not wait time), resumed_at still waits for agent work
+    if let Some(AgentBlock::Question(q)) = s.turns[0].as_agent_mut().unwrap().blocks.get_mut(q_idx) {
+      q.outcome = Some(QuestionOutcome::Answered);
+    }
+    mark_question_settled(&mut s, 0, "q-1");
+    let AgentBlock::Text(first) = &s.turns[0].as_agent().unwrap().blocks[0] else { panic!("first final") };
+    assert_eq!(first.ended_at, Some(reply_end));
+    assert_eq!(first.resumed_at, None);
+
+    // First post-answer output stamps resumed_at now (after the user wait)
+    apply_update(&mut s, &air_chunk("commentary", "Continuing."));
+    let AgentBlock::Text(first) = &s.turns[0].as_agent().unwrap().blocks[0] else { panic!("first final") };
+    assert!(first.resumed_at.expect("post-answer resumed_at") > reply_end);
+
+    // A paired question tool that fails stays visible in splitPlanSections, so it opens the stretch on failure
+    let mut s2 = live_state(base);
+    apply_update(&mut s2, &air_chunk("final_answer", "Trying ask tool."));
+    let end2 = base + 12_000;
+    s2.final_text_at.insert((base, 0), end2);
+    apply_update(&mut s2, &json!({ "sessionUpdate": "tool_call", "toolCallId": "ask-2", "title": "AskUserQuestion", "kind": "other", "status": "in_progress" }));
+    let q2 = s2.turns[0].as_agent().unwrap().blocks.len();
+    s2.turns[0].as_agent_mut().unwrap().blocks.push(question_block("q-2", Some("ask-2"), None));
+    mark_question_opened(&mut s2, q2);
+    apply_update(&mut s2, &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "ask-2", "status": "failed" }));
+    let AgentBlock::Text(first2) = &s2.turns[0].as_agent().unwrap().blocks[0] else { panic!("first2 final") };
+    assert_eq!(first2.ended_at, Some(end2));
+    assert!(first2.resumed_at.expect("failed question tool opens stretch") >= end2);
+  }
+
+  #[test]
+  fn two_final_answers_around_a_pending_question_keep_per_block_timestamps_and_cross_turn_isolation() {
+    let base = now_ms() - 60_000;
+    let mut s = live_state(base);
+    apply_update(&mut s, &air_chunk("final_answer", "First."));
+    let f1_end = base + 10_000;
+    s.final_text_at.insert((base, 0), f1_end);
+    let q_idx = s.turns[0].as_agent().unwrap().blocks.len();
+    s.turns[0].as_agent_mut().unwrap().blocks.push(question_block("q-1", None, None));
+    mark_question_opened(&mut s, q_idx);
+
+    // Second final_answer while q-1 is still pending must NOT stamp F1.resumed_at or overwrite F1.ended_at
+    apply_update(&mut s, &air_chunk("final_answer", "Second."));
+    let f2_end = base + 20_000;
+    s.final_text_at.insert((base, 2), f2_end);
+    let blocks = &s.turns[0].as_agent().unwrap().blocks;
+    let AgentBlock::Text(f1) = &blocks[0] else { panic!("f1") };
+    let AgentBlock::Text(f2) = &blocks[2] else { panic!("f2") };
+    assert_eq!((f1.ended_at, f1.resumed_at), (Some(f1_end), None));
+    assert_eq!((f2.ended_at, f2.resumed_at), (None, None));
+
+    // When q-1 later settles, F1 consumes f1_end and F2 retains f2_end for any later split after F2
+    if let AgentBlock::Question(q) = &mut s.turns[0].as_agent_mut().unwrap().blocks[1] {
+      q.outcome = Some(QuestionOutcome::Answered);
+    }
+    mark_question_settled(&mut s, 0, "q-1");
+    let AgentBlock::Text(f1) = &s.turns[0].as_agent().unwrap().blocks[0] else { panic!("f1") };
+    assert_eq!(f1.ended_at, Some(f1_end));
+    assert_eq!(f1.resumed_at, Some(f2_end));
+
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run", "kind": "execute", "status": "in_progress" }));
+    let AgentBlock::Text(f2) = &s.turns[0].as_agent().unwrap().blocks[2] else { panic!("f2") };
+    assert_eq!(f2.ended_at, Some(f2_end));
+    assert!(f2.resumed_at.expect("f2 resumed_at") >= f2_end);
+
+    // Late question settlement on turn 0 must never clear a newer turn's final_text_at entry
+    end_turn(&mut s, TurnStop::EndTurn);
+    let t2_start = now_ms() - 5_000;
+    s.turns.push(Turn::Agent(AgentTurn { started_at: Some(t2_start), responded_at: Some(t2_start + 100), ..Default::default() }));
+    apply_update(&mut s, &air_chunk("final_answer", "Turn 2 final."));
+    let t2_end = t2_start + 1_000;
+    s.final_text_at.insert((t2_start, 0), t2_end);
+    mark_question_settled(&mut s, 0, "q-1");
+    assert_eq!(s.final_text_at.get(&(t2_start, 0)), Some(&t2_end));
+  }
+
+  #[test]
+  fn approved_plan_followed_by_steer_does_not_start_clock_on_exit_plan_mode_tool() {
+    let base = now_ms() - 30_000;
+    let mut s = live_state(base);
+    let write = json!({
+      "sessionUpdate": "tool_call", "toolCallId": "w1", "title": "Write plan", "kind": "edit", "status": "completed",
+      "rawInput": { "path": "/repo/.grok/sessions/s1/plan.md", "content": "# Plan\n\nDo it." }
+    });
+    apply_update(&mut s, &write);
+    let pid = capture_plan(&mut s.turns, &write).expect("plan captured");
+    let exit = json!({ "sessionUpdate": "tool_call", "toolCallId": "exit1", "title": "exit_plan_mode", "kind": "switch_mode", "status": "pending" });
+    apply_update(&mut s, &exit);
+    capture_plan(&mut s.turns, &exit);
+    s.turns[0].as_agent_mut().unwrap().blocks.push(AgentBlock::Permission(PermissionBlock {
+      id: "perm1".into(), title: "Build".into(), command: None, description: None, plan_id: Some(pid), default_to_no: None, options: vec![],
+    }));
+
+    // Approving removes the permission card and sets Approved while `exit1` remains in the tail
+    s.turns[0].as_agent_mut().unwrap().blocks.retain(|b| !matches!(b, AgentBlock::Permission(_)));
+    if let Some(AgentBlock::PlanDocument(p)) = s.turns[0].as_agent_mut().unwrap().blocks.iter_mut().find(|b| matches!(b, AgentBlock::PlanDocument(_))) {
+      p.status = PlanDocStatus::Approved;
+    }
+    // Steering before any post-approval model output must not stamp plan.resumed_at via `exit1`
+    push_steer(&mut s, SteerBlock { id: "st-1".into(), text: "also add tests".into(), attachments: None });
+    let resumed_after_steer = s.turns[0].as_agent().unwrap().blocks.iter().find_map(|b| match b {
+      AgentBlock::PlanDocument(p) => Some(p.resumed_at),
+      _ => None,
+    }).unwrap();
+    assert_eq!(resumed_after_steer, None);
+
+    // First real post-approval output starts the continuation clock
+    apply_update(&mut s, &json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Building now." } }));
+    let resumed_after_work = s.turns[0].as_agent().unwrap().blocks.iter().find_map(|b| match b {
+      AgentBlock::PlanDocument(p) => Some(p.resumed_at),
+      _ => None,
+    }).unwrap();
+    assert!(resumed_after_work.is_some());
+  }
+
+  #[test]
+  fn cancelling_a_trailing_question_after_end_turn_still_stamps_the_preceding_final_answer() {
+    let base = now_ms() - 60_000;
+    let mut s = live_state(base);
+    apply_update(&mut s, &air_chunk("final_answer", "Any preference?"));
+    let reply_end = base + 8_000;
+    s.final_text_at.insert((base, 0), reply_end);
+    s.turns[0].as_agent_mut().unwrap().blocks.push(question_block("q-3", None, None));
+    end_turn(&mut s, TurnStop::EndTurn);
+    if let Some(AgentBlock::Question(q)) = s.turns[0].as_agent_mut().unwrap().blocks.last_mut() {
+      q.outcome = Some(QuestionOutcome::Cancelled);
+    }
+    mark_question_settled(&mut s, 0, "q-3");
+    let AgentBlock::Text(first) = &s.turns[0].as_agent().unwrap().blocks[0] else { panic!("first final") };
+    assert_eq!(first.ended_at, Some(reply_end));
+    assert_eq!(first.resumed_at, None);
+  }
+
+  #[test]
+  fn replayed_mid_turn_final_answer_never_invents_stretch_timestamps() {
+    let mut s = NormalizeState::default();
+    apply_update(&mut s, &air_chunk("final_answer", "Replayed mid-turn."));
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run", "kind": "execute", "status": "completed" }));
+    let AgentBlock::Text(first) = &s.turns[0].as_agent().unwrap().blocks[0] else { panic!("replayed final") };
+    assert_eq!((first.ended_at, first.resumed_at), (None, None));
   }
 }

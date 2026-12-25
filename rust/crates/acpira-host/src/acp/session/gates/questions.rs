@@ -222,7 +222,9 @@ impl AcpSession {
     if let Some(state) = Self::target_state(c, target)
       && let Some(Turn::Agent(last)) = state.turns.last_mut()
     {
+      let q_idx = last.blocks.len();
       last.blocks.push(AgentBlock::Question(block));
+      crate::acp::transcript::normalize::mark_question_opened(state, q_idx);
       let activity = activity_of(&state.turns);
       if let Some(Turn::Agent(last)) = state.turns.last_mut() {
         last.activity = activity;

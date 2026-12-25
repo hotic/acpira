@@ -134,6 +134,12 @@ async fn a_steer_that_lands_after_the_turn_runs_the_peers_own_turn_until_its_thr
   expect_absent(&vw["turns"][1], "stop");
   let blocks = vw["turns"][1]["blocks"].as_array().unwrap();
   let at = blocks.iter().position(|b| b["type"] == "steer").expect("steer block");
+  assert!(at > 0, "closing reply sits ahead of the steer: {blocks:?}");
+  let boundary = &blocks[at - 1];
+  assert_eq!(boundary["phase"], "final");
+  let first_end = boundary["endedAt"].as_i64().expect("first stretch endedAt");
+  let second_start = boundary["resumedAt"].as_i64().expect("second stretch resumedAt");
+  assert!(second_start >= first_end, "resumedAt >= endedAt: {boundary}");
   assert!(blocks[at + 1..].iter().any(|b| b["markdown"].as_str().is_some_and(|m| m.starts_with("detached:steer me"))));
   // Its idle settles the turn and releases the queue
   until(|| !s.is_running() && view(&s)["queued"].is_null(), 5000).await;
