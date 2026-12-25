@@ -171,12 +171,16 @@
 /* The to-do dock folds in with its first list and out when its turn ends. A panel mounted open has no closed state
    to grow from, so the first frame starts it folded; the thread's clearance follows the fold frame by frame */
 @starting-style { .plan-bar-fold[data-open]:not([data-quiet]) { grid-template-rows: minmax(0, 0fr); opacity: 0; } }
+/* Settled closed lazy collapsible panels unmount their empty clip wrappers; opening one starts from 0fr on the same curve. */
+@starting-style { .acp-collapsible-panel[data-open][data-enter-open]:not([data-quiet]) { grid-template-rows: minmax(0, 0fr); opacity: 0; } }
 
 /* One measured path from the icon to a short solid-dot endpoint. The segment's own
    height is the single source of length: the line fills it and the dot hangs off its
    bottom edge. ConnectedRail eases --rail-length itself (see the note there); a CSS
-   transition here would stall while the target moves every frame. */
-.connected-rail { position: relative; isolation: isolate; }
+   transition here would stall while the target moves every frame.
+   Closed rails carry data-rail-idle so they keep their DOM ownership boundary without
+   allocating an isolation stacking context and WebKit RenderLayer per collapsed row. */
+.connected-rail:not([data-rail-idle]) { position: relative; isolation: isolate; }
 .rail-segment { position: absolute; z-index: -1; width: var(--rail-width); height: calc(var(--rail-length, 0) * 1px); transform: translateX(-50%); pointer-events: none; }
 /* The top end fades in over --rail-fade; a short icon-to-icon link in a dense result list fades over at most 40% of itself,
    or the whole link would stay translucent */

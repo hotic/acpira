@@ -1,6 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react';
 import { t, useLocale } from '../../i18n';
 import { setWebviewState, webviewState } from '../../vscodeApi';
+import { beginPaneResize } from '../../ui/paneResize';
 
 // Width of a docked pane: the subagent inspector (`subagentPaneW`) or the session column (`sessionPaneW`). The user drags
 // the pane's inner edge; the choice survives a webview reload through the host's webview state (next to the fold memory),
@@ -132,6 +133,9 @@ export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen
       b.resizePeers?.(last, false);
       onDrag(last);
     };
+    // Freeze off-screen blocks BEFORE stamping data-pane-resizing on the shell so Phase-1 geometry reads
+    // hit clean layout instead of forcing a full-shell style recalc on pointerdown.
+    const resizeSession = beginPaneResize(shell, pane);
     // At fractional zoom WebKit rounds a scrollbar differently from padding. Keep those gutters intact.
     shell?.setAttribute('data-pane-resizing', Number.isInteger(window.devicePixelRatio) ? 'integer-dpr' : 'fractional-dpr');
     setDragging(true);
@@ -151,13 +155,15 @@ export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen
       if (!ev || (ev.type !== 'pointerup' && onCancel)) last = startW;
       else apply();
       shell?.removeAttribute('data-pane-resizing');
-      if (ev) setDragging(false);
       if (dragged) b.resizePeers?.(last, true);
       if (last !== startW) onCommit(last);
       else if (dragged) {
         target.setAttribute('aria-valuenow', String(startW));
         onCancel?.();
       }
+      // Finish after onCancel/resizePeers restores any preview widths so cancelled drags release frozen blocks immediately.
+      resizeSession.finish(last !== startW);
+      if (ev) setDragging(false);
     };
     endDrag.current = up;
     target.addEventListener('pointermove', move);

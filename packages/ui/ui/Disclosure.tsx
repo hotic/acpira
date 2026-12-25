@@ -14,7 +14,7 @@ export interface DisclosureProps extends Omit<RowProps, 'as' | 'interactive' | '
   defaultOpen?: boolean;
   body: ReactNode;
   indent?: boolean;
-  rail?: 'body' | 'rows' | false;
+  rail?: 'body' | 'rows' | 'files' | false;
   onToggle?: (open: boolean) => void;
   /** Extra classes on the body's padding box, e.g. a density-aware top gap */
   bodyClassName?: string;
@@ -37,17 +37,18 @@ export function Disclosure({ body, open: controlled, defaultOpen = false, indent
   const [inner, setInner] = useState(defaultOpen);
   const observe = useContext(DisclosureObserverContext);
   const open = controlled ?? inner;
+  const list = rail === 'rows' || rail === 'files';
   const toggle = (next: boolean) => { setInner(next); onToggle?.(next); observe?.(next); };
   return (
     <Collapsible.Root open={open} onOpenChange={toggle} render={<ConnectedRail enabled={!!rail && open && row.lead !== undefined}
-      endAtLastRow={rail === 'rows'}
+      endAtLastRow={list} fixedRows={rail === 'files'}
       selector={rail === 'body' ? independentAction ? ':scope > div > .action-row > .row-lead' : ':scope > button > .row-lead' : undefined}
       className={cn('group flex min-w-0 flex-col', className)} data-open={open || undefined} />}>
       <DisclosureRow {...row} independentAction={independentAction} />
       {/* Nested rows extend their hit area beyond the text column; reserve it inside the clip so its edges cannot cut off row corners. */}
       <Collapsible.Panel className="-mx-hit [&>div]:px-hit">
         {/* A list of rows on the head's own rail follows it at the rows' own pitch; any other body stands off a little */}
-        <div className={cn(rail === 'rows' ? 'pt-0' : 'pt-1', !rail && 'pb-1.5', indent && row.lead !== undefined && 'pl-indent', bodyClassName)}>{body}</div>
+        <div className={cn(list ? 'pt-0' : 'pt-1', !rail && 'pb-1.5', indent && row.lead !== undefined && 'pl-indent', bodyClassName)}>{body}</div>
       </Collapsible.Panel>
     </Collapsible.Root>
   );

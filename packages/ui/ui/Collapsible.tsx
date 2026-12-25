@@ -17,7 +17,7 @@ const RELEASE_SLACK_MS = 80;
 
 // Use minmax(0, 1fr) / minmax(0, 0fr) rather than bare 1fr / 0fr: WebKit skips re-measuring an auto-min flex row
 // track on inline-width resizes when its clip carries min-height: 0, clipping wrapped text at the old height.
-const PANEL = 'grid min-w-0 grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out data-[open]:grid-rows-[minmax(0,1fr)] data-[open]:opacity-100 data-[closed]:grid-rows-[minmax(0,0fr)] data-[closed]:opacity-0 data-[closed]:duration-(--dur-close) data-[closed]:ease-(--ease-close)';
+const PANEL = 'acp-collapsible-panel grid min-w-0 grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out data-[open]:grid-rows-[minmax(0,1fr)] data-[open]:opacity-100 data-[closed]:grid-rows-[minmax(0,0fr)] data-[closed]:opacity-0 data-[closed]:duration-(--dur-close) data-[closed]:ease-(--ease-close)';
 
 const OpenContext = createContext(false);
 
@@ -57,6 +57,8 @@ function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'
   const lazy = useContext(LazyPanelContext);
   const frame = useRef<HTMLDivElement>(null);
   const [kept, setKept] = useState(open || !lazy);
+  // Track whether this panel was unmounted in its settled closed state so reopening animates via @starting-style.
+  const wasUnmounted = useRef(!kept && !open && lazy);
   // Mount synchronously on open (no empty first frame); the release below waits for the close animation.
   if ((open || !lazy) && !kept) setKept(true);
   useEffect(() => {
@@ -77,8 +79,14 @@ function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'
   // in the frame the close starts in.
   // The ref sits on the inner clip: `attributes` carries Base UI's own ref for the panel element.
   const show = kept || open || !lazy;
-  return <div {...attributes} inert={!open && !(lazy && kept)}>
-    <div ref={frame} className="min-h-0 min-w-0 overflow-hidden">{show && (typeof children === 'function' ? children() : children)}</div>
+  const closing = !open && lazy && kept;
+  if (!show) {
+    wasUnmounted.current = true;
+    return null;
+  }
+  const enterOpen = open && wasUnmounted.current;
+  return <div {...attributes} data-closing={closing || undefined} data-enter-open={enterOpen ? '' : undefined} inert={!open && !closing}>
+    <div ref={frame} className="min-h-0 min-w-0 overflow-clip">{typeof children === 'function' ? children() : children}</div>
   </div>;
 }
 

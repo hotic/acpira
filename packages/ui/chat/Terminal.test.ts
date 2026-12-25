@@ -1,5 +1,19 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { commandNewlineBound, fitCommand, fitsSingleLineFast, prettyJsonBody, unfence } from './Terminal';
+import { TerminalOutput, commandNewlineBound, fitCommand, fitsSingleLineFast, prettyJsonBody, unfence } from './Terminal';
+
+it('keeps a long settled log compact without losing blank lines, indentation or styled markers', () => {
+  const text = '> build\n\n' + '  compiling\n'.repeat(1000) + '  ✓ passed\n\nDone in 2s\ncomplete\n';
+  const html = renderToStaticMarkup(createElement(TerminalOutput, {
+    block: { id: 'build', type: 'tool_call', kind: 'execute', verb: 'Run', status: 'completed', content: { type: 'text', text } },
+  }));
+  const output = html.match(/<pre\b[^>]*>([\s\S]*?)<\/pre>/)![1]!;
+  expect(output.replace(/<[^>]*>/g, '').replace(/&gt;/g, '>')).toBe(text.trimEnd());
+  expect(output).toContain('<span class="text-ok">✓</span>');
+  expect(output.match(/text-fg-3/g)).toHaveLength(2);
+  expect(output.match(/<span/g)!.length).toBeLessThan(20);
+});
 
 describe('unfence', () => {
   it('unwraps a body that is a single fenced block', () => {

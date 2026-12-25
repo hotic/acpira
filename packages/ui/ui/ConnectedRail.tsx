@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { cn } from './cn';
 import { cssTimeVar } from './cssTime';
 import { railStep } from './railStep';
+import { isPaneResizing, onPaneResizeEnd } from './paneResize';
 
 type Anchor = { x: number; top: number; bottom: number };
 // `step`: the list entrance step (`--row-enter-step`, set by Row) of the row a new segment leads to, so motion.css
@@ -112,6 +113,8 @@ export interface ConnectedRailProps extends HTMLAttributes<HTMLDivElement> {
   selector?: string;
   /** Result rails end at the last row, before its optional full-width output. */
   endAtLastRow?: boolean;
+  /** Flat file lists change their clip height without moving the rows inside it. */
+  fixedRows?: boolean;
 }
 
 const stepAfter = (step: number | undefined) => step === undefined ? undefined : step + 1;
@@ -121,6 +124,14 @@ const DEFAULT_CLOSE_MS = 320;
 
 interface RailHandle {
   read: () => Segment[] | null;
+  fixed?: {
+    root: HTMLElement; width: number; last: Element; bottom: number;
+    project: (height: number, closing: boolean) => Segment[];
+  };
+  // Cached head-icon coordinates for single-lead body rails during horizontal splitter drags,
+  // avoiding getBoundingClientRect() + getScreenCTM() per rail on every drag frame while invalidating
+  // immediately if the head row wraps or changes height.
+  dragHead?: { lead: Element; head: Element | null; headHeight: number; leadTop: number; leadHeight: number; x: number; top: number; step?: number };
   // Returns a state-commit thunk only when segment structure changed (batched into one flushSync pre-paint);
   // imperative geometry updates return void and skip React reconciliation completely.
   apply: (next: Segment[] | null) => (() => void) | void;
@@ -134,6 +145,8 @@ let sharedRO: ResizeObserver | null | undefined;
 const scheduledRails = new Set<RailHandle>();
 let scheduledFrame: number | undefined;
 const resizeHandles = new Set<RailHandle>();
+const dragFastRails = new Set<RailHandle>();
+let subscribedRailEnd = false;
 
 // Per-.acp-shell token cache avoiding getComputedStyle() per rail for --dur-close, --rail-grow-duration, and --rail-end-inset.
 interface ShellRailTokens {
@@ -212,6 +225,10 @@ function getSharedRO(): ResizeObserver | null {
       const set = roTargets.get(entry.target);
       if (!set) continue;
       for (const handle of set) {
+        if (handle.fixed && entry.target !== handle.fixed.root) handle.fixed = undefined;
+        if (handle.dragHead && (entry.target === handle.dragHead.lead || entry.target === handle.dragHead.head)) {
+          handle.dragHead = undefined;
+        }
         scheduledRails.delete(handle);
         dirty.add(handle);
       }
@@ -275,6 +292,7 @@ function unobserveResize(el: Element, handle: RailHandle) {
 }
 
 function scheduleRail(handle: RailHandle) {
+  handle.fixed = undefined;
   if (typeof requestAnimationFrame !== 'function') {
     const commit = handle.apply(handle.read());
     commit?.();
@@ -320,7 +338,7 @@ function motionDisabled(root: HTMLElement): boolean {
 // runs on the compositor out of step with anything that does not, so neither can keep
 // the line attached to a panel that is still opening or to text that is still streaming.
 // Only endpoints are measured here; new text is never buffered for rail animation.
-export function ConnectedRail({ ref: forwardedRef, children, enabled = true, className, selector = '.row-lead:not(.row-lead-empty)', endAtLastRow = false, ...rest }: ConnectedRailProps) {
+export function ConnectedRail({ ref: forwardedRef, children, enabled = true, className, selector = '.row-lead:not(.row-lead-empty)', endAtLastRow = false, fixedRows = false, ...rest }: ConnectedRailProps) {
   const ref = useRef<HTMLDivElement>(null);
   useImperativeHandle(forwardedRef, () => ref.current!, []);
   const observedLeads = useRef<Set<Element> | null>(null);
@@ -372,7 +390,7 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
     lengths.current.length = next.length;
     targetsRef.current.length = next.length;
     settled.current.length = next.length;
-    const snap = motionDisabled(root) || retractingRef.current;
+    const snap = motionDisabled(root) || retractingRef.current || isPaneResizing();
     let pending = false;
     let fresh = false;
     next.forEach((segment, index) => {
@@ -440,8 +458,8 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
   // Body-only rails (Disclosure rail="body": `:scope > button > .row-lead` / `:scope > div > .action-row > .row-lead`)
   // only own their head row's icon; streaming prose mutations in the body never add or remove leads.
   const headOnly = selector.startsWith(':scope > ');
-  const liveProps = useRef({ drawn, retracting, selector, endAtLastRow, headOnly });
-  liveProps.current = { drawn, retracting, selector, endAtLastRow, headOnly };
+  const liveProps = useRef({ drawn, retracting, selector, endAtLastRow, fixedRows, headOnly });
+  liveProps.current = { drawn, retracting, selector, endAtLastRow, fixedRows, headOnly };
 
   const getHandle = () => {
     if (handleRef.current) return handleRef.current;
@@ -449,26 +467,68 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
       read: () => {
         const root = ref.current;
         if (!root) return null;
-        const { drawn: isDrawn, retracting: isRetracting, selector: sel, endAtLastRow: endLast } = liveProps.current;
+        const { drawn: isDrawn, retracting: isRetracting, selector: sel, endAtLastRow: endLast, fixedRows: flat, headOnly: isHeadOnly } = liveProps.current;
+        // Fast-path during horizontal pane drags for body-only rails: the left-aligned head icon stays put
+        // while only the body height changes, so skip getBoundingClientRect() + getScreenCTM() per frame
+        // and reconcile once when the drag ends.
+        const dh = handle.dragHead;
+        if (isPaneResizing() && isDrawn && !isRetracting && isHeadOnly && dh?.lead.isConnected && segmentsRef.current.length === 1) {
+          const leadEl = dh.lead as HTMLElement;
+          const headEl = dh.head as HTMLElement | null;
+          if ((!headEl || (headEl.isConnected && headEl.offsetHeight === dh.headHeight))
+            && leadEl.offsetTop === dh.leadTop && leadEl.offsetHeight === dh.leadHeight) {
+            const clip = root.clientHeight;
+            if (!clip) return null;
+            const bottom = Math.round((clip - readEndInset(root)) * COORDINATE_PRECISION) / COORDINATE_PRECISION;
+            dragFastRails.add(handle);
+            if (!subscribedRailEnd) {
+              subscribedRailEnd = true;
+              onPaneResizeEnd(() => {
+                if (!dragFastRails.size) return;
+                for (const h of dragFastRails) { h.dragHead = undefined; scheduleRail(h); }
+                dragFastRails.clear();
+              });
+            }
+            return bottom > dh.top
+              ? [{ x: dh.x, top: dh.top, bottom, terminal: true, step: dh.step }]
+              : [];
+          }
+        }
+        handle.dragHead = undefined;
         // A disabled or inert rail reads no geometry: every read forces a layout, and a closed row's rail mounts disabled
         const hidden = !!root.closest('[inert]');
         const origin = isDrawn && !hidden ? root.getBoundingClientRect() : undefined;
-        const leads = origin && origin.width && origin.height
-          ? [...root.querySelectorAll(sel)].filter(lead => lead.closest('.connected-rail') === root && (isRetracting || !lead.closest('[inert]')))
-          : [];
+        // A flat file list only uncovers more rows. Keep the measured SVG endpoints relative to
+        // the root, but reapply fractional scaling and the closing clip on every animation frame.
+        const cached = handle.fixed;
+        if (flat && cached && origin?.height && origin.width === cached.width && cached.last.isConnected
+          && cached.last.getBoundingClientRect().bottom - origin.top === cached.bottom) {
+          return cached.project(origin.height, isRetracting);
+        }
+        handle.fixed = undefined;
         const prevLeads = observedLeads.current;
-        const currentLeads = leads.length ? new Set<Element>(leads) : null;
-        if (prevLeads) {
-          for (const lead of prevLeads) {
-            if (!currentLeads?.has(lead)) unobserveResize(lead, handle);
+        const singleLead = liveProps.current.headOnly && prevLeads?.size === 1 ? prevLeads.values().next().value : undefined;
+        let leads: Element[];
+        if (isPaneResizing() && origin && origin.width && origin.height && singleLead?.isConnected
+          && (isRetracting || !singleLead.closest('[inert]'))) {
+          leads = [singleLead];
+        } else {
+          leads = origin && origin.width && origin.height
+            ? [...root.querySelectorAll(sel)].filter(lead => lead.closest('.connected-rail') === root && (isRetracting || !lead.closest('[inert]')))
+            : [];
+          const currentLeads = leads.length ? new Set<Element>(leads) : null;
+          if (prevLeads) {
+            for (const lead of prevLeads) {
+              if (!currentLeads?.has(lead)) unobserveResize(lead, handle);
+            }
           }
-        }
-        if (currentLeads) {
-          for (const lead of currentLeads) {
-            if (!prevLeads?.has(lead)) observeResize(lead, handle);
+          if (currentLeads) {
+            for (const lead of currentLeads) {
+              if (!prevLeads?.has(lead)) observeResize(lead, handle);
+            }
           }
+          observedLeads.current = currentLeads;
         }
-        observedLeads.current = currentLeads;
         if (!origin || !leads.length) {
           // Under a closing ancestor or a hidden view (zero box) the rail stays as drawn
           if (isDrawn && (hidden || !origin?.width || !origin?.height)) return null;
@@ -477,21 +537,44 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
         const anchored = leads.flatMap(lead => { const icon = leadAnchor(lead); return icon ? [{ lead, icon }] : []; });
         const icons = anchored.map(({ icon }) => icon);
         const scaleX = root.offsetWidth ? origin.width / root.offsetWidth : 1;
-        const scaleY = root.offsetHeight ? origin.height / root.offsetHeight : 1;
         const round = (value: number) => Math.round(value * COORDINATE_PRECISION) / COORDINATE_PRECISION;
         const endInset = readEndInset(root);
-        const lastRow = endLast ? leads.at(-1)?.parentElement?.getBoundingClientRect() : undefined;
-        return icons.map((icon, index) => ({
-          x: round((icon.x - origin.left) / scaleX - root.clientLeft),
-          top: round((icon.bottom - origin.top) / scaleY - root.clientTop),
-          bottom: round(Math.min(index < icons.length - 1
-            ? (icons[index + 1]!.top - origin.top) / scaleY - root.clientTop
-            : (lastRow ? (lastRow.bottom - origin.top) / scaleY - root.clientTop : root.clientHeight) - endInset,
-          // A retracting rail never reaches past its shrinking root (the rows below are being clipped away)
-          isRetracting ? root.clientHeight - endInset : Infinity)),
-          terminal: index === icons.length - 1,
-          step: index < icons.length - 1 ? entranceStep(anchored[index + 1]!.lead) : stepAfter(entranceStep(anchored[index]!.lead)),
-        })).filter(segment => segment.bottom > segment.top);
+        const lastRow = endLast ? leads.at(-1)?.parentElement : undefined;
+        const bottom = lastRow ? lastRow.getBoundingClientRect().bottom - origin.top : undefined;
+        const steps = anchored.map(({ lead }, index) => index < icons.length - 1
+          ? entranceStep(anchored[index + 1]!.lead) : stepAfter(entranceStep(lead)));
+        const project = (height: number, closing: boolean) => {
+          const scaleY = root.offsetHeight ? height / root.offsetHeight : 1;
+          const top = root.clientTop, left = root.clientLeft, clip = root.clientHeight;
+          return icons.map((icon, index) => ({
+            x: round((icon.x - origin.left) / scaleX - left),
+            top: round((icon.bottom - origin.top) / scaleY - top),
+            bottom: round(Math.min(index < icons.length - 1
+              ? (icons[index + 1]!.top - origin.top) / scaleY - top
+              : (bottom !== undefined ? bottom / scaleY - top : clip) - endInset,
+            // A retracting rail never reaches past its shrinking root.
+            closing ? clip - endInset : Infinity)),
+            terminal: index === icons.length - 1,
+            step: steps[index],
+          })).filter(segment => segment.bottom > segment.top);
+        };
+        if (flat && lastRow && bottom !== undefined) handle.fixed = { root, width: origin.width, last: lastRow, bottom, project };
+        const result = project(origin.height, isRetracting);
+        if (isHeadOnly && !isRetracting && result.length === 1 && leads.length === 1) {
+          const leadEl = leads[0]! as HTMLElement;
+          const headEl = leadEl.parentElement;
+          handle.dragHead = {
+            lead: leadEl,
+            head: headEl,
+            headHeight: headEl?.offsetHeight ?? 0,
+            leadTop: leadEl.offsetTop,
+            leadHeight: leadEl.offsetHeight,
+            x: result[0]!.x,
+            top: result[0]!.top,
+            step: result[0]!.step,
+          };
+        }
+        return result;
       },
       apply: next => {
         if (next === null) return;
@@ -534,8 +617,10 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
     }
     if (!root) return;
     armedInCommit.current = true;
-    reobserveResize(root, getHandle());
-  }, [drawn, retracting, selector, endAtLastRow]);
+    const handle = getHandle();
+    handle.fixed = undefined;
+    reobserveResize(root, handle);
+  }, [drawn, retracting, selector, endAtLastRow, fixedRows]);
 
   // On ordinary re-renders of an already-drawn rail, skip work whenever owned leads are unchanged:
   // ResizeObserver already delivers height changes post-layout/pre-paint on the exact same frame.
@@ -587,6 +672,9 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
       for (const record of records) {
         const target = record.target instanceof Element ? record.target : record.target.parentElement;
         if (!target || target.closest('.rail-segment')) continue;
+        // Clipping a flat list removes absolute segments one by one. These writes move no row.
+        if (handle.fixed && target === root && record.type === 'childList'
+          && [...record.addedNodes, ...record.removedNodes].every(node => node instanceof Element && node.classList.contains('rail-segment'))) continue;
         // Invalidate per-SVG icon anchor cache when an icon or its lead swaps paths, strokes, or classes in place.
         const svg = target instanceof SVGSVGElement ? target : target.closest('svg');
         if (svg instanceof SVGSVGElement) svgAnchorCache.delete(svg);
@@ -620,6 +708,9 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
     addWindowResize(handle);
     return () => {
       unscheduleRail(handle);
+      dragFastRails.delete(handle);
+      handle.fixed = undefined;
+      handle.dragHead = undefined;
       if (growFrame.current !== undefined) { cancelAnimationFrame(growFrame.current); growFrame.current = undefined; }
       if (settleFrame.current !== undefined) { cancelAnimationFrame(settleFrame.current); settleFrame.current = undefined; }
       unobserveResize(root, handle);
@@ -632,7 +723,7 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
     };
   }, [drawn, headOnly, selector]);
 
-  return <div {...rest} ref={ref} className={cn('connected-rail', className)} data-retracting={retracting || undefined}>
+  return <div {...rest} ref={ref} className={cn('connected-rail', className)} data-rail-idle={!drawn || undefined} data-retracting={retracting || undefined}>
     {children}
     {drawn && segments.map((segment, index) => <span key={index} aria-hidden="true" className="rail-segment"
       ref={span => { spans.current[index] = span; }}

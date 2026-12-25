@@ -197,7 +197,7 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
   }
   // Search hits open on demand; read references remain visible inside the process.
   if (files.length && block.kind === 'search') return (
-    <Disclosure className="action-details" tone="action" lead={lead} trailing={trailing} indent={false} rail="rows" open={fold?.open} onToggle={fold?.onToggle}
+    <Disclosure className="action-details" tone="action" lead={lead} trailing={trailing} indent={false} rail="files" open={fold?.open} onToggle={fold?.onToggle}
       body={<ResultList items={files} kind={block.kind} />}>
       {label}
     </Disclosure>

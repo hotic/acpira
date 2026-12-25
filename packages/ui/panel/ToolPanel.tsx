@@ -139,7 +139,13 @@ export const ToolPanelDock = memo(function ToolPanelDock(p: ToolPanelDockProps) 
   const [moving, setMoving] = useState(0);
   // A drag writes the width straight onto the aside: a state update per frame re-rendered the dock and every panel tab
   // under it. The release commits it to the store, whose render writes the same value
+  const widthRef = useRef(s.width);
+  widthRef.current = s.width;
   const dragTo = useCallback((w: number) => { aside.current?.style.setProperty('width', panelWidth(w)); }, []);
+  // Restore pre-drag width on pointercancel so cancelled D3 drags release frozen blocks immediately.
+  const cancelWidth = useCallback(() => {
+    aside.current?.style.setProperty('width', widthRef.current !== undefined ? panelWidth(widthRef.current) : 'var(--tool-panel-w)');
+  }, []);
   // A drag that ended where it started committed nothing, so the default comes back through the style as well
   const resetWidth = useCallback(() => { aside.current?.style.setProperty('width', 'var(--tool-panel-w)'); panel.setWidth(undefined); }, []);
   const bounds = useCallback((): PaneBounds => {
@@ -228,7 +234,7 @@ export const ToolPanelDock = memo(function ToolPanelDock(p: ToolPanelDockProps) 
         className={cn('relative flex min-h-0 flex-col', p.narrow ? cn('absolute inset-0 z-30', !shown && 'hidden') : 'order-last', !shown && 'overflow-hidden')}
         style={p.narrow ? undefined : { width: shown ? (width !== undefined ? panelWidth(width) : 'var(--tool-panel-w)') : 0 }}>
         {shown && !p.narrow && !moving && (
-          <InspectorSplitter width={width} bounds={bounds} onDrag={dragTo} onCommit={commitWidth} onReset={resetWidth} />
+          <InspectorSplitter width={width} bounds={bounds} onDrag={dragTo} onCommit={commitWidth} onCancel={cancelWidth} onReset={resetWidth} />
         )}
         {target && opened && (
           <ToolPanel sessionId={target.sessionId} root={target.cwd} scmFoldersKey={p.scmFoldersKey} running={p.running} panelShown={shown && active} searchFiles={p.searchFiles} openEditor={p.openEditor} openPlan={p.openPlan} shareSelection={p.shareSelection} context={p.context} />
@@ -280,38 +286,36 @@ export function PanelTabList({ children, onMove, split }: { children: ReactNode;
   const drag = useTabDrag(ref, onMove, split);
   const { font, density } = useAppearance();
   const locale = useLocale();
-  const syncFade = useCallback(() => {
+  const syncFade = useCallback((shouldReveal = false) => {
     const list = ref.current;
     if (!list) return;
     // Cap tab width to the visible strip when the strip itself is narrower than --panel-tab-max, so an active tab's
     // trailing close button stays clickable inside the strip instead of clipping behind the trailing controls.
-    let overflow = list.scrollWidth - list.clientWidth;
-    if (overflow > 1 && list.clientWidth > 0) {
-      const next = `${Math.floor(list.clientWidth)}px`;
+    const clientW = list.clientWidth;
+    let overflow = list.scrollWidth - clientW;
+    if (overflow > 1 && clientW > 0) {
+      const next = `${Math.floor(clientW)}px`;
       if (list.style.getPropertyValue('--panel-tab-fit') !== next) {
         list.style.setProperty('--panel-tab-fit', next);
         overflow = list.scrollWidth - list.clientWidth;
       }
     } else if (list.style.getPropertyValue('--panel-tab-fit')) {
       const cur = parseFloat(list.style.getPropertyValue('--panel-tab-fit'));
-      if (list.clientWidth > cur + 1) {
+      if (clientW > cur + 1) {
         list.style.removeProperty('--panel-tab-fit');
         overflow = list.scrollWidth - list.clientWidth;
       }
+    }
+    if (shouldReveal && overflow > 1) {
+      const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      if (active) revealInline(list, active);
     }
     const left = overflow > 1 && list.scrollLeft > 1;
     const right = overflow > 1 && overflow - list.scrollLeft > 1;
     if (list.hasAttribute('data-more-left') !== left) list.toggleAttribute('data-more-left', left);
     if (list.hasAttribute('data-more-right') !== right) list.toggleAttribute('data-more-right', right);
   }, [ref]);
-  const reveal = useCallback(() => {
-    const list = ref.current;
-    if (!list) return;
-    syncFade();
-    const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    if (active) revealInline(list, active);
-    syncFade();
-  }, [ref, syncFade]);
+  const reveal = useCallback(() => { syncFade(true); }, [syncFade]);
   useLayoutEffect(reveal, [reveal, font, density, locale]);
   useLayoutEffect(() => {
     const list = ref.current;
@@ -346,14 +350,15 @@ export function PanelTabList({ children, onMove, split }: { children: ReactNode;
         syncFade();
       }
     };
-    list.addEventListener('scroll', syncFade, { passive: true });
+    const onScroll = () => syncFade(false);
+    list.addEventListener('scroll', onScroll, { passive: true });
     list.addEventListener('wheel', onWheel, { passive: false });
     document.fonts?.addEventListener('loadingdone', reveal);
     return () => {
       observer.disconnect();
       tabs.disconnect();
       sizes.disconnect();
-      list.removeEventListener('scroll', syncFade);
+      list.removeEventListener('scroll', onScroll);
       list.removeEventListener('wheel', onWheel);
       document.fonts?.removeEventListener('loadingdone', reveal);
     };
@@ -601,9 +606,19 @@ function ToolPanel(p: ToolPanelProps) {
     : isCommitReview(shown)
       ? { repo: shown.commitReview.repo, hash: shown.commitReview.hash }
       : undefined;
-  // Dragged explorer width in split mode; double-clicking the splitter restores the responsive token share
-  const [dragW, setDragW] = useState<number>();
-  const treeW = dragW ?? s.treeW;
+  // Dragged explorer width in split mode goes directly to the DOM so resizing never re-renders the panel tabs
+  // or file viewer on every frame; release commits it to store, and double-click restores the responsive token share.
+  const treeAsideRef = useRef<HTMLElement>(null);
+  const treeW = s.treeW;
+  const treeWRef = useRef(treeW);
+  treeWRef.current = treeW;
+  const treeWidthStyle = (w: number | undefined) => w !== undefined
+    ? `clamp(var(--tree-min), ${w}px, calc(100% - var(--viewer-min)))`
+    : 'clamp(var(--tree-min), var(--tree-share), var(--tree-max))';
+  const dragTree = useCallback((w: number) => { treeAsideRef.current?.style.setProperty('width', treeWidthStyle(w)); }, []);
+  const commitTree = useCallback((w: number) => { panel.setTreeW(w); }, []);
+  const cancelTree = useCallback(() => { treeAsideRef.current?.style.setProperty('width', treeWidthStyle(treeWRef.current)); }, []);
+  const resetTree = useCallback(() => { treeAsideRef.current?.style.setProperty('width', treeWidthStyle(undefined)); panel.setTreeW(undefined); }, []);
   const treeBounds = useCallback((): PaneBounds => {
     const element = bodyRef.current ?? document.documentElement;
     const px = (name: string) => Number.parseFloat(getComputedStyle(element).getPropertyValue(name));
@@ -684,12 +699,12 @@ function ToolPanel(p: ToolPanelProps) {
         </div>
         {/* Both pages stay mounted across resizes and Back, preserving the filter, scroll and SCM drafts. */}
         {s.files && (
-          <aside aria-label={scm ? t('panel.scm') : t('panel.files')}
+          <aside ref={treeAsideRef} aria-label={scm ? t('panel.scm') : t('panel.files')}
             className={cn('relative flex min-h-0 flex-col [--tree-top:calc(var(--gap)/2)]', fullNav ? 'w-full' : splitNav ? 'shrink-0 border-l border-line' : 'hidden')}
-            style={splitNav ? { width: treeW !== undefined ? `clamp(var(--tree-min), ${treeW}px, calc(100% - var(--viewer-min)))` : 'clamp(var(--tree-min), var(--tree-share), var(--tree-max))' } : undefined}>
+            style={splitNav ? { width: treeWidthStyle(treeW) } : undefined}>
             {splitNav && (
-              <InspectorSplitter width={treeW} bounds={treeBounds} onDrag={setDragW}
-                onCommit={w => { setDragW(undefined); panel.setTreeW(w); }} onReset={() => { setDragW(undefined); panel.setTreeW(undefined); }} />
+              <InspectorSplitter width={treeW} bounds={treeBounds} onDrag={dragTree}
+                onCommit={commitTree} onCancel={cancelTree} onReset={resetTree} />
             )}
             <div className="shrink-0 pl-[var(--tree-lead,var(--gap))] pr-[var(--tree-trail,var(--gap))]"><NavDivider className="my-0" /></div>
             <div className={cn('flex min-h-0 flex-1 flex-col', scm && 'hidden')} data-files-tab>

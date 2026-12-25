@@ -100,6 +100,60 @@ function logoAnchor(svg: SVGSVGElement, width: number): { x: number; top: number
   return { x: bottom.x, top: top.y, bottom: bottom.y };
 }
 
+interface SidekickConnectorTarget {
+  host: HTMLElement;
+  line: HTMLSpanElement;
+}
+
+// One shared ResizeObserver across mounted SidekickConnector instances so multiple subagent cards batch
+// all geometry reads (Phase 1) before writing connector insets (Phase 2), avoiding O(N) forced layouts on resize.
+const connectorTargets = new Map<Element, SidekickConnectorTarget>();
+let sharedConnectorRO: ResizeObserver | undefined;
+
+function readConnector(target: SidekickConnectorTarget) {
+  const { host, line } = target;
+  if (!host.isConnected || !line.isConnected) return null;
+  const head = host.querySelector<SVGSVGElement>('.sidekick-head .sidekick-flip-back > svg:not(.sidekick-cli)');
+  if (!head) return null;
+  const back = host.querySelector<SVGSVGElement>('.sidekick-back .sidekick-mark > svg');
+  const rect = host.getBoundingClientRect();
+  const w = line.offsetWidth || 1;
+  const from = logoAnchor(head, w);
+  if (!from) return null;
+  const to = back ? logoAnchor(back, w) : null;
+  return {
+    line,
+    left: `${from.x - rect.left}px`,
+    top: `${from.bottom - rect.top}px`,
+    bottom: `${to ? Math.max(0, rect.bottom - to.top) : 0}px`,
+  };
+}
+
+function flushConnectors(targets: Iterable<SidekickConnectorTarget>) {
+  const writes: NonNullable<ReturnType<typeof readConnector>>[] = [];
+  for (const target of targets) {
+    const geom = readConnector(target);
+    if (geom) writes.push(geom);
+  }
+  for (const { line, left, top, bottom } of writes) {
+    line.style.left = left;
+    line.style.top = top;
+    line.style.bottom = bottom;
+  }
+}
+
+function connectorRO(): ResizeObserver | null {
+  if (typeof ResizeObserver === 'undefined') return null;
+  return (sharedConnectorRO ??= new ResizeObserver(entries => {
+    const dirty = new Set<SidekickConnectorTarget>();
+    for (const entry of entries) {
+      const target = connectorTargets.get(entry.target);
+      if (target) dirty.add(target);
+    }
+    if (dirty.size) flushConnectors(dirty);
+  }));
+}
+
 // Logo-to-logo rail anchored directly to the painted edges of the head and handback model marks.
 // Pinned by top/bottom insets so nested disclosures and live steps move its bottom in the same layout.
 export function SidekickConnector({ running, open, handback }: { running: boolean; open: boolean; handback: boolean }) {
@@ -108,24 +162,19 @@ export function SidekickConnector({ running, open, handback }: { running: boolea
     const line = ref.current;
     const host = line?.parentElement;
     if (!line || !host) return;
-    const place = () => {
-      const head = host.querySelector<SVGSVGElement>('.sidekick-head .sidekick-flip-back > svg:not(.sidekick-cli)');
-      if (!head) return;
-      const back = host.querySelector<SVGSVGElement>('.sidekick-back .sidekick-mark > svg');
-      const rect = host.getBoundingClientRect();
-      const w = line.offsetWidth || 1;
-      const from = logoAnchor(head, w);
-      if (!from) return;
-      const to = back ? logoAnchor(back, w) : null;
-      line.style.left = `${from.x - rect.left}px`;
-      line.style.top = `${from.bottom - rect.top}px`;
-      line.style.bottom = `${to ? Math.max(0, rect.bottom - to.top) : 0}px`;
-    };
+    const target: SidekickConnectorTarget = { host, line };
+    const place = () => flushConnectors([target]);
     place();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null;
-    ro?.observe(host);
+    const ro = connectorRO();
     const head = host.querySelector<SVGSVGElement>('.sidekick-head .sidekick-flip-back > svg:not(.sidekick-cli)');
-    if (head) ro?.observe(head);
+    if (ro) {
+      connectorTargets.set(host, target);
+      ro.observe(host);
+      if (head) {
+        connectorTargets.set(head, target);
+        ro.observe(head);
+      }
+    }
     // Track transform-only handback pop/slide frames from start to final settle.
     let frame = 0;
     const follow = () => {
@@ -138,7 +187,14 @@ export function SidekickConnector({ running, open, handback }: { running: boolea
       frame = requestAnimationFrame(follow);
     }
     return () => {
-      ro?.disconnect();
+      if (ro) {
+        ro.unobserve(host);
+        if (connectorTargets.get(host) === target) connectorTargets.delete(host);
+        if (head) {
+          ro.unobserve(head);
+          if (connectorTargets.get(head) === target) connectorTargets.delete(head);
+        }
+      }
       if (frame) cancelAnimationFrame(frame);
     };
   }, [running, open, handback]);

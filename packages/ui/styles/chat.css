@@ -22,9 +22,17 @@
   --rail-color: color-mix(in srgb, var(--action-fg) 50%, var(--bg-0));
 }
 
+/* Single-line text ellipsis without allocating a scrollable WebKit RenderLayer per truncated label.
+   Pixel-identical to overflow:hidden in WebKit and Chromium for both LTR and dir=rtl <bdi> paths. */
+@utility truncate {
+  overflow: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Diffs and terminal output share the same frame. */
 @utility code-output {
-  @apply relative min-w-0 overflow-hidden rounded-md border border-line bg-code;
+  @apply relative min-w-0 overflow-clip rounded-md border border-line bg-code;
 }
 
 /* Pair with items-start on a row whose text may wrap: the lead slot centres on the first line. */
@@ -333,6 +341,9 @@
     [data-exchange][data-seen],
     .process-content[data-chunk][data-seen] { content-visibility: visible; }
   }
+  /* While off-screen blocks are frozen at their pre-drag pixel width (ui/paneResize.ts), prevent
+     a narrowed scroller from spawning a horizontal scrollbar over the frozen widths. */
+  :is([data-thread], [data-subagent-thread], [data-scm-scroll], [data-scm-graph], [data-session-list])[data-drag-frozen] { overflow-x: hidden; }
 
   /* Transcript and to-do dock rows put the icon's box on the text edge, so row icons and the prose or composer text around
      them share one keyline (a 14 px icon centred in the 20 px lead sat 3 px in). The slot gives up its air on both sides,
@@ -412,7 +423,7 @@
     overflow-wrap: anywhere;
     padding-inline-start: var(--command-prompt-indent);
     text-indent: calc(-1 * var(--command-prompt-indent));
-    overflow: hidden;
+    overflow: clip;
     transition: height var(--dur-open) ease-out;
   }
   /* Invisible copy at the same width that the cut point is measured on */

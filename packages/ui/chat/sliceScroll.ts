@@ -1,3 +1,5 @@
+import { isPaneResizing } from '../ui/paneResize';
+
 // Both transcript windows prepend history in slices. Keep the rows already on screen at the same physical position,
 // including in WebKit, whose scroll offsets are whole pixels even when the added layout height is fractional.
 export interface SliceScroll {
@@ -95,6 +97,16 @@ export function restoreSliceScroll(kept: SliceScroll) {
 // The same margin absorbs native scroll rounding while following the tail. It is outside the observed border box:
 // writing padding here resized that box again, so a settled WebKit transcript kept alternating between two layouts.
 export function pinTranscriptBottom(scroller: HTMLElement, content: HTMLElement): boolean {
+  // During an active horizontal pane drag, avoid toggling content.style.marginTop (which forces extra full-thread
+  // layouts to chase sub-pixel rounding on every drag frame); exact rounding settles on pane resize end.
+  if (isPaneResizing()) {
+    const target = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    if (Math.abs(scroller.scrollTop - target) <= 0.5) return false;
+    const reader = readers.get(scroller);
+    if (reader) reader.scrolled = undefined;
+    scroller.scrollTop = scroller.scrollHeight;
+    return true;
+  }
   const rect = content.getBoundingClientRect();
   const port = scroller.getBoundingClientRect();
   const height = scroller.clientHeight;

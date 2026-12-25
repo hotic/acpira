@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncEx
 import type { UserTurn } from '@acpira/shared/transcript';
 import { clearSelfScroll, peekSelfScroll, pinTranscriptBottom } from './sliceScroll';
 import { advanceDownWheel, anchorOffset, bringsToTail, followsBottom, overflowYOf, pressAnchorNode, readingAnchor, readingOffset, REATTACH_SETTLE_MS, SCROLL_INTENT_MS, scrollerUsable, wheelDeltaPx, type DownWheelState, type ReadingAnchor } from './promptStuck';
+import { isPaneResizing, onPaneResizeEnd, registerResizeScroller } from '../ui/paneResize';
 
 // How long after a width change, or after `FollowState.rewrap`, a height change still belongs to the re-wrap
 const REWRAP_SETTLE_MS = 100;
@@ -12,6 +13,8 @@ const REWRAP_DUE_MS = 1000;
 // (the live turn's automatic fold closes wait for them). Subscribed per reader, so a scroll re-renders nothing else
 export class FollowState {
   value = true;
+  // A parked reader's last screen stays mounted until the transcript grows past it.
+  readonly onNextResize = new Set<() => void>();
   // Stop following as a reader's own scroll would, before the page moves the view itself (a plugin's scrollTo)
   release: () => void = () => this.set(false);
   // The height change about to land is a re-wrap, not growth: what the reader has stays put through it as through a
@@ -24,12 +27,15 @@ export class FollowState {
   // has settled). One coming into sight meanwhile is laid out at the new width, with no word from anyone
   stale = false;
   setStale = (stale: boolean) => { this.stale = stale; };
+  // Separate flag for drag-time width-frozen blocks (paneResize.ts) so Chromium exchangeSkip never collides with it.
+  dragStale = false;
+  setDragStale = (stale: boolean) => { this.dragStale = stale; };
   // Whether a height change reported now belongs to a re-wrap. Laying a batch of long exchanges out again can take well
   // over REWRAP_SETTLE_MS on a busy machine; timed alone, its report counted as plain growth and moved the text under a
   // parked reader by screens
   inRewrap(now = performance.now()) {
     const since = now - this.rewrapAt;
-    return this.stale || since < REWRAP_SETTLE_MS || (this.rewrapDue && since < REWRAP_DUE_MS);
+    return this.stale || this.dragStale || since < REWRAP_SETTLE_MS || (this.rewrapDue && since < REWRAP_DUE_MS);
   }
   private listeners = new Set<() => void>();
   set(value: boolean) {
@@ -264,6 +270,11 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       // parked near the tail, and WebKit delivers that clamp's scroll before the observer reports the new width: taken
       // as the reader reaching the bottom, it pinned the tail and the hold below never ran. It belongs to the re-wrap
       if (!was && !user && rewrapping()) {
+        // Our own hold() write already positioned the anchor; skip redundant DOM rect reads on its async scroll event.
+        if (heldTop !== undefined && Math.abs(el.scrollTop - heldTop) < 0.5) {
+          lastTop = el.scrollTop;
+          return;
+        }
         hold();
         lastTop = el.scrollTop;
         return;
@@ -401,8 +412,13 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     // streamed chunk), and closing it back into the viewport restores the follow.
     let lastWidth = -1;
     const grew = (entries: ResizeObserverEntry[]) => {
-      const width = entries[entries.length - 1]?.contentRect.width ?? lastWidth;
-      const box = content.current?.offsetWidth ?? seenWidth;
+      if (follow.onNextResize.size) {
+        for (const schedule of follow.onNextResize) schedule();
+        follow.onNextResize.clear();
+      }
+      const entry = entries[entries.length - 1];
+      const width = entry?.contentRect.width ?? lastWidth;
+      const box = entry?.borderBoxSize?.[0]?.inlineSize ?? content.current?.offsetWidth ?? seenWidth;
       if (lastWidth >= 0 && width !== lastWidth && box !== seenWidth) resized();
       else if (lastWidth >= 0 && width !== lastWidth) follow.rewrap();
       lastWidth = width;
@@ -464,6 +480,30 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     window.addEventListener('pointermove', dragged, { passive: true });
     window.addEventListener('pointerup', released, { passive: true });
     window.addEventListener('pointercancel', cancelled, { passive: true });
+    const reanchor = () => {
+      if (!scrollerUsable(el) || anchor) return;
+      follow.rewrap();
+      if (!pinned.current) hold();
+      else pin(true);
+      seenTop = el.scrollTop;
+    };
+    const unregisterResize = registerResizeScroller(el, {
+      rewrap: follow.rewrap,
+      setDragStale: follow.setDragStale,
+      reanchor,
+    });
+    // Reconcile exact sub-pixel bottom alignment once after a splitter drag ends (pinTranscriptBottom skips marginTop mid-drag).
+    // Defer to rAF so pointerup/pointercancel finishes all width restores before forcing a layout read.
+    let resizePinFrame = 0;
+    const unsubResizeEnd = onPaneResizeEnd(() => {
+      if (!pinned.current || resizePinFrame) return;
+      const run = () => {
+        resizePinFrame = 0;
+        if (!isPaneResizing() && pinned.current && scrollerUsable(el)) pin(true);
+      };
+      if (typeof requestAnimationFrame === 'function') resizePinFrame = requestAnimationFrame(run);
+      else run();
+    });
     const box = new ResizeObserver(syncBox);
     box.observe(el);
     const body = new ResizeObserver(grew);
@@ -472,6 +512,9 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       roObservingRef.current = true;
     }
     return () => {
+      if (resizePinFrame) cancelAnimationFrame(resizePinFrame);
+      unregisterResize();
+      unsubResizeEnd();
       roObservingRef.current = false;
       markSelfPinned.current = undefined;
       jumpToTail.current = undefined;

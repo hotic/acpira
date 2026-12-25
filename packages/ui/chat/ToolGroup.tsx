@@ -78,7 +78,7 @@ export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = fa
     <div data-calls={blocks.map(b => b.id).join(' ')} className="contents">{kind === 'wait' && !waitText
       ? <Row tone="action" lead={lead} trailing={trailing}>{label}</Row>
       : <Disclosure className="action-details" bodyClassName="pt-0" tone="action" lead={lead} trailing={trailing}
-          indent={kind === 'wait'} rail={kind === 'wait' ? 'body' : 'rows'} open={fold?.open} onToggle={fold?.onToggle} body={body}>{label}</Disclosure>}
+          indent={kind === 'wait'} rail={kind === 'wait' ? 'body' : kind === 'read' ? 'files' : 'rows'} open={fold?.open} onToggle={fold?.onToggle} body={body}>{label}</Disclosure>}
     </div>
   );
 }, (a, b) => a.kind === b.kind && a.continuing === b.continuing && a.blocks.length === b.blocks.length && a.blocks.every((block, i) => block === b.blocks[i]));

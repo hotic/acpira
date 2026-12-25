@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { capToChat, fitPaneBounds, usePreferredPaneWidth, type PaneBounds } from '../chat/subagents/InspectorSplitter';
+import { isPaneResizing, onPaneResizeEnd } from '../ui/paneResize';
 
 // Whether the subagent inspector docks beside the chat column, and the docked pane's width: the user's (drag its left
 // edge), clamped by CSS so the conversation keeps --subagent-main-min
@@ -11,7 +12,11 @@ export function useInspectorDock(mainColumn: RefObject<HTMLDivElement | null>, i
     if (!element) return;
     const minWidth = Number.parseFloat(getComputedStyle(element).getPropertyValue('--subagent-dock-min'));
     // Hysteresis: once docked, the column lost the pane's width — count it back so the panel does not flap open/closed
+    let deferred = false;
+    let endFrame = 0;
     const update = (entries?: ResizeObserverEntry[]) => {
+      if (isPaneResizing()) { deferred = true; return; }
+      deferred = false;
       const w = entries?.[0]?.contentRect.width ?? element.clientWidth;
       const room = w + (inspectorPane.current?.offsetWidth ?? 0);
       setCanDockInspector(room >= minWidth);
@@ -19,7 +24,21 @@ export function useInspectorDock(mainColumn: RefObject<HTMLDivElement | null>, i
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);
-    return () => observer.disconnect();
+    // Defer the post-drag dock check to rAF so pointerup never forces a synchronous layout right after
+    // InspectorSplitter removes data-pane-resizing from the shell.
+    const unsubEnd = onPaneResizeEnd(() => {
+      if (!deferred || endFrame) return;
+      if (typeof requestAnimationFrame === 'function') {
+        endFrame = requestAnimationFrame(() => { endFrame = 0; if (deferred) update(); });
+      } else {
+        update();
+      }
+    });
+    return () => {
+      if (endFrame) cancelAnimationFrame(endFrame);
+      observer.disconnect();
+      unsubEnd();
+    };
   }, []);
   const paneBounds = useCallback((): PaneBounds => {
     const styles = getComputedStyle(mainColumn.current ?? document.documentElement);

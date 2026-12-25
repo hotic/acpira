@@ -9,6 +9,7 @@ import { chunkItems, itemCalls, itemExact, itemRows, itemSettled, type ItemChunk
 import { readerScrolling } from './sliceScroll';
 import { scrollerOf } from './tailWindow';
 import { FollowContext } from './useBottomFollow';
+import { flushFrozenIn, isPaneResizing } from '../ui/paneResize';
 
 // A turn can run for hours and leave hundreds of steps in one process (700 steps were 21k nodes: over two seconds of
 // mounting when its fold opened, and a restyle of them all whenever the fold's `inert` flipped). Its items are cut into
@@ -23,15 +24,28 @@ const CHUNK_ROWS = 24;
 const NEAR = '100% 0px';
 const FAR = '250% 0px';
 const RECYCLE_IDLE_MS = 180;
-const RECYCLE_MIN_CHUNKS = 4;
 // An idle callback waits for a quiet main thread; a streaming turn rarely has one
 const AHEAD_TIMEOUT_MS = 250;
 // The shortest a process row gets, to fill a tall window from the first commit
 const MIN_ROW_PX = 20;
 
 interface Near { near: ReadonlySet<string>; known: ReadonlySet<string> }
+interface MeasuredBox { height: number; width: number }
 
 const windowed = () => typeof IntersectionObserver !== 'undefined' && typeof window !== 'undefined';
+
+// Parts leave the viewport together. Read their boxes in one task so React can batch the removals.
+const pendingSweeps = new Set<() => void>();
+let sweepTimer: ReturnType<typeof setTimeout> | undefined;
+function queueSweep(sweep: () => void) {
+  pendingSweeps.add(sweep);
+  sweepTimer ??= setTimeout(() => {
+    sweepTimer = undefined;
+    const batch = [...pendingSweeps];
+    pendingSweeps.clear();
+    for (const run of batch) run();
+  }, RECYCLE_IDLE_MS);
+}
 
 // The chunks with rows from the first commit: a window's worth from the start (a fold opens downward from its head)
 // and, with `tail`, from the end as well (a working turn, or a fold that mounts open, is read from its end)
@@ -54,7 +68,7 @@ function firstNear(chunks: ItemChunk[], tail: boolean): Near {
 }
 
 // The far chunk of unknown height nearest the chunks that have their rows
-function nextAhead(chunks: ItemChunk[], near: ReadonlySet<string>, measured: ReadonlyMap<string, number>): string | undefined {
+function nextAhead(chunks: ItemChunk[], near: ReadonlySet<string>, measured: ReadonlyMap<string, MeasuredBox>): string | undefined {
   const reach = chunks.map(() => Infinity);
   for (let i = 0, d = Infinity; i < chunks.length; i++) { d = near.has(chunks[i]!.id) ? 0 : d + 1; reach[i] = d; }
   for (let i = chunks.length - 1, d = Infinity; i >= 0; i--) { d = near.has(chunks[i]!.id) ? 0 : d + 1; reach[i] = Math.min(reach[i]!, d); }
@@ -102,68 +116,85 @@ export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, gr
   const [store] = useState(() => ({
     // Chunks drawn empty so far: their rows were part of the process before the reader saw them
     empty: new Set<string>(),
-    // Exact net flow heights recorded when a settled chunk is recycled back to an empty placeholder.
-    measured: new Map<string, number>(),
+    // Net flow dimensions, excluding the extra padding for row hover and shadow paint.
+    measured: new Map<string, MeasuredBox>(),
     mountedEls: new Map<string, HTMLElement>(),
     outside: new Set<string>(),
   }));
   const observer = useRef<IntersectionObserver | null>(null);
   const farObserver = useRef<IntersectionObserver | null>(null);
-  const sweepTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const scroller = useRef<HTMLElement | undefined>(undefined);
-  const liveFlags = useRef({ pause, open, count: chunks.length });
-  liveFlags.current = { pause, open, count: chunks.length };
+  const liveFlags = useRef({ pause, open });
+  liveFlags.current = { pause, open };
+
+  const { sweep, scheduleSweep } = useMemo(() => {
+    const scheduleSweep = () => queueSweep(sweep);
+    function sweep() {
+      // FAR is measured from the scrollport. A steer or a result card splits one long turn into many
+      // short parts, so a minimum chunk count per part would keep the whole turn mounted.
+      const { pause: paused, open: isOpen } = liveFlags.current;
+      if (paused || !isOpen || !windowed() || !store.outside.size) return;
+      if (isPaneResizing() || (scroller.current && readerScrolling(scroller.current))) {
+        scheduleSweep();
+        return;
+      }
+      const view = scroller.current;
+      const root = view ?? store.mountedEls.values().next().value?.parentElement ?? null;
+      // A downward wheel can reattach directly to the bottom, skipping the near observer's
+      // prefetch range. Keep the last screen ready even while reading older steps.
+      const tailTop = view ? view.getBoundingClientRect().top + view.clientTop + view.scrollHeight - view.scrollTop - view.clientHeight : Infinity;
+      const selected = selectionSpans(root, 'data-chunk');
+      const drop: string[] = [];
+      for (const id of store.outside) {
+        if (selected.has(id)) continue;
+        const el = store.mountedEls.get(id);
+        if (!el?.isConnected) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.bottom > tailTop) {
+          // This part can stay outside FAR while later parts move it off the last screen.
+          follow?.onNextResize.add(scheduleSweep);
+          continue;
+        }
+        if (hasPinnedDom(el, '[aria-expanded="true"]')) continue;
+        // aria-expanded flips at the start of a close. Wait for the body to finish shrinking.
+        if (el.querySelector('[data-closing]')) {
+          scheduleSweep();
+          continue;
+        }
+        const style = getComputedStyle(el);
+        const height = rect.height - parseFloat(style.paddingBottom);
+        const width = rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        if (!(height > 0 && width > 0)) continue;
+        store.measured.set(id, { height, width });
+        store.empty.add(id);
+        drop.push(id);
+      }
+      if (!drop.length) return;
+      for (const id of drop) store.outside.delete(id);
+      setState(current => {
+        let changed = false;
+        const near = new Set(current.near);
+        for (const id of drop) if (near.delete(id)) changed = true;
+        return changed ? { ...current, near } : current;
+      });
+    }
+    return { sweep, scheduleSweep };
+  }, [store, follow]);
 
   useEffect(() => () => {
-    clearTimeout(sweepTimer.current);
+    pendingSweeps.delete(sweep);
+    follow?.onNextResize.delete(scheduleSweep);
     observer.current?.disconnect();
     farObserver.current?.disconnect();
-  }, []);
-
-  const sweep = useCallback(() => {
-    sweepTimer.current = undefined;
-    const { pause: paused, open: isOpen, count } = liveFlags.current;
-    if (paused || !isOpen || !windowed() || count <= RECYCLE_MIN_CHUNKS || !store.outside.size) return;
-    if (scroller.current && readerScrolling(scroller.current)) {
-      sweepTimer.current = setTimeout(sweep, RECYCLE_IDLE_MS);
-      return;
-    }
-    const root = scroller.current ?? store.mountedEls.values().next().value?.parentElement ?? null;
-    const selected = selectionSpans(root, 'data-chunk');
-    const drop: string[] = [];
-    for (const id of store.outside) {
-      if (selected.has(id)) continue;
-      const el = store.mountedEls.get(id);
-      if (!el || !el.isConnected || hasPinnedDom(el, '[aria-expanded="true"]')) continue;
-      const rect = el.getBoundingClientRect();
-      const padBottom = parseFloat(getComputedStyle(el).paddingBottom) || 0;
-      const netHeight = Math.max(0, rect.height - padBottom);
-      if (netHeight <= 0 || rect.width <= 0) continue;
-      store.measured.set(id, netHeight);
-      store.empty.add(id);
-      drop.push(id);
-    }
-    if (!drop.length) return;
-    for (const id of drop) store.outside.delete(id);
-    setState(current => {
-      let changed = false;
-      const near = new Set(current.near);
-      for (const id of drop) if (near.delete(id)) changed = true;
-      return changed ? { ...current, near } : current;
-    });
-  }, [store]);
-
-  const scheduleSweep = useCallback(() => {
-    if (sweepTimer.current !== undefined) return;
-    sweepTimer.current = setTimeout(sweep, RECYCLE_IDLE_MS);
-  }, [sweep]);
+  }, [follow, sweep, scheduleSweep]);
 
   const pauseChunks = pause ? chunks : null;
   // Mount every chunk while in-thread search pauses recycling; resume sweeping once search closes.
   useEffect(() => {
     if (pauseChunks) {
-      clearTimeout(sweepTimer.current);
-      sweepTimer.current = undefined;
+      flushFrozenIn(scroller.current);
+      pendingSweeps.delete(sweep);
+      follow?.onNextResize.delete(scheduleSweep);
       setState(current => {
         if (pauseChunks.every(chunk => current.near.has(chunk.id))) return current;
         return { ...current, near: new Set(pauseChunks.map(chunk => chunk.id)) };
@@ -171,7 +202,7 @@ export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, gr
       return;
     }
     if (store.outside.size) scheduleSweep();
-  }, [pauseChunks, scheduleSweep, store]);
+  }, [pauseChunks, scheduleSweep, store, sweep, follow]);
 
   // The ref of an empty chunk: watched until it comes near
   const watch = useCallback((el: HTMLElement | null) => {
@@ -180,15 +211,24 @@ export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, gr
     // Listening from here on, so a wheel turned before the first chunk mounts ahead holds it too
     if (scroller.current) readerScrolling(scroller.current);
     const io = observer.current ??= new IntersectionObserver(entries => {
-      const came = entries.filter(entry => entry.isIntersecting).map(entry => (entry.target as HTMLElement).dataset.chunk!);
+      const came: string[] = [];
+      let needsRewrap = false;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const id = (entry.target as HTMLElement).dataset.chunk!;
+        came.push(id);
+        const box = store.measured.get(id);
+        if (!box || Math.abs(box.width - entry.boundingClientRect.width) > 0.5) needsRewrap = true;
+      }
       if (!came.length) return;
-      // Rows that turn out taller or shorter than their box above a reader must not move what is being read
-      follow?.rewrap();
+      // Same-width restores normally cause no resize. Waiting for one would pull the next
+      // programmatic scroll back to the old reading position.
+      if (needsRewrap) follow?.rewrap();
       setState(current => ({ ...current, near: new Set([...current.near, ...came]) }));
     }, { root: scroller.current ?? null, rootMargin: NEAR });
     io.observe(el);
     return () => io.unobserve(el);
-  }, [follow]);
+  }, [follow, store]);
 
   // The ref of a mounted settled chunk: watched so chunks far out of view can be recycled.
   const watchFar = useCallback((id: string, el: HTMLElement | null) => {
@@ -242,7 +282,7 @@ export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, gr
       return <ChunkRows key={chunk.id} chunk={chunk} late={store.empty.has(chunk.id)} live={(growing && at === chunks.length - 1) || !chunk.items.every(itemSettled)} watchFar={watchFar} continuing={chunkContinuing} renderRows={renderRows} />;
     }
     store.empty.add(chunk.id);
-    const savedHeight = store.measured.get(chunk.id);
+    const savedHeight = store.measured.get(chunk.id)?.height;
     const rows = savedHeight === undefined ? chunk.items.reduce((n, item) => n + itemRows(item, folds?.get(item.id) ?? false), 0) : 0;
     // Its calls ride on the box, so the context report finds a row that is not mounted (chat/reportLink.ts)
     return <div key={chunk.id} ref={watch} data-chunk={chunk.id} data-calls={chunk.items.flatMap(itemCalls).join(' ') || undefined} className="shrink-0"

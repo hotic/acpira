@@ -1,5 +1,6 @@
 import { createContext, useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { readerScrolling } from './sliceScroll';
+import { flushFrozenIn, isPaneResizing } from '../ui/paneResize';
 
 // True while in-thread search (ChatFind) needs every exchange and process chunk mounted.
 export const RecyclePauseContext = createContext(false);
@@ -118,7 +119,7 @@ export function useExchangeRecycle(
     const { enabled, pause, pinned, metricKey } = live.current;
     const scroller = scrollerRef.current;
     if (!enabled || pause || !scroller || !store.outside.size) return;
-    if (readerScrolling(scroller)) {
+    if (isPaneResizing() || readerScrolling(scroller)) {
       timer.current = setTimeout(sweep, RECYCLE_IDLE_MS);
       return;
     }
@@ -172,13 +173,15 @@ export function useExchangeRecycle(
   }, [commit, store]);
 
   const revealAll = useCallback(() => {
+    flushFrozenIn(scrollerRef.current);
     if (!store.boxes.size) return;
     unrecycle([...store.boxes.keys()]);
-  }, [unrecycle, store]);
+  }, [scrollerRef, unrecycle, store]);
 
   const reveal = useCallback((keys: Iterable<number>) => {
+    flushFrozenIn(scrollerRef.current);
     unrecycle(keys, true);
-  }, [unrecycle]);
+  }, [scrollerRef, unrecycle]);
 
   // Clear explicit jump pins once the next user scroll settles, or immediately unrecycle when paused/disabled.
   useEffect(() => {

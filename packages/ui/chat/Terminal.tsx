@@ -9,12 +9,20 @@ import { OutputCopy } from '../markdown/OutputCopy';
 import { Prose } from '../markdown/Prose';
 import { looksLikeMarkdown } from './markdownGuess';
 import { t } from '../i18n';
+import { isPaneResizing, notifyScrollerRewrap, onPaneResizeEnd, reanchorScrollers } from '../ui/paneResize';
 
 // Command output (Codex-style "Shell" card). The row above names the program only; the full command heads the card behind a
 // muted `$` when `command` is given, and the output area below sticks to the bottom while running until the user scrolls up
 // inside it. Height is capped by --code-output-max.
 export function TerminalOutput({ block, command }: { block: ToolCallBlock; command?: string }) {
   const text = outputOf(block);
+  const follow = outputFollows(block);
+  // A lost observation can resume. Keep a live pane's line boundaries through reconnect and
+  // completion so appends do not replace the selected text. A fresh open can group settled lines.
+  const mayAppend = follow || block.observation === 'unknown';
+  const [byLine, setByLine] = useState(mayAppend);
+  if (mayAppend && !byLine) setByLine(true);
+  const lines = useMemo(() => text && terminalLines(text, byLine), [text, byLine]);
   if (!text && !command) return null;
   return (
     <div className="group/code-output code-output terminal-surface">
@@ -22,18 +30,42 @@ export function TerminalOutput({ block, command }: { block: ToolCallBlock; comma
       {text && <OutputCopy text={text} label={t('code.copyOutput')} />}
       {command && <CommandPrompt command={command} />}
       {/* Output under the command keeps only a half gap above it */}
-      {text && <OutputPane text={text} follow={outputFollows(block)} label={t('code.commandOutput')}
+      {text && <OutputPane text={text} follow={follow} label={t('code.commandOutput')}
         className={cn('terminal-scroll whitespace-pre', command && 'pt-gap-half')}>
-        {/* Each line is a block container. The inline-block wrapper and tail keep WebKit from appending an
+        {/* The inline-block wrapper and tail keep WebKit from appending an
             extra newline when selecting the whole pane. Carry its end padding past the longest line. */}
         <span className="inline-block w-max min-w-full box-content pe-command-x -me-command-x">
-          {text.trimEnd().split('\n').map((line, index, lines) => <span key={index} className={cn('block last:inline-block', /^(?:> |Done in )/.test(line) && 'text-fg-3')}>
-            {/^\s*✓/.test(line) ? <>{line.slice(0, line.indexOf('✓'))}<span className="text-ok">✓</span>{line.slice(line.indexOf('✓') + 1)}</> : line}{index < lines.length - 1 ? '\n' : ''}
-          </span>)}
+          {lines}
         </span>
       </OutputPane>}
     </div>
   );
+}
+
+// Keep npm banners and leading checkmarks styled. Plain preformatted lines can share a single
+// block, avoiding thousands of elements on the first frame of a long command's reveal.
+const banner = /^(?:> |Done in )/;
+const passed = /^\s*✓/;
+function terminalLines(text: string, byLine: boolean) {
+  const lines = text.trimEnd().split('\n');
+  const out: ReactNode[] = [];
+  for (let i = 0; i < lines.length;) {
+    const start = i;
+    const line = lines[i++]!;
+    const muted = banner.test(line);
+    let content: ReactNode = line;
+    if (passed.test(line)) {
+      const check = line.indexOf('✓');
+      content = <>{line.slice(0, check)}<span className="text-ok">✓</span>{line.slice(check + 1)}</>;
+    } else if (!byLine && !muted) {
+      while (i < lines.length && !banner.test(lines[i]!) && !passed.test(lines[i]!)) i++;
+      if (i > start + 1) content = lines.slice(start, i).join('\n');
+    }
+    out.push(<span key={start} className={cn('block last:inline-block', muted && 'text-fg-3')}>
+      {content}{i < lines.length ? '\n' : ''}
+    </span>);
+  }
+  return out;
 }
 
 // Format compact JSON objects and arrays as plain 2-space indented monochrome text; leaves other text untouched.
@@ -123,28 +155,35 @@ export function OutputPane({ text, follow, label, copyLabel, className, prose = 
     if (el && follow && pinned.current) el.scrollTop = el.scrollHeight;
   }, [text, follow]);
   const Pane = prose ? 'div' : 'pre';
-  return (
-    <div className="relative min-w-0">
-      {copyLabel && <OutputCopy text={text} label={copyLabel} />}
-      <Pane
-        ref={setRef}
-        tabIndex={0}
-        aria-label={label}
-        onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
-        className={cn('scroll-fade scroll-thin m-0 max-h-code-output overflow-auto px-command-x py-command-y [overflow-anchor:none]',
-          prose ? 'min-w-0' : 'font-mono text-mono text-fg-2', className)}
-      >
-        {children}
-      </Pane>
-    </div>
+  const pane = (
+    <Pane
+      ref={setRef}
+      tabIndex={0}
+      aria-label={label}
+      onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
+      className={cn('scroll-fade scroll-thin m-0 max-h-code-output overflow-auto px-command-x py-command-y [overflow-anchor:none]',
+        prose ? 'min-w-0' : 'font-mono text-mono text-fg-2', className)}
+    >
+      {children}
+    </Pane>
   );
+  // Only allocate a positioning wrapper when OutputCopy is actually mounted on this pane.
+  return copyLabel ? (
+    <div className="relative min-w-0">
+      <OutputCopy text={text} label={copyLabel} />
+      {pane}
+    </div>
+  ) : pane;
 }
 
 interface PromptEntry {
   wrap: HTMLElement;
   live: HTMLElement;
-  probe: HTMLElement;
+  getToggle: () => HTMLButtonElement | null;
   command: string;
+  // Separate first-mount measurement from resize re-measurement so a rapid second drag never
+  // bypasses drag deferral or per-frame probe budgets.
+  measured: boolean;
   width: number;
   cut: number;
   expanded: boolean;
@@ -173,6 +212,12 @@ export function fitsSingleLineFast(command: string, width: number, fontSize: num
 const promptEntries = new WeakMap<Element, PromptEntry>();
 let promptResizeObserver: ResizeObserver | undefined;
 let observingPrompt = false;
+// Overflowing commands resized during an active splitter drag or a large post-drag unfreeze batch wait here
+// and drain under a small per-frame time budget so probe binary-search never stalls a drag or release frame.
+const deferredPrompts = new Set<PromptEntry>();
+let deferredPromptFrame = 0;
+let subscribedPromptEnd = false;
+const PROMPT_BUDGET_MS = 3.5;
 
 function readPromptMetrics(el: HTMLElement): PromptStyleMetrics {
   const style = getComputedStyle(el);
@@ -183,10 +228,130 @@ function readPromptMetrics(el: HTMLElement): PromptStyleMetrics {
   };
 }
 
+function rescuePromptFocus(item: PromptEntry, nextCut: number) {
+  if (nextCut < item.command.length || typeof document === 'undefined') return;
+  const toggle = item.getToggle();
+  if (!toggle || document.activeElement !== toggle) return;
+  // Move focus to the owning tool disclosure trigger (or thread scroller) before the chevron button unmounts.
+  const fallback = item.wrap.closest('.action-details')?.querySelector<HTMLElement>(':scope > button, :scope > div > button')
+    ?? item.wrap.closest<HTMLElement>('[data-thread], [data-subagent-thread]');
+  fallback?.focus({ preventScroll: true });
+}
+
+function commitPromptUpdates(
+  updates: readonly { item: PromptEntry; next: number; initial: boolean }[],
+  sync: boolean,
+) {
+  if (!updates.length) return;
+  const resizedWraps: Element[] = [];
+  for (const { item, next, initial } of updates) {
+    rescuePromptFocus(item, next);
+    if (!initial) resizedWraps.push(item.wrap);
+  }
+  if (resizedWraps.length) notifyScrollerRewrap(resizedWraps);
+  const commit = () => {
+    for (const { item, next } of updates) {
+      item.cut = next;
+      item.setCut(next);
+    }
+  };
+  if (sync) flushSync(commit);
+  else commit();
+  // Compensate reading anchors pre-paint whenever a resize cut changes line count above the reader.
+  if (resizedWraps.length) reanchorScrollers(resizedWraps);
+}
+
+// Reuse one transient probe element across all CommandPrompt measurements instead of keeping a permanently
+// mounted position:absolute RenderLayer inside every open command card.
+let sharedProbeEl: HTMLDivElement | undefined;
+function measureWithTransientProbe(
+  wrap: HTMLElement,
+  command: string,
+  line: number,
+  limit: number,
+  fontSize: number,
+  wholeCheckedOverflow: boolean,
+  knownWidth: number,
+): number {
+  if (!sharedProbeEl) {
+    sharedProbeEl = document.createElement('div');
+    sharedProbeEl.className = 'command-prompt-text command-prompt-probe';
+    sharedProbeEl.setAttribute('aria-hidden', 'true');
+  }
+  const prevPos = wrap.style.position;
+  wrap.style.position = 'relative';
+  wrap.appendChild(sharedProbeEl);
+  try {
+    return fitCommandWithMetrics(sharedProbeEl, command, line, limit, fontSize, wholeCheckedOverflow, knownWidth);
+  } finally {
+    sharedProbeEl.remove();
+    wrap.style.position = prevPos;
+  }
+}
+
+function drainDeferredPrompts() {
+  deferredPromptFrame = 0;
+  if (isPaneResizing() || !deferredPrompts.size) return;
+  const metricsByShell = new Map<Element | null, PromptStyleMetrics>();
+  const updates: { item: PromptEntry; next: number; initial: boolean }[] = [];
+  const start = performance.now();
+  let processed = 0;
+
+  for (const item of [...deferredPrompts]) {
+    if (processed > 0 && performance.now() - start >= PROMPT_BUDGET_MS) break;
+    deferredPrompts.delete(item);
+    processed++;
+    if (!item.wrap.isConnected || !item.live.isConnected) continue;
+    const width = item.wrap.clientWidth;
+    if (!(width > 0) || width === item.width) continue;
+    item.measured = true;
+    item.width = width;
+    const shell = item.live.closest('.acp-shell');
+    let metrics = metricsByShell.get(shell);
+    if (!metrics) {
+      metrics = readPromptMetrics(item.live);
+      metricsByShell.set(shell, metrics);
+    }
+    const { line, limit, fontSize } = metrics;
+    if (!(line > 0) || !Number.isFinite(limit) || fitsSingleLineFast(item.command, width, fontSize, limit)) {
+      if (item.cut !== item.command.length) updates.push({ item, next: item.command.length, initial: false });
+      continue;
+    }
+    const unclipped = item.cut >= item.command.length;
+    if (!item.live.style.height && (unclipped || item.expanded)) {
+      if (Math.round(item.live.offsetHeight / line) <= limit) {
+        if (!unclipped) updates.push({ item, next: item.command.length, initial: false });
+        continue;
+      }
+      const next = measureWithTransientProbe(item.wrap, item.command, line, limit, fontSize, unclipped, width);
+      if (next !== item.cut) updates.push({ item, next, initial: false });
+    } else {
+      const next = measureWithTransientProbe(item.wrap, item.command, line, limit, fontSize, false, width);
+      if (next !== item.cut) updates.push({ item, next, initial: false });
+    }
+  }
+
+  commitPromptUpdates(updates, true);
+  if (deferredPrompts.size && typeof requestAnimationFrame === 'function') {
+    deferredPromptFrame = requestAnimationFrame(drainDeferredPrompts);
+  }
+}
+
+function scheduleDeferredPrompts() {
+  if (deferredPromptFrame || !deferredPrompts.size || isPaneResizing()) return;
+  if (typeof requestAnimationFrame === 'function') {
+    deferredPromptFrame = requestAnimationFrame(drainDeferredPrompts);
+  } else {
+    drainDeferredPrompts();
+  }
+}
+
 function flushPromptResizeBatch(entries: readonly ResizeObserverEntry[]) {
+  const resizing = isPaneResizing();
   const metricsByShell = new Map<Element | null, PromptStyleMetrics>();
   const needsProbe: { item: PromptEntry; metrics: PromptStyleMetrics; wholeCheckedOverflow: boolean }[] = [];
-  const updates: { item: PromptEntry; next: number }[] = [];
+  const updates: { item: PromptEntry; next: number; initial: boolean }[] = [];
+  let deferredAny = false;
 
   // Phase 1: pure reads across all dirty entries before any probe DOM mutation.
   for (const entry of entries) {
@@ -194,6 +359,19 @@ function flushPromptResizeBatch(entries: readonly ResizeObserverEntry[]) {
     if (!item) continue;
     const width = entry.contentRect.width;
     if (!(width > 0) || width === item.width) continue;
+    const initial = !item.measured;
+    // Defer every resize of an already-mounted command out of deep ResizeObserver into rAF (drainDeferredPrompts):
+    // 1) During an active splitter drag, avoids binary-search probe layouts and flushSync on drag frames.
+    // 2) After drag/unfreeze, running flushSync inside a deep ResizeObserver shrinks height below ancestor
+    //    [data-thread-body]'s lastReportedSize while the spec depth rule blocks ancestor RO delivery until
+    //    the next frame, poisoning WebKit's body RO state and causing 1-line vertical bounces on subsequent frames.
+    if (!initial) {
+      deferredPrompts.add(item);
+      deferredAny = true;
+      continue;
+    }
+    deferredPrompts.delete(item);
+    item.measured = true;
     item.width = width;
     const shell = item.live.closest('.acp-shell');
     let metrics = metricsByShell.get(shell);
@@ -203,17 +381,17 @@ function flushPromptResizeBatch(entries: readonly ResizeObserverEntry[]) {
     }
     const { line, limit, fontSize } = metrics;
     if (!(line > 0) || !Number.isFinite(limit)) {
-      if (item.cut !== item.command.length) updates.push({ item, next: item.command.length });
+      if (item.cut !== item.command.length) updates.push({ item, next: item.command.length, initial: true });
       continue;
     }
     if (fitsSingleLineFast(item.command, width, fontSize, limit)) {
-      if (item.cut !== item.command.length) updates.push({ item, next: item.command.length });
+      if (item.cut !== item.command.length) updates.push({ item, next: item.command.length, initial: true });
       continue;
     }
     const unclipped = item.cut >= item.command.length;
     if (!item.live.style.height && (unclipped || item.expanded)) {
       if (Math.round(item.live.offsetHeight / line) <= limit) {
-        if (!unclipped) updates.push({ item, next: item.command.length });
+        if (!unclipped) updates.push({ item, next: item.command.length, initial: true });
         continue;
       }
       needsProbe.push({ item, metrics, wholeCheckedOverflow: unclipped });
@@ -222,32 +400,30 @@ function flushPromptResizeBatch(entries: readonly ResizeObserverEntry[]) {
     needsProbe.push({ item, metrics, wholeCheckedOverflow: false });
   }
 
-  // Phase 2: isolate probe binary-search mutations to genuinely overflowing / previously clipped commands.
+  // Phase 2: initial mounts always complete before paint so newly opened commands never flash unclipped.
   for (const { item, metrics, wholeCheckedOverflow } of needsProbe) {
-    const next = fitCommandWithMetrics(item.probe, item.command, metrics.line, metrics.limit, metrics.fontSize, wholeCheckedOverflow, item.width);
-    if (next !== item.cut) updates.push({ item, next });
+    const next = measureWithTransientProbe(item.wrap, item.command, metrics.line, metrics.limit, metrics.fontSize, wholeCheckedOverflow, item.width);
+    if (next !== item.cut) updates.push({ item, next, initial: true });
   }
+  if (deferredAny && !resizing) scheduleDeferredPrompts();
 
-  // Phase 3: apply changed cuts synchronously before paint (guarding against synchronous mock RO during observe()).
-  if (!updates.length) return;
-  const commit = () => {
-    for (const { item, next } of updates) {
-      item.cut = next;
-      item.setCut(next);
-    }
-  };
-  if (observingPrompt) commit();
-  else flushSync(commit);
+  // Phase 3: apply initial cuts synchronously before paint (guarding against synchronous mock RO during observe()).
+  commitPromptUpdates(updates, !observingPrompt);
 }
 
 function observePromptResize(el: Element, entry: PromptEntry): () => void {
   if (typeof ResizeObserver === 'undefined') return () => {};
   promptEntries.set(el, entry);
   promptResizeObserver ??= new ResizeObserver(flushPromptResizeBatch);
+  if (!subscribedPromptEnd) {
+    subscribedPromptEnd = true;
+    onPaneResizeEnd(scheduleDeferredPrompts);
+  }
   observingPrompt = true;
   try { promptResizeObserver.observe(el); }
   finally { observingPrompt = false; }
   return () => {
+    deferredPrompts.delete(entry);
     if (promptEntries.get(el) === entry) promptEntries.delete(el);
     promptResizeObserver?.unobserve(el);
   };
@@ -261,7 +437,7 @@ function CommandPrompt({ command }: { command: string }) {
   // Characters shown while collapsed; the whole command when it fits
   const [cut, setCut] = useState(command.length);
   const ref = useRef<HTMLDivElement>(null);
-  const probe = useRef<HTMLDivElement>(null);
+  const toggleBtn = useRef<HTMLButtonElement>(null);
   const from = useRef<number | null>(null);
   const entryRef = useRef<PromptEntry | undefined>(undefined);
   if (entryRef.current) {
@@ -271,13 +447,20 @@ function CommandPrompt({ command }: { command: string }) {
   useLayoutEffect(() => {
     const live = ref.current;
     const wrap = live?.parentElement;
-    const el = probe.current;
-    if (!live || !wrap || !el) return;
+    if (!live || !wrap) return;
     if (typeof ResizeObserver === 'undefined') {
-      if (wrap.clientWidth) setCut(fitCommand(el, command, live, cut >= command.length, expanded));
+      if (wrap.clientWidth) {
+        const metrics = readPromptMetrics(live);
+        if (metrics.line > 0 && Number.isFinite(metrics.limit)) {
+          setCut(measureWithTransientProbe(wrap, command, metrics.line, metrics.limit, metrics.fontSize, false, wrap.clientWidth));
+        }
+      }
       return;
     }
-    const entry: PromptEntry = { wrap, live, probe: el, command, width: -1, cut, expanded, setCut };
+    const entry: PromptEntry = {
+      wrap, live, getToggle: () => toggleBtn.current,
+      command, measured: false, width: -1, cut, expanded, setCut,
+    };
     entryRef.current = entry;
     const unobserve = observePromptResize(wrap, entry);
     return () => {
@@ -307,16 +490,15 @@ function CommandPrompt({ command }: { command: string }) {
   const label = expanded ? t('code.commandCollapse') : t('code.commandExpand');
   return (
     <div className="command-prompt px-command-x pt-command-y font-mono text-mono text-fg-3 last:pb-command-y">
-      <div className="relative min-w-0">
+      <div className="min-w-0">
         <div ref={ref} className="command-prompt-text"
           onTransitionEnd={e => { if (e.target === e.currentTarget) e.currentTarget.style.height = ''; }}>
           <span className="select-none" aria-hidden="true">$ </span>{shown}
-          {clipped && <button type="button" aria-expanded={expanded} title={label} aria-label={label} onClick={toggle}
+          {clipped && <button ref={toggleBtn} type="button" aria-expanded={expanded} title={label} aria-label={label} onClick={toggle}
             className="command-prompt-toggle ml-gap-half inline-flex align-middle">
             <ChevronDown className="command-prompt-chevron size-3" strokeWidth={1.75} data-open={expanded || undefined} />
           </button>}
         </div>
-        <div ref={probe} className="command-prompt-text command-prompt-probe" aria-hidden="true" />
       </div>
     </div>
   );
