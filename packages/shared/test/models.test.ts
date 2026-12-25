@@ -308,6 +308,13 @@ describe('modelBrand', () => {
     expect(modelBrand('veo-3.1-generate-preview')).toBe('google');
     expect(modelBrand('ernie-4.5-turbo')).toBe('wenxin');
     expect(modelBrand('ring-flash-2.0')).toBe('antgroup');
+    expect(modelBrand('Agent-Venus-125BA6B')).toBe('antgroup');
+    expect(modelBrand('Agent-Venus-35BA3B')).toBe('antgroup');
+    expect(modelBrand('UI-Venus-2-9B')).toBe('antgroup');
+    expect(modelBrand('Realtime-Venus')).toBe('antgroup');
+    expect(modelBrand('Ming-Omni')).toBe('antgroup');
+    expect(modelBrand('ming-flash-omni-preview')).toBe('antgroup');
+    expect(modelBrand('inclusionAI/Agent-Venus-125BA6B')).toBe('antgroup');
     expect(modelBrand('hunyuan-t1')).toBe('hunyuan');
     expect(modelBrand('hy4')).toBe('hunyuan');
     expect(modelBrand('hy-2.0-instruct')).toBe('hunyuan');
@@ -371,6 +378,7 @@ describe('brandColor', () => {
     expect(brandColor('meta')).toBe('#0081FB');
     // llama resolves to its own brand key (it only borrows the Meta mark), so it needs the entry too
     expect(brandColor('llama')).toBe('#0081FB');
+    expect(brandColor('antgroup')).toBe('#1677FF');
     expect(brandColor('unknown')).toBeUndefined();
   });
 });

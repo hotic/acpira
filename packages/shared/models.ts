@@ -340,8 +340,8 @@ const BRAND: [RegExp, string][] = [
   [/\barcee\b|\btrinity(?![a-z])|\bvirtuoso(?![a-z])/, 'arcee'],
   [/\bkat(?![a-z])|\bkwaipilot\b/, 'kwaipilot'],
   [/\blongcat(?![a-z])/, 'longcat'],
-  // Ant Group's Ling / Ring lines ("ling-1t", "ring-flash-2.0")
-  [/\b(?:ling|ring)[- ]?(?:\d|flash|mini|lite|plus)|\binclusionai\b/, 'antgroup'],
+  // Ant Group / inclusionAI lines ("ling-1t", "ring-flash-2.0", "ming-omni", "Agent-Venus-125BA6B", "UI-Venus-2-9B")
+  [/\b(?:ling|ring|ming)[- ]?(?:\d|flash|mini|lite|plus|omni|image)|\b(?:agent|ui|realtime)[- ]?venus(?![a-z])|\binclusionai\b/, 'antgroup'],
   [/\bsolar(?![a-z])|\bupstage\b/, 'upstage'],
   [/\breka(?![a-z])/, 'reka'],
   [/\bfalcon(?![a-z])/, 'tii'],
@@ -384,7 +384,7 @@ const BRAND_COLOR: Record<string, string> = {
   claude: '#D97757', openai: '#10A37F', gemini: '#3186FF', zhipu: '#3859FF', nvidia: '#74B71B', perplexity: '#22B8CD', deepseek: '#4D6BFE', qwen: '#615CED',
   mistral: '#FA520F', minimax: '#F23F5D', cloudflare: '#F38020', ai21: '#E91E63', microsoft: '#00A4EF',
   wenxin: '#167ADF', stepfun: '#005AFF', baichuan: '#FF6933', ibm: '#0F62FE', meta: '#0081FB', llama: '#0081FB',
-  arcee: '#008C8C', upstage: '#908AF9', dbrx: '#EE3D2C',
+  antgroup: '#1677FF', arcee: '#008C8C', upstage: '#908AF9', dbrx: '#EE3D2C',
 };
 
 export function brandColor(brand: string | undefined): string | undefined {

@@ -1606,7 +1606,7 @@
    "longcat"
   ],
   [
-   "\\b(?:ling|ring)[- ]?(?:\\d|flash|mini|lite|plus)|\\binclusionai\\b",
+   "\\b(?:ling|ring|ming)[- ]?(?:\\d|flash|mini|lite|plus|omni|image)|\\b(?:agent|ui|realtime)[- ]?venus(?![a-z])|\\binclusionai\\b",
    "antgroup"
   ],
   [
@@ -1663,6 +1663,7 @@
   "ibm": "0f62fe",
   "meta": "0081fb",
   "llama": "0081fb",
+  "antgroup": "1677ff",
   "arcee": "008c8c",
   "upstage": "908af9",
   "dbrx": "ee3d2c"
