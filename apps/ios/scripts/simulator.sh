@@ -2,7 +2,8 @@
 #
 # Parallel sessions share one device. A lock serialises the scripts (build, install, launch, capture), so one
 # session's launch never kills another's app mid-shot and nobody needs a device of their own. A device a script
-# booted is shut down once no script has used it for ACPIRA_SIM_IDLE seconds (default 600; 0 keeps it booted),
+# booted is shut down once no script has used it for ACPIRA_SIM_IDLE seconds (default 60; 0 keeps it booted;
+# ACPIRA_SIM_SHUTDOWN_NOW=1 shuts it down immediately on release),
 # so a few shots in a row reuse the booted device; a device booted by hand is left alone.
 #
 # The scripts default to a device of their own (`sim_default`, an iPhone 18 Pro named "Acpira Scripts", created on
@@ -84,9 +85,21 @@ sim_acquire() {
 }
 
 sim_release() {
-  local key idle="${ACPIRA_SIM_IDLE:-600}"
+  local key idle="${ACPIRA_SIM_IDLE:-60}"
   key="$(sim_key "$sim_name")"
+  if [ -n "${sim_boot_pid:-}" ]; then
+    kill "$sim_boot_pid" 2>/dev/null || true
+    wait "$sim_boot_pid" 2>/dev/null || true
+    sim_boot_pid=""
+  fi
   touch "$sim_state/$key.used"
+  # One-shot scripts like check.sh opt into immediate shutdown while still holding the lock
+  if [ "${ACPIRA_SIM_SHUTDOWN_NOW:-0}" = 1 ] && [ "$idle" != 0 ] && [ -e "$sim_state/$key.ours" ]; then
+    xcrun simctl shutdown "$sim_name" >/dev/null 2>&1 || true
+    rm -f "$sim_state/$key.ours"
+    rm -rf "$sim_lock"
+    return 0
+  fi
   rm -rf "$sim_lock"
   { [ "$idle" -gt 0 ] && [ -e "$sim_state/$key.ours" ]; } || return 0
   # Detached reaper: after the idle time it takes the lock and shuts the device down,

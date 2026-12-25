@@ -54,12 +54,14 @@ fi
 results() { [ -n "${ACPIRA_RESULTS:-}" ] && rm -rf "$ACPIRA_RESULTS/$1.xcresult" && echo -resultBundlePath "$ACPIRA_RESULTS/$1.xcresult" || true; }
 [ -z "${ACPIRA_RESULTS:-}" ] || mkdir -p "$ACPIRA_RESULTS"
 
-boot_pid=""
+sim_boot_pid=""
 if [ "$fast" != 1 ]; then
+  # Shut down a script-booted simulator as soon as check.sh exits (cold boot overlaps with macOS swift test)
+  export ACPIRA_SIM_SHUTDOWN_NOW="${ACPIRA_SIM_SHUTDOWN_NOW:-1}"
   sim_acquire "$sim"
   # Overlap simulator boot with the macOS swift test run so a cold simulator adds less wall time
   xcrun simctl bootstatus "$sim" -b >/dev/null &
-  boot_pid=$!
+  sim_boot_pid=$!
 fi
 
 echo "== AcpiraKit on macOS"
@@ -71,7 +73,8 @@ if [ "$fast" = 1 ]; then
   exit 0
 fi
 
-wait "$boot_pid"
+wait "$sim_boot_pid"
+sim_boot_pid=""
 
 echo "== Acpira + AcpiraKit on $sim ($scheme)"
 # SwiftTerm's build-tool plugin (its version stamp) is never trusted in Xcode on a fresh checkout or machine, and
