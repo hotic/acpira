@@ -6,8 +6,6 @@ import { t } from '../i18n';
 import type { SettingsHandlers } from './SettingsShell';
 import type { ProvidersState } from './ProvidersSection';
 
-const GOOGLE = 'https://generativelanguage.googleapis.com';
-const DEFAULTS: Record<DecisionProtocol, string> = { systemone: 'clef-2', 'gemini-decisions': 'gemini-decision-2' };
 let probeSeq = 0;
 
 function origin(raw?: string) {
@@ -16,12 +14,11 @@ function origin(raw?: string) {
 function isLoopback(raw?: string) {
   try { return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(new URL(raw ?? '').hostname); } catch { return false; }
 }
-const autoKey = (provider: string, protocol: DecisionProtocol, id: string) => `auto:${provider}:${protocol}:${id}`;
+const modelKey = (protocol: DecisionProtocol, id: string) => `${protocol}:${id}`;
 
 export function DecisionModelFields({ view, saved, probes, on }: { view: ProvidersView; saved: ProvidersView; probes?: ProvidersState['probes']; on: SettingsHandlers }) {
   const cfg = view.decisionModel ?? { enabled: false };
   const [draft, setDraft] = useState<DecisionEndpoint>();
-  const [customMode, setCustomMode] = useState(false);
   const [probeId, setProbeId] = useState('');
   const lastSig = useRef('');
   const ep = draft ?? (cfg.enabled ? cfg.primary : undefined);
@@ -41,91 +38,87 @@ export function DecisionModelFields({ view, saved, probes, on }: { view: Provide
   const discovered: DecisionOption[] = outcome?.kind === 'decisionModels' ? outcome.models : [];
 
   const write = (next: DecisionEndpoint | null, key?: string) => {
-    const incomplete = next && next.via === undefined && !origin(next.baseUrl);
+    const incomplete = next && (!next.model.trim() || (next.via === undefined && !origin(next.baseUrl)));
     setDraft(incomplete && next ? next : undefined);
     const config = next ? { ...cfg, enabled: !incomplete, primary: incomplete ? null : next } : { ...cfg, enabled: false };
     on.providerAction?.({ kind: 'decisionModel', config, ...(key ? { keys: { primary: key } } : {}) }, true);
   };
 
-  const official = !!ep && ep.protocol === 'gemini-decisions' && origin(ep.baseUrl) === GOOGLE;
-  const savedViaKey = ep?.via ? autoKey(ep.via, ep.protocol, ep.model) : undefined;
-  const pickValue = !ep ? 'off' : customMode ? 'custom' : official ? 'google' : savedViaKey ?? 'custom';
-
-  const sourceName = (id: string) => view.providers.find(p => p.id === id)?.name?.trim() || id;
-  const labels = discovered.map(m => m.name?.trim() || m.id);
-  const autoOptions: Option<string>[] = discovered.map((m, i) => ({
-    value: autoKey(m.provider, m.protocol, m.id),
-    label: labels[i]!,
-    ...(labels.indexOf(labels[i]!) !== labels.lastIndexOf(labels[i]!) ? { description: sourceName(m.provider) } : {}),
-    hint: `${sourceName(m.provider)} · ${m.id}`,
-  }));
-  // Keep an already-saved gateway pick visible before the background probe completes (or offline)
-  if (savedViaKey && !autoOptions.some(o => o.value === savedViaKey)) {
-    autoOptions.unshift({ value: savedViaKey, label: ep!.model, hint: `${sourceName(ep!.via!)} · ${ep!.model}` });
-  }
-  const mainOptions: Option<string>[] = [
+  // Row 1 chooses strictly where calls go: off, an existing model source, or a custom URL
+  const channel = !ep ? 'off' : ep.via ? `via:${ep.via}` : 'custom';
+  const channelOptions: Option<string>[] = [
     { value: 'off', label: t('settings.agent.fastModel.off') },
-    ...autoOptions,
-    { value: 'google', label: t('decision.google') },
-    { value: 'custom', label: t('decision.customOption') },
+    ...sources.map(p => ({ value: `via:${p.id}`, label: p.name?.trim() || p.id })),
   ];
+  if (ep?.via && !sources.some(p => p.id === ep.via)) {
+    const savedSource = view.providers.find(p => p.id === ep.via);
+    channelOptions.push({ value: `via:${ep.via}`, label: savedSource?.name?.trim() || ep.via });
+  }
+  channelOptions.push({ value: 'custom', label: t('decision.custom') });
 
-  const onPickMain = (value: string) => {
-    if (value === pickValue) return;
-    if (value === 'off') { setCustomMode(false); return write(null); }
-    if (value === 'google') { setCustomMode(false); return write({ protocol: 'gemini-decisions', model: DEFAULTS['gemini-decisions'], baseUrl: GOOGLE }); }
-    if (value === 'custom') {
-      setCustomMode(true);
-      if (ep && !official) return;
-      const fallback = sources[0] ? { via: sources[0].id } : { baseUrl: '' };
-      return write({ protocol: 'systemone', model: DEFAULTS.systemone, ...fallback });
+  const onPickChannel = (value: string) => {
+    if (value === channel) return;
+    if (value === 'off') return write(null);
+    if (value === 'custom') return write({ protocol: ep?.protocol ?? 'systemone', model: '', baseUrl: '' });
+    if (value.startsWith('via:')) {
+      const id = value.slice(4);
+      const first = discovered.find(m => m.provider === id);
+      return write(first ? { protocol: first.protocol, model: first.id, via: id } : { protocol: 'systemone', model: '', via: id });
     }
-    const found = discovered.find(m => autoKey(m.provider, m.protocol, m.id) === value);
-    if (found) { setCustomMode(false); write({ protocol: found.protocol, model: found.id, via: found.provider }); }
   };
 
-  const inCustom = pickValue === 'custom' && !!ep;
-  const channel = ep?.via ? `via:${ep.via}` : 'custom';
-  const channelOptions = [...sources.map(p => ({ value: `via:${p.id}`, label: p.name || p.id })), { value: 'custom', label: t('decision.custom') }];
-  const setChannel = (value: string) => {
-    if (!ep || value === channel) return;
-    write({ protocol: ep.protocol, model: ep.model, ...(value.startsWith('via:') ? { via: value.slice(4) } : { baseUrl: '' }) });
-  };
-  const setProtocol = (protocol: DecisionProtocol) => {
-    if (!ep || protocol === ep.protocol) return;
-    const model = ep.model === DEFAULTS[ep.protocol] ? DEFAULTS[protocol] : ep.model;
-    write({ ...ep, protocol, model });
+  // Models reported by the selected existing channel via /v1/models api_types
+  const channelModels = ep?.via ? discovered.filter(m => m.provider === ep.via) : [];
+  const waitingProbe = !!ep?.via && !!ep.model && !!probeId && !outcome;
+  const pickFromList = !!ep?.via && (channelModels.length > 0 || waitingProbe);
+  const modelOptions: Option<string>[] = channelModels.map(m => ({
+    value: modelKey(m.protocol, m.id),
+    label: m.name?.trim() || m.id,
+    hint: m.id,
+  }));
+  const currentModelKey = ep?.model ? modelKey(ep.protocol, ep.model) : '';
+  if (pickFromList && ep?.model && !modelOptions.some(o => o.value === currentModelKey)) {
+    modelOptions.unshift({ value: currentModelKey, label: ep.model, hint: ep.model });
+  }
+  if (pickFromList && !ep?.model) {
+    modelOptions.unshift({ value: '', label: t('decision.model.choose') });
+  }
+  const onPickModel = (value: string) => {
+    if (!ep?.via || !value || value === currentModelKey) return;
+    const found = channelModels.find(m => modelKey(m.protocol, m.id) === value);
+    if (found) write({ protocol: found.protocol, model: found.id, via: ep.via });
   };
 
   const bound = origin(ep?.baseUrl);
   const stored = !!bound && bound === origin(saved.decisionModel?.primary?.baseUrl) && !!saved.decisionKeys?.includes('primary');
-  const title = t('decision.title'), modelLabel = t('decision.model'), keyLabel = t('settings.providers.key');
-  const showDetail = pickValue === 'google' || inCustom;
+  const sourceLabel = t('decision.source'), modelLabel = t('decision.model'), keyLabel = t('settings.providers.key');
+  const canSaveKey = !!bound && !!ep?.model.trim();
 
   return <>
-    <Field label={title} desc={t('decision.desc')}>
-      <Select label={title} options={mainOptions} value={pickValue} onChange={onPickMain} />
+    <Field label={sourceLabel} desc={t('decision.source.desc')}>
+      <Select label={sourceLabel} options={channelOptions} value={channel} onChange={onPickChannel} />
     </Field>
-    {showDetail && ep && <>
-      {inCustom && <>
-        <Field label={t('settings.providers.format')} desc={t('decision.format.desc')}>
-          <Select<DecisionProtocol> label={t('settings.providers.format')} value={ep.protocol} onChange={setProtocol}
-            options={[{ value: 'systemone', label: 'System One' }, { value: 'gemini-decisions', label: 'Gemini Decisions' }]} />
-        </Field>
-        <Field label={t('decision.source')} desc={t('decision.source.desc')}>
-          <Select label={t('decision.source')} options={channelOptions} value={channel} onChange={setChannel} />
-        </Field>
-        {!ep.via && <Field label={t('settings.providers.baseUrl')} desc={t('decision.baseUrl.desc')}>
-          <TextBox label={t('settings.providers.baseUrl')} value={ep.baseUrl ?? ''} placeholder="https://example.com"
-            onCommit={v => write({ protocol: ep.protocol, model: ep.model, baseUrl: v.trim() })} />
-        </Field>}
-      </>}
-      {!ep.via && <Field label={keyLabel} desc={<span className="inline-flex items-center gap-1.5"><Dot ok={stored} warn={!stored} />{t(stored ? 'settings.providers.keySaved' : 'settings.providers.noKey')}</span>}>
-        <KeyBox key={bound ?? ''} label={keyLabel} disabled={!bound} placeholder={stored ? t('settings.providers.keyKept') : keyLabel} onSave={key => write(ep, key)} />
-      </Field>}
-      <Field label={modelLabel} desc={t('decision.model.desc', { model: DEFAULTS[ep.protocol] })}>
-        <TextBox key={`${ep.protocol}:${pickValue}`} label={modelLabel} value={ep.model} onCommit={v => write({ ...ep, model: v.trim() || DEFAULTS[ep.protocol] })} />
+    {ep && (pickFromList ? (
+      <Field label={modelLabel} desc={t('decision.model.pickDesc')}>
+        <Select label={modelLabel} options={modelOptions} value={currentModelKey} onChange={onPickModel} />
       </Field>
-    </>}
+    ) : <>
+      <Field label={t('settings.providers.format')} desc={t('decision.format.desc')}>
+        <Select<DecisionProtocol> label={t('settings.providers.format')} value={ep.protocol}
+          onChange={protocol => { if (protocol !== ep.protocol) write({ ...ep, protocol }); }}
+          options={[{ value: 'systemone', label: 'System One' }, { value: 'gemini-decisions', label: 'Gemini Decisions' }]} />
+      </Field>
+      {!ep.via && <Field label={t('settings.providers.baseUrl')} desc={t('decision.baseUrl.desc')}>
+        <TextBox label={t('settings.providers.baseUrl')} value={ep.baseUrl ?? ''} placeholder="https://example.com"
+          onCommit={v => write({ protocol: ep.protocol, model: ep.model, baseUrl: v.trim() })} />
+      </Field>}
+      <Field label={modelLabel} desc={t('decision.model.desc')}>
+        <TextBox key={ep.via ?? 'custom'} label={modelLabel} value={ep.model} placeholder={t('decision.model.placeholder')}
+          onCommit={v => write({ ...ep, model: v.trim() })} />
+      </Field>
+      {!ep.via && <Field label={keyLabel} desc={<span className="inline-flex items-center gap-1.5"><Dot ok={stored} warn={!stored} />{t(stored ? 'settings.providers.keySaved' : 'settings.providers.noKey')}</span>}>
+        <KeyBox key={bound ?? ''} label={keyLabel} disabled={!canSaveKey} placeholder={stored ? t('settings.providers.keyKept') : keyLabel} onSave={key => write(ep, key)} />
+      </Field>}
+    </>)}
   </>;
 }

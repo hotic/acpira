@@ -29,7 +29,6 @@ import {
 } from '../chrome/controls';
 import { NODEJS_DOWNLOAD_URL, NodeInstallDialog } from '../chrome/NodeInstallDialog';
 import type { SettingsEnv, SettingsHandlers } from './SettingsShell';
-import { DecisionModelFields } from './DecisionModelSection';
 import { ProvidersSection, type ProvidersState } from './ProvidersSection';
 import {
   BUILTIN_AGENT_ID, COMPACTION_STRATEGIES, compactionOf, FAST_MODEL_OFF, SCRATCH_PLACES, scratchPlaceOf, usableModels, WEB_SEARCH_BACKENDS, webSearchOf, type CompactionStrategy,
@@ -264,7 +263,6 @@ function BehaviorTab({ state, on }: { state?: ProvidersState; on: SettingsHandle
       <CompactionField view={view} on={on} />
       <WebSearchFields view={view} on={on} />
       <ScratchFolderField view={view} on={on} />
-      {view.decisionKeys && <DecisionModelFields view={view} saved={state.view} probes={state.probes} on={on} />}
     </Group>
     <Section title={t('settings.agent.raw')} desc={t('settings.agent.rawPrompt.desc')}>
       <RawModeField view={view} on={on} />

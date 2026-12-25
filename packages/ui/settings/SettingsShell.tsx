@@ -376,7 +376,7 @@ export function SettingsShell(p: SettingsShellProps) {
                   {page.kind === 'storage' && <StoragePage state={p.storage} agents={p.agents} env={p.env} on={p.on} refresh={storageRefresh} />}
                   {page.kind === 'connections' && access && <RemoteAccessSection view={access} />}
                   {page.kind === 'connections' && <ConnectionsPage env={p.env} projects={p.projects} agents={p.agents} settings={p.settings} on={p.on} remote={remote} />}
-                  {page.kind === 'subagents' && <SubagentsPage page={page} onPage={trail.go} onReplace={trail.replace} settings={p.settings} agents={p.agents} controls={p.controls} shapes={p.modelShapes} on={p.on} />}
+                  {page.kind === 'subagents' && <SubagentsPage page={page} onPage={trail.go} onReplace={trail.replace} settings={p.settings} agents={p.agents} controls={p.controls} shapes={p.modelShapes} providers={p.providers} on={p.on} />}
                   {agent && (() => {
                     const otherInstall = p.installs?.find(i => i.status === 'running' && i.agent !== agent.id);
                     const installingAgent = otherInstall ? (p.agents.find(a => a.id === otherInstall.agent)?.name ?? otherInstall.agent) : undefined;

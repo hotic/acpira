@@ -14,7 +14,9 @@ import { StableText } from '../ui/StableText';
 import { t } from '../i18n';
 import { DangerAction, DialogBody, Field, FormField, FormGrid, FormRows, ItemRow, Note, Section, SectionAction, Select, SettingsDialog, Switch, TextBox } from '../chrome/controls';
 import type { SettingsPage } from './Nav';
+import { DecisionModelFields } from './DecisionModelSection';
 import { modelControlOf, PersonaModel } from './PersonaModel';
+import type { ProvidersState } from './ProvidersSection';
 import type { SettingsHandlers } from './SettingsShell';
 import { orderById, SortableRows } from './SortableRows';
 
@@ -49,13 +51,16 @@ interface PageProps {
   controls: Partial<Record<AgentId, ConfigControl[]>>;
   // Per agent, the parameters each model came with in its sessions: a picked model's own effort levels
   shapes?: Partial<Record<AgentId, ModelShapes>>;
+  // Model sources and decision-model settings (shared across all agents, stored in providers.json)
+  providers?: ProvidersState;
   on: SettingsHandlers;
 }
 
 // Settings → Orchestration: the cross-harness personas any session can summon (`ask_agent`, or `@name` in the composer),
 // then the groups of them one call summons together. Plain lists first; everything about one entry is one click in.
 // Every edit writes the whole list back
-export function SubagentsPage({ page, onPage, onReplace, settings, agents, controls, shapes, on }: PageProps) {
+export function SubagentsPage({ page, onPage, onReplace, settings, agents, controls, shapes, providers, on }: PageProps) {
+  useEffect(() => { if (!providers) on.providers?.(); }, [providers, on]);
   const list = settings.subagents;
   const groups = settings.subagentGroups ?? [];
   const open = page.persona;
@@ -144,6 +149,11 @@ export function SubagentsPage({ page, onPage, onReplace, settings, agents, contr
         />
       )}
     </Section>
+    {providers?.view.decisionKeys && (
+      <Section title={t('decision.title')} desc={t('decision.desc')}>
+        <DecisionModelFields view={{ ...providers.view, ...providers.picks }} saved={providers.view} probes={providers.probes} on={on} />
+      </Section>
+    )}
     {current && <PersonaDialog key={current.id} persona={current} agents={agents} controls={controls[current.agent]} shapes={shapes?.[current.agent]} onClose={close}
       onChange={patch => update(current.id, patch)} onDelete={() => { toList(); save(ordered.filter(p => p.id !== current.id)); }} />}
     {group.current && (() => {

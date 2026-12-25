@@ -57,7 +57,7 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
       const groups = (['general', 'chat', 'sessions', 'panel'] as const).filter(g => visible.some(d => d.group === g));
       return [...groups.map(g => SHORTCUT_GROUP_LABEL[g]), ...visible.map(d => SHORTCUT_LABEL[d.id])];
     }
-    case 'subagents': return ['subagents.page.list', 'subagents.groups.list'];
+    case 'subagents': return ['subagents.page.list', 'subagents.groups.list', 'decision.title'];
     case 'shared': return ['settings.shared.tab.skills', 'settings.shared.tab.mcp', 'settings.shared.tab.prompts'];
     case 'connections': return ['connections.hosts'];
     case 'storage': return ['storage.cleanup'];

@@ -249,39 +249,14 @@ describe('built-in agent model sources', () => {
     providers: state, controls: [],
   }, 'sources'));
 
-  it('shows decision controls only if the engine advertises decision keys', () => {
-    const behavior = (view: ProvidersState['view'], probes?: ProvidersState['probes']) => renderToStaticMarkup(page({
-      agent: builtin, accounts: [], settings: DEFAULT_SETTINGS, env: { home: '/preview', cwd: '/preview/project' }, on: handlers, providers: { view, probes }, controls: [],
+  it('keeps decision model settings out of the built-in agent behavior tab', () => {
+    const markup = renderToStaticMarkup(page({
+      agent: builtin, accounts: [], settings: DEFAULT_SETTINGS, env: { home: '/preview', cwd: '/preview/project' }, on: handlers,
+      providers: { view: { ...state.view, decisionKeys: ['primary'], decisionModel: { enabled: true, primary: { protocol: 'systemone', model: 'm', via: 'deepseek' } } } },
+      controls: [],
     }, 'behavior'));
-    expect(behavior(state.view)).not.toContain(t('decision.title'));
-    const field = (label: string) => `aria-label="${label}"`;
-    const off = behavior({ ...state.view, decisionKeys: [] });
-    expect(off).toContain(field(t('decision.title')));
-    expect(off).toContain(t('decision.desc'));
-    expect(off).not.toContain(field(t('decision.source')));
-    expect(off).not.toContain(field(t('decision.model')));
-    const active = (primary: NonNullable<NonNullable<ProvidersState['view']['decisionModel']>['primary']>, probes?: ProvidersState['probes']) => behavior({
-      ...state.view, decisionKeys: ['primary'], decisionModel: { enabled: true, primary },
-    }, probes);
-    // An auto-detected or saved gateway pick collapses to one row, just like the fast model picker
-    const via = active({ protocol: 'systemone', model: 'clef-2', via: 'deepseek' }, {
-      d: { kind: 'decisionModels', models: [{ provider: 'deepseek', protocol: 'systemone', id: 'clef-2', name: 'Clef 2' }] },
-    });
-    expect(via).toContain('Clef 2');
-    expect(via).not.toContain(field(t('decision.source')));
-    expect(via).not.toContain(field(t('decision.model')));
-    expect(via).not.toContain(field(t('settings.providers.key')));
-    const official = active({ protocol: 'gemini-decisions', model: 'gemini-decision-2', baseUrl: 'https://generativelanguage.googleapis.com' });
-    expect(official).toContain(t('decision.google'));
-    expect(official).toContain(field(t('settings.providers.key')));
-    expect(official).toContain('value="gemini-decision-2"');
-    expect(official).not.toContain(field(t('settings.providers.baseUrl')));
-    const custom = active({ protocol: 'systemone', model: 'fixture', baseUrl: 'https://example.com' });
-    expect(custom).toContain(field(t('settings.providers.format')));
-    expect(custom).toContain(field(t('decision.source')));
-    expect(custom).toContain(field(t('settings.providers.baseUrl')));
-    expect(custom).toContain(field(t('settings.providers.key')));
-    expect(custom).not.toContain('data-settings-dialog');
+    expect(markup).not.toContain(t('decision.title'));
+    expect(markup).not.toContain(`aria-label="${t('decision.source')}"`);
   });
 
   it('groups the models under their sources instead of the generic model list', () => {

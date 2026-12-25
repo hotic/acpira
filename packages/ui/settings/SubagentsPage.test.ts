@@ -1,9 +1,12 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import type { ProvidersView, ProviderView } from '@acpira/shared/providers';
 import { DEFAULT_SETTINGS } from '@acpira/shared/settings';
 import type { SubagentGroup, SubagentPersona } from '@acpira/shared/subagents';
 import type { AgentInfo } from '@acpira/shared/transcript';
+import { t } from '../i18n';
+import type { ProvidersState } from './ProvidersSection';
 import { SubagentsPage } from './SubagentsPage';
 import type { SettingsPage } from './Nav';
 import type { SettingsHandlers } from './SettingsShell';
@@ -37,7 +40,7 @@ const handlers: SettingsHandlers = {
   openExternal: vi.fn(),
 };
 
-function renderPage(subagents: SubagentPersona[], subagentGroups: SubagentGroup[] = [], page: Extract<SettingsPage, { kind: 'subagents' }> = { kind: 'subagents' }) {
+function renderPage(subagents: SubagentPersona[], subagentGroups: SubagentGroup[] = [], page: Extract<SettingsPage, { kind: 'subagents' }> = { kind: 'subagents' }, providers?: ProvidersState) {
   return renderToStaticMarkup(createElement(SubagentsPage, {
     page,
     onPage: vi.fn(),
@@ -45,6 +48,7 @@ function renderPage(subagents: SubagentPersona[], subagentGroups: SubagentGroup[
     settings: { ...DEFAULT_SETTINGS, subagents, subagentGroups },
     agents,
     controls: {},
+    providers,
     on: handlers,
   }));
 }
@@ -86,3 +90,49 @@ describe('SubagentsPage reorder', () => {
     expect(orderById(list, ['c', 'missing', 'a']).map(p => p.id)).toEqual(['c', 'a', 'b']);
   });
 });
+
+describe('SubagentsPage decision model section', () => {
+  const sources: ProviderView[] = [
+    { id: 'gateway', name: 'Gateway', preset: 'custom', format: 'openai-chat', baseUrl: 'https://example.com/v1', fullUrl: false, enabled: true, hasKey: true, models: [] },
+  ];
+  const baseView: ProvidersView = { providers: sources, families: [] };
+  const field = (label: string) => `aria-label="${label}"`;
+
+  it('shows the decision section only when the engine advertises decision keys', () => {
+    expect(renderPage([], [], { kind: 'subagents' }, { view: baseView })).not.toContain(t('decision.title'));
+    const off = renderPage([], [], { kind: 'subagents' }, { view: { ...baseView, decisionKeys: [] } });
+    expect(off).toContain(t('decision.title'));
+    expect(off).toContain(field(t('decision.source')));
+    expect(off).not.toContain(field(t('settings.providers.format')));
+    expect(off).not.toContain(field(t('decision.model')));
+  });
+
+  it('uses auto-discovered channel models or falls back to manual fields without hardcoded defaults', () => {
+    const active = (primary: NonNullable<NonNullable<ProvidersView['decisionModel']>['primary']>, probes?: ProvidersState['probes']) =>
+      renderPage([], [], { kind: 'subagents' }, { view: { ...baseView, decisionKeys: ['primary'], decisionModel: { enabled: true, primary } }, probes });
+    const viaAuto = active({ protocol: 'systemone', model: 'clef-2', via: 'gateway' }, {
+      d: { kind: 'decisionModels', models: [{ provider: 'gateway', protocol: 'systemone', id: 'clef-2', name: 'Clef 2' }] },
+    });
+    expect(viaAuto).toContain('Gateway');
+    expect(viaAuto).toContain('Clef 2');
+    expect(viaAuto).toContain(field(t('decision.model')));
+    expect(viaAuto).not.toContain(field(t('settings.providers.format')));
+    expect(viaAuto).not.toContain(field(t('settings.providers.baseUrl')));
+    expect(viaAuto).not.toContain(field(t('settings.providers.key')));
+
+    const viaManual = active({ protocol: 'systemone', model: 'fixture', via: 'gateway' });
+    expect(viaManual).toContain(field(t('settings.providers.format')));
+    expect(viaManual).toContain(field(t('decision.model')));
+    expect(viaManual).not.toContain(field(t('settings.providers.baseUrl')));
+    expect(viaManual).not.toContain(field(t('settings.providers.key')));
+
+    const custom = active({ protocol: 'gemini-decisions', model: 'fixture', baseUrl: 'https://example.com' });
+    expect(custom).toContain(t('decision.custom'));
+    expect(custom).toContain(field(t('settings.providers.format')));
+    expect(custom).toContain(field(t('settings.providers.baseUrl')));
+    expect(custom).toContain(field(t('decision.model')));
+    expect(custom).toContain(field(t('settings.providers.key')));
+    expect(custom).not.toContain('clef-2');
+  });
+});
+
