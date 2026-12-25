@@ -155,9 +155,9 @@ export function handoffToAgent(sessionId: string, prompt: string) {
 // WebKit re-runs interleaved container-query style and layout across the entire subtree on every 1px drag step.
 export function observeScmWidthTiers(el: HTMLElement): () => void {
   if (typeof ResizeObserver === 'undefined') return () => {};
-  const toggle = (name: string, on: boolean) => { if (el.hasAttribute(name) !== on) el.toggleAttribute(name, on); };
-  const apply = (outerWidth: number) => {
-    if (outerWidth <= 0) return;
+  let metrics: { rem: number; padX: number } | undefined;
+  let lastWidth = 0;
+  const readMetrics = () => {
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const sample = el.querySelector<HTMLElement>('[data-section]') ?? (el.firstElementChild as HTMLElement | null);
     let padX = 0;
@@ -165,13 +165,33 @@ export function observeScmWidthTiers(el: HTMLElement): () => void {
       const style = getComputedStyle(sample);
       padX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
     }
+    return (metrics = { rem, padX });
+  };
+  const toggle = (name: string, on: boolean) => { if (el.hasAttribute(name) !== on) el.toggleAttribute(name, on); };
+  const apply = (outerWidth: number) => {
+    if (outerWidth <= 0) return;
+    lastWidth = outerWidth;
+    const { rem, padX } = metrics ?? readMetrics();
     const innerRem = Math.max(0, outerWidth - padX) / rem;
     toggle('data-scm-xs', innerRem < 12.5);
     toggle('data-scm-narrow', innerRem < 15);
     toggle('data-scm-compact', innerRem < 16);
     toggle('data-scm-no-dir', innerRem < 24);
   };
+  const invalidate = () => {
+    metrics = undefined;
+    if (lastWidth > 0) apply(lastWidth);
+  };
   const observer = new ResizeObserver(entries => apply(entries[0]?.contentRect.width ?? el.clientWidth));
   observer.observe(el);
-  return () => observer.disconnect();
+  const shell = el.closest('.acp-shell');
+  const styleWatch = typeof MutationObserver !== 'undefined' ? new MutationObserver(invalidate) : null;
+  if (styleWatch) {
+    styleWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+    if (shell) styleWatch.observe(shell, { attributes: true, attributeFilter: ['data-density', 'data-narrow', 'style', 'class'] });
+  }
+  return () => {
+    observer.disconnect();
+    styleWatch?.disconnect();
+  };
 }

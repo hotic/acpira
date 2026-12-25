@@ -39,4 +39,5 @@ export const Tooltip = {
   Portal,
   Positioner,
   Popup,
+  createHandle: Base.createHandle,
 };

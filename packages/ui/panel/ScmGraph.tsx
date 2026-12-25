@@ -1,15 +1,16 @@
 import { memo, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GitMark, ScmChange, ScmCommit, ScmMark, ScmRepo } from '@acpira/shared/protocol';
-import { FileDiff, FileText, LoaderCircle } from 'lucide-react';
+import { Check, Copy, FileDiff, FileText, LoaderCircle } from 'lucide-react';
 import { t } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
-import { PreviewCard } from '../ui/PreviewCard';
+import { Tooltip } from '../ui/Tooltip';
+import { useCopied } from '../ui/useCopied';
 import { Row } from '../ui/Row';
 import { TREE_ROW } from './FileTree';
 import { useNearBlocks } from './nearBlocks';
 import { FileGlyph, MARK_TEXT, dirOf, nameOf } from './files';
-import { COMMIT_CARD_CLOSE_DELAY, COMMIT_CARD_DELAY, CommitCardRoot, createCommitCardHandle } from './ScmCommitCard';
+import { CommitCardRoot, createCommitCardHandle } from './ScmCommitCard';
 import { GRAPH_MAX_LANES, layoutCommitGraph, type CommitGraphRow, type LaneSegment } from './scmGraphLayout';
 import { orderRefs } from './scmHistory';
 import type { CommitReviewRef } from './store';
@@ -32,6 +33,20 @@ const CHANGE_END = 'flex w-ctl shrink-0 items-center justify-center';
 const TAIL_STACK = "grid [grid-template-areas:'x'] items-center *:[grid-area:x]";
 const TAIL_HIDE = 'transition-opacity duration-150 group-hover/commit:pointer-events-none group-hover/commit:opacity-0 group-focus-visible/commit:pointer-events-none group-focus-visible/commit:opacity-0 has-[+*>:focus-visible]:pointer-events-none has-[+*>:focus-visible]:opacity-0';
 const TAIL_SHOW = 'pointer-events-none opacity-0 transition-opacity duration-150 group-hover/commit:pointer-events-auto group-hover/commit:opacity-100 group-focus-visible/commit:pointer-events-auto group-focus-visible/commit:opacity-100 has-[>:focus-visible]:pointer-events-auto has-[>:focus-visible]:opacity-100';
+
+// Keep the copy target on the row: a tooltip following the mouse cannot itself be clicked.
+function CopyCommitHash({ hash }: { hash: string }) {
+  const { state, copy } = useCopied(hash);
+  const label = state === 'copied' ? t('code.copied') : state === 'failed' ? t('code.copyFailed') : t('scm.copyHash');
+  return (
+    <>
+      <IconButton size="sm" title={label} aria-label={label} onClick={copy}>
+        {state === 'copied' ? <Check strokeWidth={1.5} /> : <Copy strokeWidth={1.5} />}
+      </IconButton>
+      <span className="sr-only" role="status">{state === 'idle' ? '' : label}</span>
+    </>
+  );
+}
 
 const laneColor = (index: number) => `var(--graph-${index})`;
 const laneX = (lane: number) => LANE_START + Math.min(lane, GRAPH_MAX_LANES - 1) * LANE_STEP;
@@ -216,18 +231,18 @@ export const CommitHistoryList = memo(function CommitHistoryList({
     return (
       <div key={c.hash} data-commit role="treeitem" aria-expanded={expanded}>
         {/* Author, full message and hash live in the shared hover card */}
-        <PreviewCard.Trigger
+        <Tooltip.Trigger
           handle={card}
           payload={c}
-          delay={COMMIT_CARD_DELAY}
-          closeDelay={COMMIT_CARD_CLOSE_DELAY}
+          delay={0}
+          closeDelay={0}
           render={<div />}
           tabIndex={0}
           role="button"
           aria-expanded={expanded}
           aria-selected={commitReviewActive || undefined}
           onClick={() => onToggleCommit(c)}
-          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggleCommit(c); } }}
+          onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onToggleCommit(c); } }}
           className={cn(
             'tree-row group/commit flex min-h-row cursor-pointer select-none items-center gap-1.5 rounded-md pr-2 pl-0.5 outline-none focus-visible:ring-1 focus-visible:ring-focus hover:text-fg-1',
             (expanded || commitReviewActive) && 'text-fg-1',
@@ -261,8 +276,8 @@ export const CommitHistoryList = memo(function CommitHistoryList({
               {extraRefs > 0 && <span className="shrink-0 font-mono text-4 text-fg-3 tabular-nums group-data-[scm-compact]/scm:hidden">+{extraRefs}</span>}
             </span>
           )}
-          <span className={cn(TAIL_STACK, 'shrink-0 justify-items-end', !isLoading && 'group-data-[scm-compact]/scm:hidden')}>
-            <span style={timeStyle} className={cn('text-right font-mono text-3 text-fg-3 tabular-nums', (isLoading || onOpenCommitReview) && TAIL_HIDE, isLoading && 'opacity-0')}>
+          <span className={cn(TAIL_STACK, 'shrink-0 justify-items-end')}>
+            <span style={timeStyle} className={cn('text-right font-mono text-3 text-fg-3 tabular-nums', TAIL_HIDE, 'group-data-[scm-compact]/scm:hidden', isLoading && 'opacity-0')}>
               {times[i]}
             </span>
             {isLoading && (
@@ -270,16 +285,19 @@ export const CommitHistoryList = memo(function CommitHistoryList({
                 <LoaderCircle className="size-full!" strokeWidth={1.5} />
               </span>
             )}
-            {!isLoading && onOpenCommitReview && (
+            {!isLoading && (
               <span className={cn('flex shrink-0 items-center', TAIL_SHOW)} onClick={e => e.stopPropagation()}>
-                <IconButton size="sm" title={t('scm.openCommitChanges')} aria-label={t('scm.openCommitChanges')}
-                  onClick={() => onOpenCommitReview({ repo: repo.dir, hash: c.hash, short: c.short, subject: c.subject })}>
-                  <FileDiff strokeWidth={1.5} />
-                </IconButton>
+                <CopyCommitHash hash={c.hash} />
+                {onOpenCommitReview && (
+                  <IconButton size="sm" className="group-data-[scm-compact]/scm:hidden" title={t('scm.openCommitChanges')} aria-label={t('scm.openCommitChanges')}
+                    onClick={() => onOpenCommitReview({ repo: repo.dir, hash: c.hash, short: c.short, subject: c.subject })}>
+                    <FileDiff strokeWidth={1.5} />
+                  </IconButton>
+                )}
               </span>
             )}
           </span>
-        </PreviewCard.Trigger>
+        </Tooltip.Trigger>
         {/* Keep GraphRails behind commit file rows so the branch rail stays unbroken */}
         <CommitBody open={hasBody} lanes={row.afterLanes} width={width} fadeEnd={isLast}>
             <div className="flex flex-col">
