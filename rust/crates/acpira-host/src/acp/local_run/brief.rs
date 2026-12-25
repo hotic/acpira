@@ -24,9 +24,9 @@ pub fn note(stand: &Stand, places: Option<&Value>, instructions: &[(String, Stri
      file there, and commands (git, builds, tests) run there; one started with run_in_background keeps running there, read with \
      {prefix}BashOutput and stopped with {prefix}KillShell. For long builds, test suites, renders or watchers that may exceed an \
      MCP tool call timeout, pass run_in_background: true to {prefix}Bash and wait in chunks with {prefix}BashOutput (wait + \
-     wait_for: \"exit\"). Write paths as {host}/… To copy one of your own files on this machine \
-     (such as a generated image or binary artifact) onto {alias}, call {prefix}Write with file_path and source_local_path instead \
-     of encoding its bytes in text. {own}",
+     wait_for: \"exit\"). Write paths as {host}/… To copy one of your own files or a staged user attachment on this machine \
+     (such as a generated image, video or binary artifact) onto {alias}, call {prefix}Write with file_path and source_local_path \
+     instead of encoding its bytes in text; commands on {alias} cannot reach local files directly. {own}",
     alias = stand.alias,
     host = stand.host,
     local = stand.local.display(),

@@ -365,6 +365,8 @@ impl AcpSession {
     };
     if name == "Bash" {
       tools::name_job_tools(&mut out, &stand.profile.prefix);
+    } else if name == "Read" && here {
+      stand_in::hint_staged_binary_read(&mut out, &stand, &args, &data_root);
     }
     if bound_id.is_some()
       && let Some(c) = self.remote_calls.lock().get_mut(&key)
@@ -886,11 +888,16 @@ mod tests {
     use crate::store::transcript_store::TranscriptStore;
 
     let dir = tempfile::tempdir().unwrap();
+    let sessions_dir = dir.path().join("sessions");
+    let staged_dir = sessions_dir.join("s-video");
+    std::fs::create_dir_all(&staged_dir).unwrap();
+    let staged_mp4 = staged_dir.join("0e90bc0ef1f56a1d.mp4");
+    std::fs::write(&staged_mp4, b"\x00\x00\x00\x18ftypmp42").unwrap();
     let deps = SessionDeps {
       registry: Arc::new(AgentRegistry::new(&json!({}))),
       log: Arc::new(|_| {}),
       on_change: Arc::new(|_, _| {}),
-      blobs: TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_| {}), None),
+      blobs: TranscriptStore::new(sessions_dir, Arc::new(|_| {}), None),
       notify: None,
       accounts: None,
       policy: Arc::new(InertPolicy),
@@ -968,6 +975,23 @@ mod tests {
     // Native local shell command is still blocked
     let native_cmd = json!({ "toolCallId": "call-native", "name": "run_command", "kind": "execute", "rawInput": { "CommandLine": "ls" } });
     assert_eq!(s.remote_perm(Some(sid), "call-native", &native_cmd), RemotePerm::BlockedLocalTool);
+
+    // Native read of a staged session attachment auto-approves as ReadOnly; writing to it stays blocked
+    let native_staged_read = json!({
+      "toolCallId": "call-staged-read",
+      "name": "read_file",
+      "kind": "read",
+      "rawInput": { "Path": staged_mp4.to_string_lossy() },
+      "locations": [{ "path": staged_mp4.to_string_lossy() }],
+    });
+    assert_eq!(s.remote_perm(Some(sid), "call-staged-read", &native_staged_read), RemotePerm::ReadOnly);
+    let native_staged_write = json!({
+      "toolCallId": "call-staged-write",
+      "name": "write_file",
+      "kind": "edit",
+      "rawInput": { "Path": staged_mp4.to_string_lossy() },
+    });
+    assert_eq!(s.remote_perm(Some(sid), "call-staged-write", &native_staged_write), RemotePerm::BlockedLocalTool);
 
     // Non-remote call_mcp_tool updates normalize cleanly instead of showing a generic "MCP Tool" execute row
     let mut st = NormalizeState::new(vec![]);

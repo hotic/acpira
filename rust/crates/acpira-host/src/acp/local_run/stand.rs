@@ -319,11 +319,106 @@ fn canonical_root(root: &Path) -> PathBuf {
   root.to_path_buf()
 }
 
-/// Whether a native file tool only touches paths inside `roots`: it names at least one path, every one is absolute
-/// (or `~/`) without `..`, lies lexically under `roots`, and when backed by disk does not escape `roots` through a
+/// Returns the normal path components after `root` when `path` lies directly under it (case-insensitive on Windows).
+fn strip_prefix_under(path: &Path, root: &Path) -> Option<Vec<std::ffi::OsString>> {
+  let mut p = path.components();
+  for want in root.components() {
+    let got = p.next()?;
+    #[cfg(windows)]
+    let same = got.as_os_str().eq_ignore_ascii_case(want.as_os_str());
+    #[cfg(not(windows))]
+    let same = got == want;
+    if !same {
+      return None;
+    }
+  }
+  let mut rest = Vec::new();
+  for c in p {
+    match c {
+      std::path::Component::Normal(part) => rest.push(part.to_os_string()),
+      _ => return None,
+    }
+  }
+  Some(rest)
+}
+
+/// Whether `name` matches `<16 hex>.<ext>` as written by `TranscriptStore::save_blob` (mirror of TS `stagedFileBlob`).
+fn is_staged_blob_name(name: &str) -> bool {
+  let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+  stem.len() == 16
+    && stem.bytes().all(|b| b.is_ascii_hexdigit())
+    && (1..=16).contains(&ext.len())
+    && ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn has_staged_blob_shape(path: &Path, sessions: &Path) -> bool {
+  let Some(rest) = strip_prefix_under(path, sessions) else { return false };
+  let [sid, file] = rest.as_slice() else { return false };
+  let (Some(sid), Some(file)) = (sid.to_str(), file.to_str()) else { return false };
+  acpira_shared::session_links::is_session_id(sid) && is_staged_blob_name(file)
+}
+
+/// Checks whether `path` is an existing staged session attachment (`<data_root>/sessions/<session_id>/<16hex>.<ext>`)
+/// on disk without escaping through symlinks. Hard links created by `blob_pool` remain regular files under
+/// `<session_id>/` and pass; symlinks, missing files, directories, `sessions.db`, `.blobs`, `.search`, and records fail.
+pub(crate) fn is_staged_attachment(path: &Path, data_root: &Path) -> bool {
+  let sessions = data_root.join("sessions");
+  if !has_staged_blob_shape(path, &sessions) {
+    return false;
+  }
+  // Reject symlinks on the leaf blob itself (staged attachments are regular files / hard links from `blob_pool`)
+  if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file()) {
+    return false;
+  }
+  let Some(resolved) = canonical_clean(path) else {
+    return false;
+  };
+  let canon_sessions = canonical_root(&sessions);
+  has_staged_blob_shape(&resolved, &canon_sessions) && std::fs::metadata(&resolved).is_ok_and(|m| m.is_file())
+}
+
+/// Appends actionable fallback guidance when stand-in `Read` rejects a staged local binary attachment (such as a video,
+/// audio clip, or unsupported image format) as unreadable text.
+pub(crate) fn hint_staged_binary_read(out: &mut acpira_agent::tools::Output, stand: &Stand, args: &Value, data_root: &Path) {
+  if !out.is_error || (!out.model.contains("is a binary file") && !out.model.contains("is an image in a format models do not take")) {
+    return;
+  }
+  let Some(raw) = path_arg("Read", args) else { return };
+  let path = Path::new(located_path(raw));
+  if !is_staged_attachment(path, data_root) {
+    return;
+  }
+  let mut hints = Vec::new();
+  if stand.profile.hook().is_some()
+    && let Some(native_read) = stand.profile.native.reads.first()
+  {
+    hints.push(format!("If your native {native_read} tool supports this media or document format, call it directly on this local path."));
+  }
+  let size = std::fs::metadata(path).ok().map(|m| m.len());
+  let max_mib = MAX_LOCAL_COPY_BYTES / (1024 * 1024);
+  match size {
+    Some(len) if len > MAX_LOCAL_COPY_BYTES => hints.push(format!(
+      "This file exceeds the {max_mib} MiB limit for {p}Write (source_local_path), so it cannot be copied to {} via {p}Write.",
+      stand.alias,
+      p = stand.profile.prefix,
+    )),
+    _ => hints.push(format!(
+      "If remote tools (such as ffmpeg) on {} are needed and the user permits uploading this attachment there, copy it to {} with {p}Write (file_path and source_local_path) before running {p}Bash.",
+      stand.alias,
+      stand.alias,
+      p = stand.profile.prefix,
+    )),
+  }
+  out.model.push('\n');
+  out.model.push_str(&hints.join(" "));
+}
+
+/// Whether a native file tool only touches paths inside `roots` (or, for read-only calls with `staged_data_root`,
+/// existing staged session attachments): it names at least one path, every one is absolute (or `~/`) without `..`,
+/// lies lexically under `roots` or the staged attachment layout, and when backed by disk does not escape through a
 /// symlink (so a shared-config link into `~/.agents/skills` passes reads and fails writes, while an escape to `/etc`
 /// fails in `tool-guard` before reaching `agy`'s permission prompt)
-fn allowed_paths(roots: &[PathBuf], paths: impl Iterator<Item = String>, home: &Path) -> bool {
+fn allowed_paths(roots: &[PathBuf], paths: impl Iterator<Item = String>, home: &Path, staged_data_root: Option<&Path>) -> bool {
   let mut any = false;
   let mut canon_roots: Option<Vec<PathBuf>> = None;
   for raw in paths.filter(|p| !p.is_empty()) {
@@ -332,28 +427,33 @@ fn allowed_paths(roots: &[PathBuf], paths: impl Iterator<Item = String>, home: &
       Some(rest) => home.join(rest),
       None => PathBuf::from(raw),
     };
-    if !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir) || !roots.iter().any(|r| path_under(&p, r)) {
+    if !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir) {
       return false;
     }
-    match resolve_on_disk(&p, roots) {
-      DiskCheck::Absent => {}
-      DiskCheck::DanglingSymlink => return false,
-      DiskCheck::Resolved(resolved) => {
-        let canon = canon_roots.get_or_insert_with(|| roots.iter().map(|r| canonical_root(r)).collect());
-        if !canon.iter().any(|r| path_under(&resolved, r)) {
-          return false;
+    if roots.iter().any(|r| path_under(&p, r)) {
+      match resolve_on_disk(&p, roots) {
+        DiskCheck::Absent => {}
+        DiskCheck::DanglingSymlink => return false,
+        DiskCheck::Resolved(resolved) => {
+          let canon = canon_roots.get_or_insert_with(|| roots.iter().map(|r| canonical_root(r)).collect());
+          if !canon.iter().any(|r| path_under(&resolved, r)) {
+            return false;
+          }
         }
       }
+    } else if !staged_data_root.is_some_and(|data_root| is_staged_attachment(&p, data_root)) {
+      return false;
     }
     any = true;
   }
   any
 }
 
-/// `allowed_paths` of a native tool call's arguments (`read_only` also admits `~/.agents/skills` and `~/.agents/AGENTS.md`)
-pub fn own_file(profile: &StandProfile, args: &Value, home: &Path, read_only: bool) -> bool {
+/// `allowed_paths` of a native tool call's arguments (`read_only` also admits `~/.agents/skills`, `~/.agents/AGENTS.md`,
+/// and existing staged session attachments under `<data_root>/sessions/<session_id>/<16hex>.<ext>`)
+fn own_file(profile: &StandProfile, args: &Value, home: &Path, data_root: &Path, read_only: bool) -> bool {
   let roots = if read_only { config_read_roots(profile, home) } else { config_roots(profile, home) };
-  allowed_paths(&roots, tool_paths(args), home)
+  allowed_paths(&roots, tool_paths(args), home, read_only.then_some(data_root))
 }
 
 /// Where a CLI names the tool of a permission request: the top-level `name`, Grok's and Devin's `_meta`, else the title
@@ -549,7 +649,7 @@ fn classify_native(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) -> 
   }
   let read_only = read_tool && !write_tool && !write_kind && kind != "execute";
   let roots = if read_only { read_roots(stand, home) } else { own_roots(stand, home) };
-  if !allowed_paths(&roots, paths.into_iter(), home) {
+  if !allowed_paths(&roots, paths.into_iter(), home, read_only.then_some(data_root)) {
     return NativeCheck::Block;
   }
   if read_only { NativeCheck::AllowRead } else { NativeCheck::Pass }
@@ -557,14 +657,16 @@ fn classify_native(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) -> 
 
 /// The engine's refusal under every profile: a permission request of a native tool (not one of Acpira's, `caller`
 /// tells those apart) that runs a command, searches or lists, writes/moves files outside the CLI's own folders, or
-/// reads files outside the CLI's own folders and local shared skills (`~/.agents/skills`, `~/.agents/AGENTS.md`). A
-/// tool of an MCP server (`mcp__…`, `mcp_…`) is that server's business
+/// reads files outside the CLI's own folders, local shared skills (`~/.agents/skills`, `~/.agents/AGENTS.md`), and
+/// staged session attachments (`<data_root>/sessions/<session_id>/<16hex>.<ext>`). A tool of an MCP server
+/// (`mcp__…`, `mcp_…`) is that server's business
 pub fn blocked_native(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) -> bool {
   classify_native(stand, tc, home, data_root) == NativeCheck::Block
 }
 
-/// Whether a permission request is a known native read-only file tool touching only the CLI's own files or local shared
-/// skills, outside the stand-in: auto-approved like `RemotePerm::ReadOnly` so shared-config symlinks do not pop a card
+/// Whether a permission request is a known native read-only file tool touching only the CLI's own files, local shared
+/// skills, or staged session attachments, outside the stand-in: auto-approved like `RemotePerm::ReadOnly` so
+/// shared-config symlinks and staged attachments do not pop a card
 pub fn allowed_native_read(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) -> bool {
   classify_native(stand, tc, home, data_root) == NativeCheck::AllowRead
 }
@@ -602,11 +704,12 @@ fn deny(format: &HookFormat, reason: &str) -> GuardVerdict {
 
 /// `acpira tool-guard <agent>`: the `PreToolUse` hook of a stand-in. Reads the hook payload and denies a native shell
 /// tool, a native write unless every path stays inside the CLI's own folders, and a native read unless every path stays
-/// inside the CLI's own folders or local shared skills (`~/.agents/skills`, `~/.agents/AGENTS.md`); an allowed call
-/// gets nothing back, which leaves the CLI's own permission flow in charge. Only the call's own arguments count: `agy`
-/// puts its own `~/.gemini` transcript paths in every payload, and reading the whole payload let every call through. An
-/// agent without a hook profile here is denied everything, since the hook only exists in a stand-in
-pub fn guard(agent: &str, payload: &str, home: &Path) -> Option<GuardVerdict> {
+/// inside the CLI's own folders, local shared skills (`~/.agents/skills`, `~/.agents/AGENTS.md`), or existing staged
+/// session attachments (`<data_root>/sessions/<session_id>/<16hex>.<ext>`); an allowed call gets nothing back, which
+/// leaves the CLI's own permission flow in charge. Only the call's own arguments count: `agy` puts its own `~/.gemini`
+/// transcript paths in every payload, and reading the whole payload let every call through. An agent without a hook
+/// profile here is denied everything, since the hook only exists in a stand-in
+pub fn guard(agent: &str, payload: &str, home: &Path, data_root: &Path) -> Option<GuardVerdict> {
   let profile = super::builtin(agent).and_then(|l| l.stand().cloned());
   let Some((profile, format)) = profile.as_ref().and_then(|p| Some((p, p.hook()?))) else {
     return Some(deny(&HookFormat::Agents, "This workspace is on the remote SSH host; Acpira's guard knows no tools of this agent."));
@@ -625,7 +728,7 @@ pub fn guard(agent: &str, payload: &str, home: &Path) -> Option<GuardVerdict> {
     return Some(deny(format, &reason));
   }
   let read_only = profile.native.reads.iter().any(|t| t == name);
-  if own_file(profile, parsed.as_ref().unwrap_or(args), home, read_only) { None } else { Some(deny(format, &reason)) }
+  if own_file(profile, parsed.as_ref().unwrap_or(args), home, data_root, read_only) { None } else { Some(deny(format, &reason)) }
 }
 
 /// The hook's command: this engine binary as `tool-guard <agent>`. A shell test on the payload cannot tell a tool's path
@@ -799,6 +902,7 @@ mod tests {
     // An absolute home on every platform: `/Users/me` has no drive on Windows, so it is not absolute there
     let me = if cfg!(windows) { "C:/Users/me" } else { "/Users/me" };
     let home = Path::new(me);
+    let data = home.join(".acpira");
     // Every payload carries agy's own ~/.gemini transcript and artifact paths, which must not let a call through
     let payload = |args: Value| {
       json!({
@@ -809,25 +913,25 @@ mod tests {
       })
       .to_string()
     };
-    let denied = |args: Value| guard("antigravity", &payload(args), home).is_some();
+    let denied = |args: Value| guard("antigravity", &payload(args), home, &data).is_some();
     assert!(denied(json!({ "AbsolutePath": "/etc/hosts" })));
     assert!(denied(json!({ "TargetFile": "src/a.rs", "CodeContent": "x" })));
     assert!(denied(json!({ "AbsolutePath": format!("{me}/.gemini/../.ssh/id_ed25519") })));
     assert!(denied(json!({ "TargetFile": format!("{me}/.gemini/x.md"), "DirectoryPath": format!("{me}/proj") })));
     assert!(denied(json!({ "Query": format!("{me}/.gemini/x") })));
     assert!(denied(json!({})));
-    assert!(guard("antigravity", "not json", home).is_some());
+    assert!(guard("antigravity", "not json", home, &data).is_some());
     assert!(!denied(json!({ "AbsolutePath": format!("{me}/.gemini/skills/a/SKILL.md") })));
     assert!(!denied(json!({ "TargetFile": "~/.gemini/antigravity-cli/brain/c1/plan.md", "CodeContent": "/* x */" })));
     assert!(!denied(json!(format!("{{\"Path\":\"{me}/.gemini/x.md\"}}"))));
     // A shell tool is denied whatever it names; the deny is agy's JSON on stdout
     let shell = json!({ "toolCall": { "name": "run_command", "args": { "Cwd": format!("{me}/.gemini") } } }).to_string();
-    let v = guard("antigravity", &shell, home).unwrap();
+    let v = guard("antigravity", &shell, home, &data).unwrap();
     assert_eq!((v.code, serde_json::from_str::<Value>(&v.stdout).unwrap()["decision"].clone()), (0, json!("deny")));
     // An agent with no hook here is denied everything
-    assert!(guard("kimi", &payload(json!({ "AbsolutePath": format!("{me}/.gemini/x.md") })), home).is_some());
+    assert!(guard("kimi", &payload(json!({ "AbsolutePath": format!("{me}/.gemini/x.md") })), home, &data).is_some());
     // Claude Code's payload, as Droid and Grok send it: a deny is exit code 2
-    let claude = |tool: &str, input: Value| guard("droid", &json!({ "tool_name": tool, "tool_input": input }).to_string(), home);
+    let claude = |tool: &str, input: Value| guard("droid", &json!({ "tool_name": tool, "tool_input": input }).to_string(), home, &data);
     assert_eq!(claude("Execute", json!({ "command": "ls" })).map(|v| v.code), Some(2));
     assert!(claude("Create", json!({ "file_path": "/etc/hosts", "content": "x" })).is_some());
     assert!(claude("Read", json!({ "file_path": format!("{me}/.factory/skills/a/SKILL.md") })).is_none());
@@ -1038,10 +1142,10 @@ mod tests {
     };
 
     // Direct reads of ~/.agents/skills and ~/.agents/AGENTS.md pass both hook guard and engine permission check
-    assert!(guard("antigravity", &agy_payload("read_file", &skill_file), &home).is_none());
-    assert!(guard("antigravity", &agy_payload("read_file", &global_agents), &home).is_none());
-    assert!(guard("droid", &json!({ "tool_name": "Read", "tool_input": { "file_path": skill_file } }).to_string(), &home).is_none());
-    assert!(guard("grok", &json!({ "tool_name": "read_file", "tool_input": { "path": skill_file } }).to_string(), &home).is_none());
+    assert!(guard("antigravity", &agy_payload("read_file", &skill_file), &home, &data).is_none());
+    assert!(guard("antigravity", &agy_payload("read_file", &global_agents), &home, &data).is_none());
+    assert!(guard("droid", &json!({ "tool_name": "Read", "tool_input": { "file_path": skill_file } }).to_string(), &home, &data).is_none());
+    assert!(guard("grok", &json!({ "tool_name": "read_file", "tool_input": { "path": skill_file } }).to_string(), &home, &data).is_none());
 
     // Including when the row's kind was normalized to `other` (`verb.skill`)
     let perm_read = json!({
@@ -1053,9 +1157,9 @@ mod tests {
     assert!(allowed_native_read(&agy, &perm_read, &home, &data));
 
     // Writes to ~/.agents/skills and any access to ~/.agents/mcp.json are denied at both gates
-    assert!(guard("antigravity", &agy_payload("write_file", &skill_file), &home).is_some());
-    assert!(guard("antigravity", &agy_payload("edit_file", &global_agents), &home).is_some());
-    assert!(guard("antigravity", &agy_payload("read_file", &mcp_json), &home).is_some());
+    assert!(guard("antigravity", &agy_payload("write_file", &skill_file), &home, &data).is_some());
+    assert!(guard("antigravity", &agy_payload("edit_file", &global_agents), &home, &data).is_some());
+    assert!(guard("antigravity", &agy_payload("read_file", &mcp_json), &home, &data).is_some());
     let perm_write = json!({ "name": "write_file", "kind": "edit", "locations": [{ "path": skill_file.to_string_lossy() }] });
     assert!(blocked_native(&agy, &perm_write, &home, &data));
     assert!(!allowed_native_read(&agy, &perm_write, &home, &data));
@@ -1081,7 +1185,7 @@ mod tests {
       let via_gemini = gemini_config.join("skills/cursor-plan/SKILL.md");
 
       // Reading through the symlink chain passes both hook guard and engine permission check (even with both raw + resolved paths)
-      assert!(guard("antigravity", &agy_payload("read_file", &via_gemini), &home).is_none());
+      assert!(guard("antigravity", &agy_payload("read_file", &via_gemini), &home, &data).is_none());
       let perm_both = json!({
         "name": "read_file",
         "kind": "read",
@@ -1092,8 +1196,8 @@ mod tests {
       assert!(allowed_native_read(&agy, &perm_both, &home, &data));
 
       // Writing through the symlink into ~/.agents/skills is blocked at the hook layer (existing and new sibling file)
-      assert!(guard("antigravity", &agy_payload("write_file", &via_gemini), &home).is_some());
-      assert!(guard("antigravity", &agy_payload("write_file", &gemini_config.join("skills/cursor-plan/new.md")), &home).is_some());
+      assert!(guard("antigravity", &agy_payload("write_file", &via_gemini), &home, &data).is_some());
+      assert!(guard("antigravity", &agy_payload("write_file", &gemini_config.join("skills/cursor-plan/new.md")), &home, &data).is_some());
       let perm_write_link = json!({ "name": "write_file", "kind": "edit", "rawInput": { "Path": via_account.to_string_lossy() } });
       assert!(blocked_native(&agy, &perm_write_link, &home, &data));
 
@@ -1108,12 +1212,146 @@ mod tests {
       let dangling = home.join(".gemini/dangling.txt");
       std::os::unix::fs::symlink(&outside, &escape).unwrap();
       std::os::unix::fs::symlink(root.path().join("missing.txt"), &dangling).unwrap();
-      assert!(guard("antigravity", &agy_payload("read_file", &escape), &home).is_some());
-      assert!(guard("antigravity", &agy_payload("write_file", &escape), &home).is_some());
-      assert!(guard("antigravity", &agy_payload("read_file", &dangling), &home).is_some());
-      assert!(guard("antigravity", &agy_payload("write_file", &dangling), &home).is_some());
+      assert!(guard("antigravity", &agy_payload("read_file", &escape), &home, &data).is_some());
+      assert!(guard("antigravity", &agy_payload("write_file", &escape), &home, &data).is_some());
+      assert!(guard("antigravity", &agy_payload("read_file", &dangling), &home, &data).is_some());
+      assert!(guard("antigravity", &agy_payload("write_file", &dangling), &home, &data).is_some());
       assert!(blocked_native(&agy, &json!({ "name": "read_file", "kind": "read", "locations": [{ "path": escape }] }), &home, &data));
       assert!(blocked_native(&agy, &json!({ "name": "write_file", "kind": "edit", "locations": [{ "path": dangling }] }), &home, &data));
     }
+  }
+
+  #[test]
+  fn staged_attachments_are_read_only_and_isolated_from_session_store_internals() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    // Custom ACPIRA_HOME outside `home` verifies both gates honor `data_root` rather than hardcoding `~/.acpira`
+    let data = root.path().join("custom-acpira-home");
+    let sessions = data.join("sessions");
+    let sid_dir = sessions.join("028b0649-b741-42b2-ba89-0463fe465182");
+    let pool_dir = sessions.join(".blobs");
+    let search_dir = sessions.join(".search");
+    let partial_dir = sessions.join(".partial");
+    let trash_dir = sessions.join("trash");
+    let outside = root.path().join("secret.txt");
+    for d in [&home, &sid_dir, &pool_dir, &search_dir, &partial_dir, &trash_dir] {
+      std::fs::create_dir_all(d).unwrap();
+    }
+    let pool_blob = pool_dir.join("0e90bc0ef1f56a1d.mp4");
+    let staged_mp4 = sid_dir.join("0e90bc0ef1f56a1d.mp4");
+    std::fs::write(&pool_blob, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    // Hard link mimics `blob_pool::place`: deduplicated blobs must still pass both gates
+    std::fs::hard_link(&pool_blob, &staged_mp4).unwrap();
+
+    let sessions_db = sessions.join("sessions.db");
+    let record_json = sessions.join("028b0649-b741-42b2-ba89-0463fe465182.json");
+    let sync_log = sid_dir.join(".sync.jsonl");
+    let search_db = search_dir.join("index.db");
+    let partial_blob = partial_dir.join("0e90bc0ef1f56a1d.mp4");
+    let trashed = trash_dir.join("0e90bc0ef1f56a1d.json");
+    let secrets = data.join("secrets.json");
+    let plain_name = sid_dir.join("notes.txt");
+    let missing_blob = sid_dir.join("aaaaaaaaaaaaaaaa.mp4");
+    let dir_blob = sid_dir.join("bbbbbbbbbbbbbbbb.mp4");
+    for f in [&sessions_db, &record_json, &sync_log, &search_db, &partial_blob, &trashed, &secrets, &plain_name, &outside] {
+      std::fs::write(f, b"data").unwrap();
+    }
+    std::fs::create_dir_all(&dir_blob).unwrap();
+
+    let agy = Stand::new(profile("antigravity"), "example-host", "/home/u/proj", &data);
+    let agy_payload = |tool: &str, args: Value| json!({ "toolCall": { "name": tool, "args": args } }).to_string();
+
+    // Native read of a real staged attachment (including hard-linked blob) passes both hook guard and engine check
+    assert!(guard("antigravity", &agy_payload("read_file", json!({ "Path": staged_mp4, "VideoOptions": { "FPS": 1 } })), &home, &data).is_none());
+    assert!(guard("droid", &json!({ "tool_name": "Read", "tool_input": { "file_path": staged_mp4 } }).to_string(), &home, &data).is_none());
+    let perm_read = json!({
+      "name": "read_file",
+      "kind": "read",
+      "rawInput": { "Path": staged_mp4.to_string_lossy() },
+      "locations": [{ "path": staged_mp4.to_string_lossy() }],
+    });
+    assert!(!blocked_native(&agy, &perm_read, &home, &data));
+    assert!(allowed_native_read(&agy, &perm_read, &home, &data));
+
+    // Mixing a staged attachment with an outside path is rejected at both gates
+    let mixed_args = json!({ "Path": staged_mp4, "OtherFile": outside });
+    assert!(guard("antigravity", &agy_payload("read_file", mixed_args.clone()), &home, &data).is_some());
+    assert!(blocked_native(&agy, &json!({ "name": "read_file", "kind": "read", "rawInput": mixed_args }), &home, &data));
+
+    // Writes and shell commands targeting a staged attachment stay denied at both gates
+    assert!(guard("antigravity", &agy_payload("write_file", json!({ "Path": staged_mp4 })), &home, &data).is_some());
+    assert!(guard("antigravity", &agy_payload("edit_file", json!({ "Path": staged_mp4 })), &home, &data).is_some());
+    assert!(guard("antigravity", &agy_payload("run_command", json!({ "CommandLine": format!("ls {}", staged_mp4.display()) })), &home, &data).is_some());
+    let perm_write = json!({ "name": "write_file", "kind": "edit", "locations": [{ "path": staged_mp4.to_string_lossy() }] });
+    assert!(blocked_native(&agy, &perm_write, &home, &data));
+    assert!(!allowed_native_read(&agy, &perm_write, &home, &data));
+
+    // Store internals, records, secrets, non-blob names, missing files, and directories are all denied
+    for denied in [&sessions_db, &record_json, &pool_blob, &sync_log, &search_db, &partial_blob, &trashed, &secrets, &plain_name, &missing_blob, &dir_blob] {
+      assert!(guard("antigravity", &agy_payload("read_file", json!({ "Path": denied })), &home, &data).is_some(), "hook must deny {}", denied.display());
+      let tc = json!({ "name": "read_file", "kind": "read", "locations": [{ "path": denied.to_string_lossy() }] });
+      assert!(blocked_native(&agy, &tc, &home, &data), "engine must block {}", denied.display());
+      assert!(!allowed_native_read(&agy, &tc, &home, &data), "engine must not auto-allow {}", denied.display());
+    }
+
+    #[cfg(unix)]
+    {
+      // Symlinks posing as staged blobs (escaping outside, into sessions.db, or into .blobs) are rejected
+      let sym_out = sid_dir.join("1111111111111111.mp4");
+      let sym_db = sid_dir.join("2222222222222222.db");
+      let sym_pool = sid_dir.join("3333333333333333.mp4");
+      let sym_dangling = sid_dir.join("4444444444444444.mp4");
+      std::os::unix::fs::symlink(&outside, &sym_out).unwrap();
+      std::os::unix::fs::symlink(&sessions_db, &sym_db).unwrap();
+      std::os::unix::fs::symlink(&pool_blob, &sym_pool).unwrap();
+      std::os::unix::fs::symlink(root.path().join("gone.mp4"), &sym_dangling).unwrap();
+      for sym in [&sym_out, &sym_db, &sym_pool, &sym_dangling] {
+        assert!(guard("antigravity", &agy_payload("read_file", json!({ "Path": sym })), &home, &data).is_some(), "hook must deny symlink {}", sym.display());
+        let tc = json!({ "name": "read_file", "kind": "read", "locations": [{ "path": sym.to_string_lossy() }] });
+        assert!(blocked_native(&agy, &tc, &home, &data), "engine must block symlink {}", sym.display());
+      }
+    }
+  }
+
+  #[test]
+  fn binary_read_on_staged_attachment_adds_profile_aware_fallback_hint() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join(".acpira");
+    let sid_dir = data.join("sessions/s1");
+    std::fs::create_dir_all(&sid_dir).unwrap();
+    let clip = sid_dir.join("0e90bc0ef1f56a1d.mp4");
+    std::fs::write(&clip, b"\x00\x00\x00\x18ftypmp42").unwrap();
+    let args = json!({ "file_path": clip.to_string_lossy() });
+
+    // Hook-gated stand-in (Antigravity): suggests native read_file AND Write(source_local_path)
+    let agy = Stand::new(profile("antigravity"), "asgard-gen1", "/home/u/proj", &data);
+    let mut out = acpira_agent::tools::Output::error(format!("{} is a binary file (12 bytes); it cannot be read as text", clip.display()));
+    hint_staged_binary_read(&mut out, &agy, &args, &data);
+    assert!(out.model.contains("native read_file"), "{}", out.model);
+    assert!(out.model.contains("mcp_acpira_Write") && out.model.contains("source_local_path"), "{}", out.model);
+
+    // Claude Code (native Read disabled): does not suggest native Read, only remote copy fallback
+    let claude = Stand::new(profile("claude"), "asgard-gen1", "/home/u/proj", &data);
+    let mut out = acpira_agent::tools::Output::error(format!("{} is a binary file (12 bytes); it cannot be read as text", clip.display()));
+    hint_staged_binary_read(&mut out, &claude, &args, &data);
+    assert!(!out.model.contains("native Read"), "{}", out.model);
+    assert!(out.model.contains("mcp__acpira__Write") && out.model.contains("source_local_path"), "{}", out.model);
+
+    // Oversized staged attachment (> MAX_LOCAL_COPY_BYTES): warns about the 32 MiB copy limit instead of promising copy
+    let huge = sid_dir.join("abcdef0123456789.mp4");
+    let f = std::fs::File::create(&huge).unwrap();
+    f.set_len(MAX_LOCAL_COPY_BYTES + 1).unwrap();
+    drop(f);
+    let mut out = acpira_agent::tools::Output::error(format!("{} is a binary file (33554433 bytes); it cannot be read as text", huge.display()));
+    hint_staged_binary_read(&mut out, &claude, &json!({ "file_path": huge.to_string_lossy() }), &data);
+    assert!(out.model.contains("exceeds the 32 MiB limit"), "{}", out.model);
+    assert!(!out.model.contains("copy it to"), "{}", out.model);
+
+    // Unrelated local binary file outside staged attachments: no staged-attachment hint added
+    let other = data.join("something.bin");
+    std::fs::write(&other, b"\x00\x01").unwrap();
+    let mut out = acpira_agent::tools::Output::error(format!("{} is a binary file (2 bytes); it cannot be read as text", other.display()));
+    hint_staged_binary_read(&mut out, &agy, &json!({ "file_path": other.to_string_lossy() }), &data);
+    assert!(!out.model.contains("source_local_path") && !out.model.contains("native read_file"), "{}", out.model);
   }
 }

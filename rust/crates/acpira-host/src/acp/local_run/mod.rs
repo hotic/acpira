@@ -285,7 +285,9 @@ fn antigravity() -> StandProfile {
     },
     own_note: "Built-in local file, search and command tools (read_file, write_file, edit_file, grep_search, find_by_name, \
                list_dir, run_command) target this machine and are blocked for project files; always call the mcp_acpira_* \
-               tools above instead. Your own artifacts, scratch files and skills under ~/.gemini stay on this machine."
+               tools above instead. Your own artifacts, scratch files and skills under ~/.gemini stay on this machine, \
+               and you can read staged user attachments (such as videos, audio or documents under Acpira's sessions folder) \
+               directly with read_file."
       .into(),
   }
 }

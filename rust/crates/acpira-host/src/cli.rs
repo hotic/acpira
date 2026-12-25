@@ -101,7 +101,14 @@ fn tool_guard(agent: &str) -> i32 {
   use std::io::{Read, Write};
   let mut payload = String::new();
   let _ = std::io::stdin().read_to_string(&mut payload);
-  let Some(v) = crate::acp::local_run::stand::guard(agent, &payload, &crate::store::data_dir::home_dir()) else { return 0 };
+  let Some(v) = crate::acp::local_run::stand::guard(
+    agent,
+    &payload,
+    &crate::store::data_dir::home_dir(),
+    &crate::store::data_dir::acpira_home(),
+  ) else {
+    return 0;
+  };
   if !v.stdout.is_empty() {
     let _ = writeln!(std::io::stdout(), "{}", v.stdout);
   }
