@@ -49,7 +49,7 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: calc(var(--gap) / 2);
+  gap: calc(var(--spacing) / 2);
   padding: var(--gap) var(--corner) 0 var(--pad);
   user-select: none;
   -webkit-user-select: none;

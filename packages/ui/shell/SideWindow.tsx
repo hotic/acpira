@@ -3,7 +3,7 @@ import { Check, Clock3, CornerUpLeft, X } from 'lucide-react';
 import type { AgentTurn, QuestionBlock, SessionView } from '@acpira/shared/transcript';
 import type { ShellProps } from './ShellProps';
 import { t } from '../i18n';
-import { Button, IconButton } from '../ui/Button';
+import { IconButton } from '../ui/Button';
 import { DockStack } from '../ui/DockStack';
 import { imeKey } from '../ui/ime';
 import { ShellLayerContext } from '../ui/Overlay';
@@ -97,15 +97,20 @@ export function SideWindow({ shell, item, client, place, raise, stage, sent }: P
     const text = turn.stop && !['error', 'cancelled'].includes(turn.stop) ? replyMarkdown(turn) : '';
     const { pending, done } = delivery(index, turn, text);
     const Icon = pending ? Clock3 : done ? Check : CornerUpLeft;
+    const label = t(pending ? 'sideChat.queued' : done ? 'sideChat.sent' : 'sideChat.send');
+    const hint = pending ? label + ' · ' + t('sideChat.cancel') : label;
     return <div className="st-reply group/turn">
       <AgentMessage turn={turn} index={index} turnIndex={index} running={!!view?.running && turn === last}
         last={turn === last} actions={false} onPermission={(block, option) => shell.on.permission(id!, block, option)} />
       {text && <div className="st-actions">
-        <Button className="mr-auto" size="sm" variant="secondary" data-action="hand-off" data-delivery={pending ? 'queued' : done ? 'sent' : 'ready'}
-          disabled={done && !pending} title={pending ? t('sideChat.cancel') : undefined}
-          onClick={() => pending ? post({ type: 'dequeue', sessionId: item.parent, id: pending }) : client.handoff(item, index, text)}>
-          <Icon className="size-icon" /><span aria-live="polite">{t(pending ? 'sideChat.queued' : done ? 'sideChat.sent' : 'sideChat.send')}</span>
-        </Button>
+        <span className="inline-flex" title={done && !pending ? label : undefined}>
+          <IconButton size="sm" data-action="hand-off" data-delivery={pending ? 'queued' : done ? 'sent' : 'ready'}
+            disabled={done && !pending} title={hint} aria-label={hint}
+            onClick={() => pending ? post({ type: 'dequeue', sessionId: item.parent, id: pending }) : client.handoff(item, index, text)}>
+            <Icon strokeWidth={1.5} />
+          </IconButton>
+          <span className="sr-only" role="status">{pending || done ? label : ''}</span>
+        </span>
         <TurnActions turn={turn} turnIndex={index} />
       </div>}
     </div>;
