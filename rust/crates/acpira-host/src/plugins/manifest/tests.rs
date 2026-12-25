@@ -258,18 +258,22 @@ fn interface_pieces_need_a_known_slot_and_a_small_html_file() {
   std::fs::write(dir.path().join("panel.html"), "<p>hi</p>").unwrap();
   std::fs::write(dir.path().join("big.html"), "x".repeat(UI_HTML_MAX_BYTES as usize + 1)).unwrap();
   let base = |ui: Value| json!({ "schema": 1, "id": "look", "version": "0.1.0", "description": "x", "contributes": { "ui": ui } });
-  let (m, mut f) = manifest(base(json!([{ "id": "rates", "slot": "panel.tab", "title": "Rates", "html": "panel.html" }])));
+  let (m, mut f) = manifest(base(json!([{ "id": "rates", "slot": "panel.tab", "title": "Rates", "html": "panel.html", "previewExtensions": ["xyz"] }])));
   check(&m, "look", dir.path(), &|_| false, &mut f);
   assert!(f.ok(), "{f:?}");
+  assert_eq!(m.contributes.ui[0].preview_extensions, ["xyz"]);
   assert_eq!((m.contributes.kinds(), m.layer()), (vec!["ui"], "interface"));
   let (m, mut f) = manifest(base(json!([
     { "id": "a", "slot": "toolbar", "html": "panel.html" },
     { "id": "a", "slot": "page", "html": "panel.html" },
     { "id": "b", "slot": "page", "html": "../escape.html" },
     { "id": "c", "slot": "page", "html": "big.html" },
+    { "id": "d", "slot": "page", "html": "panel.html", "previewExtensions": ["xyz"] },
+    { "id": "e", "slot": "panel.tab", "html": "panel.html", "previewExtensions": ["*", ".xyz"] },
   ])));
   check(&m, "look", dir.path(), &|_| false, &mut f);
   let text = f.text();
+  assert!(text.contains("only a `panel.tab`") && text.contains("invalid preview extension `*`") && text.contains("invalid preview extension `.xyz`"));
   for needle in ["slot `toolbar` is not one of", "ui `a` is declared twice", "`../escape.html` not found", "`big.html` is over 256 KB"] {
     assert!(text.contains(needle), "{needle} missing in\n{text}");
   }

@@ -124,6 +124,11 @@ export function useOptions<T extends Record<string, unknown> = Record<string, un
   return (bridge()?.options ?? {}) as T;
 }
 
+/** The read-only file opened with this panel, or null in a standalone tab. */
+export async function previewFile(): Promise<File | null> {
+  return bridge()?.options?.preview ? call<File>('@acpira/previewFile') : null;
+}
+
 /** Bring an exchange of the conversation into view */
 export function scrollTo(turn: number): void {
   bridge()?.scrollTo(turn);

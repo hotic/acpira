@@ -51,6 +51,8 @@ The scaffold's `acpira.d.ts` types both modules for the editor (`npm i -D @types
 
 To open a tool panel from a status badge or composer chip, declare a `panel.tab` piece and pass its `id` to `openPanelTab('board')` from `@acpira/plugin-ui` (plain HTML: `acpira.openPanelTab('board')`). It opens or selects this plugin's tab in the current desktop project chat, resolving to `true` on success or `false` if the tab or panel is unavailable. A `session.panel` is a separate rail.
 
+A `panel.tab` can add `"previewExtensions": ["xyz"]` (1–16 lowercase letters or digits per extension, no dots). Opening a matching working-tree file in Files or Source Control uses the first matching piece in a separate frame. Built-in media, Markdown, SVG and historical diffs keep their viewers. Use `await previewFile()` from `@acpira/plugin-ui` (plain HTML: `acpira.options.preview ? await acpira.call('@acpira/previewFile') : null`). It returns a read-only File with its basename and bytes, or null in a standalone tab. Never run scripts from a file.
+
 For workspace-specific UI, pass the session id from `useSession()?.session` to a method of your plugin. Its runtime can read the folder as `(await ctx.session.get(id, 0))?.cwd` without requesting any turns.
 
 ### Packages, other plugins, schedules, removal

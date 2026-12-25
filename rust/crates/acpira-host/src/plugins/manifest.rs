@@ -191,6 +191,9 @@ pub struct UiDef {
   /// the engine (`build.rs`) in place of an `html` file
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub entry: Option<String>,
+  /// A panel tab may also preview working-tree files with these extensions, without a leading dot.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub preview_extensions: Vec<String>,
   /// The piece's box in CSS pixels, along the sides the slot does not size (`slot_box`)
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub width: Option<u32>,

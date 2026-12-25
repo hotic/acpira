@@ -252,6 +252,16 @@ pub fn check(m: &Manifest, folder_id: &str, dir: &Path, which: &dyn Fn(&str) -> 
     if !acpira_shared::plugins::UI_SLOTS.contains(&u.slot.as_str()) {
       err(findings, format!("{at}: slot `{}` is not one of {}", u.slot, acpira_shared::plugins::UI_SLOTS.join(", ")));
     }
+    if !u.preview_extensions.is_empty() {
+      if u.slot != "panel.tab" {
+        err(findings, format!("{at}: only a `panel.tab` can declare `previewExtensions`"));
+      }
+      for ext in &u.preview_extensions {
+        if !(1..=16).contains(&ext.len()) || !ext.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
+          err(findings, format!("{at}: invalid preview extension `{ext}` (use 1 to 16 lowercase letters or digits without the dot)"));
+        }
+      }
+    }
     if acpira_shared::plugins::BUTTON_SLOTS.contains(&u.slot.as_str()) {
       // A button under each reply or prompt, or over a text selection: one frame per message would cost a document per turn, and a
       // frame cannot read the page's selection

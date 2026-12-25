@@ -382,6 +382,8 @@ declare module '@acpira/plugin-ui' {
   export function useSession(): SessionOutline | null;
   export function reloadPlugin(prepare?: () => boolean | Promise<boolean>): Promise<boolean>;
   export function useOptions<T extends Record<string, unknown> = Record<string, unknown>>(): T;
+  // Only for a panel.tab with previewExtensions. A standalone tab receives null.
+  export function previewFile(): Promise<File | null>;
   export function scrollTo(turn: number): void;
   // A session row dragged over this piece, null once it leaves or drops; returns the unsubscribe
   export function onDrag(fn: (drag: SessionDrag | null) => void): () => void;

@@ -129,6 +129,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 - `App.tsx` ignores child-frame messages so pieces cannot spoof `pluginUi`. The bridge accepts only registered `null`-origin frames; outlines carry counts only, never text/paths/commands.
 - Page-held documents (backdrop, thumbnails) may be unconfirmed, so they cannot call methods or hear `ui/post`. Thumbnails render 2D.
 - The sandbox isolates page state from a piece, not the host from the plugin.
+- Only the matching frame and snapshot get the staged File. Never stage a commit preview, which would silently show today's file.
 - Frame and page isolate drags and keys. `drop` overlays catch held rows (`plugins/SessionDrop.tsx` + `heldSession.ts`, avoiding `dataTransfer.types` in WKWebView). Forwarded keys replay only `FRAME_SHORTCUTS` (`pluginSlots.ts`), never send/steer/mode keys.
 - `composer.above` is pointer-events-none and joins dock clearance.
 - Theme `css` / `style` target `STYLE_HOOKS` only (`test/pluginStyleHooks.test.ts`).

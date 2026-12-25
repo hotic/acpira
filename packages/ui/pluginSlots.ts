@@ -37,6 +37,11 @@ export function pluginPiece(plugin: string, id: string): PluginSlot | undefined 
   return slots.find(s => s.plugin === plugin && s.id === id);
 }
 
+export function previewsFile(piece: PluginSlot, name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && piece.slot === 'panel.tab' && !!piece.previewExtensions?.includes(name.slice(dot + 1).toLowerCase());
+}
+
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 
 export function usePluginPieces(slot: PluginSlot['slot']): PluginSlot[] {
@@ -63,6 +68,7 @@ interface Frame {
   css: () => string;
   html?: () => string;
   options?: unknown;
+  previewFile?: File;
   state?: () => unknown;
   drawn?: () => void;
   ready?: () => void;
@@ -161,6 +167,12 @@ function onMessage(e: MessageEvent) {
     f.drawn?.();
   } else if (m.acpira === 'key' && !f.html) {
     replayKey(win, m.key);
+  } else if (m.acpira === 'call' && m.method === '@acpira/previewFile') {
+    // A File is structured-cloned to this frame only, never serialized into HTML or broadcast to the plugin's other tabs.
+    const piece = pluginPiece(f.plugin, f.piece);
+    const file = f.previewFile;
+    const allowed = !f.html && file && piece && f.snapshot && piece.snapshot === f.snapshot && previewsFile(piece, file.name);
+    win.postMessage({ acpira: 'result', id: m.id, ...(allowed ? { result: file } : { error: 'No file preview in this frame' }) }, '*');
   } else if (m.acpira === 'call' && m.method === '@acpira/openPanelTab') {
     // Resolve both pieces from the active slots. A thumbnail or a frame being removed cannot navigate the host.
     const target = !f.html && typeof m.params === 'string' && pluginPiece(f.plugin, f.piece)
@@ -272,7 +284,7 @@ export function loadPluginRuntime(): Promise<string> {
 
 // A frame of `plugin`'s piece; `css` gives the page's theme tokens as declarations for the frame's root; `own` for a
 // document the page holds rather than a piece in effect
-export function registerPluginFrame(win: Window, plugin: string, piece: string, css: () => string, own?: Pick<Frame, 'element' | 'html' | 'options' | 'state' | 'drawn' | 'snapshot' | 'inline' | 'ready' | 'loaded'>): () => void {
+export function registerPluginFrame(win: Window, plugin: string, piece: string, css: () => string, own?: Pick<Frame, 'element' | 'html' | 'options' | 'previewFile' | 'state' | 'drawn' | 'snapshot' | 'inline' | 'ready' | 'loaded'>): () => void {
   if (listenTarget !== window) {
     listenTarget?.removeEventListener('message', onMessage);
     listenTarget = window;

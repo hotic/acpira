@@ -603,7 +603,7 @@ export function App() {
         case 'sessionMatches': findRequests.settle(m.seq, m); break;
         case 'diffSource': diffRequests.settle(m.seq, m.source); break;
         case 'imageBlob': imageBlobRequests.settle(m.seq, m.blob); break;
-        case 'projectDir': case 'projectStatus': case 'projectFile': case 'projectEdit': case 'sessionChanges': settleProject(m); break;
+        case 'projectDir': case 'projectStatus': case 'projectFile': case 'projectEdit': case 'sessionChanges': case 'stagedFile': settleProject(m); break;
         case 'scm': settleScm(m); break;
         case 'sessionContext': case 'sessionContextItem': case 'sessionContextRaw': settleContext(m); break;
         case 'terminalOutput': case 'terminalState': deliverTerminal(m); break;

@@ -25,6 +25,7 @@ interface Props {
   // The document, when the page holds it (a backdrop); else the plugin's piece of that id in effect
   html?: string;
   options?: unknown;
+  previewFile?: File;
   // Paused or running, for a backdrop (`{ acpira: 'backdrop', run }`)
   run?: boolean;
   offscreen?: boolean;
@@ -43,7 +44,7 @@ let cachedNonce: string | undefined;
 // A plugin document in a sandboxed iframe without allow-same-origin, so plugin code never runs in the page. On desktop
 // the frame loads `/plugin-frame.html`; on other webview hosts (VS Code, IntelliJ, browser harness) it runs as a
 // nonce-tagged `srcDoc` built with `buildPluginFrameDoc`. A new document is a new frame
-export function SandboxFrame({ plugin, piece, html, options, run, offscreen = false, state, onDrawn, focusable, title, className, ...data }: Props) {
+export function SandboxFrame({ plugin, piece, html, options, previewFile, run, offscreen = false, state, onDrawn, focusable, title, className, ...data }: Props) {
   const ref = useRef<HTMLIFrameElement>(null);
   const drawn = useRef(onDrawn);
   drawn.current = onDrawn;
@@ -136,6 +137,7 @@ export function SandboxFrame({ plugin, piece, html, options, run, offscreen = fa
       element: el,
       ...(html !== undefined ? { html: () => html } : {}),
       options: live.current.options,
+      previewFile,
       snapshot,
       inline,
       // What the session does now, in the document's first load (a piece that never posts `drawn` would miss it)
@@ -175,7 +177,7 @@ export function SandboxFrame({ plugin, piece, html, options, run, offscreen = fa
     };
     // A new document or another piece makes the frame anew; the rest is posted to it below
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plugin, piece, version, doc]);
+  }, [plugin, piece, version, doc, previewFile]);
 
   useLayoutEffect(syncMotion, [paused, blurred]);
   useEffect(() => { if (run !== undefined) ref.current?.contentWindow?.postMessage({ acpira: 'backdrop', run }, '*'); }, [run]);

@@ -7,7 +7,7 @@ import { RecentReplies } from '../context/api';
 // request's seq. A read nobody answers (an engine from before these messages) settles empty after the timeout, with
 // `timeout` as its error
 
-type ProjectReply = Extract<HostMsg, { type: 'projectDir' | 'projectStatus' | 'projectFile' | 'projectEdit' | 'sessionChanges' }>;
+type ProjectReply = Extract<HostMsg, { type: 'projectDir' | 'projectStatus' | 'projectFile' | 'projectEdit' | 'sessionChanges' | 'stagedFile' }>;
 type ProjectAsk = Extract<WebviewMsg, { type: ProjectReply['type'] }>;
 
 // A git status of a large tree or a file near the size cap can take a while; nothing waits on it but the panel
@@ -79,6 +79,10 @@ export function sameRead(a: unknown, b: unknown): boolean {
 }
 
 export const project = {
+  async stageFile(sessionId: string, path: string) {
+    const m = await requests.ask(seq => vscodeApi().postMessage({ type: 'stageFile', sessionId, path, seq }));
+    return m?.type === 'stagedFile' ? m : undefined;
+  },
   async dir(sessionId: string, dir: string): Promise<DirListing> {
     const m = await ask('projectDir', { sessionId, dir });
     return m ? { entries: m.entries, ...(m.error ? { error: m.error } : {}) } : { entries: [], error: 'timeout' };

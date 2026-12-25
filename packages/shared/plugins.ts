@@ -185,6 +185,8 @@ export interface PluginSlot {
   snapshot?: string;
   // The document, read from the frozen copy; empty for a button slot (message.actions, prompt.actions, selection.actions)
   html: string;
+  // A panel tab can also preview matching working-tree files. Lowercase extensions without the dot.
+  previewExtensions?: string[];
   // The piece's box in CSS pixels, along the sides its slot does not size
   width?: number;
   height?: number;

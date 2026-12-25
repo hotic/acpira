@@ -272,6 +272,9 @@ pub struct PluginSlot {
   pub snapshot: Option<String>,
   /// The document, read from the frozen copy
   pub html: String,
+  /// Working-tree file types this panel tab can preview.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub preview_extensions: Vec<String>,
   /// The piece's box in CSS pixels, along the sides its slot does not size
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub width: Option<u32>,

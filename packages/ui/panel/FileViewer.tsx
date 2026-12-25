@@ -1,10 +1,13 @@
 import { Fragment, memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { imageMimeOf } from '@acpira/shared/attachments';
+import type { PluginSlot } from '@acpira/shared/plugins';
 import type { ProjectBase, ProjectHunk } from '@acpira/shared/protocol';
 import { BookOpen, ChevronDown, ChevronUp, ExternalLink, FolderTree, Image as ImageIcon, MessageSquarePlus, WrapText, X } from 'lucide-react';
 import type { TextBlock } from '@acpira/shared/transcript';
 import { t } from '../i18n';
+import { previewsFile, usePluginPieces } from '../pluginSlots';
+import { SandboxFrame } from '../plugins/SandboxFrame';
 import { useTheme, type Theme } from '../look';
 import { Button, IconButton } from '../ui/Button';
 import { popupClass } from '../ui/Overlay';
@@ -22,7 +25,7 @@ import { codeLanguage, type CodeToken } from '../markdown/codeLanguage';
 import { project, sameRead, shellResizeIdleIn, type FileRead } from './api';
 import { panel, panelState, usePanelValue, type CommitFileRef, type LineRange } from './store';
 import { useNearBlocks } from './nearBlocks';
-import { FileGlyph, dirOf, documentImageUrl, documentSvgPath, mediaUrl, nameOf, refreshMediaUrl, svgDataUrl, type MediaKind } from './files';
+import { FileGlyph, dirOf, documentImageUrl, documentSvgPath, mediaKind, mediaUrl, nameOf, refreshMediaUrl, svgDataUrl, type MediaKind } from './files';
 
 // The Files tab's viewer: one file as it is now with the changes against a base marked the way DiffBlock marks them (a
 // +/− sign after the number and a tinted row, removed lines put back where they stood), a change navigator, optional soft
@@ -322,6 +325,44 @@ function SvgPreview({ text, name, path }: { text: string; name: string; path: st
   return <div className="absolute inset-0 flex" data-media="image"><ZoomImage src={src} name={name} path={path} mimeType="image/svg+xml" vector /></div>;
 }
 
+// Stage through the session's workspace, including SSH. Keep the running preview on a refresh of the same blob.
+function PluginPreview({ piece, blobUrl, sessionId, path, refresh, shown, onOpenDefault }: {
+  piece: PluginSlot; blobUrl: (blob: string) => string;
+} & Pick<FileViewerProps, 'sessionId' | 'path' | 'refresh' | 'shown' | 'onOpenDefault'>) {
+  const [preview, setPreview] = useState<{ blob: string; file: File }>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (shown === false) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      const staged = await project.stageFile(sessionId, path);
+      if (signal.aborted) return;
+      if (!staged?.blob) {
+        setError(staged?.error ?? 'timeout');
+        setPreview(undefined);
+        return;
+      }
+      if (staged.blob === preview?.blob) return;
+      const response = await fetch(blobUrl(staged.blob), { signal });
+      if (!response.ok) throw new Error();
+      const file = new File([await response.blob()], nameOf(path));
+      if (!signal.aborted) {
+        setError(undefined);
+        setPreview({ blob: staged.blob, file });
+      }
+    }
+    void load().catch(() => {
+      if (!signal.aborted) { setError('media'); setPreview(undefined); }
+    });
+    return () => controller.abort();
+  }, [sessionId, path, refresh, shown, blobUrl]);
+  if (error) return <Notice text={error === 'media' || error === 'tooLarge' ? t('panel.error.media') : readError(error)} onOpenDefault={onOpenDefault} />;
+  if (!preview) return <Notice text={t('attach.loading')} />;
+  return <SandboxFrame key={preview.blob} plugin={piece.plugin} piece={piece.id} title={piece.title || piece.plugin}
+    options={{ preview: true }} previewFile={preview.file} offscreen={shown === false} focusable={shown !== false} className="absolute inset-0 size-full" />;
+}
+
 // A working-tree image without a local /file URL (SSH). Like a clicked attachment it need not appear in the transcript.
 // Keep the current zoom while the host checks for a rewrite; a changed image gets a new content-addressed URL.
 function WorkspaceImage({ path, shown, refresh, onOpenDefault }: Pick<FileViewerProps, 'path' | 'shown' | 'refresh' | 'onOpenDefault'>) {
@@ -546,7 +587,11 @@ export function FileViewer(p: FileViewerProps) {
   const [read, setRead] = useState<FileRead & { path: string; base: ProjectBase; commitKey?: string }>();
   const inline = useMemo<FileRead | undefined>(() => (p.text !== undefined ? { text: p.text, hunks: [] } : undefined), [p.text]);
   // Only a working-tree image may fall back to staging: a commit must never show today's file.
-  const workspaceMedia = !!p.media || (!p.commit && p.text === undefined && !!imageMimeOf(p.path));
+  const tabs = usePluginPieces('panel.tab');
+  const blobUrl = useContext(BlobUrlContext);
+  const plugin = blobUrl && !p.commit && p.text === undefined && !p.media && !mediaKind(p.path) && !isMarkdown(p.path) && !isSvg(p.path)
+    ? tabs.find(piece => piece.snapshot && previewsFile(piece, nameOf(p.path))) : undefined;
+  const workspaceMedia = !!plugin || !!p.media || (!p.commit && p.text === undefined && !!imageMimeOf(p.path));
   const sessionRef = useRef(p.sessionId);
   sessionRef.current = p.sessionId;
   // Against `head` the file and its diff belong to the project, not to a conversation, so switching sessions does not
@@ -591,7 +636,7 @@ export function FileViewer(p: FileViewerProps) {
   }, [p.shown, readTarget, commitKey === undefined ? p.refresh : 0, p.text !== undefined, workspaceMedia]);
   const svgLoader = useDocumentSvg(p.sessionId, !p.commit && p.text === undefined ? p.documentPath : undefined, p.refresh);
   // Keep showing the file's text while its diff base switches between `session` and `head`, so the viewer never blanks
-  const current = inline ?? (read?.path === p.path && read.commitKey === commitKey ? read : undefined);
+  const current = inline ?? (!workspaceMedia && read?.path === p.path && read.commitKey === commitKey ? read : undefined);
   // The same /file route + MediaView as a working-tree file; the inline image is for shells without that route
   const commitSrc = current?.media ? mediaUrl(current.media.path) : undefined;
   const commitImage = current?.image !== undefined && current.mime?.startsWith('image/') ? current : undefined;
@@ -1029,7 +1074,9 @@ export function FileViewer(p: FileViewerProps) {
         </div>
       )}
       <div className="relative min-h-0 flex-1">
-        {p.media
+        {plugin && blobUrl
+          ? <PluginPreview key={`${p.sessionId}:${p.path}:${plugin.plugin}/${plugin.id}`} piece={plugin} blobUrl={blobUrl} sessionId={p.sessionId} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} />
+          : p.media
           ? <MediaView key={refreshMediaUrl(p.media.src, p.refresh)} kind={p.media.kind} src={refreshMediaUrl(p.media.src, p.refresh)} name={nameOf(p.path)} path={p.path} onOpenDefault={p.onOpenDefault} />
           : commitSrc && current?.media
           ? <MediaView kind={current.media.kind} src={commitSrc} name={nameOf(p.path)} path={p.path} />

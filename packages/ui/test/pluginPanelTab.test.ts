@@ -1,6 +1,38 @@
 import { expect, it, vi } from 'vitest';
 import { deliverPluginPost, registerPanelTabOpener, registerPluginFrame, setPluginSlots } from '../pluginSlots';
 
+it('only returns the opened file to its matching active preview, regardless of the path a frame asks for', () => {
+  const page = new EventTarget();
+  vi.stubGlobal('window', page);
+  const slot = { plugin: 'model', id: 'viewer', slot: 'panel.tab' as const, title: 'Model', html: '', previewExtensions: ['xyz'], snapshot: 'v1' };
+  const file = new File(['model'], 'test.XYZ');
+  const request = (previewFile?: File, own?: boolean) => {
+    const win = { postMessage: vi.fn() };
+    const off = registerPluginFrame(win as unknown as Window, slot.plugin, slot.id, () => '', {
+      snapshot: 'v1', previewFile, ...(own ? { html: () => '' } : {}),
+    });
+    page.dispatchEvent(Object.assign(new Event('message'), {
+      source: win, origin: 'null', data: { acpira: 'call', method: '@acpira/previewFile', params: '/other.xyz', id: 1 },
+    }));
+    off();
+    return win.postMessage.mock.lastCall?.[0];
+  };
+  try {
+    setPluginSlots([slot]);
+    expect(request(file).result).toBe(file);
+    expect(request()).toHaveProperty('error');
+    expect(request(file, true)).toHaveProperty('error');
+    expect(request(new File([], 'test.txt'))).toHaveProperty('error');
+    setPluginSlots([{ ...slot, snapshot: 'v2' }]);
+    expect(request(file)).toHaveProperty('error');
+    setPluginSlots([]);
+    expect(request(file)).toHaveProperty('error');
+  } finally {
+    setPluginSlots([]);
+    vi.unstubAllGlobals();
+  }
+});
+
 it('opens only an active tab owned by the requesting frame, while a tool panel is available', () => {
   const page = new EventTarget();
   vi.stubGlobal('window', page);
