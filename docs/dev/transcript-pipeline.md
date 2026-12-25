@@ -97,7 +97,7 @@ AIR extensions of codex-acp / claude-agent-acp (`acp-agents-compat.md`); code: `
 
 ## Usage, forking and export
 
-- Turn usage normally comes from the prompt response. Kimi 0.41.0 reports none; Devin 3000.11.205 reports only the last model call while claude-agent-acp sums the turn, so throughput for a last-call tally is timed from the last tool's end. Output speed takes the built-in agent's `decodeMs`, else drops `idleMs` (`normalize/idle.rs`).
+- Prompt usage: Kimi 0.41.0 omits it; Devin 3000.11.205 counts the last call (time from last tool end); claude-agent-acp sums the turn. Built-in `decodeMs: 0` suppresses speed for unmeasurable output; absence triggers the estimate minus `idleMs` (`normalize/idle.rs`).
 - `input` always counts the whole prompt, cache included (`fold_cache_into_input`, also on record load). Devin, Grok and the built-in agent report it that way; claude-agent-acp 0.84.0, codex-acp and OpenCode report only the uncached remainder.
 - `usage_update` stamps `usage.context` on the last agent turn (Kimi's late idle one lands on the finished turn).
 - Keep the local prefix and blobs pending until `session/fork` returns a distinct child. codex-acp 2.16.1, claude-agent-acp 0.118.1 and agy 1.6.1 cut at the final reply’s `messageId` via `_meta.jetbrains.air.fork` v1. Older peers may silently copy the whole thread. Claude also needs the model in `configOptions` or the SDK can use its default despite reporting the chosen model.

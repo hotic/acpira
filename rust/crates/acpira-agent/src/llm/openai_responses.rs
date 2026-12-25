@@ -261,7 +261,7 @@ impl Assembler {
         }
       }
       // Reasoning summaries (OpenAI) and raw reasoning text (open-weight models behind the same API)
-      "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+      kind @ ("response.reasoning_summary_text.delta" | "response.reasoning_text.delta") => {
         if let Some(d) = v["delta"].as_str().filter(|d| !d.is_empty()) {
           let part = (index, v.get("summary_index").or_else(|| v.get("content_index")).and_then(Value::as_u64).unwrap_or(0));
           let sep = match self.summary_part {
@@ -271,7 +271,7 @@ impl Assembler {
           self.summary_part = Some(part);
           let chunk = format!("{sep}{d}");
           self.reply.reasoning.push_str(&chunk);
-          emit(Event::Reasoning(chunk));
+          emit(if kind == "response.reasoning_text.delta" { Event::Reasoning(chunk) } else { Event::ReasoningSummary(chunk) });
         }
       }
       "response.output_item.done" => {
@@ -481,7 +481,7 @@ mod tests {
       json!({ "type": "response.completed", "response": { "output": [], "usage": { "input_tokens": 100, "output_tokens": 20, "input_tokens_details": { "cached_tokens": 80 }, "output_tokens_details": { "reasoning_tokens": 12 } } } }),
     ]);
     r.unwrap();
-    assert_eq!(events[0], Event::Reasoning("Look.".into()));
+    assert_eq!(events[0], Event::ReasoningSummary("Look.".into()));
     assert_eq!(events[1], Event::ToolCallStart { id: "call_1".into(), name: "read".into() });
     let Some(Event::Done { reply, stop, usage }) = events.last() else { panic!("{events:?}") };
     assert_eq!(*stop, StopReason::ToolUse);

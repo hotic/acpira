@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -90,9 +91,9 @@ struct Stats {
   prompt: Option<(String, String, String)>,
   /// Tool calls other than goal and to-do bookkeeping (`goal::end_turn`)
   tools: u64,
-  /// Time the successful calls spent streaming, each from its first event to its end: the decode time the client's
-  /// output speed divides by (`_meta.usage.decodeMs`)
-  decode: std::time::Duration,
+  /// First-to-last output spans. Only publish their sum when every call in the token tally could be timed.
+  decode: Duration,
+  timed_calls: u64,
   /// The turn ended waiting for the user: an action rejected, the questions closed, the plan not approved
   held: bool,
 }
@@ -156,16 +157,27 @@ pub async fn run(server: Arc<Server>, params: Value, cancel: Cancel) -> Result<V
     }
   }
   let stats = Arc::new(parking_lot::Mutex::new(Stats::default()));
+  let mut prompt_stored = false;
   let result = match &answer {
     Some(reply) => {
       answer_goal_command(&server, &session, prompt, reply, command == Some(goal::Command::Continue));
       Ok(Stop::EndTurn)
     }
     None => tokio::select! {
-      r = body(&server, &session, &params, &stats, kind) => r,
+      r = body(&server, &session, &params, &stats, kind, &mut prompt_stored) => r,
       _ = cancel.cancelled() => Ok(Stop::Cancelled),
     },
   };
+  // Tool discovery and plugin setup can still be waiting when the user stops. Keep the accepted input ahead of
+  // any steering, without turning /compact or a goal control into an ordinary user message.
+  if matches!(result, Ok(Stop::Cancelled)) && !prompt_stored && !compacting && command.is_none() {
+    let pick = session.state.lock().model.clone();
+    let images = pick.and_then(|p| limits(&session.config(), &server.catalog.get(), &p)).is_some_and(|m| m.takes_images());
+    let item = Item::User(prompt_parts(prompt, images));
+    session.store.item(&item);
+    session.state.lock().items.push(item);
+    record_prompt(&session, prompt);
+  }
   // No more steering. A message no call carried (cancelled, failed, stopped at a limit) stays in the history behind
   // what the turn left, so the next turn's model gets what the user sent and saw land in this turn
   let leftover = crate::steer::close(&server, &session);
@@ -223,7 +235,9 @@ pub async fn run(server: Arc<Server>, params: Value, cancel: Cancel) -> Result<V
       "inputTokens": u.input, "outputTokens": u.output, "totalTokens": u.input + u.output,
       "thoughtTokens": u.reasoning, "cachedReadTokens": u.cache_read, "cachedWriteTokens": u.cache_write,
     });
-    response["_meta"] = json!({ "modelId": s.pick, "usage": { "modelCalls": s.calls, "decodeMs": u64::try_from(s.decode.as_millis()).unwrap_or(u64::MAX) } });
+    // An explicit zero suppresses the speed tile; an absent field would make clients estimate it again.
+    let decode_ms = if s.timed_calls == s.calls { u64::try_from(s.decode.as_millis()).unwrap_or(u64::MAX) } else { 0 };
+    response["_meta"] = json!({ "modelId": s.pick, "usage": { "modelCalls": s.calls, "decodeMs": decode_ms } });
     if let Some((variant, version, digest)) = &s.prompt {
       response["_meta"]["acpira/prompt"] = json!({ "variant": variant, "version": version, "digest": digest });
     }
@@ -231,13 +245,18 @@ pub async fn run(server: Arc<Server>, params: Value, cancel: Cancel) -> Result<V
   Ok(response)
 }
 
+/// Replay the original content blocks, without the model-only notes.
+fn record_prompt(session: &Session, prompt: &Value) {
+  for block in prompt.as_array().into_iter().flatten() {
+    session.store.record_update(&json!({ "sessionUpdate": "user_message_chunk", "content": block }));
+  }
+}
+
 /// A goal command answered at once: the prompt and the answer go into the replay, nothing into the history. A
 /// continuation is the client's, not the user's, so the replay leaves its prompt out
 fn answer_goal_command(server: &Server, session: &Session, prompt: &Value, reply: &str, continuation: bool) {
   if !continuation {
-    for block in prompt.as_array().into_iter().flatten() {
-      session.store.record_update(&json!({ "sessionUpdate": "user_message_chunk", "content": block }));
-    }
+    record_prompt(session, prompt);
   }
   if !reply.is_empty() {
     server.update(&session.id, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": reply } }));
@@ -263,7 +282,9 @@ fn prune_due(server: &Server, session: &Session, params: &Value, pick: Option<&s
   used >= policy.threshold(size, output) * PRUNE_AT_TENTHS / 10
 }
 
-async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stats: &Arc<parking_lot::Mutex<Stats>>, kind: Option<goal::Kind>) -> Result<Stop, String> {
+async fn body(
+  server: &Arc<Server>, session: &Arc<Session>, params: &Value, stats: &Arc<parking_lot::Mutex<Stats>>, kind: Option<goal::Kind>, prompt_stored: &mut bool,
+) -> Result<Stop, String> {
   // The MCP servers still starting are waited for here, so the tool set is complete from the first request on
   let mut offer = session.mcp.offer(&tools::names::ALL).await;
   // A sidekick picked where acpira offered no ask_agent at all (no persona when its tools were listed) has no tool a
@@ -368,13 +389,12 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
     let item = Item::User(parts);
     session.store.item(&item);
     st.items.push(item);
+    *prompt_stored = true;
   }
   // The replay shows the prompt as the user sent it, without the mode note; a continuation is the client's, not the
   // user's, and stays out
   if kind != Some(goal::Kind::Continue) {
-    for block in params.get("prompt").and_then(Value::as_array).into_iter().flatten() {
-      session.store.record_update(&json!({ "sessionUpdate": "user_message_chunk", "content": block }));
-    }
+    record_prompt(session, prompt);
   }
   let mut corrections = 0u32;
   let mut repeat = RepeatGuard::default();
@@ -443,7 +463,7 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
     // retry still overflowed, which the summary then answers
     let mut overflows = 0u32;
     let mut summarized_overflow = false;
-    let mut decode = std::time::Duration::ZERO;
+    let mut decode = None;
     let (reply, stop, usage, started) = loop {
       attempt += 1;
       let started = std::time::Instant::now();
@@ -451,8 +471,9 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
       let mut rx = llm::stream(server.http.clone(), endpoint.clone(), request.clone());
       let mut outcome = Err(LlmError::Protocol("the stream ended without a result".into()));
       let idle = stream_idle();
-      // The call's first output event: prefill is over and output streams from here (`Event::Alive` only feeds the idle watchdog)
-      let mut first: Option<std::time::Instant> = None;
+      // Completion metadata can arrive well after the last output chunk, even for a single buffered reply.
+      let (mut first, mut last) = (None, None);
+      let mut raw_reasoning = false;
       // The edits whose file is still to be read out of their streaming arguments, by model call id
       let mut naming: HashMap<String, arg_path::PathScan> = HashMap::new();
       loop {
@@ -466,14 +487,17 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
           }
         };
         if matches!(ev, Ok(Event::Text(_) | Event::Reasoning(_) | Event::ToolCallStart { .. } | Event::ToolCallArgs { .. })) {
-          first.get_or_insert_with(std::time::Instant::now);
+          let now = Instant::now();
+          first.get_or_insert(now);
+          last = Some(now);
+          raw_reasoning |= matches!(ev, Ok(Event::Reasoning(_)));
         }
         match ev {
           Ok(Event::Text(t)) => {
             session.state.lock().partial_text.push_str(&t);
             server.update(&session.id, json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
           }
-          Ok(Event::Reasoning(t)) => {
+          Ok(Event::Reasoning(t) | Event::ReasoningSummary(t)) => {
             session.state.lock().partial_reasoning.push_str(&t);
             server.update(&session.id, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": t } }));
           }
@@ -507,7 +531,10 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
           // Already counted: receiving it restarted the idle timeout
           Ok(Event::Alive) => {}
           Ok(Event::Done { reply, stop, usage }) => {
-            decode = first.map(|f| f.elapsed()).unwrap_or_default();
+            // Apply the clients' 200 ms minimum per call: a series of delivery bursts is still not a decode sample.
+            decode = first.zip(last).map(|(a, b)| b.duration_since(a)).filter(|d| {
+              *d >= Duration::from_millis(200) && usage.is_some_and(|u| u.reasoning == 0 || raw_reasoning)
+            });
             outcome = Ok((reply, stop, usage));
             break;
           }
@@ -607,7 +634,14 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
     let mut step_used = 0u64;
     // The provider's own count of this call, for chunk compaction to scale its estimates by (a stand-in is no count)
     let mut measured = None;
-    stats.lock().decode += decode;
+    {
+      let mut st = stats.lock();
+      st.calls += 1;
+      if let Some(span) = decode {
+        st.decode += span;
+        st.timed_calls += 1;
+      }
+    }
     if let Some(u) = usage {
       let mut st = stats.lock();
       st.usage.input += u.input;
@@ -615,14 +649,11 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
       st.usage.cache_read += u.cache_read;
       st.usage.cache_write += u.cache_write;
       st.usage.reasoning += u.reasoning;
-      st.calls += 1;
       let used = u.input + u.output;
       step_used = used;
       send_usage(server, session, used, context);
       over = s.policy.auto && used >= s.policy.threshold(context, s.model.output);
       measured = (!estimated).then_some(crate::chunk::Measured { input: u.input, items: request.items.len() });
-    } else {
-      stats.lock().calls += 1;
     }
     {
       let mut st = session.state.lock();

@@ -672,13 +672,51 @@ async fn responses_gpt62_places_system_in_developer_message_and_keeps_prefix_sta
 }
 
 #[tokio::test]
+async fn decode_ms_does_not_time_buffered_tokens_against_another_call() {
+  let h = Harness::start().await;
+  let server = MockModel::start();
+  h.providers_in("openai-responses", &server.base_url(), json!([{ "id": "gpt-6.3-astra" }]));
+  let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
+  let call = json!({ "type": "function_call", "call_id": "c1", "name": "list", "arguments": "{\"path\":\".\"}" });
+  server.push(Reply::Sse(vec![json!({ "type": "response.completed", "response": { "output": [call], "usage": { "input_tokens": 1000, "output_tokens": 500 } } })]));
+  server.push(Reply::Paced(Duration::from_millis(250), vec![
+    json!({ "type": "response.output_text.delta", "delta": "all " }),
+    json!({ "type": "response.output_text.delta", "delta": "done" }),
+    json!({ "type": "response.completed", "response": { "output": [], "usage": { "input_tokens": 1100, "output_tokens": 5 } } }),
+  ]));
+  let r = prompt(&h, &sid, "list files").await;
+  assert_eq!(r["_meta"]["usage"]["modelCalls"], 2);
+  assert_eq!(r["usage"]["outputTokens"], 505);
+  assert_eq!(r["_meta"]["usage"]["decodeMs"], 0, "the 500 buffered tokens have no observable decode interval");
+}
+
+#[tokio::test]
+async fn decode_ms_does_not_time_hidden_reasoning_from_its_summary() {
+  let h = Harness::start().await;
+  let server = MockModel::start();
+  h.providers_in("openai-responses", &server.base_url(), json!([{ "id": "gpt-6.3-astra" }]));
+  let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
+  server.push(Reply::Paced(Duration::from_millis(250), vec![
+    json!({ "type": "response.reasoning_summary_text.delta", "delta": "summary" }),
+    json!({ "type": "response.output_text.delta", "delta": "all " }),
+    json!({ "type": "response.output_text.delta", "delta": "done" }),
+    json!({ "type": "response.completed", "response": { "output": [], "usage": { "input_tokens": 1000, "output_tokens": 505, "output_tokens_details": { "reasoning_tokens": 500 } } } }),
+  ]));
+  let r = prompt(&h, &sid, "hi").await;
+  assert_eq!(r["usage"]["outputTokens"], 505);
+  assert_eq!(r["usage"]["thoughtTokens"], 500);
+  assert_eq!(r["_meta"]["usage"]["decodeMs"], 0);
+  assert!(h.updates().iter().any(|u| u["sessionUpdate"] == "agent_thought_chunk" && u["content"]["text"] == "summary"));
+}
+
+#[tokio::test]
 async fn decode_ms_ignores_watchdog_alive_events_before_first_output() {
   let h = Harness::start().await;
   let server = MockModel::start();
   h.providers_in("openai-responses", &server.base_url(), json!([{ "id": "gpt-6.3-astra" }]));
   let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
   // 400ms per chunk: `Pulse` emits `Event::Alive` at ~1.2s during prefill metadata, while the first real output delta
-  // arrives at ~2.4s and completion at ~2.8s (~400ms decode window, not ~1600ms)
+  // arrives at ~2.4s. Only the 400ms between the two output deltas count, not prefill or the trailing metadata.
   server.push(Reply::Paced(
     Duration::from_millis(400),
     vec![
@@ -687,7 +725,9 @@ async fn decode_ms_ignores_watchdog_alive_events_before_first_output() {
       json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
       json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
       json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
-      json!({ "type": "response.output_text.delta", "output_index": 0, "delta": "ok" }),
+      json!({ "type": "response.output_text.delta", "output_index": 0, "delta": "o" }),
+      json!({ "type": "response.output_text.delta", "output_index": 0, "delta": "k" }),
+      json!({ "type": "response.in_progress" }),
       json!({ "type": "response.completed", "response": { "output": [{ "type": "message", "id": "m1", "role": "assistant", "content": [{ "type": "output_text", "text": "ok" }] }], "usage": { "input_tokens": 100, "output_tokens": 20 } } }),
     ],
   ));

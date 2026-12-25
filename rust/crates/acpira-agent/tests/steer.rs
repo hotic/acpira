@@ -59,6 +59,41 @@ fn injected() -> Value {
 }
 
 #[tokio::test]
+async fn cancel_during_startup_keeps_the_prompt_before_any_steering() {
+  let h = Harness::start().await;
+  let model = MockModel::start();
+  h.providers(&model.base_url(), json!([{ "id": "m1" }]));
+  // Leave MCP initialization unanswered so the first turn cannot reach the model.
+  let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+  let url = format!("http://{}/mcp", stalled.local_addr().unwrap());
+  let session = h.conn.request("session/new", json!({ "cwd": h.cwd(), "mcpServers": [{ "type": "http", "name": "slow", "url": url, "headers": [] }] })).await.unwrap();
+  let sid = session["sessionId"].as_str().unwrap();
+  let turn = start(&h, sid, "clone example.com/sample");
+  tokio::time::timeout(Duration::from_secs(5), async {
+    while steer(&h, sid, "into the workspace").await["outcome"] == "promptRequired" {
+      tokio::task::yield_now().await;
+    }
+  }).await.expect("the first turn takes steering");
+  h.conn.notify("session/cancel", json!({ "sessionId": sid }));
+  assert_eq!(tokio::time::timeout(Duration::from_secs(2), turn).await.unwrap().unwrap()["stopReason"], "cancelled");
+  assert!(model.requests().is_empty());
+  drop(stalled);
+
+  model.push(mock::text("ok"));
+  assert_eq!(prompt(&h, sid, "shallow is fine").await["stopReason"], "end_turn");
+  let msgs = messages(&model, 0);
+  let users: Vec<_> = msgs.iter().filter(|m| m["role"] == "user").map(|m| m["content"].as_str().unwrap()).collect();
+  assert_eq!(users.len(), 3, "{users:?}");
+  assert_eq!(users[0], "clone example.com/sample");
+  assert!(users[1].ends_with("into the workspace"));
+  assert!(users[2].ends_with("shallow is fine"));
+
+  let h = Harness::start_in(h.home, h.cwd).await;
+  h.conn.request("session/load", json!({ "sessionId": sid, "cwd": h.cwd(), "mcpServers": [] })).await.unwrap();
+  assert_eq!(user_texts(&h), ["clone example.com/sample", "into the workspace", "shallow is fine"]);
+}
+
+#[tokio::test]
 async fn steering_is_advertised_and_an_idle_session_hands_the_message_back() {
   let (h, server, sid) = setup("openai-chat", "m1").await;
   let init = h.conn.request("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} })).await.unwrap();

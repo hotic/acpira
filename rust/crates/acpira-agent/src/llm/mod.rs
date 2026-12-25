@@ -156,6 +156,8 @@ pub struct Reply {
 pub enum Event {
   Text(String),
   Reasoning(String),
+  /// A visible summary of hidden reasoning; its delivery cannot time the billed reasoning tokens.
+  ReasoningSummary(String),
   /// A tool call's name is known (arguments still streaming)
   ToolCallStart { id: String, name: String },
   /// A piece of a started tool call's arguments, in order: the turn reads the file a long write names out of them
