@@ -182,11 +182,31 @@ private struct StaticInlineText: View {
   let weight: FontWeight
   let expand: Bool
   let needsSelection: Bool
+  @Environment(\.snapshot) private var snapshot
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+  @Environment(\.layoutDirection) private var layoutDirection
 
   var body: some View {
     let builder = InlineBuilder(style: style, ink: ink, strongInk: strongInk, accent: accent)
     let runs = InlineRuns(inlines)
     let chipped = runs.contains(.code)
+    #if os(iOS)
+    if #available(iOS 26, *),
+       chipped && !snapshot && !voiceOver && !needsSelection
+       && layoutDirection == .leftToRight && !ChippedParagraphView.hasBidi(inlines) {
+      ChippedParagraphView(inlines: inlines, style: style, ink: ink, strongInk: strongInk,
+                           accent: accent, weight: weight, expand: expand)
+        .alignmentGuide(.firstTextBaseline) { _ in style.baselineDepth }
+    } else {
+      legacyBody(builder: builder, runs: runs, chipped: chipped)
+    }
+    #else
+    legacyBody(builder: builder, runs: runs, chipped: chipped)
+    #endif
+  }
+
+  @ViewBuilder
+  private func legacyBody(builder: InlineBuilder, runs: InlineRuns, chipped: Bool) -> some View {
     let paragraph = builder.paragraph(inlines, weight: weight, runs: runs)
     Group {
       if chipped {
@@ -390,7 +410,7 @@ struct InlineRuns: OptionSet {
 #if canImport(UIKit)
 /// One lightweight hit surface per linked paragraph. The collection's single tap reads it after double tap
 /// fails. The original Text still exposes its semantic links to VoiceOver.
-final class TranscriptLinkView: UIView {
+class TranscriptLinkView: UIView {
   typealias Region = (bounds: CGRect, link: InlineLink)
   var regions: [Region] = []
   func region(at point: CGPoint) -> Region? { regions.first { $0.bounds.contains(point) } }

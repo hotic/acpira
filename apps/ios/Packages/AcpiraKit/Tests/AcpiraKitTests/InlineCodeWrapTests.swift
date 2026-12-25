@@ -91,4 +91,150 @@ private final class LineLog: @unchecked Sendable {
             "expected \(expected) (\(laid.count) lines + \(chipLines)*\(step) chip growth), got \(host.fittingSize.height)")
   }
   #endif
+
+  #if os(iOS)
+  /// CoreText settled chipped paragraphs must match the line-growth contract, never emit an empty leading-pad
+  /// chip even at extreme widths, and handle emoji clusters and trailing explicit line breaks safely.
+  @Test(arguments: [
+    "`apps/ios/Packages/AcpiraKit/Sources/AcpiraUI/Pairing/PairingModel.swift`：加了一行 `wiredAt = nil`，附注释。",
+    "`PairingModelTests.swift`：新增一个测试 `aSwitchToAComputerThatDoesNotAnswerShowsOffline`，并让测试用的假服务支持第二台电脑。",
+    "see `aSwitchToAComputerThatDoesNotAnswerShowsOfflineAtOnceWithoutRedials` for the case",
+  ])
+  func coreTextChippedParagraphLeavesNoEmptyChipAndMatchesGrowth(markdown: String) throws {
+    guard case .paragraph(let inlines) = Markdown.parse(markdown).first else { throw CancellationError() }
+    let view = ChippedParagraphUIView()
+    view.apply(inlines: inlines, style: WebType.text1, mono: WebType.mono, ink: .white, strongInk: .white,
+               accent: .blue, weight: .regular, expand: true)
+    let growth = WebType.text1.inlineGrowth(WebType.mono)
+    let step = growth.top + growth.bottom
+    let layout = view.measureLayout(for: 300)
+    #expect(layout.lines.count > 2)
+    #expect(layout.chipLines > 0)
+    let expected = CGFloat(layout.lines.count) * WebType.text1.lineHeight + CGFloat(layout.chipLines) * step
+    #expect(abs(layout.totalHeight - expected) < 0.5)
+    for chip in layout.chips {
+      #expect(chip.hasVisibleGlyph, "empty pad-only chip rect=\(chip.rect)")
+    }
+    // Narrow 12 pt probe must still advance without emitting a lone leading or trailing pad chip.
+    let narrow = view.measureLayout(for: 12)
+    #expect(!narrow.lines.isEmpty)
+    for chip in narrow.chips {
+      #expect(chip.hasVisibleGlyph, "narrow empty pad-only chip rect=\(chip.rect)")
+    }
+  }
+
+  @Test func coreTextChippedParagraphKeepsTrailingPadAttachedAtNarrowWidth() {
+    let view = ChippedParagraphUIView()
+    view.apply(inlines: [.code("abcdef")], style: WebType.text1, mono: WebType.mono, ink: .white,
+               strongInk: .white, accent: .blue, weight: .regular, expand: true)
+    let narrow = view.measureLayout(for: 12)
+    #expect(!narrow.lines.isEmpty)
+    for chip in narrow.chips {
+      #expect(chip.hasVisibleGlyph, "trailing pad stranded as empty chip rect=\(chip.rect)")
+    }
+  }
+
+  @Test func coreTextChippedParagraphHandlesExplicitLineBreaksAndEmoji() {
+    let inlines: [MDInline] = [.text("A"), .lineBreak, .lineBreak, .code("ok"), .text(" 👩🏽‍💻"), .lineBreak]
+    let view = ChippedParagraphUIView()
+    view.apply(inlines: inlines, style: WebType.text1, mono: WebType.mono, ink: .white, strongInk: .white,
+               accent: .blue, weight: .regular, expand: true)
+    let growth = WebType.text1.inlineGrowth(WebType.mono)
+    let layout = view.measureLayout(for: 300)
+    // "A\n", "\n", "`ok` 👩🏽‍💻\n", plus trailing empty line after the final "\n".
+    let expected = 4 * WebType.text1.lineHeight + growth.top + growth.bottom
+    #expect(abs(layout.totalHeight - expected) < 0.5, "got \(layout.totalHeight), expected \(expected)")
+  }
+
+  @Test(arguments: [
+    "abc אבג ",
+    "prefix \u{1E900} ",
+    "math \u{1EE00} ",
+  ])
+  func bidiChippedParagraphFallsBackToLegacyRenderer(prefix: String) async throws {
+    let inlines: [MDInline] = [.text(prefix), .code("src/main.swift"), .text(" xyz")]
+    #expect(ChippedParagraphView.hasBidi(inlines))
+    let view = InlineText(inlines: inlines, style: WebType.text1, ink: .white, strongInk: .white, accent: .blue)
+      .environment(\.deferSelectionSurface, true)
+      .frame(width: 240, alignment: .leading)
+    let host = UIHostingController(rootView: view)
+    host.safeAreaRegions = []
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+    host.view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(80))
+    func hasChipView(_ v: UIView) -> Bool {
+      if v is ChippedParagraphUIView { return true }
+      return v.subviews.contains(where: hasChipView)
+    }
+    #expect(!hasChipView(host.view))
+  }
+
+  /// Hosted idle chipped paragraphs mount `ChippedParagraphUIView` directly without an extra `TranscriptLinkOverlay`,
+  /// match legacy height within 1 pt, hit both file-code and web links, ignore trailing whitespace, and keep presented
+  /// `regions` intact when `measureLayout` probes another width.
+  @Test func hostedChippedParagraphHitsLinksAndResistsProbePollution() async throws {
+    let inlines: [MDInline] = [
+      .text("中文前缀 "), .code("src/main.swift:12"), .text(" 和 "),
+      .link(url: "https://example.com", [.text("示例链接")]), .text(" 后续收尾文字，保证换行并留出行尾空白。"),
+    ]
+    let width: CGFloat = 240
+    let live = InlineText(inlines: inlines, style: WebType.text1, ink: .white, strongInk: .white, accent: .blue)
+      .environment(\.deferSelectionSurface, true)
+      .frame(width: width, alignment: .leading)
+    let legacy = InlineText(inlines: inlines, style: WebType.text1, ink: .white, strongInk: .white, accent: .blue)
+      .environment(\.deferSelectionSurface, true)
+      .environment(\.snapshot, true)
+      .frame(width: width, alignment: .leading)
+
+    let liveHost = UIHostingController(rootView: live)
+    let legacyHost = UIHostingController(rootView: legacy)
+    liveHost.safeAreaRegions = []
+    legacyHost.safeAreaRegions = []
+    let liveWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+    liveWindow.rootViewController = liveHost
+    liveWindow.makeKeyAndVisible()
+    let legacyWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+    legacyWindow.rootViewController = legacyHost
+    legacyWindow.isHidden = false
+    defer {
+      liveWindow.isHidden = true; liveWindow.rootViewController = nil
+      legacyWindow.isHidden = true; legacyWindow.rootViewController = nil
+    }
+    liveHost.view.layoutIfNeeded()
+    legacyHost.view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(150))
+    liveHost.view.layoutIfNeeded()
+    legacyHost.view.layoutIfNeeded()
+
+    func allLinkViews(in v: UIView) -> [TranscriptLinkView] {
+      var out: [TranscriptLinkView] = []
+      if let lv = v as? TranscriptLinkView { out.append(lv) }
+      for sub in v.subviews { out += allLinkViews(in: sub) }
+      return out
+    }
+    let linkViews = allLinkViews(in: liveHost.view)
+    #expect(linkViews.count == 1)
+    let linkView = try #require(linkViews.first)
+    if #available(iOS 26, *) {
+      let chipView = try #require(linkView as? ChippedParagraphUIView)
+      let beforeRegions = chipView.regions.map(\.bounds)
+      // Probing a wider width (as `ReadingTableLayout` does) must not clobber presented hit regions.
+      _ = chipView.measureLayout(for: 600)
+      #expect(chipView.regions.map(\.bounds) == beforeRegions)
+    } else {
+      #expect(!(linkView is ChippedParagraphUIView))
+    }
+    #expect(linkView.regions.contains { $0.link.label == "src/main.swift:12" && $0.link.tapURL == nil })
+    #expect(linkView.regions.contains { $0.link.url.absoluteString == "https://example.com" && $0.link.tapURL != nil })
+    // Trailing whitespace past the last line's glyphs does not hit any link.
+    #expect(linkView.region(at: CGPoint(x: width - 2, y: linkView.bounds.height - 4)) == nil)
+
+    let liveSize = liveHost.sizeThatFits(in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height))
+    let legacySize = legacyHost.sizeThatFits(in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height))
+    #expect(abs(liveSize.height - legacySize.height) < 1.0, "live=\(liveSize.height) legacy=\(legacySize.height)")
+  }
+  #endif
 }
