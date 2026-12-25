@@ -276,17 +276,18 @@ enum UsageStats {
       byProject[keyOf(view, models, r, .project), default: 0] += tokens
     }
     s.sessions = sessions.count
-    let rank: ([String: Int64]) -> [UsagePart] = { totals in
-      totals.compactMap { k, v -> UsagePart? in
-        guard v > 0, !k.isEmpty else { return nil }
-        return UsagePart(key: k, tokens: v, share: s.tokens > 0 ? Double(v) / Double(s.tokens) : 0)
-      }
-      .sorted { a, b in a.tokens != b.tokens ? a.tokens > b.tokens : a.key < b.key }
-    }
-    s.modelParts = rank(byModel)
-    s.agentParts = rank(byAgent)
-    s.projectParts = rank(byProject)
+    s.modelParts = rankParts(byModel, total: s.tokens)
+    s.agentParts = rankParts(byAgent, total: s.tokens)
+    s.projectParts = rankParts(byProject, total: s.tokens)
     return s
+  }
+
+  static func rankParts(_ totals: [String: Int64], total: Int64) -> [UsagePart] {
+    totals.compactMap { k, v -> UsagePart? in
+      guard v > 0, !k.isEmpty else { return nil }
+      return UsagePart(key: k, tokens: v, share: total > 0 ? Double(v) / Double(total) : 0)
+    }
+    .sorted { a, b in a.tokens != b.tokens ? a.tokens > b.tokens : a.key < b.key }
   }
 
   static func trendColumns(_ period: UsagePeriod, today: Int64, first: Int64, now: Int64,

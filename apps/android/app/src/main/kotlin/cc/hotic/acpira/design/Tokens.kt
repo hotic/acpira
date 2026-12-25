@@ -354,7 +354,7 @@ object Metrics {
   val usageDotPitchMin = 10.dp
   val usageDotGapMin = 2.dp
   val usageDotCornerMax = 3.dp
-  val usageLensPitch = 22.dp
+  val usageLensPitch = 30.dp
   val usageMonthGap = 32.dp
   val usageMonthEdge = 16.dp
   val usageFocusOutset = 1.5.dp

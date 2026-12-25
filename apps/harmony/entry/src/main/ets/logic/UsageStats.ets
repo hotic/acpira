@@ -178,10 +178,12 @@ export function keyOf(view: UsageView, models: UsageModelLabels, row: UsageRow, 
   return row.session >= 0 && row.session < models.projects.length ? models.projects[row.session] : '';
 }
 
-function foldBy(view: UsageView, models: UsageModelLabels, slot: (ms: number) => number): Map<number, UsageDay> {
+function foldBy(view: UsageView, models: UsageModelLabels, slot: (ms: number) => number,
+  dim?: UsageDim, focus?: string): Map<number, UsageDay> {
   const out = new Map<number, UsageDay>();
   for (let i = 0; i < view.rows.length; i++) {
     const r = view.rows[i];
+    if (dim !== undefined && focus !== undefined && keyOf(view, models, r, dim) !== focus) { continue; }
     const bucket = slot(r.at);
     let d = out.get(bucket);
     if (d === undefined) {
@@ -201,8 +203,8 @@ function foldBy(view: UsageView, models: UsageModelLabels, slot: (ms: number) =>
   return out;
 }
 
-export function daysOf(view: UsageView, models: UsageModelLabels): Map<number, UsageDay> {
-  return foldBy(view, models, dayOf);
+export function daysOf(view: UsageView, models: UsageModelLabels, dim?: UsageDim, focus?: string): Map<number, UsageDay> {
+  return foldBy(view, models, dayOf, dim, focus);
 }
 
 export function hoursOf(view: UsageView, models: UsageModelLabels): Map<number, UsageDay> {
@@ -216,7 +218,7 @@ export function periodStart(period: UsagePeriod, today: number): number {
   return addDays(today, period === '7' ? -6 : -29);
 }
 
-function rankParts(totals: Map<string, number>, totalTokens: number): UsagePart[] {
+export function rankParts(totals: Map<string, number>, totalTokens: number): UsagePart[] {
   const out: UsagePart[] = [];
   totals.forEach((v: number, k: string) => {
     if (v > 0 && k.length > 0) {

@@ -1,8 +1,9 @@
-import { Metrics, Type, UsageMetrics } from '../../design/Tokens';
+import { Metrics, Type, UsageMetrics, WebMetrics } from '../../design/Tokens';
 import { t } from '../../store/L10n';
+import { rankCardHeight, UsageDayRankCard } from './UsageDayRankCard';
 import {
   addDays, addHours, dayLabel, DOT_STEPS, firstDay, mondayOffset, monthLong, monthShort, numericDate,
-  TREND_SPAN_HOURS, trendColumns, UsageDay, UsageDim, UsageModelLabels, UsagePeriod, UsageTrendColumns, weekRange
+  rankParts, TREND_SPAN_HOURS, trendColumns, UsageDay, UsagePart, UsageDim, UsageModelLabels, UsagePeriod, UsageTrendColumns, weekRange
 } from '../../logic/UsageStats';
 import {
   AxisTick, makeSeg, makeTick, roundRectPath, SegChoice, topRoundBarPath, TrendCol, UsageReading, UsageSectionHead,
@@ -28,10 +29,15 @@ export struct UsageYearDots {
   private lensCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings);
   private lensReady: boolean = false;
   private lensWeeks: number = 7;
-  private holding: boolean = false;
+  private gridX: number = 0;
+  private gridY: number = 0;
+  @Local modalX: number = 0;
+  @Local modalY: number = 0;
+  @Local viewW: number = 0;
+  @Local viewH: number = 0;
   @Local lensCell: number = -1;
 
-  @Monitor('days', 'today', 'dim', 'focusedKey', 'chartW', 'inspected', 'lensCell')
+  @Monitor('days', 'today', 'dim', 'focusedKey', 'chartW', 'inspected', 'lensCell', 'viewW', 'viewH')
   onRedraw(): void {
     if (this.ready) {
       this.drawDots(this.ctx, 0, this.colsCount(), 1);
@@ -126,55 +132,72 @@ export struct UsageYearDots {
     return out;
   }
 
-  private hitDay(x: number, y: number): number {
-    const pitch = this.pitch();
-    const g = this.gap();
-    const cols = this.colsCount();
-    const c = Math.floor((x + g / 2) / pitch);
-    const k = Math.floor((y + g / 2) / pitch);
-    if (c < 0 || c >= cols || k < 0 || k >= 7) {
-      return -1;
-    }
-    const day = addDays(this.startDay(), c * 7 + k);
-    return day <= this.today ? day : -1;
+  private openAt(x: number, y: number): void {
+    const c = Math.max(0, Math.min(this.colsCount() - 1, Math.floor((x + this.gap() / 2) / this.pitch())));
+    const r = Math.max(0, Math.min(6, Math.floor((y + this.gap() / 2) / this.pitch())));
+    const last = (this.colsCount() - 1) * 7 + mondayOffset(this.today);
+    this.lensCell = Math.min(c * 7 + r, last);
+    this.inspected = addDays(this.startDay(), this.lensCell);
   }
 
+  private closeLens(): void {
+    this.lensCell = -1;
+    this.inspected = -1;
+  }
+
+  private ranks(): UsagePart[] {
+    const day = this.days.get(this.inspected);
+    return day === undefined ? [] : rankParts(day.byModel, day.tokens).slice(0, 5);
+  }
+
+  private reserved(): number {
+    return Math.min(rankCardHeight(5), Math.max(Metrics.barCtl, this.viewH / 2 - 2 * Metrics.s2));
+  }
+
+  private cardHeight(): number { return Math.min(this.reserved(), rankCardHeight(this.ranks().length)); }
+
   private lensSide(): number {
-    return Math.min(this.lensWeeks * UsageMetrics.lensPitch + 2 * Metrics.s2, this.chartW / 2 - Metrics.s2);
+    return Math.max(2 * Metrics.s2 + 1, Math.min(this.lensWeeks * UsageMetrics.lensPitch + 2 * Metrics.s2,
+      this.viewW - 2 * Metrics.s2, this.viewH - this.reserved() - 4 * Metrics.s2));
   }
 
   private lensFirst(): number {
-    return Math.round(Math.floor(this.lensCell / 7) * (this.colsCount() - this.lensWeeks) / (this.colsCount() - 1));
+    return Math.max(0, Math.min(Math.floor(this.lensCell / 7) - Math.floor(this.lensWeeks / 2), this.colsCount() - this.lensWeeks));
   }
 
-  private lensZoom(): number {
-    return (this.lensSide() - 2 * Metrics.s2) / (this.lensWeeks * this.pitch() - this.gap());
+  private lensStep(): number {
+    return (this.lensSide() - 2 * Metrics.s2) / this.lensWeeks;
   }
 
-  private lensOrigin(): Position {
+  private lensLeft(): number {
     const c = Math.floor(this.lensCell / 7);
     const half = this.cellSize() / 2;
-    const zoom = this.lensZoom();
-    const localX = (c - this.lensFirst()) * this.pitch() + half;
-    const localY = (this.lensCell % 7) * this.pitch() + half;
-    const x = c * this.pitch() + half - Metrics.s2 - localX * zoom;
-    return { x: Math.max(0, Math.min(this.chartW - this.lensSide(), x)), y: localY * (1 - zoom) - Metrics.s2 };
+    const x = this.gridX - this.modalX + c * this.pitch() + half - Metrics.s2
+      - ((c - this.lensFirst()) * this.pitch() + half) * this.lensStep() / this.pitch();
+    return Math.max(Metrics.s2, Math.min(this.viewW - this.lensSide() - Metrics.s2, x));
+  }
+
+  private idealY(): number {
+    return this.gridY - this.modalY + ((this.lensCell % 7) * this.pitch() + this.cellSize() / 2)
+      * (1 - this.lensStep() / this.pitch()) - Metrics.s2;
+  }
+
+  private cardBelow(): boolean {
+    return this.idealY() + this.lensSide() + this.reserved() + 2 * Metrics.s2 <= this.viewH || this.idealY() < this.reserved() + 2 * Metrics.s2;
+  }
+
+  private lensTop(): number {
+    const before = this.cardBelow() ? Metrics.s2 : this.reserved() + 2 * Metrics.s2;
+    const after = this.cardBelow() ? this.reserved() + 2 * Metrics.s2 : Metrics.s2;
+    return Math.max(before, Math.min(this.viewH - this.lensSide() - after, this.idealY()));
+  }
+
+  private cardWidth(): number {
+    return Math.min(this.viewW - 2 * Metrics.s2, WebMetrics.popWide);
   }
 
   private drawLens(): void {
-    this.drawDots(this.lensCtx, this.lensFirst(), this.lensWeeks, this.lensZoom());
-  }
-
-  private scrub(x: number, y: number): void {
-    this.inspected = this.hitDay(x, y);
-    const col = Math.floor((x + this.gap() / 2) / this.pitch());
-    const row = Math.floor((y + this.gap() / 2) / this.pitch());
-    this.lensCell = this.inspected < 0 ? -1 : col * 7 + row;
-  }
-
-  private endHold(): void {
-    this.holding = false;
-    this.lensCell = -1;
+    this.drawDots(this.lensCtx, this.lensFirst(), this.lensWeeks, this.lensStep() / this.pitch());
   }
 
   private drawDots(ctx: CanvasRenderingContext2D, first: number, count: number, zoom: number): void {
@@ -243,53 +266,69 @@ export struct UsageYearDots {
     .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
   }
 
+  @Builder
+  picker() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column().width('100%').height('100%').backgroundColor('#7A000000')
+        .onClick((e: ClickEvent) => {
+          const x = e.x + this.modalX - this.gridX;
+          const y = e.y + this.modalY - this.gridY;
+          if (x >= 0 && x < this.chartW && y >= 0 && y < this.latticeH()) { this.openAt(x, y); }
+          else { this.closeLens(); }
+        })
+        .gesture(PanGesture({ direction: PanDirection.Vertical }).onActionStart(() => { this.closeLens(); }))
+      if (this.viewW > 0 && this.viewH > 0 && this.lensCell >= 0) {
+        Stack() {
+          this.tintedGrid(true)
+        }
+        .width(this.lensSide()).height(this.lensSide())
+        .borderRadius(Metrics.rMd).backgroundColor($r('app.color.form_row'))
+        .borderWidth(Metrics.hairline).borderColor($r('app.color.line'))
+        .position({ x: this.lensLeft(), y: this.lensTop() })
+        .onClick((e: ClickEvent) => {
+          const c = Math.floor((e.x - Metrics.s2) / this.lensStep());
+          const r = Math.floor((e.y - Metrics.s2) / this.lensStep());
+          if (c >= 0 && c < this.lensWeeks && r >= 0 && r < 7) {
+            const day = addDays(this.startDay(), (this.lensFirst() + c) * 7 + r);
+            if (day <= this.today) { this.inspected = day; }
+          }
+        })
+        Row() {
+          UsageDayRankCard({ tokens: this.dayValue(this.days.get(this.inspected)), date: dayLabel(this.inspected),
+            parts: this.ranks(), labels: this.labels, cardW: this.cardWidth() })
+        }
+          .width(this.cardWidth()).height(this.cardHeight())
+          .borderRadius(Metrics.rMd).backgroundColor($r('app.color.form_row'))
+          .borderWidth(Metrics.hairline).borderColor($r('app.color.line'))
+          .position({ x: Math.max(Metrics.s2, Math.min(this.viewW - Metrics.s2 - this.cardWidth(),
+            this.lensLeft() + (this.lensSide() - this.cardWidth()) / 2)),
+            y: this.cardBelow() ? this.lensTop() + this.lensSide() + Metrics.s2 : this.lensTop() - this.cardHeight() - Metrics.s2 })
+      }
+    }
+    .width('100%').height('100%')
+    .onAreaChange((_old: Area, area: Area) => {
+      this.modalX = Number(area.globalPosition.x);
+      this.modalY = Number(area.globalPosition.y);
+      this.viewW = Number(area.width);
+      this.viewH = Number(area.height);
+    })
+  }
+
   build() {
     Column({ space: UsageMetrics.groupHeadGap }) {
       UsageSectionHead({ title: t('usagePage.activity'), reading: this.reading() })
       Column({ space: Metrics.s2 }) {
-        Stack({ alignContent: Alignment.TopStart }) {
-          this.tintedGrid(false)
-          if (this.lensCell >= 0 && this.lensSide() > 2 * Metrics.s2) {
-            Column() {
-              this.tintedGrid(true)
-            }
-            .padding(Metrics.s2)
-            .width(this.lensSide()).height(this.lensSide())
-            .backgroundColor($r('app.color.form_row'))
-            .borderRadius(Metrics.rMd)
-            .borderWidth(Metrics.hairline).borderColor($r('app.color.line'))
-            .position(this.lensOrigin())
-            .hitTestBehavior(HitTestMode.None)
-          }
-        }
-        .width(this.chartW).height(this.latticeH())
-        .zIndex(1)
-        .gesture(GestureGroup(GestureMode.Exclusive,
-          LongPressGesture({ duration: 160 })
-            .onAction((event: GestureEvent) => {
-              const pt = event.fingerList[0];
-              if (pt !== undefined) {
-                this.holding = true;
-                this.scrub(pt.localX, pt.localY);
-              }
-            })
-            .onActionEnd(() => { this.endHold(); })
-            .onActionCancel(() => { this.endHold(); }),
-          TapGesture().onAction((event: GestureEvent) => {
-            const pt = event.fingerList[0];
-            if (pt !== undefined) {
-              const day = this.hitDay(pt.localX, pt.localY);
-              this.inspected = day === this.inspected ? -1 : day;
-            }
+        Stack() { this.tintedGrid(false) }
+          .width(this.chartW).height(this.latticeH())
+          .onAreaChange((_old: Area, area: Area) => {
+            this.gridX = Number(area.globalPosition.x);
+            this.gridY = Number(area.globalPosition.y);
           })
-        ))
-        .onTouch((e: TouchEvent) => {
-          if (e.type === TouchType.Up || e.type === TouchType.Cancel) {
-            this.endHold();
-          } else if (this.holding && e.type === TouchType.Move && e.touches.length > 0) {
-            this.scrub(e.touches[0].x, e.touches[0].y);
-          }
-        })
+          .onClick((e: ClickEvent) => { this.openAt(e.x, e.y); })
+          .bindContentCover(this.lensCell >= 0, this.picker(), {
+            modalTransition: ModalTransition.ALPHA, backgroundColor: Color.Transparent,
+            onDisappear: () => { this.closeLens(); }
+          })
 
         Stack({ alignContent: Alignment.TopStart }) {
           ForEach(this.months(), (m: AxisTick) => {

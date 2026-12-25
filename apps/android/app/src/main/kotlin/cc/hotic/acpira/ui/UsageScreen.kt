@@ -144,7 +144,12 @@ fun UsageScreen(model: AppModel) {
           }
 
           UsageTilesCard(all, streak, wide)
-          UsageYearDots(days, today, pick, focus != null, labels, zone)
+          val activityDays = remember(days, dim, focus) {
+            focus?.let { key ->
+              UsageStats.daysOf(view.copy(rows = view.rows.filter { UsageStats.keyOf(view, labels, it, dim) == key }), labels, zone)
+            } ?: days
+          }
+          UsageYearDots(activityDays, today, pick, focus != null, labels, zone)
           UsageTrend(days, hours, today, nowHour, period, { period = it }, pick, focus != null, labels, zone, wide)
           UsageBreakdownCard(
             dim = dim,
@@ -458,8 +463,14 @@ private fun UsageYearDots(
       }
 
       Column(verticalArrangement = Arrangement.spacedBy(Metrics.s2)) {
+        val parts = remember(inspected, days) {
+          inspected?.let { days[it] }?.let { UsageStats.rankParts(it.byModel, it.tokens).take(5) }.orEmpty()
+        }
         UsageDotGrid(cols, pitch, gap, widthPx, today, dayAt = { UsageStats.addDays(start, it, zone) },
-          valueOf = { valueOf(days[it]) }, maxVal = maxVal, inspected = inspected, onInspect = { inspected = it })
+          valueOf = { valueOf(days[it]) }, maxVal = maxVal, inspected = inspected,
+          lastCell = (cols - 1) * 7 + UsageStats.mondayOffset(today, zone), onInspect = { inspected = it }, rankCount = parts.size) {
+          UsageDayRankCard(reading.tokens, reading.date.orEmpty(), parts, labels)
+        }
         AxisLabelsRow(months, widthPx)
       }
     }

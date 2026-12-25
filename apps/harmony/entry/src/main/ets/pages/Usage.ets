@@ -134,6 +134,7 @@ struct UsageDerived {
 
   @Local labels: UsageModelLabels = new UsageModelLabels();
   @Local days: Map<number, UsageDay> = new Map<number, UsageDay>();
+  @Local activityDays: Map<number, UsageDay> = new Map<number, UsageDay>();
   @Local hours: Map<number, UsageDay> = new Map<number, UsageDay>();
   @Local all: UsageSummary = new UsageSummary();
   @Local current: UsageSummary = new UsageSummary();
@@ -152,10 +153,16 @@ struct UsageDerived {
     this.nowHour = hourOf(nowMs);
     this.labels = modelLabels(this.view, this.model.chatRoot);
     this.days = daysOf(this.view, this.labels);
+    this.updateActivityDays();
     this.hours = this.period === '7' ? hoursOf(this.view, this.labels) : new Map<number, UsageDay>();
     this.all = summarize(this.view, this.labels, 0);
     this.current = summarize(this.view, this.labels, periodStart(this.period, this.today));
     this.streak = currentRun(this.days, this.today);
+  }
+
+  @Monitor('dim', 'focusedKey')
+  updateActivityDays(): void {
+    this.activityDays = this.focusedKey.length === 0 ? this.days : daysOf(this.view, this.labels, this.dim, this.focusedKey);
   }
 
   private tiles(): TileItem[] {
@@ -174,7 +181,7 @@ struct UsageDerived {
     Column({ space: UsageMetrics.sectionGap }) {
       UsageTilesCard({ items: this.tiles(), wide: this.contentW >= UsageMetrics.wide })
       UsageYearDots({
-        days: this.days,
+        days: this.activityDays,
         today: this.today,
         dim: this.dim,
         focusedKey: this.focusedKey,

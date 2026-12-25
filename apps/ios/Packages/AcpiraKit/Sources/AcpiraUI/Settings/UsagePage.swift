@@ -1,13 +1,10 @@
 import AcpiraDesign
 import AcpiraModels
 import SwiftUI
-#if os(iOS)
-import UIKit
-#endif
 
 // Settings → Usage (packages/ui/usage/UsagePage.tsx, styles/usage.css): four all-time summary tiles, an activity dot
 // lattice over the full history, a period-switched trend bar chart (7 days in 4-hour buckets, 30 days daily, all
-// adaptive), and a breakdown card by model, agent or project. Tap or press-and-scrub inspects a day or column in place
+// adaptive), and a breakdown card by model, agent or project. Tap a day for the date picker; inspect trend columns in place
 // in the section header without shifting the charts below; tapping a breakdown row filters both charts to its share.
 
 struct UsagePage: View {
@@ -33,7 +30,11 @@ struct UsagePage: View {
           let pick: ((UsageDay) -> Int64)? = focus.map { key in { d in d.tokens(for: dim, key: key) } }
 
           UsageTiles(all: all, streak: UsageStats.currentRun(days, today: today), wide: wide)
-          UsageYearDots(days: days, today: today, pick: pick, focusActive: focus != nil, labels: labels)
+          let activityDays = focus.map { key in
+            let rows = view.rows.filter { UsageStats.keyOf(view, labels, $0, dim) == key }
+            return UsageStats.daysOf(UsageView(sessions: view.sessions, models: view.models, rows: rows), labels)
+          } ?? days
+          UsageYearDots(days: activityDays, today: today, pick: pick, focusActive: focus != nil, labels: labels)
             .zIndex(1)
           UsageTrend(days: days, hours: hours, today: today, now: nowHour, period: $period, pick: pick,
                      focusActive: focus != nil, labels: labels, wide: wide)
@@ -55,6 +56,11 @@ struct UsagePage: View {
       .padding(.bottom, Metrics.page)
       .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentW = $0 }
       .readableWidth()
+    }
+    .overlayPreferenceValue(UsageLensAnchor.self) { layer in
+      if let layer {
+        GeometryReader { proxy in layer.content(proxy[layer.grid], proxy.size) }
+      }
     }
     .background(Palette.formPage.ignoresSafeArea())
     .navigationTitle(t("settings.nav.usage"))
@@ -352,13 +358,15 @@ private struct UsageYearDots: View {
       return out
     }()
 
-    let hit: (CGPoint) -> (day: Int64, cell: Int)? = { pt in
-      guard width > 0, pitch > 0 else { return nil }
-      let c = Int(floor((pt.x + gap / 2) / pitch))
-      let k = Int(floor((pt.y + gap / 2) / pitch))
-      guard c >= 0, c < cols, k >= 0, k < 7 else { return nil }
-      let day = UsageStats.addDays(start, c * 7 + k, calendar: cal)
-      return day <= today ? (day, c * 7 + k) : nil
+    let lastCell = (cols - 1) * 7 + UsageStats.mondayOffset(today, calendar: cal)
+    let open: (CGPoint) -> Void = { point in
+      guard width > 0, pitch > 0 else { return }
+      let c = min(cols - 1, max(0, Int(floor((point.x + gap / 2) / pitch))))
+      let row = min(6, max(0, Int(floor((point.y + gap / 2) / pitch))))
+      let cell = min(lastCell, c * 7 + row)
+      lensCell = cell
+      inspected = UsageStats.addDays(start, cell, calendar: cal)
+      Haptics.play(.pick)
     }
 
     VStack(alignment: .leading, spacing: Metrics.usageGroupHeadGap) {
@@ -368,52 +376,16 @@ private struct UsageYearDots: View {
         dots(start: start, columns: 0..<cols, pitch: pitch, size: size, maxVal: maxVal, calendar: cal)
         .frame(height: height > 0 ? height : Metrics.usageTrendH)
         .contentShape(Rectangle())
-        .gesture(
-          SpatialTapGesture().onEnded { value in
-            let next = hit(value.location)?.day
-            if next != nil && next == inspected {
-              inspected = nil
-            } else {
-              if next != nil { Haptics.play(.pick) }
-              inspected = next
+        .onTapGesture(coordinateSpace: .local, perform: open)
+        .anchorPreference(key: UsageLensAnchor.self, value: .bounds) { bounds in
+          lensCell.map { cell in
+            UsageLensLayer(grid: bounds) { grid, viewport in
+              AnyView(lens(cell: cell, grid: grid, viewport: viewport, start: start, cols: cols,
+                           pitch: pitch, size: size, maxVal: maxVal, lastCell: lastCell,
+                           reading: reading, open: open))
             }
           }
-        )
-        .gesture(UsageDotHold { point in
-          guard let point else { lensCell = nil; return }
-          let target = hit(point)
-          let day = target?.day
-          lensCell = target?.cell
-          if inspected != day {
-            if day != nil { Haptics.play(.pick) }
-            inspected = day
-          }
-        })
-        .overlay(alignment: .topLeading) {
-          if let cell = lensCell, width > 2 * Metrics.s2 {
-            let c = cell / 7, row = cell % 7
-            // Near either edge, show more neighbours on the side with room.
-            let first = Int((CGFloat(c * (cols - lensWeeks)) / CGFloat(cols - 1)).rounded())
-            let inset = Metrics.s2
-            let side = min(CGFloat(lensWeeks) * Metrics.usageLensPitch + 2 * inset, width / 2 - inset)
-            let zoom = max(1, side - 2 * inset) / (CGFloat(lensWeeks) * pitch - gap)
-            let localX = CGFloat(c - first) * pitch + size / 2
-            let localY = CGFloat(row) * pitch + size / 2
-            let x = CGFloat(c) * pitch + size / 2 - inset - localX * zoom
-            let y = localY * (1 - zoom) - inset
-            let shape = RoundedRectangle(cornerRadius: Metrics.rMd, style: .continuous)
-            dots(start: start, columns: first..<(first + lensWeeks), pitch: pitch * zoom, size: size * zoom,
-                 maxVal: maxVal, calendar: cal)
-              .padding(inset)
-              .frame(width: side, height: side)
-              .background(Palette.formRow, in: shape)
-              .overlay(shape.strokeBorder(Palette.line, lineWidth: Metrics.hairline))
-              .offset(x: min(max(0, x), width - side), y: y)
-              .allowsHitTesting(false)
-              .accessibilityHidden(true)
-          }
         }
-        .zIndex(1)
 
         ZStack(alignment: .topLeading) {
           Color.clear.frame(height: TypeScale.text4.lineHeight)
@@ -431,6 +403,69 @@ private struct UsageYearDots: View {
       .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
       .padding(.horizontal, Metrics.s2)
     }
+  }
+
+  private func closeLens() {
+    lensCell = nil
+    inspected = nil
+  }
+
+  private func lens(cell: Int, grid: CGRect, viewport: CGSize, start: Int64, cols: Int, pitch: CGFloat,
+                    size: CGFloat, maxVal: Int64, lastCell: Int, reading: UsageReading,
+                    open: @escaping (CGPoint) -> Void) -> some View {
+    let inset = Metrics.s2, c = cell / 7, row = cell % 7
+    let first = min(max(0, c - lensWeeks / 2), cols - lensWeeks)
+    let parts = Array(UsageStats.rankParts(inspected.flatMap { days[$0]?.byModel } ?? [:], total: reading.tokens).prefix(5))
+    let reserved = min(UsageDayRankCard.height(5), max(Metrics.barCtl, viewport.height / 2 - 2 * inset))
+    let detailH = min(reserved, UsageDayRankCard.height(parts.count))
+    let side = max(2 * inset + 1, min(CGFloat(lensWeeks) * Metrics.usageLensPitch + 2 * inset,
+                                      viewport.width - 2 * inset, viewport.height - reserved - 4 * inset))
+    let step = (side - 2 * inset) / CGFloat(lensWeeks)
+    let zoom = step / pitch
+    let x = min(max(inset, grid.minX + CGFloat(c) * pitch + size / 2 - inset - (CGFloat(c - first) * pitch + size / 2) * zoom),
+                max(inset, viewport.width - side - inset))
+    let idealY = grid.minY + (CGFloat(row) * pitch + size / 2) * (1 - zoom) - inset
+    let below = idealY + side + reserved + 2 * inset <= viewport.height || idealY < reserved + 2 * inset
+    let y = min(max(below ? inset : reserved + 2 * inset, idealY),
+                max(inset, viewport.height - side - (below ? reserved + 2 * inset : inset)))
+    let detailW = min(viewport.width - 2 * inset, Metrics.popWide)
+    let shape = RoundedRectangle(cornerRadius: Metrics.rMd, style: .continuous)
+    return ZStack(alignment: .topLeading) {
+      Color.black.opacity(0.48)
+        .onTapGesture(coordinateSpace: .local) { point in
+          if grid.contains(point) { open(CGPoint(x: point.x - grid.minX, y: point.y - grid.minY)) }
+          else { closeLens() }
+        }
+        .gesture(DragGesture().onEnded { _ in closeLens() })
+        .accessibilityHidden(true)
+      ZStack(alignment: .topLeading) {
+        dots(start: start, columns: first..<(first + lensWeeks), pitch: step, size: size * zoom,
+             maxVal: maxVal, calendar: .current)
+        ForEach(first * 7..<min((first + lensWeeks) * 7, lastCell + 1), id: \.self) { index in
+          let day = UsageStats.addDays(start, index)
+          Button { inspected = day; Haptics.play(.pick) } label: {
+            Color.clear.frame(width: step, height: step).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(UsageStats.dayLabel(day))
+          .accessibilityAddTraits(inspected == day ? .isSelected : [])
+          .offset(x: CGFloat(index / 7 - first) * step, y: CGFloat(index % 7) * step)
+        }
+      }
+      .padding(inset).frame(width: side, height: side)
+      .background(Palette.formRow, in: shape).overlay(shape.strokeBorder(Palette.line, lineWidth: Metrics.hairline))
+      .offset(x: x, y: y)
+      ScrollView {
+        UsageDayRankCard(tokens: reading.tokens, date: reading.date ?? "", parts: parts, labels: labels)
+      }
+      .scrollBounceBehavior(.basedOnSize)
+        .frame(width: detailW, height: detailH)
+        .background(Palette.formRow, in: shape).overlay(shape.strokeBorder(Palette.line, lineWidth: Metrics.hairline))
+        .offset(x: min(max(inset, x + (side - detailW) / 2), viewport.width - inset - detailW),
+                y: below ? y + side + inset : y - detailH - inset)
+    }
+    .accessibilityAction(.escape) { closeLens() }
+    .onChange(of: viewport) { closeLens() }
   }
 
   private func dots(start: Int64, columns: Range<Int>, pitch: CGFloat, size: CGFloat, maxVal: Int64,
@@ -463,36 +498,18 @@ private struct UsageYearDots: View {
   }
 }
 
-#if os(iOS)
-/// A stationary hold already has a location; movement before recognition stays with the page scroller.
-private struct UsageDotHold: UIGestureRecognizerRepresentable {
-  var update: (CGPoint?) -> Void
+/// Present above the scroll view so every enlarged cell is hittable, including outside the original grid.
+private struct UsageLensLayer {
+  let grid: Anchor<CGRect>
+  let content: @MainActor (CGRect, CGSize) -> AnyView
+}
 
-  func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
-    let hold = UILongPressGestureRecognizer()
-    hold.minimumPressDuration = 0.16
-    return hold
-  }
-
-  func handleUIGestureRecognizerAction(_ hold: UILongPressGestureRecognizer, context: Context) {
-    switch hold.state {
-    case .began, .changed: update(context.converter.location(in: .local))
-    case .ended, .cancelled, .failed: update(nil)
-    default: break
-    }
+private struct UsageLensAnchor: PreferenceKey {
+  static var defaultValue: UsageLensLayer? { nil }
+  static func reduce(value: inout UsageLensLayer?, nextValue: () -> UsageLensLayer?) {
+    if let next = nextValue() { value = next }
   }
 }
-#else
-private struct UsageDotHold: Gesture {
-  var update: (CGPoint?) -> Void
-
-  var body: some Gesture {
-    LongPressGesture(minimumDuration: 0.16).sequenced(before: DragGesture(minimumDistance: 0))
-      .onChanged { if case .second(true, let drag?) = $0 { update(drag.location) } }
-      .onEnded { _ in update(nil) }
-  }
-}
-#endif
 
 // MARK: - Block 3: Trend bar chart
 

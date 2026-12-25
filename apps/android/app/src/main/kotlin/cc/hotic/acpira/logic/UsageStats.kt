@@ -258,16 +258,17 @@ object UsageStats {
       val pk = keyOf(view, models, r, UsageDim.Project)
       byProject[pk] = (byProject[pk] ?: 0L) + tokens
     }
-    fun rank(totals: Map<String, Long>): List<UsagePart> = totals.entries
-      .filter { (k, v) -> v > 0L && k.isNotEmpty() }
-      .map { (k, v) -> UsagePart(k, v, if (tokensTotal > 0L) v.toDouble() / tokensTotal.toDouble() else 0.0) }
-      .sortedWith(compareByDescending<UsagePart> { it.tokens }.thenBy { it.key })
     return UsageSummary(
       tokens = tokensTotal, workMs = workMs, longestMs = longestMs, prompts = prompts, turns = turns,
       tools = tools, added = added, removed = removed, sessions = sessions.size,
-      modelParts = rank(byModel), agentParts = rank(byAgent), projectParts = rank(byProject),
+      modelParts = rankParts(byModel, tokensTotal), agentParts = rankParts(byAgent, tokensTotal), projectParts = rankParts(byProject, tokensTotal),
     )
   }
+
+  fun rankParts(totals: Map<String, Long>, tokensTotal: Long): List<UsagePart> = totals.entries
+      .filter { (k, v) -> v > 0L && k.isNotEmpty() }
+      .map { (k, v) -> UsagePart(k, v, if (tokensTotal > 0L) v.toDouble() / tokensTotal.toDouble() else 0.0) }
+      .sortedWith(compareByDescending<UsagePart> { it.tokens }.thenBy { it.key })
 
   fun trendColumns(
     period: UsagePeriod,
@@ -395,14 +396,14 @@ object UsageStats {
     return fmt.format(hours) to t("usagePage.unit.hours")
   }
 
-  fun percent(share: Double, localeId: String = L10n.locale): String {
+  fun percent(share: Double, localeId: String = L10n.locale, tenths: Boolean = false): String {
     val locale = javaLocale(localeId)
     val fmt = NumberFormat.getPercentInstance(locale).apply {
-      maximumFractionDigits = if (share > 0.0 && share < 0.01) 1 else 0
-      minimumFractionDigits = 0
+      maximumFractionDigits = if (tenths || (share > 0.0 && share < 0.01)) 1 else 0
+      minimumFractionDigits = if (tenths) 1 else 0
     }
     if (share > 0.0 && share < 0.001) return "<${fmt.format(0.001)}"
-    return fmt.format(floor(share * 1000.0) / 1000.0)
+    return fmt.format(if (tenths) share else floor(share * 1000.0) / 1000.0)
   }
 
   fun monthShort(ms: Long, localeId: String = L10n.locale, zone: ZoneId = ZoneId.systemDefault()): String {

@@ -557,7 +557,7 @@ export class UsageMetrics {
   static readonly dotPitchMin: number = 10;
   static readonly dotGapMin: number = 2;
   static readonly dotCornerMax: number = 3;
-  static readonly lensPitch: number = 22;
+  static readonly lensPitch: number = 30;
   static readonly monthGap: number = 32;
   static readonly monthEdge: number = 16;
   static readonly focusOutset: number = 1.5;
