@@ -132,12 +132,6 @@ fun SessionMenu(
           chat.changes?.let { AppMenuItem(t("panel.changes"), onClick = { pick(it) }, icon = { MenuGlyph("filePen") }) }
           AppMenuGap()
         }
-        takeOverLocation?.let { loc ->
-          AppMenuItem(
-            loc.takeOverLabel(), onClick = { pick { model.takeOverLocal(id) } },
-            icon = { MenuGlyph(loc.viaIcon) }, modifier = Modifier.testTag("menu.takeOverLocal"),
-          )
-        }
         AppMenuItem(
           t(if (pinned) "common.unpin" else "common.pin"), onClick = { pick { lists.pin(id) } },
           icon = { MenuGlyph(if (pinned) "pinOff" else "pin") }, modifier = Modifier.testTag("menu.pin"),
@@ -166,6 +160,13 @@ fun SessionMenu(
         }
         AppMenuItem(t("session.copy"), onClick = { level = COPY }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.copy"))
         AppMenuItem(t("session.moveToProject"), onClick = { level = MOVE }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.move"))
+        // Keep local takeover below project moves so opening the menu does not trigger an accidental handover
+        takeOverLocation?.let { loc ->
+          AppMenuItem(
+            loc.takeOverLabel(), onClick = { pick { model.takeOverLocal(id) } },
+            icon = { MenuGlyph(loc.viaIcon) }, modifier = Modifier.testTag("menu.takeOverLocal"),
+          )
+        }
         AppMenuItem(t("session.export"), onClick = { level = EXPORT }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.export"))
         if (chat?.subagents != null || chat?.terminal != null || chat?.settings != null) {
           AppMenuGap()

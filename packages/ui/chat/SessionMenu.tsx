@@ -104,9 +104,6 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
   if (onOpenInEditor) {
     top.push(<DropdownMenu.Item key="editor" onClick={onOpenInEditor}><OptionContent icon={inWindow ? <AppWindow strokeWidth={1.5} /> : <SquareArrowOutUpRight strokeWidth={1.5} />}>{t(inWindow ? 'session.openInWindow' : 'session.openInEditor')}</OptionContent></DropdownMenu.Item>);
   }
-  if (onTakeOverLocal) {
-    top.push(<DropdownMenu.Item key="takeOverLocal" onClick={onTakeOverLocal}><OptionContent icon={<Laptop strokeWidth={1.5} />}>{t('session.takeOverLocal')}</OptionContent></DropdownMenu.Item>);
-  }
   if (onRename) top.push(<DropdownMenu.Item key="rename" onClick={onRename}><OptionContent icon={<Pencil strokeWidth={1.5} />}>{t('common.rename')}</OptionContent></DropdownMenu.Item>);
   top.push(<DropdownMenu.Item key="pin" onClick={onPin}><OptionContent icon={session.pinned ? <PinOff strokeWidth={1.5} /> : <Pin strokeWidth={1.5} />}>{session.pinned ? t('common.unpin') : t('common.pin')}</OptionContent></DropdownMenu.Item>);
   if (onUnread) {
@@ -173,6 +170,10 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
     top.push(<Submenu key="project" side={subSide} icon={<FolderInput strokeWidth={1.5} />} label={t('session.moveToProject')}>{items}</Submenu>);
   } else if (onMove) {
     top.push(<DropdownMenu.Item key="move" onClick={onMove}><OptionContent icon={<FolderInput strokeWidth={1.5} />}>{t('session.move')}</OptionContent></DropdownMenu.Item>);
+  }
+  // Keep local takeover below project moves so opening the menu does not trigger an accidental handover
+  if (onTakeOverLocal) {
+    top.push(<DropdownMenu.Item key="takeOverLocal" onClick={onTakeOverLocal}><OptionContent icon={<Laptop strokeWidth={1.5} />}>{t('session.takeOverLocal')}</OptionContent></DropdownMenu.Item>);
   }
   const middle: ReactElement[] = [];
   // Copy: link and folder are written inside the click, transcript formats are fetched
@@ -255,20 +256,21 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
   ];
 }
 
+// The portal mounts this only while it is on screen. Keep its items through the exit transition:
+// removing them on close flashes an empty strip over the session list.
+function MenuItems({ items }: { items: ReactNode | (() => ReactNode) }) {
+  return typeof items === 'function' ? items() : items;
+}
+
 // The session "…" menu, opened from its trigger button
 export function SessionMenu({ trigger, align = 'start', onOpenChange, lead, ...items }: SessionMenuProps) {
   const desktop = useDesktop();
-  const [open, setOpen] = useState(false);
   return (
-    <DropdownMenu.Root open={open} onOpenChange={next => { setOpen(next); onOpenChange?.(next); }}>
+    <DropdownMenu.Root onOpenChange={onOpenChange}>
       <DropdownMenu.Trigger render={trigger} />
       <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align={align} width="md"><DropdownMenu.Popup>
-        {open && (
-          <>
-            {lead?.length ? [...lead, separator('sep-lead')] : null}
-            {sessionMenuItems(items, desktop)}
-          </>
-        )}
+        {lead?.length ? [...lead, separator('sep-lead')] : null}
+        <MenuItems items={() => sessionMenuItems(items, desktop)} />
       </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
@@ -297,7 +299,6 @@ export function SessionContextMenu({ children, onOpenChange, editing, ...items }
 // with the open menu's look, so no hover fill fades in under the pointer, and the right-click is replayed on it, so the
 // menu opens where it was asked. An armed row keeps its root, so a rename picked from the menu never remounts it
 export function RowContextMenu({ children, items, disabled, onOpenChange }: { children: ReactElement<Record<string, unknown>>; items: ReactNode | (() => ReactNode); disabled?: boolean; onOpenChange?: (open: boolean) => void }) {
-  const [open, setOpen] = useState(false);
   // undefined until the first right-click; then where it landed, until it is replayed on the trigger; then null
   const [armed, setArmed] = useState<{ x: number; y: number } | null>();
   const row = useRef<HTMLDivElement>(null);
@@ -320,11 +321,11 @@ export function RowContextMenu({ children, items, disabled, onOpenChange }: { ch
     });
   }
   return (
-    <ContextMenu.Root disabled={disabled} onOpenChange={next => { setOpen(next); onOpenChange?.(next); }}>
+    <ContextMenu.Root disabled={disabled} onOpenChange={onOpenChange}>
       <ContextMenu.Trigger ref={row} render={armed ? cloneElement(children, { 'data-menu-open': '' }) : children} />
       {/* Portaled, but React events still bubble up the component tree: a menu click must not reach the row and select it */}
       <DropdownMenu.Portal><DropdownMenu.Positioner className="w-max min-w-pop-sm" collisionAvoidance={contextMenuCollision}><DropdownMenu.Popup finalFocus={false} onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
-        {open && (typeof items === 'function' ? items() : items)}
+        <MenuItems items={items} />
       </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
     </ContextMenu.Root>
   );

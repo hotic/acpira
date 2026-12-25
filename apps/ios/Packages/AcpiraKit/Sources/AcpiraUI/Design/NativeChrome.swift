@@ -106,9 +106,6 @@ struct NativeSessionMenu: View {
     if !session.isEmpty { entries.append(.section(session)) }
 
     var edit: [SessionMenuEntry] = []
-    if let takeOverLocal = actions.takeOverLocal {
-      edit.append(.action(actions.takeOverLocalLabel ?? t("session.takeOverLocal"), actions.takeOverLocalSymbol, perform: takeOverLocal))
-    }
     edit.append(.action(t(pinned ? "common.unpin" : "common.pin"), pinned ? "pin.slash" : "pin", perform: actions.pin))
     if let mark = actions.unread {
       edit.append(.action(t(unread ? "session.markRead" : "session.markUnread"), unread ? "envelope.open" : "envelope.badge") { mark(!unread) })
@@ -163,6 +160,10 @@ struct NativeSessionMenu: View {
         NativeProjectMenu(cwd: currentProject, recent: actions.projects, sections: actions.sections, projectMeta: actions.projectMeta,
                           chat: actions.chat, onSelect: { if $0 != currentProject { move($0) } }, onAdd: actions.addFolder).entries
       })
+    }
+    // Keep local takeover below project moves so opening the menu does not trigger an accidental handover
+    if let takeOverLocal = actions.takeOverLocal {
+      edit.append(.action(actions.takeOverLocalLabel ?? t("session.takeOverLocal"), actions.takeOverLocalSymbol, perform: takeOverLocal))
     }
     edit.append(.menu(t("session.export"), "square.and.arrow.up") {
       var export: [SessionMenuEntry] = [.action(t("session.export.markdown"), "doc.text") { actions.export(.markdown) }]

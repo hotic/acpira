@@ -190,14 +190,6 @@ export struct SessionMenu {
       }
       MenuGap()
     }
-    if (this.takeOverLocation() !== undefined) {
-      MenuRow({
-        text: this.takeOverLocation()?.takeOverLabel() ?? t('session.takeOverLocal'),
-        icon: this.takeOverLocation()?.viaIcon ?? 'laptop',
-        tag: 'menu.takeOverLocal',
-        onTap: () => this.pick(() => this.model.chat.takeOverLocal(this.sessionId))
-      })
-    }
     MenuRow({
       text: t(this.summary()?.pinned === true ? 'common.unpin' : 'common.pin'),
       icon: this.summary()?.pinned === true ? 'pinOff' : 'pin',
@@ -231,6 +223,15 @@ export struct SessionMenu {
     }
     MenuRow({ text: t('session.copy'), icon: 'chevronRight', tag: 'menu.copy', onTap: () => { this.level = COPY; } })
     MenuRow({ text: t('session.moveToProject'), icon: 'chevronRight', tag: 'menu.move', onTap: () => { this.level = MOVE; } })
+    // Keep local takeover below project moves so opening the menu does not trigger an accidental handover
+    if (this.takeOverLocation() !== undefined) {
+      MenuRow({
+        text: this.takeOverLocation()?.takeOverLabel() ?? t('session.takeOverLocal'),
+        icon: this.takeOverLocation()?.viaIcon ?? 'laptop',
+        tag: 'menu.takeOverLocal',
+        onTap: () => this.pick(() => this.model.chat.takeOverLocal(this.sessionId))
+      })
+    }
     MenuRow({ text: t('session.export'), icon: 'chevronRight', tag: 'menu.export', onTap: () => { this.level = EXPORT; } })
     if (this.chat?.subagents !== undefined || this.chat?.terminal !== undefined || this.chat?.settings !== undefined) {
       MenuGap()
