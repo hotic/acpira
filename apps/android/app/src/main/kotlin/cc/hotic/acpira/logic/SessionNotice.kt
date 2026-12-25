@@ -46,10 +46,24 @@ data class NoticeState(
   val showRetry: Boolean = false,
 )
 
+/** A ready standby is still a remote copy: it may arrive between two read-only live views. */
+data class WatchDraft(val state: String, val machine: String, val canTakeOver: Boolean)
+
+fun watchDraft(session: SessionView): WatchDraft? {
+  val device = session.runDevice
+  val idleCopy = session.status == SessionStatus.ready && session.standbyCopy == true && device?.state == "snapshot"
+  val note = session.errorNote
+  if (!idleCopy && (session.status != SessionStatus.readonly || (device == null && session.standbyCopy != true && note?.key != "host.sessionCopy"))) return null
+  val state = device?.state ?: "snapshot"
+  val name = (device?.name ?: note?.params?.get("machine")).orEmpty().ifBlank { t("host.sessionCopyAnother") }
+  return WatchDraft(state, name, state != "disconnected" && (session.canTakeOver ?: idleCopy))
+}
+
 /** Notice.tsx's state table for the phone; null while the session is ready or starting */
 fun noticeState(session: SessionView, agent: AgentInfo?): NoticeState? {
   val status = session.status
   if (status == SessionStatus.ready || status == SessionStatus.starting || status == SessionStatus.unknown) return null
+  if (watchDraft(session) != null) return null
   val name = agent?.name ?: session.agent
   val error = session.error
   val takeOver = (status == SessionStatus.error || status == SessionStatus.readonly) && session.canTakeOver == true
@@ -70,11 +84,6 @@ fun noticeState(session: SessionView, agent: AgentInfo?): NoticeState? {
   }
   if (status == SessionStatus.readonly || status == SessionStatus.closed) {
     val readonly = status == SessionStatus.readonly
-    val device = session.runDevice
-    if (readonly && device != null && device.state != "snapshot") {
-      return NoticeState("eye", device.name.ifBlank { t("host.sessionCopyAnother") }, t("session.follow.${device.state}"),
-        primary = if (takeOver) NoticeWay.TakeOver else null)
-    }
     val noteText = if (readonly) resolveViewNote(session.errorNote, error) else null
     return NoticeState(
       if (readonly) "eye" else "circlePause",

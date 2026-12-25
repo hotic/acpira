@@ -26,17 +26,10 @@ struct Dock: View {
   @Environment(\.sessionActions) private var actions
 
   var body: some View {
-    if session.status == .readonly && session.runDevice != nil {
-      SessionNotice(session: session).padding(.horizontal, Metrics.pad)
-    } else {
-      composerDock
-    }
-  }
-
-  private var composerDock: some View {
-    let question = openQuestion(session)
-    let alertTurn = shortStop(session)
-    let editing = edit.wrappedValue
+    let watching = WatchDraft(session) != nil
+    let question = watching ? nil : openQuestion(session)
+    let alertTurn = watching ? nil : shortStop(session)
+    let editing = watching ? nil : edit.wrappedValue
     let turnCount = turns ?? session.turnCount
     return VStack(spacing: Metrics.dockGap) {
       if let question {

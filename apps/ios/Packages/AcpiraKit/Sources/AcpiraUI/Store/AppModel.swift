@@ -443,6 +443,7 @@ final class AppModel {
   /// Sends a prompt, or queues it while a turn runs (with steering on, the engine joins it to the running turn); while a
   /// plan waits on its card the words revise it
   func send(_ id: String, text: String, attachments: [Attachment]) {
+    guard views[id].flatMap(WatchDraft.init) == nil else { return }
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty || !attachments.isEmpty else { return }
     if !trimmed.isEmpty, let review = views[id].flatMap({ pendingPlanReview($0.turns) }), let revise = reviseOption(review) {

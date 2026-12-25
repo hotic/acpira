@@ -78,7 +78,11 @@ struct Composer: View {
   @Environment(\.media) private var media
   @State private var popupStarted = false
 
-  private var hint: String { placeholder ?? (session.running ? t("composer.placeholder.queue") : t("composer.placeholder")) }
+  private var watch: WatchDraft? { WatchDraft(session) }
+  private var hint: String {
+    if let watch { return t(watch.canTakeOver ? "composer.placeholder.takeOver" : "composer.placeholder.draft") }
+    return placeholder ?? (session.running ? t("composer.placeholder.queue") : t("composer.placeholder"))
+  }
 
   /// The hint as drawn, at rest and in the card alike: its first sentence, cut before the `@` tip. The tip popped in
   /// halfway through the bar's growth into the card, so it is left out. On one line at rest, where a sentence too long
@@ -90,7 +94,7 @@ struct Composer: View {
   private var filled: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !staged.isEmpty }
 
   /// The card form: opened for typing, or a draft waiting
-  private var expanded: Bool { card || filled }
+  private var expanded: Bool { card || filled || watch != nil }
 
   /// The room the pill takes from the field at rest
   private var restPill: CGFloat { ComposerControls.workingMode(session.controls) == nil ? 0 : pillWidth }
@@ -158,7 +162,7 @@ struct Composer: View {
   }
 
   private var lineCap: Int { room.composerLines(staged: !staged.isEmpty, lineHeight: TypeScale.field.lineHeight) }
-  private var inline: Bool { expanded && room.inlineComposer }
+  private var inline: Bool { expanded && room.inlineComposer && watch == nil }
   private var trailingControls: CGFloat { Metrics.barCtl + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm) }
   /// lineLimit's bound, past anything FieldHeight lets through
   private static let growLines = 1000
@@ -173,7 +177,7 @@ struct Composer: View {
 
   /// A short viewport may never reach the usual three-line threshold.
   private var offersExpand: Bool {
-    expanded && !text.isEmpty && fieldHeight >= TypeScale.field.lineHeight * CGFloat(min(Self.expandLines, lineCap)) - Metrics.hairline
+    watch == nil && expanded && !text.isEmpty && fieldHeight >= TypeScale.field.lineHeight * CGFloat(min(Self.expandLines, lineCap)) - Metrics.hairline
   }
 
   /// The expand corner at the card's top trailing side, centred on the first line, in the column the card keeps free
@@ -240,7 +244,7 @@ struct Composer: View {
   /// container (`gooGlass()`), over a dim the bar spreads under itself
   var body: some View {
     let expanded = self.expanded
-    let inline = expanded && self.room.inlineComposer
+    let inline = self.inline
     let corner = expanded ? Metrics.rComposer : Metrics.barCtl / 2
     // Focus or a draft can expand the card after the picker opened. Drop the glass in that same frame.
     let plate = receded || holdingPlate
@@ -302,43 +306,49 @@ struct Composer: View {
           .contentShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
           .onTapGesture(perform: focusField)
           // The chips' row at the start; the room after them takes no taps, so they reach the field under it
-          HStack(spacing: 0) {
+          if watch == nil {
             HStack(spacing: 0) {
-              LiquidAttach(open: $goo, stage: $gooStage, room: room, paste: paste, personas: personas,
-                           onSummon: summon) { source = $0 }
-              LiquidControls(controls: session.controls, agent: session.agent, open: $goo, stage: $gooStage, deeper: $gooDeeper, room: room,
-                             sidekickLive: session.subagents?.contains { isSidekick($0) && $0.state == .running } == true,
-                             onSetMode: onSetMode, onSetConfig: onSetConfig)
+              HStack(spacing: 0) {
+                LiquidAttach(open: $goo, stage: $gooStage, room: room, paste: paste, personas: personas,
+                             onSummon: summon) { source = $0 }
+                LiquidControls(controls: session.controls, agent: session.agent, open: $goo, stage: $gooStage, deeper: $gooDeeper, room: room,
+                               sidekickLive: session.subagents?.contains { isSidekick($0) && $0.state == .running } == true,
+                               onSetMode: onSetMode, onSetConfig: onSetConfig)
+              }
+              .gooGlass()
+              // The chips keep their glass circles on the card, merged into its glass as into the bar's: a circle removed
+              // as the card opened (or added as it closed) ran its own glass transition and stood apart as a dark disc
+              // behind the glyph until it ended. Bare glyphs only over the plate, where a circle would read as a button
+              // (`GooChip`)
+              .environment(\.gooBare, plate || bare)
+              .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lead = $0 }
+              .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(GooColumn.space)).minY } action: { chipTop = $0 }
+              Spacer(minLength: 0)
             }
-            .gooGlass()
-            // The chips keep their glass circles on the card, merged into its glass as into the bar's: a circle removed
-            // as the card opened (or added as it closed) ran its own glass transition and stood apart as a dark disc
-            // behind the glyph until it ended. Bare glyphs only over the plate, where a circle would read as a button
-            // (`GooChip`)
-            .environment(\.gooBare, plate || bare)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lead = $0 }
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(GooColumn.space)).minY } action: { chipTop = $0 }
-            Spacer(minLength: 0)
+            // Inset from the card's corner as send is from its own: flush with the card's side, a pressed chip's glass
+            // (the whole slot) crossed the card's rounded corner
+            .padding([.leading, .bottom], expanded ? Metrics.s1 : 0)
           }
-          // Inset from the card's corner as send is from its own: flush with the card's side, a pressed chip's glass
-          // (the whole slot) crossed the card's rounded corner
-          .padding([.leading, .bottom], expanded ? Metrics.s1 : 0)
         }
       }
       // Send sits over the container, not in it: the container draws its glass over every plain view inside, so a
       // solid button there came out refracted into a soft blob
       .overlay(alignment: .bottomTrailing) {
-        HStack(spacing: 0) {
-          ring
-          send
+        if let watch {
+          watchToolbar(watch)
+        } else {
+          HStack(spacing: 0) {
+            ring
+            send
+          }
+          .padding([.trailing, .bottom], expanded ? Metrics.s1 : 0)
+          .animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1) }
         }
-        .padding([.trailing, .bottom], expanded ? Metrics.s1 : 0)
-        .animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1) }
       }
       // The working mode in force beside a permission bean (Composer.tsx ModePill), after the chips. Over the
       // container for the same reason as send: inside it the pill's ink came out refracted into a blur
       .overlay(alignment: .bottomLeading) {
-        if let mode = ComposerControls.workingMode(session.controls), let rest = session.controls.modes.first {
+        if watch == nil, let mode = ComposerControls.workingMode(session.controls), let rest = session.controls.modes.first {
           ModePill(mode: mode) { onSetMode(rest.id) }
             .padding(.horizontal, Metrics.s1)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillWidth = $0 }
@@ -377,7 +387,7 @@ struct Composer: View {
     // Collapsing gives the card its focus back; leaving for a file page does not, or the keyboard rose over that page
     .modifier(FullEditorCover(open: $fullEditor, onDismiss: { if leftEditor { leftEditor = false } else { focused = true } }) {
       ExpandedComposer(text: $text, staged: $staged, filled: filled, commands: markCommands, summons: markSummons, onSend: {
-        guard fitsOneMessage() else { return }
+        guard watch == nil, fitsOneMessage() else { return }
         Haptics.play(.send)
         onSend(text, staged)
         text = ""
@@ -397,6 +407,9 @@ struct Composer: View {
       guard now != typed else { return }
       typed = now
       selection = TextSelection(insertionPoint: now.endIndex)
+    }
+    .onChange(of: watch != nil) { _, watching in
+      if watching { goo = nil; source = nil; fullEditor = false }
     }
     .onChange(of: focusKey) { _, key in if key != nil { focusField() } }
     // A photo preview ends typing; closing it must not request the keyboard again after the chat has reappeared.
@@ -421,6 +434,27 @@ struct Composer: View {
     // A screen with something of its own over the composer's beans (the new session's hero) hides it while they are out
     .preference(key: ComposerPickerKey.self, value: goo != nil)
     .environment(\.composerInk, true)
+  }
+
+  /// A feed change updates only this row; the draft field and its marked text stay mounted.
+  private func watchToolbar(_ watch: WatchDraft) -> some View {
+    HStack(spacing: Metrics.s2) {
+      Icon(watch.state == "disconnected" ? .unplug : .eye, size: Metrics.icon)
+      Text(web: t("session.follow.\(watch.state)"))
+      Text(web: watch.machine).foregroundStyle(Palette.fg3)
+      Spacer(minLength: 0)
+      if watch.canTakeOver {
+        Button(web: t("notice.takeOver"), action: actions.takeOver)
+          .modifier(CardButton(primary: true))
+          .fixedSize()
+      }
+    }
+    .textStyle(TypeScale.text3)
+    .foregroundStyle(Palette.cmpFg2)
+    .lineLimit(1)
+    .frame(height: Metrics.barCtl)
+    .padding(.leading, Metrics.s3 + Metrics.s1 * 2)
+    .padding([.trailing, .bottom], Metrics.s1)
   }
 
   /// The bar's tap and every other way in: the card opens at once, in an animated transaction that also moves the
@@ -490,11 +524,13 @@ struct Composer: View {
   }
 
   private var slashSpan: SigilSpan? {
+    guard watch == nil else { return nil }
     let c = caret
     return c.collapsed ? SlashCommands.commandAt(text, caret: c.at) : nil
   }
 
   private var mentionSpan: SigilSpan? {
+    guard watch == nil else { return nil }
     let c = caret
     guard c.collapsed, files != nil || !personas.isEmpty else { return nil }
     return SlashCommands.mentionAt(text, caret: c.at)
@@ -513,7 +549,7 @@ struct Composer: View {
   private var markSummons: [String] { personas.map(\.name) }
 
   /// The input hint of the command the text names, while the list is not showing it
-  private var commandHint: String? { slashHits.isEmpty ? SlashCommands.hint(session.commands, text: text) : nil }
+  private var commandHint: String? { watch == nil && slashHits.isEmpty ? SlashCommands.hint(session.commands, text: text) : nil }
 
   /// The `/` list, else the `@` list (the personas, then the files the engine found for the query)
   @ViewBuilder private var suggestions: some View {

@@ -5,6 +5,24 @@ import AcpiraSync
 // A phone drives an engine on a paired computer (or a dev engine), which may itself reach an SSH host whose folder
 // runs either locally on that computer (tools on the SSH host) or remotely on the SSH host's own engine.
 
+/// The draft-only toolbar, matching the webview's `sessionAccess`. A ready disk copy can promote on send,
+/// but a refresh of that copy between live frames has not transferred ownership.
+struct WatchDraft: Equatable {
+  let state: String
+  let machine: String
+  let canTakeOver: Bool
+
+  init?(_ session: SessionView) {
+    let idleCopy = session.status == .ready && session.standbyCopy == true && session.runDevice?.state == "snapshot"
+    let copyNote = session.errorNote?.key == "host.sessionCopy"
+    guard idleCopy || (session.status == .readonly && (session.runDevice != nil || session.standbyCopy == true || copyNote)) else { return nil }
+    state = session.runDevice?.state ?? "snapshot"
+    let name = session.runDevice?.name ?? session.errorNote?.params?["machine"] ?? ""
+    machine = name.isEmpty ? t("host.sessionCopyAnother") : name
+    canTakeOver = state != "disconnected" && (session.canTakeOver ?? idleCopy)
+  }
+}
+
 /// Agents an engine predating `AgentInfo.sshLocal` can run locally against an SSH folder (`SSH_LOCAL_AGENTS`)
 private let sshLocalFallback: Set<AgentId> = ["acpira", "claude", "antigravity", "codex"]
 

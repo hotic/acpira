@@ -46,7 +46,7 @@ struct NoticeState: Equatable {
 /// Notice.tsx's state table for the phone; nil while the session is ready or starting
 func noticeState(_ session: SessionView, agent: AgentInfo?) -> NoticeState? {
   let status = session.status
-  guard status != .ready, status != .starting, status != .unknown else { return nil }
+  guard status != .ready, status != .starting, status != .unknown, WatchDraft(session) == nil else { return nil }
   let name = agent?.name ?? session.agent
   let error = session.error
   let takeOver = (status == .error || status == .readonly) && session.canTakeOver == true
@@ -67,10 +67,6 @@ func noticeState(_ session: SessionView, agent: AgentInfo?) -> NoticeState? {
   }
   if status == .readonly || status == .closed {
     let readonly = status == .readonly
-    if readonly, let device = session.runDevice, device.state != "snapshot" {
-      return NoticeState(icon: .eye, title: device.name.isEmpty ? t("host.sessionCopyAnother") : device.name,
-                         text: t("session.follow.\(device.state)"), primary: takeOver ? .takeOver : nil)
-    }
     let noteText = readonly ? resolveViewNote(session.errorNote, fallback: error) : nil
     return NoticeState(icon: readonly ? .eye : .circlePause,
                        title: t(readonly ? "notice.readonly.title" : "notice.closed.title"),

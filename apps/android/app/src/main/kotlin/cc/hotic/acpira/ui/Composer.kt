@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -78,6 +80,7 @@ import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.design.play
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.ComposerControls
+import cc.hotic.acpira.logic.WatchDraft
 import cc.hotic.acpira.logic.ModelChoices
 import cc.hotic.acpira.logic.ModelVisibility
 import cc.hotic.acpira.model.Attachment
@@ -220,12 +223,14 @@ fun Composer(
   usageCard: UsageCardActions = UsageCardActions(),
   /** The link is resyncing: stop rests unlit, as the run it would stop may be over (Composer.swift SendButton) */
   syncing: Boolean = false,
+  watch: WatchDraft? = null,
+  onTakeOver: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val haptics = LocalHapticFeedback.current
   val filled = text.isNotBlank() || staged.isNotEmpty()
   var focused by remember { mutableStateOf(false) }
-  val expanded = focused || filled
+  val expanded = focused || filled || watch != null
   val focus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
   // The field's text with its caret, the `/` and `@` tokens under it, and the lists they raise (ui/ComposerTokens.kt)
@@ -240,13 +245,14 @@ fun Composer(
   var lines by remember { mutableIntStateOf(1) }
   var stripHeight by remember { mutableIntStateOf(0) }
   val room = composerRoom(staged.isNotEmpty())
-  val inline = expanded && room.inline
-  val offersExpand = expanded && text.isNotEmpty() && lines >= minOf(EXPAND_LINES, room.lines)
+  val inline = watch == null && expanded && room.inline
+  val offersExpand = watch == null && expanded && text.isNotEmpty() && lines >= minOf(EXPAND_LINES, room.lines)
   val choices = rememberChoices(controls, agentMark, LocalHiddenModels.current[agentMark].orEmpty(), onSetConfig)
   // The sidekick level's trade runs on the composer's scope
   val gooScope = rememberCoroutineScope()
   SideEffect { goo.scope = gooScope; goo.motion = motion }
   // Defer building beans and polling ClipboardManager IPC until the corresponding picker actually opens
+  LaunchedEffect(watch != null) { if (watch != null) { goo.close(); fullEditor = false } }
   val open = goo.open
   val showModelChip = remember(choices) { hasModelBeans(choices) }
   var attachMounted by remember { mutableStateOf(false) }
@@ -285,7 +291,7 @@ fun Composer(
   val inset = if (inline) Metrics.s0 else springInset.coerceAtLeast(Metrics.s0)
   val shape = RoundedCornerShape(corner)
 
-  ComposerColumn(modifier, inline, suggestions = { Suggestions(tokens, assist, motion) }) {
+  ComposerColumn(modifier, inline, suggestions = { if (watch == null) Suggestions(tokens, assist, motion) }) {
     Surface(
       color = Palette.bg1,
       shape = shape,
@@ -338,7 +344,7 @@ fun Composer(
             .width(stripWidth - Metrics.s2).alpha(if (goo.open != null) GOO_RECEDE else 1f), tileSide = Metrics.barCtl - Metrics.s2)
         }
         // The chips' row at the start, inset from the card's corner as send is from its own
-        Row(Modifier.align(Alignment.BottomStart).padding(start = inset, bottom = inset)) {
+        if (watch == null) Row(Modifier.align(Alignment.BottomStart).padding(start = inset, bottom = inset)) {
           Chip("attach", goo, Modifier.testTag("composer.attach")) {
             AttachGlyph(goo, motion)
           }
@@ -363,7 +369,8 @@ fun Composer(
             cornerPosition.alpha(if (goo.open != null) GOO_RECEDE else 1f),
           ) { fullEditor = true }
         }
-        Row(
+        if (watch != null) WatchToolbar(watch, onTakeOver, Modifier.align(Alignment.BottomStart).padding(start = Metrics.s3 + Metrics.s1 * 2, end = inset, bottom = inset))
+        else Row(
           Modifier.align(Alignment.BottomEnd).padding(end = inset, bottom = inset).alpha(if (goo.open != null) GOO_RECEDE else 1f),
           verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -380,7 +387,7 @@ fun Composer(
     }
   }
   if (attachMounted) AttachPickers(goo, onStaged, staged, onToast, context)
-  if (fullEditor) {
+  if (watch == null && fullEditor) {
     ExpandedComposer(
       text, onText, staged, onStaged, assist, motion,
       onSend = { fullEditor = false; haptics.play(Haptic.Send); onSend() },
@@ -388,6 +395,17 @@ fun Composer(
       onCollapse = { fullEditor = false; focus.requestFocus() },
       onToast = onToast,
     )
+  }
+}
+
+/** Only the toolbar changes when the owner grants control; the field keeps its IME selection. */
+@Composable
+private fun WatchToolbar(watch: WatchDraft, onTakeOver: () -> Unit, modifier: Modifier) {
+  Row(modifier.fillMaxWidth().height(Metrics.barCtl), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s2)) {
+    Lucide(if (watch.state == "disconnected") "unplug" else "eye", Palette.fg3)
+    Text(t("session.follow.${watch.state}") + "  " + watch.machine, modifier = Modifier.weight(1f), color = Palette.fg2,
+      fontSize = Type.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (watch.canTakeOver) CardButton(t("notice.takeOver"), primary = true, modifier = Modifier.testTag("composer.takeOver"), onClick = onTakeOver)
   }
 }
 

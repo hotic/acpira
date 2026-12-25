@@ -260,6 +260,32 @@ private let claudeOptions: [PermissionOption] = decode("""
     #expect(state.primary == nil)
   }
 
+  @Test func watchingKeepsOneDraftUntilControlArrives() throws {
+    let model = AppModel(options: LaunchOptions(fixture: "readonly", motion: false, screen: "chat"))
+    var view = try #require(Fixtures.session("readonly"))
+    let draft = model.draft(for: view.id)
+    draft.text = "still typing"
+    for (state, status, standby, takeover) in [("live", SessionStatus.readonly, false, true),
+                                               ("snapshot", .ready, true, true), ("disconnected", .readonly, false, false)] {
+      view.runDevice = decode("{\"name\":\"Laptop\",\"state\":\"\(state)\"}")
+      view.status = status
+      view.standbyCopy = standby
+      view.canTakeOver = standby ? nil : takeover
+      model.views[view.id] = view
+      #expect(WatchDraft(view)?.canTakeOver == takeover)
+      #expect(noticeState(view, agent: nil) == nil)
+      model.send(view.id, text: draft.text, attachments: [])
+      #expect(model.views[view.id] == view)
+      #expect(model.draft(for: view.id).text == "still typing")
+    }
+    view.status = .ready
+    view.runDevice?.state = "control"
+    #expect(WatchDraft(view) == nil)
+    view.runDevice = nil
+    #expect(WatchDraft(view) == nil)
+    #expect(model.draft(for: view.id) === draft)
+  }
+
   @Test func aMirrorIsTakenOverOrContinuedAnew() throws {
     let readonly = try #require(Fixtures.session("readonly").flatMap { noticeState($0, agent: nil) })
     #expect(readonly.primary == .takeOver)

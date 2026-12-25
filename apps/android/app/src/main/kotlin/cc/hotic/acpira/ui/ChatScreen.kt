@@ -120,6 +120,7 @@ import cc.hotic.acpira.store.removeAccount
 import cc.hotic.acpira.store.selectAccount
 import cc.hotic.acpira.store.sendEdit
 import cc.hotic.acpira.store.sendQueued
+import cc.hotic.acpira.store.takeOver
 import cc.hotic.acpira.store.takeOverLocal
 import cc.hotic.acpira.store.takeQueued
 import cc.hotic.acpira.store.openTerminal
@@ -487,7 +488,7 @@ fun ChatScreen(model: AppModel, id: String) {
       Box(Modifier.fillMaxWidth().background(footFade()).readableWidth()) {
       val edit = draft.edit
       val dockView = view ?: SessionView(id = id, agent = agent)
-      Dock(model, id, dockView, editing = edit?.original) {
+      Dock(model, id, dockView, editing = edit?.original) { watch ->
         // While a sent prompt is rewritten the same composer edits it: its pickers act on the edit's own selections and
         // send rewrites the turn (Dock.swift, PromptEdit.swift)
         val composing = if (edit != null) editingView(dockView, edit.controls) else dockView
@@ -502,7 +503,9 @@ fun ChatScreen(model: AppModel, id: String) {
           agentName = agentName,
           running = edit == null && running,
           usage = composing.usage,
-          placeholder = if (revising) t("composer.placeholder.revisePlan")
+          watch = watch, onTakeOver = { model.takeOver(id) },
+          placeholder = if (watch != null) t(if (watch.canTakeOver) "composer.placeholder.takeOver" else "composer.placeholder.draft")
+            else if (revising) t("composer.placeholder.revisePlan")
             else t(if (running) "composer.placeholder.queue" else "composer.placeholder").substringBefore("@").trimEnd(),
           goo = goo,
           motion = model.motion,
@@ -526,7 +529,7 @@ fun ChatScreen(model: AppModel, id: String) {
             else model.setConfig(id, config, value)
           },
           onToast = model::showToast,
-          assist = ComposerAssist(composing.commands, personas, model.fileSearch),
+          assist = if (watch == null) ComposerAssist(composing.commands, personas, model.fileSearch) else ComposerAssist(),
           sidekickLive = dockView.subagents.orEmpty().any { isSidekick(it) && it.state == SubagentState.running },
           usageCard = UsageCardActions(
             compactAt = model.compactAt,

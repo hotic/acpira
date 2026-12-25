@@ -1,5 +1,7 @@
 package cc.hotic.acpira.store
 
+import cc.hotic.acpira.logic.watchDraft
+
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.derivedStateOf
@@ -566,11 +568,12 @@ class AppModel(
   }
 
   fun send(sessionId: String, text: String, attachments: List<Draft> = emptyList()) {
+    val view = views[sessionId]
+    if (view?.let(::watchDraft) != null) return
     val body = text.trim()
     if (body.isEmpty() && attachments.isEmpty()) return
     // While a plan waits on its card, the words revise it (store/ChatActions.kt)
     if (revisePlan(sessionId, body)) return
-    val view = views[sessionId]
     // With steering on, a send into a running turn joins it (Outgoing.steer); queued behind a turn without it, the
     // engine's queue row already says where it is
     val steer = steering(sessionId)
