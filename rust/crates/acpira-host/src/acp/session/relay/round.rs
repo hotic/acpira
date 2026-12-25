@@ -157,7 +157,9 @@ impl AcpSession {
   /// when there was nothing to hand over, or the pack had to be cut down to fit
   async fn relay_blocks(&self, r: &Round, proc: &AgentProcess) -> (Vec<Value>, Option<String>) {
     let prompts = self.prompts();
-    let plain = |handover: Option<&str>| vec![json!({ "type": "text", "text": compose_brief(&r.prompt, &r.persona, r.mode, handover, &prompts) })];
+    let plain = |handover: Option<&str>| {
+      vec![json!({ "type": "text", "text": compose_brief(&r.prompt, &r.persona, r.mode, handover, r.user_request.as_ref(), &prompts) })]
+    };
     let Some(h) = &r.handoff else { return (plain(None), None) };
     let told = self.core.lock().relays.packs.get(&r.thread).cloned();
     if let Some((base, before)) = told {
@@ -190,7 +192,7 @@ impl AcpSession {
     let def = self.deps.registry.try_get(&r.persona.agent).cloned().unwrap_or_default();
     let caps = prompt_caps_of(Some(&proc.init), &def);
     let draft = Draft::Text { name: PACK_NAME.into(), text: pack.text.clone(), context: None };
-    let brief = compose_brief(&r.prompt, &r.persona, r.mode, Some(&prompts.text("relay/pack", acpira_agent::prompt::BASE)), &prompts);
+    let brief = compose_brief(&r.prompt, &r.persona, r.mode, Some(&prompts.text("relay/pack", acpira_agent::prompt::BASE)), r.user_request.as_ref(), &prompts);
     let files = self.file_reader(Some(std::slice::from_ref(&draft))).await;
     let prepared = prepare_prompt(&self.id, &brief, &[draft], &self.deps.blobs, &files, Some(caps)).await;
     let cut = match pack.level {

@@ -60,15 +60,17 @@ export interface SubagentHarness {
 // round takes the caller's current access: read-only / plan → consult, full access → bypass, anything else work
 export type RelayMode = 'consult' | 'work' | 'bypass' | 'inherit';
 
-// What a persona is for. Picking one fills in its default access and standing instructions (dutyDefaults, both still the
-// user's to change) and decides how a call without `thread` continues: scouts and executors keep their idle conversation
-// within a session, a reviewer starts fresh every time, general continues only when the call names the thread
-export type SubagentDuty = 'general' | 'scout' | 'executor' | 'reviewer';
-export const DUTIES: SubagentDuty[] = ['general', 'scout', 'executor', 'reviewer'];
+// Collaboration style / duty for a persona. `peer` (autonomous frontier model), `guided` (step-by-step worker),
+// `reviewer` (independent read-only review) and `general` (custom) are shown in settings; `scout` and `executor` stay
+// supported for legacy configs and the internal sidekick. Also governs thread reuse (`keepsThread`, `freshThread`).
+export type SubagentDuty = 'general' | 'peer' | 'guided' | 'scout' | 'executor' | 'reviewer';
+export const DUTIES: SubagentDuty[] = ['general', 'peer', 'guided', 'scout', 'executor', 'reviewer'];
+// Primary collaboration choices shown in the persona dialog (legacy scout / executor appear only when already stored)
+export const COLLAB_STYLES: SubagentDuty[] = ['peer', 'guided', 'reviewer', 'general'];
 
 // Mirror of the Rust SCOUT_BRIEF / EXECUTOR_BRIEF / REVIEWER_BRIEF (both checked against test/fixtures/duty-presets.json).
 // Written for the model, so in English whatever the UI language
-export const DUTY_BRIEFS: Record<Exclude<SubagentDuty, 'general'>, string> = {
+export const DUTY_BRIEFS: Record<'scout' | 'executor' | 'reviewer', string> = {
   scout: 'You are a scout: find things out and report them; do not change anything. Back every claim with '
     + 'where it comes from as path:line (or path:start-end), quoting the line when it matters, so the caller can act on your '
     + 'report without opening the files again. Say what you looked for and did not find as well as what you found, and mark '
@@ -81,13 +83,13 @@ export const DUTY_BRIEFS: Record<Exclude<SubagentDuty, 'general'>, string> = {
     + 'change against the requirement, not against how its author describes it. Leave out style preferences.',
 };
 
-// The access and standing instructions a duty fills in when picked; general leaves both as they are
+// The access and standing instructions a legacy duty fills in when picked; general / peer / guided leave both as they are
 export function dutyDefaults(duty: SubagentDuty): { mode: RelayMode; brief: string } | undefined {
-  if (duty === 'general') return undefined;
+  if (duty === 'general' || duty === 'peer' || duty === 'guided') return undefined;
   return { mode: duty === 'executor' ? 'inherit' : 'consult', brief: DUTY_BRIEFS[duty] };
 }
 
-export const keepsThread = (duty: SubagentDuty | undefined) => duty === 'scout' || duty === 'executor';
+export const keepsThread = (duty: SubagentDuty | undefined) => duty === 'guided' || duty === 'scout' || duty === 'executor';
 export const freshThread = (duty: SubagentDuty | undefined) => duty === 'reviewer';
 
 // A cross-harness subagent defined once in the settings (~/.acpira/subagents.json): any session can summon it through
@@ -103,8 +105,9 @@ export interface SubagentPersona {
   when: string;         // tells the model when to summon it
   brief?: string;       // appended to every task
   enabled: boolean;
-  duty?: SubagentDuty;  // absent = general
+  duty?: SubagentDuty;  // absent = general (custom)
   changes?: boolean;    // every new conversation starts with the handoff pack of the session's changes
+  userRequest?: boolean; // every new conversation starts with the parent session's latest raw user message (round 1 only)
 }
 
 export const PERSONA_MAX = 32;
@@ -143,8 +146,9 @@ export function sanitizePersonas(value: unknown): SubagentPersona[] {
       when: str(o.when, TEXT_MAX),
       brief: opt(o.brief, TEXT_MAX),
       enabled: o.enabled !== false,
-      ...(o.duty === 'scout' || o.duty === 'executor' || o.duty === 'reviewer' ? { duty: o.duty } : {}),
+      ...(o.duty === 'peer' || o.duty === 'guided' || o.duty === 'scout' || o.duty === 'executor' || o.duty === 'reviewer' ? { duty: o.duty } : {}),
       ...(o.changes === true ? { changes: true } : {}),
+      ...(o.userRequest === true ? { userRequest: true } : {}),
     });
   }
   return out;

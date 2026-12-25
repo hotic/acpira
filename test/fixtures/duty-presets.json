@@ -3,6 +3,14 @@
     "keepsThread": false,
     "freshThread": false
   },
+  "peer": {
+    "keepsThread": false,
+    "freshThread": false
+  },
+  "guided": {
+    "keepsThread": true,
+    "freshThread": false
+  },
   "scout": {
     "mode": "consult",
     "brief": "You are a scout: find things out and report them; do not change anything. Back every claim with where it comes from as path:line (or path:start-end), quoting the line when it matters, so the caller can act on your report without opening the files again. Say what you looked for and did not find as well as what you found, and mark guesses as guesses.",

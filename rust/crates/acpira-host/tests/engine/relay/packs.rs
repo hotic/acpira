@@ -202,3 +202,78 @@ async fn a_scout_or_an_executor_continues_its_idle_thread_and_a_reviewer_starts_
   assert!(next.starts_with("reply to relay: after the exit (round 1,"), "{next}");
   assert_ne!(thread_of(&gone), thread_of(&next));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn user_request_passthrough_attaches_only_on_round_one_and_respects_call_override() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let roster = Arc::new(Roster::new(h.dir.path()));
+  roster
+    .save(&json!([
+      { "name": "Peer", "agent": "fake", "mode": "work", "duty": "peer", "userRequest": true },
+      { "name": "Guided", "agent": "fake", "mode": "work", "duty": "guided" },
+    ]))
+    .await
+    .unwrap();
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+  prompt(&s, "Build the underwater cavern to match the concept art.").await;
+
+  // Persona with userRequest switched on gets <user-request> + <caller-handoff> + peer frame on round 1
+  let (ok, r1) = last_text(&run(&s, &roster, 0, ask("peer", "relay: echo")).await);
+  assert!(ok, "{r1}");
+  assert!(r1.contains("<user-request session=\"acpira://session/"), "{r1}");
+  assert!(r1.contains("Build the underwater cavern to match the concept art."), "{r1}");
+  assert!(r1.contains("<caller-handoff from=") && r1.contains("relay: echo"), "{r1}");
+  assert!(r1.contains("as an autonomous peer"), "{r1}");
+  let thread = thread_of(&r1);
+
+  // Round 2 of the same thread does not repeat the raw user request
+  let (ok, r2) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "relay: echo") }).await);
+  assert!(ok, "{r2}");
+  assert!(!r2.contains("<user-request"), "{r2}");
+
+  // Caller can explicitly suppress user_request on a peer persona that has it switched on
+  let (ok, suppressed) = last_text(&run(&s, &roster, 0, AskArgs { user_request: Some(false), ..ask("peer", "relay: echo") }).await);
+  assert!(ok, "{suppressed}");
+  assert!(!suppressed.contains("<user-request"), "{suppressed}");
+
+  // Guided persona omits user_request by default, gets guided frame, keeps its idle thread, and opens a fresh round-1
+  // thread automatically when the caller explicitly passes user_request: true without naming a thread
+  let (ok, g1) = last_text(&run(&s, &roster, 0, ask("guided", "relay: echo")).await);
+  assert!(ok, "{g1}");
+  assert!(!g1.contains("<user-request") && g1.contains("Stay strictly within the requested scope"), "{g1}");
+  let g_thread = thread_of(&g1);
+  let (ok, g2) = last_text(&run(&s, &roster, 0, ask("guided", "relay: echo")).await);
+  assert!(ok && thread_of(&g2) == g_thread, "{g2}");
+  let (ok, opted_in) = last_text(&run(&s, &roster, 0, AskArgs { user_request: Some(true), ..ask("guided", "relay: echo") }).await);
+  assert!(ok, "{opted_in}");
+  assert_ne!(thread_of(&opted_in), g_thread, "explicit user_request: true should open a fresh round-1 thread: {opted_in}");
+  assert!(opted_in.contains("<user-request") && opted_in.contains("turn=\"1\"") && opted_in.contains("Build the underwater cavern"), "{opted_in}");
+
+  // Nested calls never re-read newer or omitted root user turns:
+  // 1) A caller started with user_request suppressed cannot pass root intent to its own child
+  let suppressed_thread = thread_of(&suppressed);
+  let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+  s.0.clone().relay_ask(roster.clone(), Some(suppressed_thread), 1, ask("peer", "relay: echo"), tx).await;
+  let mut lines = vec![];
+  while let Some(r) = rx.recv().await {
+    lines.push(r);
+  }
+  let (ok, nested_omitted) = last_text(&lines);
+  assert!(ok, "{nested_omitted}");
+  assert!(!nested_omitted.contains("<user-request"), "nested call from suppressed caller must not fetch root intent: {nested_omitted}");
+
+  // 2) After a newer unrelated user turn B arrives on root, a nested call from the original peer forwards its frozen
+  // snapshot from turn 1 rather than leaking turn 2
+  prompt(&s, "Unrelated secret project B.").await;
+  let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+  s.0.clone().relay_ask(roster.clone(), Some(thread_of(&r1)), 1, ask("peer", "relay: echo"), tx).await;
+  let mut lines = vec![];
+  while let Some(r) = rx.recv().await {
+    lines.push(r);
+  }
+  let (ok, nested_frozen) = last_text(&lines);
+  assert!(ok, "{nested_frozen}");
+  assert!(nested_frozen.contains("Build the underwater cavern") && !nested_frozen.contains("Unrelated secret project B"), "{nested_frozen}");
+}

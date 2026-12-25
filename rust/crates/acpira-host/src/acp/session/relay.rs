@@ -194,6 +194,9 @@ pub(crate) struct Relays {
   /// What each thread was last told of the caller's changes: the pack's base and the files with their line counts, so
   /// its next round hears only what moved since
   packs: HashMap<String, (String, Vec<PackFile>)>,
+  /// Frozen raw user request snapshot held by each summoned thread that received one on round 1, so nested calls only
+  /// forward what their own caller already holds instead of re-reading later root turns
+  user_requests: HashMap<String, texts::UserRequestContext>,
 }
 
 impl Relays {
@@ -289,6 +292,7 @@ impl Default for Relays {
       told: HashSet::new(),
       telling: vec![],
       packs: HashMap::new(),
+      user_requests: HashMap::new(),
     }
   }
 }
@@ -497,16 +501,19 @@ struct Round {
   /// The caller's task, which `compose_brief` wraps
   prompt: String,
   handoff: Option<Handoff>,
+  /// Optional raw user request from the parent session (round 1 only), kept separate from the caller's handoff
+  user_request: Option<texts::UserRequestContext>,
   /// Fired when this round is cancelled or the session closes, aborting pre-prompt work and waits immediately
   cancel: Cancel,
 }
 
-/// A round one group call started among others: the group's id goes on the node, and the pack built once for every
-/// member that hands over
+/// A round one group call started among others: the group's id goes on the node, and the pack / user-request snapshot
+/// built once for every member that needs them
 #[derive(Clone)]
 struct Via {
   group: String,
   pack: Option<Arc<Option<Pack>>>,
+  user_request: Option<Arc<Option<texts::UserRequestContext>>>,
 }
 
 // A whole group can always run at once in an idle session
@@ -616,6 +623,7 @@ mod tests {
       enabled: true,
       duty: SubagentDuty::Executor,
       changes: false,
+      user_request: false,
     };
     let plain = json!({ "modes": { "currentModeId": "default", "availableModes": [{ "id": "default" }] } });
     let claude = json!({ "modes": { "currentModeId": "default", "availableModes": [{ "id": "default" }, { "id": "plan" }] } });
@@ -807,24 +815,25 @@ mod tests {
       enabled: true,
       duty: SubagentDuty::General,
       changes: false,
+      user_request: false,
     };
     let lib = acpira_agent::prompt::Library::builtin();
-    let consult = compose_brief(" review the diff ", &p, RelayMode::Consult, None, &lib);
+    let consult = compose_brief(" review the diff ", &p, RelayMode::Consult, None, None, &lib);
     assert!(consult.starts_with("review the diff\n\nThree severity levels."));
     assert!(consult.contains("do not modify any file"));
-    assert!(!compose_brief("fix it", &p, RelayMode::Work, None, &lib).contains("do not modify"));
+    assert!(!compose_brief("fix it", &p, RelayMode::Work, None, None, &lib).contains("do not modify"));
     // How the reply ends follows what the round is for: findings by severity and place for a reviewer, sources for a
     // consult, changes, checks and assumptions for work
     assert!(consult.contains("each point with its path:line, and what you assumed"));
-    let work = compose_brief("fix it", &p, RelayMode::Work, None, &lib);
+    let work = compose_brief("fix it", &p, RelayMode::Work, None, None, &lib);
     assert!(work.contains("End with the files you changed (or that you changed none), what you ran to check the work"));
     let reviewer = SubagentPersona { duty: SubagentDuty::Reviewer, ..p };
-    let review = compose_brief("review", &reviewer, RelayMode::Work, None, &lib);
+    let review = compose_brief("review", &reviewer, RelayMode::Work, None, None, &lib);
     assert!(review.contains("severity (high / medium / low), path:line") && !review.contains("files you changed"));
     assert!(review.ends_with("otherwise decide yourself.)"));
     // What is handed over sits after the persona's brief and before how the reply ends
     let pack = lib.text("relay/pack", acpira_agent::prompt::BASE);
-    let handed = compose_brief("review", &reviewer, RelayMode::Consult, Some(&pack), &lib);
+    let handed = compose_brief("review", &reviewer, RelayMode::Consult, Some(&pack), None, &lib);
     let at = handed.find(&pack).unwrap();
     assert!(at > handed.find("Three severity levels.").unwrap() && at < handed.find("severity (high / medium / low)").unwrap(), "{handed}");
   }

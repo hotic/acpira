@@ -29,7 +29,7 @@ done
 "##;
 
 async fn op(addr: &str, token: &str, op: HubOp) -> HubReply {
-  let (addr, req) = (addr.to_owned(), HubRequest { token: token.into(), op });
+  let (addr, req) = (addr.to_owned(), HubRequest { token: token.into(), proto: None, op });
   tokio::task::spawn_blocking(move || {
     let mut last = None;
     let _ = call(&addr, &req, |r| {

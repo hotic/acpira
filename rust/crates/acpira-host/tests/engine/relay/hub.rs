@@ -25,7 +25,7 @@ async fn the_hub_lists_enabled_personas_and_forwards_an_ask_to_the_session_its_g
   assert_ne!(root, deepest);
   let addr = hub.addr().to_owned();
   let replies = tokio::task::spawn_blocking(move || {
-    let req = |token: &str, op| HubRequest { token: token.into(), op };
+    let req = |token: &str, op| HubRequest { token: token.into(), proto: None, op };
     let mut out = vec![];
     call(&addr, &req(&root, HubOp::List), |r| {
       out.push(r);
@@ -69,7 +69,7 @@ async fn listed(hub: &Arc<RelayHub>, token: String) -> Vec<Value> {
   let addr = hub.addr().to_owned();
   tokio::task::spawn_blocking(move || {
     let mut out = None;
-    call(&addr, &HubRequest { token, op: HubOp::List }, |r| {
+    call(&addr, &HubRequest { token, proto: None, op: HubOp::List }, |r| {
       out = Some(r);
       false
     })
@@ -229,7 +229,7 @@ async fn open_browser_goes_through_the_hub_to_the_shell_once_the_page_is_served_
   let one = move |op: HubOp| {
     let (addr, token) = (addr.clone(), token.clone());
     let mut out = None;
-    call(&addr, &HubRequest { token, op }, |r| {
+    call(&addr, &HubRequest { token, proto: None, op }, |r| {
       out = Some(r);
       false
     })
@@ -373,4 +373,46 @@ async fn a_running_sessions_ask_agent_follows_the_roster_through_list_changed() 
   roster.save(&json!({ "base": now, "personas": base })).await.unwrap();
   assert!(mcp.next(6, list_changed).is_some(), "no list_changed after a persona was removed");
   assert_eq!(mcp.agents(4), ["fake-review", "fake-worker", "sidekick"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_mcp_clients_without_proto_receive_wire_compatible_duties_while_v2_clients_keep_peer_and_guided() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let roster = Arc::new(Roster::new(h.dir.path()));
+  roster
+    .save(&json!([
+      { "name": "Peer", "agent": "fake", "mode": "work", "duty": "peer" },
+      { "name": "Guided", "agent": "fake", "mode": "work", "duty": "guided" },
+      { "name": "Reviewer", "agent": "fake", "mode": "consult", "duty": "reviewer" },
+    ]))
+    .await
+    .unwrap();
+  let hub = RelayHub::start(roster, Arc::new(|_: &str| {})).await.unwrap();
+  let s = Disposing(h.session("/tmp"));
+  let token = hub.env(&s.0, None, 0)[1]["value"].as_str().unwrap().to_owned();
+  let addr = hub.addr().to_owned();
+  let (legacy, current) = tokio::task::spawn_blocking(move || {
+    let fetch = |proto: Option<u32>| {
+      let mut out = None;
+      call(&addr, &HubRequest { token: token.clone(), proto, op: HubOp::List }, |r| {
+        out = Some(r);
+        false
+      })
+      .unwrap();
+      match out {
+        Some(HubReply::Roster { personas, .. }) => personas,
+        other => panic!("{other:?}"),
+      }
+    };
+    (fetch(None), fetch(Some(acpira_host::relay::wire::HUB_PROTO_COLLAB)))
+  })
+  .await
+  .unwrap();
+  use acpira_shared::subagents::{SubagentDuty, SubagentPersona};
+  fn duties(list: &[SubagentPersona]) -> Vec<(&str, SubagentDuty)> {
+    list.iter().map(|p| (p.id.as_str(), p.duty)).collect()
+  }
+  assert_eq!(duties(&legacy), [("peer", SubagentDuty::General), ("guided", SubagentDuty::General), ("reviewer", SubagentDuty::Reviewer)]);
+  assert_eq!(duties(&current), [("peer", SubagentDuty::Peer), ("guided", SubagentDuty::Guided), ("reviewer", SubagentDuty::Reviewer)]);
 }

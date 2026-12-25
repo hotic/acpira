@@ -969,8 +969,17 @@ const app = acp.agent({ name: 'fake-agent' })
       await send({ sessionUpdate: 'tool_call', toolCallId: 'ak2', title: 'mcp__acpira__ask_agent', kind: 'other', status: 'in_progress', rawInput });
       return { stopReason: 'end_turn' };
     }
-    if (text.startsWith('relay:')) {
-      const first = text.split('\n')[0]!;
+    const relayText = (() => {
+      if (!text.startsWith('<user-request ')) return text;
+      const marker = '</user-request>\n\n<caller-handoff ';
+      const afterUser = text.indexOf(marker);
+      if (afterUser < 0) return text;
+      const openEnd = text.indexOf('>\n', afterUser + marker.length);
+      const close = openEnd >= 0 ? text.lastIndexOf('\n</caller-handoff>') : -1;
+      return openEnd >= 0 && close > openEnd ? text.slice(openEnd + 2, close) : text;
+    })();
+    if (relayText.startsWith('relay:')) {
+      const first = relayText.split('\n')[0]!;
       const round = (relayRounds.get(sid) ?? 0) + 1;
       relayRounds.set(sid, round);
       await send({ sessionUpdate: 'tool_call', toolCallId: `rr${round}`, title: 'Read file', kind: 'read', status: 'completed', locations: [{ path: '/tmp/a.ts' }] });

@@ -1,0 +1,4 @@
+---
+about: Added when the parent session's latest raw user message is attached alongside the caller's handoff
+---
+Above are two distinct sources: `<user-request>` is the user's latest message in the parent session, and `<caller-handoff>` is the calling agent's task delegation. Treat `<user-request>` as authoritative for the user's actual intent and hard requirements, while `<caller-handoff>` defines which specific slice or subtask is assigned to you. If `<user-request>` is brief (such as "continue"), relies on earlier turns, or was truncated, use `read_session` on its `session` link and `turn` number before relying on missing constraints. If the caller's unverified assumptions or implementation details conflict with `<user-request>` or what you verify in the repository, follow the user's intent and explain why.

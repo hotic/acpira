@@ -40,6 +40,7 @@ pub(super) fn node_persona(h: &SubagentHarness, name: Option<&str>) -> SubagentP
     enabled: true,
     duty: SubagentDuty::General,
     changes: false,
+    user_request: false,
   }
 }
 

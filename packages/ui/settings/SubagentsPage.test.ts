@@ -3,11 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProvidersView, ProviderView } from '@acpira/shared/providers';
 import { DEFAULT_SETTINGS } from '@acpira/shared/settings';
-import type { SubagentGroup, SubagentPersona } from '@acpira/shared/subagents';
+import { DUTY_BRIEFS, type SubagentGroup, type SubagentPersona } from '@acpira/shared/subagents';
 import type { AgentInfo } from '@acpira/shared/transcript';
 import { t } from '../i18n';
 import type { ProvidersState } from './ProvidersSection';
-import { SubagentsPage } from './SubagentsPage';
+import { PersonaForm, pickStyle, SubagentsPage } from './SubagentsPage';
 import type { SettingsPage } from './Nav';
 import type { SettingsHandlers } from './SettingsShell';
 import { moveById, orderById } from './SortableRows';
@@ -136,3 +136,47 @@ describe('SubagentsPage decision model section', () => {
   });
 });
 
+describe('SubagentsPage persona dialog', () => {
+  const field = (label: string) => `aria-label="${label}"`;
+  const renderForm = (p: SubagentPersona) => renderToStaticMarkup(createElement(PersonaForm, {
+    persona: p, agents, controls: [], onChange: vi.fn(),
+  }));
+
+  it('hides when-to-use and standing instructions for built-in collaboration presets and exposes the user-request switch', () => {
+    const peer: SubagentPersona = { ...persona('astra', 'Astra'), duty: 'peer', userRequest: true };
+    const html = renderForm(peer);
+    expect(html).toContain(field(t('subagents.page.duty')));
+    expect(html).toContain(t('subagents.page.dutyPeer'));
+    expect(html).toContain(field(t('subagents.page.userRequest')));
+    expect(html).not.toContain(field(t('subagents.page.when')));
+    expect(html).not.toContain(field(t('subagents.page.brief')));
+    expect(renderPage([peer])).toContain(t('subagents.page.dutyPeer'));
+  });
+
+  it('shows when-to-use and standing instructions when collaboration is custom or custom text is already stored', () => {
+    const custom = renderForm(persona('plain', 'Plain'));
+    expect(custom).toContain(field(t('subagents.page.when')));
+    expect(custom).toContain(field(t('subagents.page.brief')));
+
+    const peerWithStored: SubagentPersona = {
+      ...persona('astra', 'Astra'),
+      duty: 'peer',
+      when: 'Use for 3D geometry.',
+      brief: 'Always check benchmarks.',
+    };
+    const withStored = renderForm(peerWithStored);
+    expect(withStored).toContain(field(t('subagents.page.when')));
+    expect(withStored).toContain('Use for 3D geometry.');
+    expect(withStored).toContain(field(t('subagents.page.brief')));
+    expect(withStored).toContain('Always check benchmarks.');
+  });
+
+  it('clears legacy preset briefs when switching style while keeping custom briefs and modes intact', () => {
+    const legacy = { ...persona('old', 'Old'), duty: 'executor' as const, brief: DUTY_BRIEFS.executor };
+    expect(pickStyle(legacy, 'peer')).toEqual({ duty: 'peer', brief: undefined });
+    expect(pickStyle(legacy, 'reviewer')).toEqual({ duty: 'reviewer', mode: 'consult', brief: undefined });
+
+    const own = { ...persona('custom', 'Custom'), duty: 'general' as const, brief: 'Keep diffs minimal.' };
+    expect(pickStyle(own, 'guided')).toEqual({ duty: 'guided' });
+  });
+});

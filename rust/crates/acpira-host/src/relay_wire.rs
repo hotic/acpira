@@ -4,11 +4,17 @@ use serde::{Deserialize, Serialize};
 
 use acpira_shared::subagents::{SubagentGroup, SubagentPersona};
 
+/// Protocol version advertised by MCP clients that understand `peer` / `guided` collaboration duties in `HubReply::Roster`
+pub const HUB_PROTO_COLLAB: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubRequest {
   /// The grant of the MCP entry the caller was started with: it names the session, thread and depth (`hub.rs`)
   pub token: String,
+  /// Optional protocol version of the MCP client; older processes omit it so the hub sends wire-compatible duties
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub proto: Option<u32>,
   #[serde(flatten)]
   pub op: HubOp,
 }
@@ -162,6 +168,10 @@ pub struct AskArgs {
   /// moved since on a later one). Absent = the persona's own switch
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub changes: Option<bool>,
+  /// A new task (round 1): true = attach the parent session's latest raw user message alongside the caller's prompt as
+  /// background intent; false = omit it even when enabled on the persona. Absent = the persona's own switch
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub user_request: Option<bool>,
   /// With a thread: stop its running round (the child's `session/cancel`, like the user's stop) instead of asking it
   /// anything; answered once the round ends or a short wait passes
   #[serde(default, skip_serializing_if = "Option::is_none")]

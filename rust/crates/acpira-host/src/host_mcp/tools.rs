@@ -113,6 +113,8 @@ pub(super) fn ask_tool_def(personas: &[acpira_shared::subagents::SubagentPersona
     .map(|p| {
       let duty = match p.duty {
         SubagentDuty::General => "",
+        SubagentDuty::Peer => "peer · ",
+        SubagentDuty::Guided => "guided · ",
         SubagentDuty::Scout => "scout · ",
         SubagentDuty::Executor => "executor · ",
         SubagentDuty::Reviewer => "reviewer · ",
@@ -139,11 +141,12 @@ Call it when the user names one with @name (those names are these agents, not yo
 directly without listing or searching for agents), when the user asks you to hand work to another agent or has set one up \
 for you (a sidekick), or when your current mode makes you lead a team. Otherwise do the work yourself, even when an agent \
 below looks suited to it. To ask several agents, make one call per agent in the same message; they run in parallel.\n\n\
-It cannot see this conversation but reads files and runs commands itself, so the prompt is its whole brief: state the goal, \
-the constraints, what counts as done, what you already know (point at paths instead of pasting code) and what its reply \
-should contain. To have work reviewed, give the original requirement and where the change is, not your own account of it, so \
-the reviewer judges the change itself. A reply is advice: check each point against the code before acting on it, and tell \
-the user which points you rejected and why.\n\n\
+It cannot see this conversation unless `user_request` is set, and reads files and runs commands itself, so tailor the prompt to the agent's collaboration style:\n\
+- `peer` (autonomous frontier agent): state the goal, real hard constraints (with why), verification criteria, file paths, and what its reply should contain. Do not micromanage step-by-step plans, invent function signatures, or freeze unverified constants — leave design and problem-solving variables open for it to verify and solve.\n\
+- `guided` (faster/smaller worker): narrow the scope and give explicit steps, target interfaces or output format, and exact verification commands.\n\
+- `reviewer` (or any review task): give the original requirement and where the change is (or `changes: true`), not your own account of it, so the reviewer judges the change itself.\n\
+- Any other agent: state the goal, constraints, what counts as done, known paths (do not paste code), and what its reply should contain.\n\
+A reply is advice: check each point against the code before acting on it, and tell the user which points you rejected and why.\n\n\
 A new task answers at once with its thread while the agent works: carry on with other work or end your turn, and Acpira \
 sends you its reply in a message when it is done (several sent together come back together), so do not poll and do not do \
 the task yourself meanwhile. Tasks that race each other (rival hypotheses of a diagnosis, say) take `early`: each reply \
@@ -151,11 +154,12 @@ comes as soon as it is done, naming the ones still running, so you can stop thos
 waits for that thread; `stop` with a thread stops it. Send new guidance with the same `thread` and a nonempty `prompt` \
 to steer a running agent if its CLI supports it. After the round ends, this starts a follow-up. If a round fails, check \
 what it already did. To finish any remaining work, try its `thread` with a new `prompt` if the conversation is still \
-available. A scout or an executor continues its idle conversation in this session even without `thread` (set `new_thread` \
+available. A guided worker, scout, or executor continues its idle conversation in this session even without `thread` (set `new_thread` \
 to start over); a reviewer starts fresh on every call without `thread`, which keeps it independent.\n\n\
 Set `changes` to hand the agent your uncommitted changes as a pack (their diff and the small changed files in full), so it \
-starts from them instead of reading its way there; a later round of the same thread is told only what moved since. Agents \
-whose user switched this on get it without asking.{sidekick}\n\nAgents:\n{}{}",
+starts from them instead of reading its way there; a later round of the same thread is told only what moved since. Set \
+`user_request` to attach the user's latest raw message from this session alongside your handoff on round 1, so the agent \
+sees the user's own wording while still following your scoped subtask. Agents whose user switched either on get it without asking.{sidekick}\n\nAgents:\n{}{}",
     lines.join("\n"),
     group_lines(groups)
   );
@@ -172,11 +176,12 @@ whose user switched this on get it without asking.{sidekick}\n\nAgents:\n{}{}",
         "title": { "type": "string", "description": "A few words naming the task, shown to the user." },
         "mode": { "type": "string", "enum": ["consult", "work", "bypass"], "description": "Only for an agent marked \"follows your mode\": consult = read-only opinion; work = may edit files; bypass = edits without approval. Without it that agent takes your own current access. Every other agent always runs in the access its user set, whatever you pass." },
         "thread": { "type": "string", "description": "Continue the conversation an earlier answer named." },
-        "new_thread": { "type": "boolean", "description": "Start a new conversation with a scout or an executor instead of continuing its idle one." },
+        "new_thread": { "type": "boolean", "description": "Start a new conversation with a guided worker, scout, or executor instead of continuing its idle one." },
         "early": { "type": "boolean", "description": "A task sent off: deliver its reply as soon as it is done instead of with the rest sent in the same message. For tasks that race each other." },
         "wait": { "type": "boolean", "description": "Wait in this call for the reply (up to your tool timeout) instead of getting it in a message later." },
         "answers": { "type": "array", "items": { "type": "string" }, "description": "With `thread`, when that agent asks you something: one answer per question, in order (an option's label or your own words). Leave it out otherwise." },
         "changes": { "type": "boolean", "description": "Hand over your uncommitted changes (diff plus small changed files in full) with a new task." },
+        "user_request": { "type": "boolean", "description": "Attach the user's latest raw message from this session as background intent with a new task (round 1 only), while your prompt defines this agent's scope." },
         "stop": { "type": "boolean", "description": "With `thread`: stop that agent's running work, e.g. a task that turned out too big or no longer needed. Its conversation stays open for a later prompt." },
       },
       "required": [],

@@ -18,7 +18,7 @@ use crate::support::until;
 
 /// Every reply line of one hub call
 async fn op(addr: &str, token: &str, op: HubOp) -> Vec<HubReply> {
-  let (addr, req) = (addr.to_owned(), HubRequest { token: token.into(), op });
+  let (addr, req) = (addr.to_owned(), HubRequest { token: token.into(), proto: None, op });
   tokio::task::spawn_blocking(move || {
     let mut lines = vec![];
     let _ = call(&addr, &req, |r| {

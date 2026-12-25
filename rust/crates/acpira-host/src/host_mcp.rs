@@ -151,7 +151,7 @@ pub fn run_host_stdio() -> i32 {
       return 1;
     }
   };
-  let mut line = serde_json::to_string(&HubRequest { token, op: HubOp::HostStdio { name: name.clone() } }).unwrap_or_default();
+  let mut line = serde_json::to_string(&HubRequest { token, proto: None, op: HubOp::HostStdio { name: name.clone() } }).unwrap_or_default();
   line.push('\n');
   let Ok(mut up) = sock.try_clone() else { return 1 };
   if up.write_all(line.as_bytes()).is_err() {

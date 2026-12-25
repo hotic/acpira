@@ -206,6 +206,12 @@ impl RelayHub {
         {
           personas.insert(0, p);
         }
+        // Older MCP server processes that outlive an engine upgrade do not know `peer` / `guided`; downgrade on the wire
+        if req.proto.unwrap_or(0) < crate::relay::wire::HUB_PROTO_COLLAB {
+          for p in &mut personas {
+            p.duty = p.duty.wire_compat();
+          }
+        }
         let _ = write.write_all(reply(HubReply::Roster { personas, groups }).as_bytes()).await;
       }
       HubOp::Features => {
@@ -595,6 +601,7 @@ mod tests {
     // A 400 KiB valid JSON request reaches token validation instead of being truncated at the old 256 KiB cap
     let req = HubRequest {
       token: "missing-grant".into(),
+      proto: None,
       op: HubOp::RemoteTool {
         name: "Write".into(),
         arguments: json!({ "file_path": "big.txt", "content": "x".repeat(400 * 1024) }),
@@ -664,7 +671,7 @@ mod tests {
 
     // After surviving both injected errors, a real connection still reaches the hub instead of getting ConnectionRefused
     let mut sock = TcpStream::connect(&addr).await.unwrap();
-    let mut body = serde_json::to_string(&HubRequest { token: "missing".into(), op: HubOp::List }).unwrap();
+    let mut body = serde_json::to_string(&HubRequest { token: "missing".into(), proto: None, op: HubOp::List }).unwrap();
     body.push('\n');
     sock.write_all(body.as_bytes()).await.unwrap();
     let mut resp = String::new();

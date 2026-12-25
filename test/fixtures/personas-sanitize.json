@@ -88,6 +88,20 @@
       "mode": "inherit",
       "speed": "ultrafast",
       "duty": "executor"
+    },
+    {
+      "name": "Peer Solver",
+      "agent": "codex",
+      "mode": "bypass",
+      "duty": "peer",
+      "userRequest": true
+    },
+    {
+      "name": "Guided Fast",
+      "agent": "acpira",
+      "mode": "inherit",
+      "duty": "guided",
+      "userRequest": "yes"
     }
   ],
   "output": [
@@ -203,6 +217,25 @@
       "when": "",
       "enabled": true,
       "duty": "executor"
+    },
+    {
+      "id": "peer-solver",
+      "name": "Peer Solver",
+      "agent": "codex",
+      "mode": "bypass",
+      "when": "",
+      "enabled": true,
+      "duty": "peer",
+      "userRequest": true
+    },
+    {
+      "id": "guided-fast",
+      "name": "Guided Fast",
+      "agent": "acpira",
+      "mode": "inherit",
+      "when": "",
+      "enabled": true,
+      "duty": "guided"
     }
   ]
 }

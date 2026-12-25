@@ -174,27 +174,32 @@ impl RelayMode {
   }
 }
 
-/// What a persona is for. Picking one on the settings page fills in its default access and standing instructions
-/// (`duty_defaults`, both still the user's to change), and it decides how a call without `thread` continues
-/// (`keeps_thread`, `fresh_thread`)
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// How the caller collaborates with a persona. Picking one on the settings page guides both how the caller briefs it
+/// (`ask_agent`) and the framing the child receives (`relay/frame-*`), plus thread reuse (`keeps_thread`, `fresh_thread`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentDuty {
-  /// No defaults and no thread policy: a call continues a conversation only when it names the thread
+  /// Custom / no built-in collaboration preset: a call continues a conversation only when it names the thread
   #[default]
   General,
-  /// Finds out and reports with `path:line`; read-only, keeps its conversation within a session
+  /// Frontier / autonomous peer: caller gives goals and constraints, child may challenge caller assumptions
+  Peer,
+  /// Faster / weaker guided worker: caller gives narrow steps and checks, child stays scoped and keeps its idle thread
+  Guided,
+  /// Legacy scout preset: read-only, cites `path:line`, keeps its conversation within a session
   Scout,
-  /// Carries out the caller's plan and is invited to push back on it; the caller's access, keeps its conversation
+  /// Legacy executor preset (and internal sidekick duty): carries out a plan, keeps its conversation
   Executor,
-  /// Looks for defects in a change; read-only, a fresh conversation every time so it stays independent
+  /// Independent reviewer: read-only, fresh conversation every time so it stays unbiased
   Reviewer,
 }
 
 impl SubagentDuty {
-  /// A stored duty name; anything unknown is general
+  /// A stored duty / collaboration style name; anything unknown is general (custom)
   pub fn parse(s: Option<&str>) -> Self {
     match s {
+      Some("peer") => Self::Peer,
+      Some("guided") => Self::Guided,
       Some("scout") => Self::Scout,
       Some("executor") => Self::Executor,
       Some("reviewer") => Self::Reviewer,
@@ -208,12 +213,27 @@ impl SubagentDuty {
 
   /// A call without `thread` continues this persona's idle conversation in the session (unless it asks for a new one)
   pub fn keeps_thread(self) -> bool {
-    matches!(self, Self::Scout | Self::Executor)
+    matches!(self, Self::Guided | Self::Scout | Self::Executor)
   }
 
   /// A call never continues a conversation on its own: each one starts fresh (an explicit `thread` is still honoured)
   pub fn fresh_thread(self) -> bool {
     self == Self::Reviewer
+  }
+
+  /// Legacy wire representation for older MCP processes that only recognize the original four duty variants
+  pub fn wire_compat(self) -> Self {
+    match self {
+      Self::Peer | Self::Guided => Self::General,
+      other => other,
+    }
+  }
+}
+
+impl<'de> Deserialize<'de> for SubagentDuty {
+  fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(Self::parse(raw.as_deref()))
   }
 }
 
@@ -230,10 +250,10 @@ pub const REVIEWER_BRIEF: &str = "You are a reviewer. Look for real defects in t
 broken contracts or docs that no longer match. Read the changed code, its callers and its tests yourself, and judge the \
 change against the requirement, not against how its author describes it. Leave out style preferences.";
 
-/// The access and standing instructions a duty fills in when it is picked (None: general leaves both as they are)
+/// The access and standing instructions a legacy duty fills in when picked (None: general / peer / guided leave both alone)
 pub fn duty_defaults(duty: SubagentDuty) -> Option<(RelayMode, &'static str)> {
   match duty {
-    SubagentDuty::General => None,
+    SubagentDuty::General | SubagentDuty::Peer | SubagentDuty::Guided => None,
     SubagentDuty::Scout => Some((RelayMode::Consult, SCOUT_BRIEF)),
     SubagentDuty::Executor => Some((RelayMode::Inherit, EXECUTOR_BRIEF)),
     SubagentDuty::Reviewer => Some((RelayMode::Consult, REVIEWER_BRIEF)),
@@ -282,6 +302,9 @@ pub struct SubagentPersona {
   /// Every new conversation starts with the handoff pack of the session's changes (`handoff.rs`), whatever the call says
   #[serde(default, skip_serializing_if = "is_false")]
   pub changes: bool,
+  /// Every new conversation starts with the parent session's latest raw user request as background intent (round 1 only)
+  #[serde(default, skip_serializing_if = "is_false")]
+  pub user_request: bool,
 }
 
 fn enabled_default() -> bool {
@@ -366,6 +389,7 @@ pub fn sanitize_personas(v: &serde_json::Value) -> Vec<SubagentPersona> {
       enabled: o.get("enabled") != Some(&serde_json::Value::Bool(false)),
       duty: SubagentDuty::parse(o.get("duty").and_then(serde_json::Value::as_str)),
       changes: o.get("changes") == Some(&serde_json::Value::Bool(true)),
+      user_request: o.get("userRequest") == Some(&serde_json::Value::Bool(true)),
     });
   }
   out
@@ -458,15 +482,24 @@ mod persona_tests {
   #[test]
   fn duty_presets_match_the_typescript_mirror() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../test/fixtures/duty-presets.json")).unwrap();
-    for duty in [SubagentDuty::General, SubagentDuty::Scout, SubagentDuty::Executor, SubagentDuty::Reviewer] {
+    for duty in [SubagentDuty::General, SubagentDuty::Peer, SubagentDuty::Guided, SubagentDuty::Scout, SubagentDuty::Executor, SubagentDuty::Reviewer] {
       let key = serde_json::to_value(duty).unwrap();
       let want = &fixture[key.as_str().unwrap()];
       let got = match duty_defaults(duty) {
         Some((mode, brief)) => serde_json::json!({ "mode": mode, "brief": brief, "keepsThread": duty.keeps_thread(), "freshThread": duty.fresh_thread() }),
-        None => serde_json::json!({ "keepsThread": false, "freshThread": false }),
+        None => serde_json::json!({ "keepsThread": duty.keeps_thread(), "freshThread": duty.fresh_thread() }),
       };
       assert_eq!(&got, want, "{duty:?}");
     }
+  }
+
+  #[test]
+  fn unknown_duty_deserializes_as_general_and_wire_compat_maps_new_styles() {
+    let future: SubagentDuty = serde_json::from_str("\"future_style\"").unwrap();
+    assert_eq!(future, SubagentDuty::General);
+    assert_eq!(SubagentDuty::Peer.wire_compat(), SubagentDuty::General);
+    assert_eq!(SubagentDuty::Guided.wire_compat(), SubagentDuty::General);
+    assert_eq!(SubagentDuty::Reviewer.wire_compat(), SubagentDuty::Reviewer);
   }
 }
 

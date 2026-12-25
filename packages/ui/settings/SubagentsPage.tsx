@@ -5,7 +5,7 @@ import type { SettingsView } from '@acpira/shared/settings';
 import { effortLabel } from '@acpira/shared/composerControls';
 import type { ModelShapes } from '@acpira/shared/modelShapes';
 import {
-  DUTIES, DUTY_BRIEFS, dutyDefaults, GROUP_MAX, GROUP_MEMBERS_MAX, PERSONA_MAX, sanitizeGroups, sanitizePersonas,
+  COLLAB_STYLES, DUTY_BRIEFS, GROUP_MAX, GROUP_MEMBERS_MAX, PERSONA_MAX, sanitizeGroups, sanitizePersonas,
   type RelayMode, type SubagentDuty, type SubagentGroup, type SubagentPersona,
 } from '@acpira/shared/subagents';
 import { AgentMark } from '../chat/AgentMark';
@@ -27,15 +27,18 @@ const READ_ONLY: Partial<Record<AgentId, string | null>> = { codex: 'read-only',
 // are `subagents.page.<mode>` and `<mode>Desc`
 const MODES: RelayMode[] = ['inherit', 'consult', 'work', 'bypass'];
 // i18n keys `subagents.page.duty<Duty>` and `duty<Duty>Desc`
-const DUTY_KEY: Record<SubagentDuty, 'General' | 'Scout' | 'Executor' | 'Reviewer'> = { general: 'General', scout: 'Scout', executor: 'Executor', reviewer: 'Reviewer' };
+const DUTY_KEY: Record<SubagentDuty, 'General' | 'Peer' | 'Guided' | 'Scout' | 'Executor' | 'Reviewer'> = {
+  general: 'General', peer: 'Peer', guided: 'Guided', scout: 'Scout', executor: 'Executor', reviewer: 'Reviewer',
+};
 
-// Picking a duty fills in its access and standing instructions; instructions the user wrote stay (only an empty box or
-// another duty's preset is replaced), and general leaves both alone
-function pickDuty(p: SubagentPersona, duty: SubagentDuty): Partial<SubagentPersona> {
-  const preset = dutyDefaults(duty);
-  if (!preset) return { duty: undefined };
-  const own = p.brief?.trim() && !Object.values(DUTY_BRIEFS).includes(p.brief.trim());
-  return { duty, mode: preset.mode, ...(own ? {} : { brief: preset.brief }) };
+// Picking a collaboration style clears legacy canned duty text (custom user text stays); reviewer also defaults access
+// to read-only, while peer and guided leave the user's permission mode untouched
+export function pickStyle(p: SubagentPersona, duty: SubagentDuty): Partial<SubagentPersona> {
+  const legacyBrief = !!p.brief?.trim() && Object.values(DUTY_BRIEFS).includes(p.brief.trim());
+  const clearLegacy = legacyBrief ? { brief: undefined } : {};
+  if (duty === 'general') return { duty: undefined, ...clearLegacy };
+  if (duty === 'reviewer') return { duty, mode: 'consult', ...clearLegacy };
+  return { duty, ...clearLegacy };
 }
 
 interface PageProps {
@@ -57,8 +60,8 @@ interface PageProps {
 }
 
 // Settings → Orchestration: the cross-harness personas any session can summon (`ask_agent`, or `@name` in the composer),
-// then the groups of them one call summons together. Plain lists first; everything about one entry is one click in.
-// Every edit writes the whole list back
+// then the groups of them one call summons together, and the host-wide decision model for hooks, plugins and skill routing.
+// Plain lists first; everything about one entry is one click in. Every edit writes the whole list back
 export function SubagentsPage({ page, onPage, onReplace, settings, agents, controls, shapes, providers, on }: PageProps) {
   useEffect(() => { if (!providers) on.providers?.(); }, [providers, on]);
   const list = settings.subagents;
@@ -97,7 +100,7 @@ export function SubagentsPage({ page, onPage, onReplace, settings, agents, contr
     const agent = agents.find(a => a.available !== false)?.id ?? agents[0]?.id;
     if (!agent || full) return;
     // The id comes from the name the way the host derives it, so the page knows what to open when the list comes back
-    const next = sanitizePersonas([...ordered, { name: uniqueName(t('subagents.page.newName'), ordered), agent, mode: 'inherit', when: '', enabled: true }]);
+    const next = sanitizePersonas([...ordered, { name: uniqueName(t('subagents.page.newName'), ordered), agent, mode: 'inherit', duty: 'peer', when: '', enabled: true }]);
     const id = next[next.length - 1]!.id;
     save(next);
     setAdding(id);
@@ -254,7 +257,7 @@ function GroupDialog({ group: g, personas, agents, onClose, onChange, onDelete }
 }
 
 // One subagent in a dialog: the switch in its head, the fields on the form (each edit is saved as it is made), then how
-// its read-only access works and the handoff switch as rows. The footer deletes it or closes
+// its read-only access works and the handoff switches as rows. The footer deletes it or closes
 function PersonaDialog({ persona: p, agents, controls, shapes, onClose, onChange, onDelete }: {
   persona: SubagentPersona;
   agents: AgentInfo[];
@@ -264,11 +267,6 @@ function PersonaDialog({ persona: p, agents, controls, shapes, onClose, onChange
   onChange: (patch: Partial<SubagentPersona>) => void;
   onDelete: () => void;
 }) {
-
-  const readOnly = READ_ONLY[p.agent];
-  const readOnlyText = readOnly ? t('subagents.page.readOnlyMode', { mode: readOnly })
-    : readOnly === null ? t('subagents.page.readOnlyNone') : t('subagents.page.readOnlyUnknown');
-  const hintLine = 'px-(--form-label-inset) text-3 text-fg-3';
   return (
     <SettingsDialog icon={<AgentMark id={p.agent} name={p.name} />} title={p.name} sub={t('subagents.page.kind')} onClose={onClose}
       control={<Switch checked={p.enabled} label={t('subagents.page.enabled')} onChange={enabled => onChange({ enabled })} />}
@@ -277,53 +275,84 @@ function PersonaDialog({ persona: p, agents, controls, shapes, onClose, onChange
         <span className="flex-1" />
         <Button variant="primary" onClick={onClose}>{t('common.done')}</Button>
       </>}>
-      <div className="scroll-thin flex min-h-0 flex-col overflow-y-auto">
-        <FormGrid>
-          <FormField label={t('subagents.page.name')} hint={t('subagents.page.nameDesc')} className="col-span-full">
-            <TextBox value={p.name} label={t('subagents.page.name')} className="w-full" onCommit={name => name.trim() && onChange({ name })} />
-          </FormField>
-          <FormField label={t('subagents.page.agent')}>
-            <Select label={t('subagents.page.agent')} value={p.agent} className="w-full"
-              options={agents.map(a => ({ value: a.id, label: a.name, icon: <AgentMark id={a.id} name={a.name} />, disabled: a.available === false }))}
-              onChange={agent => onChange({ agent, model: undefined, effort: undefined, speed: undefined })} />
-          </FormField>
-          <FormField label={t('subagents.page.model')} hint={controls === undefined ? t('settings.loading') : undefined}>
-            <PersonaModel key={p.agent} persona={p} controls={controls} shapes={shapes} onChange={onChange} />
-          </FormField>
-          <FormField label={t('subagents.page.duty')} className="col-span-full">
-            <Select<SubagentDuty> label={t('subagents.page.duty')} value={p.duty ?? 'general'} className="w-full"
-              options={DUTIES.map(d => ({ value: d, label: t(`subagents.page.duty${DUTY_KEY[d]}`), description: t(`subagents.page.duty${DUTY_KEY[d]}Desc`) }))}
-              onChange={duty => onChange(pickDuty(p, duty))} />
-          </FormField>
-          <FormField label={t('subagents.page.mode')} className="col-span-full">
-            <Select<RelayMode> label={t('subagents.page.mode')} value={p.mode} className="w-full"
-              options={MODES.map(m => ({ value: m, label: t(`subagents.page.${m}`) }))}
-              onChange={mode => onChange({ mode })} />
-            {/* Every mode's consequence laid out, so a pick never moves the fields below */}
-            <StableText className={hintLine} current={p.mode} items={MODES.map(m => ({ key: m, text: t(`subagents.page.${m}Desc`) }))} />
-          </FormField>
-          {/* Free text for the model, listed next to the persona in ask_agent's description; no keyword triggers it */}
+      <PersonaForm persona={p} agents={agents} controls={controls} shapes={shapes} onChange={onChange} />
+    </SettingsDialog>
+  );
+}
+
+// Form body of PersonaDialog, split out so SSR unit tests can render it directly without the dialog portal
+export function PersonaForm({ persona: p, agents, controls, shapes, onChange }: {
+  persona: SubagentPersona;
+  agents: AgentInfo[];
+  controls?: ConfigControl[];
+  shapes?: ModelShapes;
+  onChange: (patch: Partial<SubagentPersona>) => void;
+}) {
+  const readOnly = READ_ONLY[p.agent];
+  const readOnlyText = readOnly ? t('subagents.page.readOnlyMode', { mode: readOnly })
+    : readOnly === null ? t('subagents.page.readOnlyNone') : t('subagents.page.readOnlyUnknown');
+  const style: SubagentDuty = p.duty ?? 'general';
+  // Keep legacy scout / executor selectable if already stored on disk, without cluttering new personas
+  const styles: SubagentDuty[] = COLLAB_STYLES.includes(style) ? COLLAB_STYLES : [...COLLAB_STYLES, style];
+  // Routing hints and standing instructions stay hidden for built-in collaboration presets unless custom text is stored
+  const showWhen = style === 'general' || !!p.when.trim();
+  const showBrief = style === 'general' || !!p.brief?.trim();
+  const hintLine = 'px-(--form-label-inset) text-3 text-fg-3';
+  return (
+    <div className="scroll-thin flex min-h-0 flex-col overflow-y-auto">
+      <FormGrid>
+        <FormField label={t('subagents.page.name')} hint={t('subagents.page.nameDesc')} className="col-span-full">
+          <TextBox value={p.name} label={t('subagents.page.name')} className="w-full" onCommit={name => name.trim() && onChange({ name })} />
+        </FormField>
+        <FormField label={t('subagents.page.agent')}>
+          <Select label={t('subagents.page.agent')} value={p.agent} className="w-full"
+            options={agents.map(a => ({ value: a.id, label: a.name, icon: <AgentMark id={a.id} name={a.name} />, disabled: a.available === false }))}
+            onChange={agent => onChange({ agent, model: undefined, effort: undefined, speed: undefined })} />
+        </FormField>
+        <FormField label={t('subagents.page.model')} hint={controls === undefined ? t('settings.loading') : undefined}>
+          <PersonaModel key={p.agent} persona={p} controls={controls} shapes={shapes} onChange={onChange} />
+        </FormField>
+        <FormField label={t('subagents.page.duty')} className="col-span-full">
+          <Select<SubagentDuty> label={t('subagents.page.duty')} value={style} className="w-full"
+            options={styles.map(d => ({ value: d, label: t(`subagents.page.duty${DUTY_KEY[d]}`), description: t(`subagents.page.duty${DUTY_KEY[d]}Desc`) }))}
+            onChange={duty => onChange(pickStyle(p, duty))} />
+          {/* Every collaboration style's consequence laid out, so switching never jumps the fields below */}
+          <StableText className={hintLine} current={style} items={styles.map(d => ({ key: d, text: t(`subagents.page.duty${DUTY_KEY[d]}Desc`) }))} />
+        </FormField>
+        <FormField label={t('subagents.page.mode')} className="col-span-full">
+          <Select<RelayMode> label={t('subagents.page.mode')} value={p.mode} className="w-full"
+            options={MODES.map(m => ({ value: m, label: t(`subagents.page.${m}`) }))}
+            onChange={mode => onChange({ mode })} />
+          {/* Every mode's consequence laid out, so a pick never moves the fields below */}
+          <StableText className={hintLine} current={p.mode} items={MODES.map(m => ({ key: m, text: t(`subagents.page.${m}Desc`) }))} />
+        </FormField>
+        {showWhen && (
           <FormField label={t('subagents.page.when')} hint={t('subagents.page.whenDesc')} className="col-span-full">
-            <TextBox multiline value={p.when} label={t('subagents.page.when')} placeholder={t('subagents.page.whenPlaceholder')}
-              onCommit={when => onChange({ when })} />
+            <TextBox value={p.when} label={t('subagents.page.when')} placeholder={t('subagents.page.whenPlaceholder')} className="w-full"
+              onCommit={when => onChange({ when: when.trim() })} />
           </FormField>
-          {/* Appended to every task; a duty fills it with its preset, which stays the user's to edit or clear */}
+        )}
+        {showBrief && (
           <FormField label={t('subagents.page.brief')} hint={t('subagents.page.briefDesc')} className="col-span-full">
             <TextBox multiline value={p.brief ?? ''} label={t('subagents.page.brief')} placeholder={t('subagents.page.briefPlaceholder')}
               onCommit={brief => onChange({ brief: brief.trim() || undefined })} />
           </FormField>
-        </FormGrid>
-        <FormRows>
-          {p.mode === 'consult' && (
-            <Field label={t('subagents.page.readOnly')} desc={<span className={readOnly === null ? 'text-warn' : undefined}>{readOnlyText}</span>} />
-          )}
-          {/* Every new conversation starts with the handoff pack; a call can still pass `changes` either way */}
-          <Field label={t('subagents.page.changes')} desc={t('subagents.page.changesDesc')}>
-            <Switch checked={p.changes === true} label={t('subagents.page.changes')} onChange={on => onChange({ changes: on || undefined })} />
-          </Field>
-        </FormRows>
-      </div>
-    </SettingsDialog>
+        )}
+      </FormGrid>
+      <FormRows>
+        {p.mode === 'consult' && (
+          <Field label={t('subagents.page.readOnly')} desc={<span className={readOnly === null ? 'text-warn' : undefined}>{readOnlyText}</span>} />
+        )}
+        {/* Every new conversation starts with the handoff pack; a call can still pass `changes` either way */}
+        <Field label={t('subagents.page.changes')} desc={t('subagents.page.changesDesc')}>
+          <Switch checked={p.changes === true} label={t('subagents.page.changes')} onChange={on => onChange({ changes: on || undefined })} />
+        </Field>
+        {/* Round 1 attaches the parent session's latest raw user message as background intent; caller may still override */}
+        <Field label={t('subagents.page.userRequest')} desc={t('subagents.page.userRequestDesc')}>
+          <Switch checked={p.userRequest === true} label={t('subagents.page.userRequest')} onChange={on => onChange({ userRequest: on || undefined })} />
+        </Field>
+      </FormRows>
+    </div>
   );
 }
 

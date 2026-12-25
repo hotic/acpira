@@ -18,7 +18,7 @@ use super::personas::{
   node_persona, thread_persona, who,
 };
 use super::texts::{
-  answer_text, busy, caller_answers, clip, dispatched_text, final_reply, group_dispatched_text, norm, question_text, round_result,
+  answer_text, busy, caller_answers, clip, dispatched_text, final_reply, group_dispatched_text, latest_user_request, norm, question_text, round_result,
 };
 use super::{
   DEFAULT_WAIT, Handoff, MAX_WAIT, Owed, Owing, PROGRESS_EVERY, Round, RoundEnd, STOP_WAIT, Start, Starting, TITLE_MAX, Via, Waiting, caller_scope,
@@ -80,6 +80,7 @@ impl AcpSession {
       enabled: true,
       duty: SubagentDuty::Executor,
       changes: false,
+      user_request: false,
     }
   }
 
@@ -224,7 +225,12 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     } else {
       None
     };
-    let via = Via { group: group.id.clone(), pack };
+    let user_request = if members.iter().any(|p| args.user_request.unwrap_or(p.user_request)) {
+      Some(Arc::new(self.resolve_user_request(caller.as_deref())))
+    } else {
+      None
+    };
+    let via = Via { group: group.id.clone(), pack, user_request };
     let mut started: Vec<(String, SubagentPersona)> = vec![];
     let mut refused: Vec<String> = vec![];
     for p in &members {
@@ -367,9 +373,9 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     // `answers` holding no answer counts as left out: a client that fills in every parameter (a strict schema) sends
     // `answers: []` with a plain follow-up, which must not read as an answer to a question nobody asked
     let answers = args.answers.as_deref().filter(|a| a.iter().any(|x| !x.trim().is_empty()));
-    // A scout or an executor keeps its conversation: a new task without `thread` continues the idle one this caller
-    // started (unless the call asks for a fresh start); a reviewer, and any other persona, starts fresh
-    if thread.is_none() && !prompt.is_empty() && args.new_thread != Some(true)
+    // A guided worker, scout, or executor keeps its conversation: a new task without `thread` continues the idle one
+    // this caller started unless the call asks for a fresh start or explicitly requests round-1 user_request passthrough
+    if thread.is_none() && !prompt.is_empty() && args.new_thread != Some(true) && args.user_request != Some(true)
       && let Some(p) = self.find_persona(roster, caller.as_deref(), &args.agent).filter(|p| p.duty.keeps_thread())
     {
       thread = idle_thread(&self.core.lock(), &p, caller.as_deref());
@@ -462,6 +468,17 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     let title = args.title.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(|x| clip(x, TITLE_MAX)).unwrap_or_else(|| clip(&prompt, TITLE_MAX));
     let round = latest.as_ref().map(|r| r.harness.round + 1).unwrap_or(1);
     let peer = latest.as_ref().and_then(|r| r.native.clone());
+    // Attach a frozen raw user request on round 1 when enabled by the call or the persona. Root calls freeze the
+    // session's latest user turn; nested calls only forward the snapshot their caller already received
+    let want_user_request = round == 1 && args.user_request.unwrap_or(persona.user_request);
+    let user_request = if want_user_request {
+      match via.as_ref().and_then(|v| v.user_request.as_ref()) {
+        Some(shared) => shared.as_ref().clone(),
+        None => self.resolve_user_request(caller.as_deref()),
+      }
+    } else {
+      None
+    };
     let (tx, rx) = watch::channel::<RoundEnd>(None);
     let cancel = crate::acp::transport::cancel::Cancel::new();
     // Everything that decides whether the round may start, and the round's registration, happen under one lock: two
@@ -512,6 +529,9 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         rp.idle_since = None;
       }
       c.relays.rounds.insert(thread.clone(), rx);
+      if let Some(req) = &user_request {
+        c.relays.user_requests.insert(thread.clone(), req.clone());
+      }
       let input = c.relays.open_input(&node);
       c.relays.cancels.insert(node.clone(), cancel.clone());
       let cohort = match caller.as_deref() {
@@ -525,7 +545,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       (node, thread, starting, input)
     };
     let me = self.clone();
-    let round = Round { thread: thread.clone(), node, persona: persona.clone(), mode, approval, settings_from: self.settings_from(), peer, depth, prompt: prompt.clone(), handoff, cancel };
+    let round = Round { thread: thread.clone(), node, persona: persona.clone(), mode, approval, settings_from: self.settings_from(), peer, depth, prompt: prompt.clone(), handoff, user_request, cancel };
     tokio::spawn(async move {
       let end = me.clone().relay_round(&round, starting, input).await;
       let reply = {
@@ -698,5 +718,35 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     let mut c = self.core.lock();
     c.relays.read(node);
     final_reply(round_result(&c, node), thread, persona)
+  }
+
+  /// Freeze the raw user request for a new round: root calls read the latest non-automatic user turn; nested calls
+  /// only forward the frozen snapshot their own calling thread already received so omitted or newer root turns never leak
+  fn resolve_user_request(&self, caller: Option<&str>) -> Option<super::texts::UserRequestContext> {
+    let shapes = self.deps.policy.model_shapes(&self.agent);
+    let c = self.core.lock();
+    match caller {
+      Some(caller_thread) => {
+        let mut inherited = c.relays.user_requests.get(caller_thread)?.clone();
+        if let Some(r) = c.tree.relay_latest(caller_thread) {
+          let name = r.persona.as_deref().unwrap_or(&r.harness.agent);
+          inherited.caller = format!("{name} ({})", r.harness.agent);
+        }
+        Some(inherited)
+      }
+      None => {
+        let cli = self.deps.registry.try_get(&self.agent).map(|d| d.name.as_str()).unwrap_or(&self.agent);
+        let model = picked_controls(&c, shapes.as_ref())
+          .options
+          .into_iter()
+          .find(|o| o.category.as_deref() == Some("model"))
+          .and_then(|o| o.value);
+        let caller_label = match model.filter(|m| !m.is_empty()) {
+          Some(m) => format!("{cli} ({m})"),
+          None => cli.to_owned(),
+        };
+        latest_user_request(&c.state.turns, &self.id, caller_label)
+      }
+    }
   }
 }

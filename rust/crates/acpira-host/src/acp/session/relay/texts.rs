@@ -7,8 +7,9 @@ use anyhow::anyhow;
 use serde_json::Value;
 
 use acpira_agent::prompt::{BASE, Library};
-use acpira_shared::subagents::{RelayMode, SubagentDuty, SubagentGroup, SubagentPersona, SubagentState};
+use acpira_shared::subagents::{REVIEWER_BRIEF, RelayMode, SubagentDuty, SubagentGroup, SubagentPersona, SubagentState};
 use acpira_shared::transcript::{AgentBlock, DiffKind, ToolContent, ToolKind, ToolStatus, Turn};
+use acpira_store::session_digest::TurnCounter;
 
 use super::{NOTE_FILES, route_key};
 use super::personas::{node_persona, who};
@@ -29,11 +30,113 @@ pub(super) fn clip(s: &str, max: usize) -> String {
   out
 }
 
-/// The task the child receives: the caller's prompt, the persona's standing brief, the read-only rule for a consult, what
-/// is handed over of the caller's changes, and how to end: the caller reads only the final reply, so it says what was changed, checked and assumed (a reviewer:
-/// its findings by severity and place), which is what the caller weighs before it acts on any of it
-pub(super) fn compose_brief(prompt: &str, persona: &SubagentPersona, mode: RelayMode, handover: Option<&str>, prompts: &Library) -> String {
-  let mut parts = vec![prompt.trim().to_owned()];
+/// Maximum characters kept when attaching the parent session's latest raw user message
+const USER_REQUEST_MAX_CHARS: usize = 4000;
+/// Head and tail slices kept when a long user message is truncated so both the goal and trailing constraints survive
+const USER_REQUEST_HEAD_CHARS: usize = 2400;
+const USER_REQUEST_TAIL_CHARS: usize = 1400;
+
+/// The parent session's latest raw user turn, attached on round 1 when enabled by the persona or call
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct UserRequestContext {
+  /// Parent session link (`acpira://session/<id>`) so the child can `read_session` if it needs earlier turns
+  pub session_link: String,
+  /// 1-based turn number matching `read_session`'s `from` / `to` arguments
+  pub turn: u32,
+  /// Display label of the calling agent (e.g. `Antigravity (gemini-4-neon)` or a summoned persona)
+  pub caller: String,
+  /// Raw user message text (head + tail preserved when exceeding `USER_REQUEST_MAX_CHARS`)
+  pub text: String,
+  /// Attachment names/labels on that user turn, if any (not inlined as media)
+  pub attachments: Vec<String>,
+}
+
+/// Escape attribute characters so user or persona labels cannot break the wrapper tags
+fn escape_attr(s: &str) -> String {
+  s.chars()
+    .map(|c| match c {
+      '"' => "&quot;".to_owned(),
+      '>' => "&gt;".to_owned(),
+      '<' => "&lt;".to_owned(),
+      '\n' | '\r' => " ".to_owned(),
+      other => other.to_string(),
+    })
+    .collect()
+}
+
+/// Extract the parent session's latest non-automatic user turn for round-1 intent passthrough
+pub(super) fn latest_user_request(turns: &[Turn], session_id: &str, caller: String) -> Option<UserRequestContext> {
+  let mut counter = TurnCounter::default();
+  let mut latest: Option<(u32, &acpira_shared::transcript::UserTurn)> = None;
+  for t in turns {
+    match t {
+      Turn::User(u) => {
+        let n = counter.user(u.auto == Some(true));
+        if u.auto != Some(true) {
+          latest = Some((n, u));
+        }
+      }
+      Turn::Agent(_) => {
+        counter.agent();
+      }
+    }
+  }
+  let (turn, user) = latest?;
+  let raw = user.text.trim();
+  let attachments: Vec<String> = user
+    .attachments
+    .iter()
+    .flatten()
+    .filter_map(|a| match a {
+      acpira_shared::transcript::Attachment::Image { name, .. } => Some(name.clone().unwrap_or_else(|| "image".into())),
+      other => other.label(),
+    })
+    .collect();
+  if raw.is_empty() && attachments.is_empty() {
+    return None;
+  }
+  let session_link = format!("acpira://session/{session_id}");
+  let chars: Vec<char> = raw.chars().collect();
+  let text = if chars.len() > USER_REQUEST_MAX_CHARS {
+    let head: String = chars[..USER_REQUEST_HEAD_CHARS].iter().collect();
+    let tail: String = chars[chars.len() - USER_REQUEST_TAIL_CHARS..].iter().collect();
+    format!("{head}\n… (middle truncated; use read_session on {session_link} with from={turn} to={turn} for the full turn) …\n{tail}")
+  } else {
+    raw.to_owned()
+  };
+  Some(UserRequestContext { session_link, turn, caller, text, attachments })
+}
+
+/// The task the child receives: optionally the parent session's raw user request separated from the caller's handoff,
+/// the persona's standing brief, the read-only rule for a consult, what is handed over of the caller's changes, and
+/// how to end (by collaboration style and mode)
+pub(super) fn compose_brief(
+  prompt: &str,
+  persona: &SubagentPersona,
+  mode: RelayMode,
+  handover: Option<&str>,
+  user_request: Option<&UserRequestContext>,
+  prompts: &Library,
+) -> String {
+  let mut parts = vec![];
+  if let Some(req) = user_request {
+    let mut user_block = format!("<user-request session=\"{}\" turn=\"{}\">\n", escape_attr(&req.session_link), req.turn);
+    if !req.text.is_empty() {
+      user_block.push_str(&req.text);
+    }
+    if !req.attachments.is_empty() {
+      if !req.text.is_empty() {
+        user_block.push('\n');
+      }
+      user_block.push_str(&format!("[Attachments on this turn (names only, not inlined): {}]", req.attachments.join(", ")));
+    }
+    user_block.push_str("\n</user-request>");
+    let caller_block = format!("<caller-handoff from=\"{}\">\n{}\n</caller-handoff>", escape_attr(&req.caller), prompt.trim());
+    parts.push(format!("{user_block}\n\n{caller_block}"));
+    parts.push(prompts.text("relay/user-request", BASE));
+  } else {
+    parts.push(prompt.trim().to_owned());
+  }
   if let Some(b) = persona.brief.as_deref().filter(|b| !b.trim().is_empty()) {
     parts.push(b.trim().to_owned());
   }
@@ -44,8 +147,23 @@ pub(super) fn compose_brief(prompt: &str, persona: &SubagentPersona, mode: Relay
     parts.push(h.to_owned());
   }
   let closing = prompts.text(closing(persona.duty, mode), BASE);
-  parts.push(prompts.render("relay/frame", BASE, &[("closing", &closing)]));
+  parts.push(prompts.render(frame_name(persona), BASE, &[("closing", &closing)]));
   parts.join("\n\n")
+}
+
+/// Which relay closing frame matches the persona's collaboration style; reviewers still carrying the legacy
+/// `REVIEWER_BRIEF` preset keep the neutral frame to avoid duplicating review instructions, while short custom notes
+/// (such as language preferences) keep `relay/frame-reviewer`
+fn frame_name(persona: &SubagentPersona) -> &'static str {
+  match persona.duty {
+    SubagentDuty::Peer => "relay/frame-peer",
+    SubagentDuty::Guided => "relay/frame-guided",
+    SubagentDuty::Reviewer => {
+      let has_legacy_review_brief = persona.brief.as_deref().map(str::trim).is_some_and(|b| b == REVIEWER_BRIEF || b.starts_with("You are a reviewer."));
+      if has_legacy_review_brief { "relay/frame" } else { "relay/frame-reviewer" }
+    }
+    _ => "relay/frame",
+  }
 }
 
 /// The prompt saying what the final reply ends with, by what the round was for
@@ -355,4 +473,91 @@ pub(super) fn answer_text(a: &Value) -> String {
 fn done_text(reply: &str, thread: &str, persona: &SubagentPersona) -> String {
   let body = if reply.trim().is_empty() { "(no reply text)" } else { reply.trim() };
   format!("{body}\n\n---\nthread: {thread} — {}. Pass this thread to ask_agent to follow up in the same conversation.", who(persona))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use acpira_shared::transcript::{Attachment, UserTurn};
+
+  fn stub(duty: SubagentDuty) -> SubagentPersona {
+    SubagentPersona {
+      id: "p".into(),
+      name: "P".into(),
+      agent: "codex".into(),
+      model: None,
+      effort: None,
+      fast: None,
+      mode: RelayMode::Work,
+      when: String::new(),
+      brief: None,
+      enabled: true,
+      duty,
+      changes: false,
+      user_request: false,
+    }
+  }
+
+  #[test]
+  fn collaboration_styles_select_matching_relay_frames_without_duplicating_legacy_reviewer_brief() {
+    let lib = Library::builtin();
+    let peer = compose_brief("design the solver", &stub(SubagentDuty::Peer), RelayMode::Work, None, None, &lib);
+    assert!(peer.contains("as an autonomous peer") && peer.contains("Respect explicit ownership"), "{peer}");
+    assert!(!peer.contains("file splits"), "peer frame should not invite breaking file splits: {peer}");
+    let guided = compose_brief("rename foo to bar", &stub(SubagentDuty::Guided), RelayMode::Work, None, None, &lib);
+    assert!(guided.contains("Stay strictly within the requested scope") && guided.contains("stop early"), "{guided}");
+    let reviewer = compose_brief("check diff", &stub(SubagentDuty::Reviewer), RelayMode::Consult, None, None, &lib);
+    assert!(reviewer.contains("independent review") && reviewer.contains("severity (high / medium / low)"), "{reviewer}");
+    // Short custom instructions (e.g. reply language) keep the independent reviewer frame
+    let chinese_reviewer = SubagentPersona { brief: Some("Always reply in Chinese.".into()), ..stub(SubagentDuty::Reviewer) };
+    let custom = compose_brief("check diff", &chinese_reviewer, RelayMode::Consult, None, None, &lib);
+    assert!(custom.contains("Always reply in Chinese.") && custom.contains("asked you for an independent review"), "{custom}");
+    // A reviewer carrying the legacy REVIEWER_BRIEF preset uses the neutral frame so review rules are not duplicated
+    let legacy_reviewer = SubagentPersona { brief: Some(REVIEWER_BRIEF.into()), ..stub(SubagentDuty::Reviewer) };
+    let legacy = compose_brief("check diff", &legacy_reviewer, RelayMode::Consult, None, None, &lib);
+    assert!(legacy.contains(REVIEWER_BRIEF) && !legacy.contains("asked you for an independent review"), "{legacy}");
+  }
+
+  #[test]
+  fn user_request_separates_raw_user_intent_from_caller_handoff() {
+    let lib = Library::builtin();
+    let ctx = UserRequestContext {
+      session_link: "acpira://session/s-1".into(),
+      turn: 3,
+      caller: "Antigravity (gemini-4-neon)".into(),
+      text: "Make the cave look like the concept art.".into(),
+      attachments: vec!["concept.png".into()],
+    };
+    let out = compose_brief("Build the eastern bridge at Y=63.", &stub(SubagentDuty::Peer), RelayMode::Work, None, Some(&ctx), &lib);
+    assert!(
+      out.contains(
+        "<user-request session=\"acpira://session/s-1\" turn=\"3\">\nMake the cave look like the concept art.\n[Attachments on this turn (names only, not inlined): concept.png]\n</user-request>"
+      ),
+      "{out}"
+    );
+    assert!(out.contains("<caller-handoff from=\"Antigravity (gemini-4-neon)\">\nBuild the eastern bridge at Y=63.\n</caller-handoff>"), "{out}");
+    assert!(out.contains("authoritative for the user's actual intent"), "{out}");
+  }
+
+  #[test]
+  fn latest_user_request_skips_auto_turns_records_turn_number_and_preserves_head_and_tail() {
+    let long = format!("START_GOAL {} END_CONSTRAINT_DO_NOT_DEPLOY", "x".repeat(USER_REQUEST_MAX_CHARS + 200));
+    let turns = vec![
+      Turn::User(UserTurn { text: "first turn".into(), ..Default::default() }),
+      Turn::Agent(Default::default()),
+      Turn::User(UserTurn {
+        text: long,
+        attachments: Some(vec![Attachment::Image { blob: None, mime_type: "image/png".into(), name: None }]),
+        ..Default::default()
+      }),
+      Turn::User(UserTurn { text: "(Acpira) auto wake".into(), auto: Some(true), ..Default::default() }),
+    ];
+    let ctx = latest_user_request(&turns, "sess-9", "Antigravity".into()).expect("latest non-auto user turn");
+    assert_eq!(ctx.session_link, "acpira://session/sess-9");
+    assert_eq!(ctx.turn, 2);
+    assert_eq!(ctx.attachments, vec!["image"]);
+    assert!(ctx.text.starts_with("START_GOAL"), "{}", ctx.text);
+    assert!(ctx.text.ends_with("END_CONSTRAINT_DO_NOT_DEPLOY"), "{}", ctx.text);
+    assert!(ctx.text.contains("from=2 to=2"), "{}", ctx.text);
+  }
 }

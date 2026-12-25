@@ -16,7 +16,7 @@ use crate::support::until;
 
 /// The final line of one hub call: Ok for Done, Err for Error, None when the hub did not answer
 async fn op(addr: &str, token: &str, op: HubOp) -> Option<Result<String, String>> {
-  let (addr, req) = (addr.to_owned(), HubRequest { token: token.into(), op });
+  let (addr, req) = (addr.to_owned(), HubRequest { token: token.into(), proto: None, op });
   tokio::task::spawn_blocking(move || {
     let mut end = None;
     call(&addr, &req, |r| {

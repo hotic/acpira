@@ -113,7 +113,11 @@ impl Relay {
   }
 
   fn request(&self, op: crate::relay::wire::HubOp) -> crate::relay::wire::HubRequest {
-    crate::relay::wire::HubRequest { token: self.token.clone(), op }
+    crate::relay::wire::HubRequest {
+      token: self.token.clone(),
+      proto: Some(crate::relay::wire::HUB_PROTO_COLLAB),
+      op,
+    }
   }
 
   /// A project tool of a Claude Code session in a folder on an SSH host (`HubOp::RemoteTool`): the whole MCP result
@@ -345,6 +349,7 @@ impl Relay {
       wait: args.get("wait").and_then(Value::as_bool),
       answers: args.get("answers").and_then(Value::as_array).map(|l| l.iter().filter_map(|a| a.as_str().map(str::to_owned)).collect()),
       changes: args.get("changes").and_then(Value::as_bool),
+      user_request: args.get("user_request").and_then(Value::as_bool),
       stop: args.get("stop").and_then(Value::as_bool),
     };
     self.streamed(HubOp::Ask(ask), params, progress)
