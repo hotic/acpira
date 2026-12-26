@@ -81,6 +81,7 @@ impl SessionManager {
     if let Some(cur) = rebound {
       self.note_session_controls(&cur);
     }
+    self.notify_account_catalog(&acc.agent);
     Ok(())
   }
 
@@ -153,6 +154,7 @@ impl SessionManager {
         self.pool.invalidate(None);
         // Copies whose promotion stopped on this sign-in were given back to their standby: they go again now
         self.resume_stalled_copies(agent);
+        self.notify_account_catalog(agent);
         self.set_account_action(action(AccountActionStatus::Success, None), cancel);
         Ok(())
       }

@@ -8,9 +8,11 @@ use serde_json::{Value, json};
 
 use acpira_shared::transcript::StrMap;
 
+use crate::accounts::SessionAccountHooks;
 use crate::acp::agents::pool::IdleHandlers;
 use crate::acp::agents::registry::AgentDef;
 use crate::acp::agents::spawn::spawn_agent;
+use crate::acp::transport::errors::AccountAuthError;
 use crate::i18n::tp;
 use crate::store::transcript_store::LogFn;
 
@@ -22,6 +24,7 @@ pub async fn list_native_sessions(
   binary: &str,
   cwd: &str,
   extra_env: Option<&StrMap>,
+  auth: Option<(&dyn SessionAccountHooks, &str)>,
   log: LogFn,
   timeout: Option<Duration>,
 ) -> Result<Vec<Value>> {
@@ -42,6 +45,12 @@ pub async fn list_native_sessions(
       return Err(anyhow!(tp("session.import.unsupported", &[("agent", &def.name)])));
     }
     let deadline = tokio::time::Instant::now() + timeout;
+    if let Some((hooks, account)) = auth {
+      tokio::time::timeout_at(deadline, hooks.authenticate(def.id.to_string(), account.to_owned(), proc.clone()))
+        .await
+        .map_err(|_| anyhow!("authenticate timed out after {}ms", timeout.as_millis()))?
+        .map_err(|e| anyhow::Error::new(AccountAuthError(e.to_string())))?;
+    }
     let list_pages = |list_cwd: String| {
       let proc = proc.clone();
       async move {

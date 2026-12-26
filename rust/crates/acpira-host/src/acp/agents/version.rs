@@ -17,7 +17,7 @@ const OUTPUT_LIMIT: u64 = 8192;
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileStamp {
+pub(super) struct FileStamp {
   canonical: PathBuf,
   modified: Option<SystemTime>,
   len: u64,
@@ -35,9 +35,12 @@ static CACHE: LazyLock<Mutex<HashMap<String, CachedVersion>>> = LazyLock::new(De
 /// Drop any cached version for `agent` (called after an in-app install / update finishes)
 pub(crate) fn invalidate(agent: &str) {
   CACHE.lock().remove(agent);
+  if agent == "antigravity" {
+    super::agy_endpoint::invalidate();
+  }
 }
 
-async fn file_stamp(binary: &str) -> Option<FileStamp> {
+pub(super) async fn file_stamp(binary: &str) -> Option<FileStamp> {
   let canonical = tokio::fs::canonicalize(binary).await.unwrap_or_else(|_| PathBuf::from(binary));
   let meta = tokio::fs::metadata(&canonical).await.ok()?;
   Some(FileStamp { canonical, modified: meta.modified().ok(), len: meta.len() })

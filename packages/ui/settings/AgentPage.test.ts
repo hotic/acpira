@@ -369,4 +369,19 @@ describe('built-in agent model sources', () => {
       else (globalThis as { window?: unknown }).window = prev;
     }
   });
+
+  it('shows the Antigravity fork-cache switch off by default and only on Antigravity', () => {
+    const forkSwitch = (agent: AgentInfo, antigravityForkCache = false) => {
+      const markup = renderToStaticMarkup(page({
+        agent, accounts: [], settings: { ...DEFAULT_SETTINGS, antigravityForkCache },
+        env: { home: '/preview', cwd: '/preview/project' }, on: handlers,
+      }, 'overview'));
+      const m = markup.match(/aria-label="Reuse fork cache"[^>]*aria-checked="(true|false)"|aria-checked="(true|false)"[^>]*aria-label="Reuse fork cache"/);
+      return m ? (m[1] ?? m[2]) : undefined;
+    };
+    expect(forkSwitch({ id: 'antigravity', name: 'Antigravity', available: true })).toBe('false');
+    expect(forkSwitch({ id: 'antigravity', name: 'Antigravity', available: true }, true)).toBe('true');
+    expect(forkSwitch({ id: 'claude', name: 'Claude Code', available: true })).toBeUndefined();
+    expect(forkSwitch({ id: 'codex', name: 'Codex', available: true })).toBeUndefined();
+  });
 });

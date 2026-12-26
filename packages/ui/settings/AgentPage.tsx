@@ -163,6 +163,7 @@ export function AgentSettings({ agent, accounts, install, installingAgent, accou
       {PLAN_AUTO_APPROVE_AGENTS.includes(agent.id) && <PermissionsSection agent={agent} settings={settings} on={on} />}
       <SshHostSection agent={agent} settings={settings} on={on} />
       <ConfigSection files={inventory?.config} env={env} on={on} />
+      {agent.id === 'antigravity' && <ForkCacheSection settings={settings} on={on} />}
     </>;
     case 'models': return <ModelsSection agent={agent} controls={modelControlsOf(controls)} nativeReasoning={!!controls?.some(isReasoningControl)} probing={busy} settings={settings} on={on} />;
     case 'accounts': return <AccountsTab agent={agent} accounts={accounts} action={accountAction} on={on} />;
@@ -421,6 +422,17 @@ function PermissionsSection({ agent, settings, on }: { agent: AgentInfo; setting
     <Section title={t('settings.agent.permissions')} desc={t('settings.agent.permissions.desc')}>
       <Field label={t('settings.planAutoApprove')} desc={t('settings.planAutoApprove.desc', { agent: agent.name })}>
         <Switch checked={enabled} onChange={toggle} label={t('settings.planAutoApprove')} />
+      </Field>
+    </Section>
+  );
+}
+
+// Opt-in local loopback forwarding of agy's Cloud Code requests so Gemini native forks can reuse prompt prefixes (off by default)
+function ForkCacheSection({ settings, on }: { settings: SettingsView; on: SettingsHandlers }) {
+  return (
+    <Section title={t('settings.agent.forkCache')} desc={t('settings.agent.forkCache.sectionDesc')}>
+      <Field label={t('settings.agent.forkCache.toggle')} desc={t('settings.agent.forkCache.desc')}>
+        <Switch checked={settings.antigravityForkCache} onChange={v => on.setSetting('antigravityForkCache', v)} label={t('settings.agent.forkCache.toggle')} />
       </Field>
     </Section>
   );
@@ -838,20 +850,35 @@ function ModelsSection({ agent, controls, nativeReasoning, probing, settings, on
     return { ...catalog, all: catalog.families, families, found };
   });
   const sep = t('common.metaSep');
-  // What the family spans in words — its effort levels, Fast / Priority / 1M — the row's second line.
+  // What the family spans in words — its effort levels, Fast / Ultra Fast / Priority / 1M / Deprecated — the row's second line.
   // When the agent has a native reasoning control (or efforts only differ across free vs Priority defaults), omit baked defaults
   const summary = (f: ModelFamily) => {
     if (f.variants.length === 1) {
       const v = f.variants[0]!;
       if (v.name === f.name) return undefined;
-      if (nativeReasoning && !v.lead) return [v.fast && 'Fast', v.priority && 'Priority', v.long && '1M'].filter(Boolean).join(' ') || undefined;
-      return variantLabel(v, f, { standard: t('composer.standard') });
+      if (v.lead) return variantLabel(v, f, { standard: t('composer.standard') });
+      const parts = [
+        !nativeReasoning && v.effort,
+        v.ultraFast ? 'Ultra Fast' : v.fast && 'Fast',
+        v.priority && 'Priority',
+        v.long && '1M',
+        v.deprecated && 'Deprecated',
+      ].filter(Boolean);
+      return parts.join(sep) || (!nativeReasoning ? t('composer.standard') : undefined);
     }
     // Fusion is one row for all 210 pairs: the switch hides the whole feature, so the line says what it spans
     const fusion = f.fusion && t('composer.fusionSummary', { leads: f.fusion.leads.length, sidekicks: f.fusion.sidekicks.length });
     const levels = !f.fusion && !hasEmbeddedEfforts(f) && (nativeReasoning || f.hasPriority) ? [] : f.efforts.filter(Boolean);
-    const parts = [fusion, levels.length > 0 && `${t('settings.providers.model.thinking')} ${levels.join(' / ')}`, f.hasFast && 'Fast', f.hasPriority && 'Priority', f.hasLong && t('settings.providers.model.ctx', { n: '1M' })].filter(Boolean);
-    return parts.join(sep);
+    const parts = [
+      fusion,
+      levels.length > 0 && `${t('settings.providers.model.thinking')} ${levels.join(' / ')}`,
+      f.hasFast && 'Fast',
+      f.hasUltraFast && 'Ultra Fast',
+      f.hasPriority && 'Priority',
+      f.hasLong && t('settings.providers.model.ctx', { n: '1M' }),
+      f.deprecated && 'Deprecated',
+    ].filter(Boolean);
+    return parts.join(sep) || undefined;
   };
   // An empty list under a probe in flight (the first one an unused agent gets on opening) loads rather than says none
   if (controls === undefined || (probing && !controls.length)) return <Section><Note shimmer>{t('settings.loading')}</Note></Section>;

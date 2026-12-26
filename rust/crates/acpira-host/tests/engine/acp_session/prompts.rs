@@ -177,6 +177,34 @@ async fn a_failing_blob_store_does_not_lose_the_prompt() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn saved_images_are_visible_while_the_next_file_is_still_staging() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let s = started(&h, "/tmp").await;
+  let gate = StagingGate::new();
+  let path = h.dir.path().join("file.png");
+  std::fs::write(&path, b"from disk").unwrap();
+  let mut items = drafts(json!([
+    { "kind": "image", "mimeType": "image/png", "data": "/9j/", "name": "shot.png" },
+    { "kind": "file", "uri": format!("file://{}", path.display()), "name": "file.png" },
+  ]));
+  items.extend(gate.draft());
+  let prompt = claimed(s.prompt(String::new(), items, false, None, None));
+  let ready = settles(|| view(&s)["turns"][0]["attachments"][1]["blob"].is_string(), 5000).await;
+  let preview = view(&s);
+  gate.release();
+  prompt.await.unwrap();
+
+  assert!(ready, "images waited for the whole prompt");
+  let chips = &preview["turns"][0]["attachments"];
+  assert_eq!(chips[0]["blob"], blob_name(".jpg", &[0xff, 0xd8, 0xff]));
+  assert_eq!(chips[1]["blob"], blob_name(".png", b"from disk"));
+  assert_eq!(chips[2]["kind"], "file");
+  assert_eq!(chips[0], view(&s)["turns"][0]["attachments"][0]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_is_visible_while_attachment_staging_is_blocked() {
   use acpira_host::store::record::RecordSource;
 
