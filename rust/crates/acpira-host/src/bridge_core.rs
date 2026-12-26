@@ -433,7 +433,25 @@ impl BridgeCore {
                   Err(e) => Err(e),
                 }
               }
-              other => ws.scm(&others, other).await,
+              other => match ws.scm(&others, other).await {
+                Ok(mut reply) => {
+                  // A remote helper materializes commit media on the SSH host; mirror it here so the desktop /file route can read it
+                  if matches!(ws, crate::workspace::Workspace::Remote { .. })
+                    && let Some(file) = reply.file.as_mut()
+                    && let Some(remote_path) = file.path.take()
+                  {
+                    match files::cache_remote_scm_media(&data_root, &ws, &remote_path).await {
+                      Some(local) => file.path = Some(local),
+                      None if file.image.is_none() && file.text.is_none() && file.error.is_none() => {
+                        file.error = Some(project_files::ProjectError::Missing.code());
+                      }
+                      None => {}
+                    }
+                  }
+                  Ok(reply)
+                }
+                Err(e) => Err(e),
+              },
             },
             Err(e) => Err(e.code()),
           };
@@ -619,6 +637,7 @@ impl BridgeCore {
           && let Err(e) = self.settings.set(&key, &value).await
         {
           platform.log(&format!("settings setSetting failed: {e}"));
+          platform.toast("error", &e.to_string());
         }
       }
       W::SetAppearance { axis, value } => {
@@ -903,5 +922,32 @@ mod tests {
     let others = vec!["ssh://other/home/dev/web".into(), "ssh://h/home/dev/web".into()];
     assert_eq!(remote_sibling_file("h", others.clone(), "/home/dev/web/a.rs"), Some(("ssh://h/home/dev/web".into(), "a.rs")));
     assert_eq!(remote_sibling_file("h", others, "/home/dev/web-old/a.rs"), None);
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn remote_scm_media_is_mirrored_into_local_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote_root = dir.path().join("remote-home/run/scm-media");
+    std::fs::create_dir_all(&remote_root).unwrap();
+    let remote_file = remote_root.join("deadbeef1234.mp3");
+    std::fs::write(&remote_file, b"ID3-audio-bytes").unwrap();
+    let (client, _) = crate::remote::client::test_channel(64 * 1024, std::time::Duration::ZERO).await;
+    let ws = crate::workspace::Workspace::Remote { client: std::sync::Arc::new(client), path: dir.path().to_path_buf() };
+    let local_data = dir.path().join("local-home");
+
+    let cached = super::files::cache_remote_scm_media(&local_data, &ws, &remote_file.to_string_lossy()).await.expect("mirrored");
+    assert_eq!(std::path::Path::new(&cached), local_data.join("run/scm-media/deadbeef1234.mp3"));
+    assert_eq!(std::fs::read(&cached).unwrap(), b"ID3-audio-bytes");
+
+    // Reusing the local cache succeeds even after the remote source is removed
+    std::fs::remove_file(&remote_file).unwrap();
+    let again = super::files::cache_remote_scm_media(&local_data, &ws, &remote_file.to_string_lossy()).await.expect("cached");
+    assert_eq!(again, cached);
+
+    // Unsafe filenames and missing remote files are rejected
+    assert_eq!(super::files::cache_remote_scm_media(&local_data, &ws, "/tmp/..").await, None);
+    assert_eq!(super::files::cache_remote_scm_media(&local_data, &ws, "/tmp/.hidden.mp3").await, None);
+    assert_eq!(super::files::cache_remote_scm_media(&local_data, &ws, &remote_root.join("gone.mp3").to_string_lossy()).await, None);
   }
 }

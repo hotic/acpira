@@ -1,31 +1,28 @@
 import { Fragment, memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { imageMimeOf } from '@acpira/shared/attachments';
-import type { PluginSlot } from '@acpira/shared/plugins';
 import type { ProjectBase, ProjectHunk } from '@acpira/shared/protocol';
-import { BookOpen, ChevronDown, ChevronUp, ExternalLink, FolderTree, Image as ImageIcon, MessageSquarePlus, WrapText, X } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronUp, Download, ExternalLink, FolderTree, Image as ImageIcon, MessageSquarePlus, WrapText, X } from 'lucide-react';
 import type { TextBlock } from '@acpira/shared/transcript';
 import { t } from '../i18n';
 import { previewsFile, usePluginPieces } from '../pluginSlots';
-import { SandboxFrame } from '../plugins/SandboxFrame';
 import { useTheme, type Theme } from '../look';
 import { Button, IconButton } from '../ui/Button';
 import { popupClass } from '../ui/Overlay';
 import { cn } from '../ui/cn';
 import { isSelectAllKey, selectElementContents } from '../ui/selection';
 import { DiffBlock } from '../markdown/CodeBlock';
-import { ImageMenu } from '../markdown/ImageMenu';
-import { setImageRendering, useImageRendering } from '../markdown/imageRendering';
-import { useImageZoom } from '../markdown/Lightbox';
 import { MarkdownParts } from '../markdown/StagedParts';
 import { DocumentImageUrl, DocumentSvg, type DocumentSvgLoader } from '../markdown/DocumentImage';
-import { BlobUrlContext, FileStagerContext, OpenToolFileContext } from '../markdown/fileLinks';
+import { BlobUrlContext, OpenToolFileContext } from '../markdown/fileLinks';
 import { requestCodeHighlight, requestCodesHighlight } from '../markdown/diffHighlight';
 import { codeLanguage, type CodeToken } from '../markdown/codeLanguage';
 import { project, sameRead, shellResizeIdleIn, type FileRead } from './api';
 import { panel, panelState, usePanelValue, type CommitFileRef, type LineRange } from './store';
 import { useNearBlocks } from './nearBlocks';
-import { FileGlyph, dirOf, documentImageUrl, documentSvgPath, mediaKind, mediaUrl, nameOf, refreshMediaUrl, svgDataUrl, type MediaKind } from './files';
+import { FileGlyph, dirOf, documentImagePath, documentImageUrl, documentSvgPath, mediaKind, mediaUrl, nameOf, refreshMediaUrl, svgDataUrl, type MediaKind } from './files';
+import { MediaView, Notice, PluginPreview, SvgPreview, WorkspaceMedia, readError } from './MediaPreview';
+
+export { Notice, readError } from './MediaPreview';
 
 // The Files tab's viewer: one file as it is now with the changes against a base marked the way DiffBlock marks them (a
 // +/− sign after the number and a tinted row, removed lines put back where they stood), a change navigator, optional soft
@@ -148,15 +145,6 @@ const Code = memo(function Code({ tokens, text, light }: { tokens?: CodeToken[];
   }) : '​'}</>;
 });
 
-// A read error as the viewer says it
-export function readError(error: string): string {
-  if (error === 'missing') return t('panel.error.missing');
-  if (error === 'binary') return t('panel.error.binary');
-  if (error === 'tooLarge') return t('panel.error.tooLarge');
-  if (error === 'outside') return t('panel.error.outside');
-  return t('panel.error.other', { error });
-}
-
 export const VIEW_BAR = 'flex h-[calc(var(--ctl)+var(--gap))] shrink-0 items-center gap-1 border-b border-line pr-[var(--viewer-trail,var(--spacing-gap))] pl-[var(--viewer-lead,var(--spacing-pad))]';
 // Files the viewer can show rendered as well as as source
 const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
@@ -176,9 +164,16 @@ export { MarkdownParts, StagedParts } from '../markdown/StagedParts';
 
 interface SvgCacheEntry { refresh: number; value: string | null }
 
-function useDocumentSvg(sessionId: string, documentPath: string | undefined, refresh: number): DocumentSvgLoader | undefined {
+// Relative repository assets that cannot load directly over /file: SVGs (drawn as inert data URLs) and, on SSH or
+// shells without a local /file resolver, raster images staged into the session's blob store
+function useDocumentAssets(
+  sessionId: string,
+  documentPath: string | undefined,
+  refresh: number,
+  blobUrl?: (blob: string) => string,
+): DocumentSvgLoader | undefined {
   const cache = useRef<{ scope: string; entries: Map<string, SvgCacheEntry>; inflight: Map<string, Promise<string | undefined>> }>(undefined);
-  const scope = documentPath ? `${sessionId}\0${documentPath}` : undefined;
+  const scope = documentPath ? `${sessionId}\0${documentPath}\0${blobUrl ? 'blob' : ''}` : undefined;
   return useMemo(() => {
     if (!scope || !documentPath) return undefined;
     if (!cache.current || cache.current.scope !== scope) {
@@ -186,7 +181,7 @@ function useDocumentSvg(sessionId: string, documentPath: string | undefined, ref
     }
     const { entries, inflight } = cache.current;
     return {
-      resolve: (ref: string) => documentSvgPath(documentPath, ref),
+      resolve: (ref: string) => documentSvgPath(documentPath, ref) ?? (blobUrl ? documentImagePath(documentPath, ref) : undefined),
       known: (path: string) => {
         const hit = entries.get(path);
         return hit && hit.refresh === refresh ? hit.value : undefined;
@@ -197,11 +192,15 @@ function useDocumentSvg(sessionId: string, documentPath: string | undefined, ref
         const key = `${refresh}\0${path}`;
         const active = inflight.get(key);
         if (active) return active;
-        const req = project.file(sessionId, path).then(
-          r => {
-            const url = r.text !== undefined ? svgDataUrl(r.text) ?? null : null;
-            if (cache.current?.scope === scope) entries.set(path, { refresh, value: url });
-            return url ?? undefined;
+        const fetchUrl = isSvg(path)
+          ? project.file(sessionId, path).then(r => (r.text !== undefined ? svgDataUrl(r.text) : undefined))
+          : blobUrl
+            ? project.stageFile(sessionId, path).then(s => (s?.blob ? blobUrl(s.blob) : undefined))
+            : Promise.resolve(undefined);
+        const req = fetchUrl.then(
+          url => {
+            if (cache.current?.scope === scope) entries.set(path, { refresh, value: url ?? null });
+            return url;
           },
           () => {
             if (cache.current?.scope === scope) entries.set(path, { refresh, value: null });
@@ -214,7 +213,7 @@ function useDocumentSvg(sessionId: string, documentPath: string | undefined, ref
         return req;
       },
     };
-  }, [scope, documentPath, sessionId, refresh]);
+  }, [scope, documentPath, sessionId, refresh, blobUrl]);
 }
 
 function MarkdownPreview({ text, documentRoot, documentPath, refresh, svgLoader, onOpenLink }: { text: string; svgLoader?: DocumentSvgLoader } & Pick<FileViewerProps, 'documentRoot' | 'documentPath' | 'refresh' | 'onOpenLink'>) {
@@ -237,183 +236,6 @@ function MarkdownPreview({ text, documentRoot, documentPath, refresh, svgLoader,
         </DocumentImageUrl.Provider>
       </div>
     </OpenToolFileContext.Provider>
-  );
-}
-
-// What the viewer says in place of the file (a read error, media it cannot play), with the system's own app as a way out
-export function Notice({ text, onOpenDefault }: { text: string; onOpenDefault?: () => void }) {
-  return (
-    <div className="flex h-full flex-col items-center justify-center gap-gap px-page text-center text-2 text-fg-3">
-      {text}
-      {onOpenDefault && <Button onClick={onOpenDefault}>{t('panel.openDefault')}</Button>}
-    </div>
-  );
-}
-
-// How far a picture zooms past its fitted size whatever its own (an icon a few dozen pixels wide still fills the pane),
-// and what a click multiplies it by
-const IMAGE_MAX_ZOOM = 16;
-const IMAGE_CLICK_ZOOM = 2;
-
-// A picture zoomed where it stands, not in the chat's Lightbox: a click steps in at the pointer and, at the limit, back
-// to the fitted size (Alt-click steps out), the wheel or a pinch zooms freely and a drag pans. `vector`: an SVG, which
-// stays smooth however far in
-function ZoomImage({ src, name, path, mimeType, vector, onLoad, onError }: {
-  src: string;
-  name: string;
-  path?: string;
-  mimeType?: string;
-  vector?: boolean;
-  onLoad?: (img: HTMLImageElement) => void;
-  onError?: () => void;
-}) {
-  // A shared setting: every picture keeps the scaling last chosen from any image menu
-  const rendering = useImageRendering();
-  const zoom = useImageZoom(src, {
-    maxScale: IMAGE_MAX_ZOOM,
-    commitScale: true,
-    // Written to the picture itself: the zoom's own writes never render either
-    onViewChange: () => {
-      const img = zoom.imgRef.current;
-      if (!img) return;
-      const scale = zoom.getScale();
-      img.toggleAttribute('data-maxed', scale >= zoom.getMaxScale() - 0.01);
-    },
-  });
-  return (
-    <div ref={zoom.surfaceRef} className="flex min-h-0 min-w-0 flex-1 touch-none items-center justify-center overflow-hidden p-pad">
-      <button
-        type="button"
-        title={name}
-        aria-label={t('common.previewImage', { name })}
-        onClick={e => {
-          // The end of a pan is no click
-          if (zoom.consumeDrag()) return;
-          // A key press has no pointer: the picture's middle holds
-          const at: [number?, number?] = e.detail ? [e.clientX, e.clientY] : [];
-          const scale = zoom.getScale();
-          if (e.altKey) zoom.zoomTo(Math.max(1, scale / IMAGE_CLICK_ZOOM), ...at);
-          else if (scale >= zoom.getMaxScale() - 0.01) zoom.reset();
-          else zoom.zoomTo(scale * IMAGE_CLICK_ZOOM, ...at);
-        }}
-        className="flex max-h-full max-w-full items-center justify-center overflow-visible rounded-md outline-none focus-visible:ring-1 focus-visible:ring-focus"
-      >
-        <ImageMenu
-          src={src}
-          mimeType={mimeType}
-          path={path}
-          rendering={vector ? undefined : rendering}
-          onRenderingChange={vector ? undefined : setImageRendering}
-        >
-          <img ref={zoom.imgRef} src={src} alt={name} draggable={false} onPointerDown={zoom.onPointerDown} onError={onError}
-            data-image-rendering={vector ? undefined : rendering}
-            onLoad={e => onLoad?.(e.currentTarget)}
-            className={cn(
-              'max-h-full max-w-full object-contain select-none',
-              !vector && rendering === 'nearest' && '[image-rendering:pixelated]',
-              zoom.dragging ? 'cursor-grabbing' : 'cursor-zoom-in data-maxed:cursor-zoom-out',
-            )} />
-        </ImageMenu>
-      </button>
-    </div>
-  );
-}
-
-// An SVG drawn from its source: as an image, so its scripts never run
-function SvgPreview({ text, name, path }: { text: string; name: string; path: string }) {
-  const src = useMemo(() => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`, [text]);
-  return <div className="absolute inset-0 flex" data-media="image"><ZoomImage src={src} name={name} path={path} mimeType="image/svg+xml" vector /></div>;
-}
-
-// Stage through the session's workspace, including SSH. Keep the running preview on a refresh of the same blob.
-function PluginPreview({ piece, blobUrl, sessionId, path, refresh, shown, onOpenDefault }: {
-  piece: PluginSlot; blobUrl: (blob: string) => string;
-} & Pick<FileViewerProps, 'sessionId' | 'path' | 'refresh' | 'shown' | 'onOpenDefault'>) {
-  const [preview, setPreview] = useState<{ blob: string; file: File }>();
-  const [error, setError] = useState<string>();
-  useEffect(() => {
-    if (shown === false) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    async function load() {
-      const staged = await project.stageFile(sessionId, path);
-      if (signal.aborted) return;
-      if (!staged?.blob) {
-        setError(staged?.error ?? 'timeout');
-        setPreview(undefined);
-        return;
-      }
-      if (staged.blob === preview?.blob) return;
-      const response = await fetch(blobUrl(staged.blob), { signal });
-      if (!response.ok) throw new Error();
-      const file = new File([await response.blob()], nameOf(path));
-      if (!signal.aborted) {
-        setError(undefined);
-        setPreview({ blob: staged.blob, file });
-      }
-    }
-    void load().catch(() => {
-      if (!signal.aborted) { setError('media'); setPreview(undefined); }
-    });
-    return () => controller.abort();
-  }, [sessionId, path, refresh, shown, blobUrl]);
-  if (error) return <Notice text={error === 'media' || error === 'tooLarge' ? t('panel.error.media') : readError(error)} onOpenDefault={onOpenDefault} />;
-  if (!preview) return <Notice text={t('attach.loading')} />;
-  return <SandboxFrame key={preview.blob} plugin={piece.plugin} piece={piece.id} title={piece.title || piece.plugin}
-    options={{ preview: true }} previewFile={preview.file} offscreen={shown === false} focusable={shown !== false} className="absolute inset-0 size-full" />;
-}
-
-// A working-tree image without a local /file URL (SSH). Like a clicked attachment it need not appear in the transcript.
-// Keep the current zoom while the host checks for a rewrite; a changed image gets a new content-addressed URL.
-function WorkspaceImage({ path, shown, refresh, onOpenDefault }: Pick<FileViewerProps, 'path' | 'shown' | 'refresh' | 'onOpenDefault'>) {
-  const load = useContext(FileStagerContext)?.loadAttachment;
-  const blobUrl = useContext(BlobUrlContext);
-  const [src, setSrc] = useState<string | null>();
-  useEffect(() => {
-    if (shown === false || !load || !blobUrl) return;
-    let live = true;
-    void load(path).catch(() => undefined).then(blob => {
-      if (live) setSrc(blob ? blobUrl(blob) : null);
-    });
-    return () => { live = false; };
-  }, [path, shown, refresh, load, blobUrl]);
-  if (!load || !blobUrl || src === null) return <Notice text={t('panel.error.media')} onOpenDefault={onOpenDefault} />;
-  if (!src) return <Notice text={t('attach.loading')} />;
-  return <MediaView key={src} kind="image" src={src} name={nameOf(path)} path={path} onOpenDefault={onOpenDefault} />;
-}
-
-// A picture or video keeps a caption line for its size from the start, so the size arriving never moves it
-function MediaView({ kind, src, name, path, onOpenDefault }: { kind: MediaKind; src: string; name: string; path: string; onOpenDefault?: () => void }) {
-  const [failed, setFailed] = useState(false);
-  const [size, setSize] = useState<string>();
-  const player = useRef<HTMLMediaElement>(null);
-  // A player out of sight (its tab hidden, the panel closed) stops instead of playing on unseen
-  useEffect(() => {
-    const el = player.current;
-    if (!el) return;
-    const io = new IntersectionObserver(([e]) => { if (!e?.isIntersecting) el.pause(); });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [kind, src, failed]);
-  if (failed) return <Notice text={t('panel.error.media')} onOpenDefault={onOpenDefault} />;
-  if (kind === 'pdf') return <iframe src={src} title={name} className="absolute inset-0 size-full border-0" data-media="pdf" />;
-  const fail = () => setFailed(true);
-  return (
-    <div className="absolute inset-0 flex flex-col" data-media={kind}>
-      {kind === 'image' ? <ZoomImage src={src} name={name} path={path} mimeType={imageMimeOf(path)} onError={fail} onLoad={img => setSize(`${img.naturalWidth} × ${img.naturalHeight}`)} /> : (
-        <div className="flex min-h-0 flex-1 items-center justify-center p-pad">
-          {kind === 'video' && <video ref={player as RefObject<HTMLVideoElement>} src={src} controls preload="metadata" className="max-h-full max-w-full" onError={fail}
-            onLoadedMetadata={e => {
-              const v = e.currentTarget;
-              setSize(`${v.videoWidth} × ${v.videoHeight}`);
-              // With only the metadata loaded WebKit paints no frame; a tiny seek loads just the first one as the poster
-              if (!v.currentTime) v.currentTime = 0.001;
-            }} />}
-          {kind === 'audio' && <audio ref={player as RefObject<HTMLAudioElement>} src={src} controls preload="metadata" className="w-full" onError={fail} />}
-        </div>
-      )}
-      {kind !== 'audio' && <div className="flex h-ctl shrink-0 items-center justify-center text-3 text-fg-3 tabular-nums">{size}</div>}
-    </div>
   );
 }
 
@@ -441,6 +263,8 @@ export interface FileViewerProps {
   media?: { kind: MediaKind; src: string };
   // Opens the file with the system's default application (a local file the viewer cannot show)
   onOpenDefault?: () => void;
+  // Downloads an SSH host file to this machine's Downloads folder (media, binary or oversized files)
+  onDownload?: () => void;
   // What the changes are measured against: before this session first edited the file when it did, else the last commit.
   // Not offered as a pick since 2026-10-24 (a dropdown on the bar was judged unnecessary)
   base: ProjectBase;
@@ -586,12 +410,13 @@ export function FileViewer(p: FileViewerProps) {
   const commitKey = p.commit ? `${p.commit.repo}\0${p.commit.hash}\0${p.commit.file}\0${p.commit.from ?? ''}` : undefined;
   const [read, setRead] = useState<FileRead & { path: string; base: ProjectBase; commitKey?: string }>();
   const inline = useMemo<FileRead | undefined>(() => (p.text !== undefined ? { text: p.text, hunks: [] } : undefined), [p.text]);
-  // Only a working-tree image may fall back to staging: a commit must never show today's file.
+  // Only a working-tree file may fall back to staging: a commit must never show today's file.
   const tabs = usePluginPieces('panel.tab');
   const blobUrl = useContext(BlobUrlContext);
-  const plugin = blobUrl && !p.commit && p.text === undefined && !p.media && !mediaKind(p.path) && !isMarkdown(p.path) && !isSvg(p.path)
+  const remoteMediaKind = !p.commit && p.text === undefined && !p.media ? mediaKind(p.path) : undefined;
+  const plugin = blobUrl && !p.commit && p.text === undefined && !p.media && !remoteMediaKind && !isMarkdown(p.path) && !isSvg(p.path)
     ? tabs.find(piece => piece.snapshot && previewsFile(piece, nameOf(p.path))) : undefined;
-  const workspaceMedia = !!plugin || !!p.media || (!p.commit && p.text === undefined && !!imageMimeOf(p.path));
+  const workspaceMedia = !!plugin || !!p.media || !!remoteMediaKind;
   const sessionRef = useRef(p.sessionId);
   sessionRef.current = p.sessionId;
   // Against `head` the file and its diff belong to the project, not to a conversation, so switching sessions does not
@@ -634,7 +459,8 @@ export function FileViewer(p: FileViewerProps) {
     ask(sessionRef.current);
     return () => { live = false; if (timer !== undefined) clearTimeout(timer); };
   }, [p.shown, readTarget, commitKey === undefined ? p.refresh : 0, p.text !== undefined, workspaceMedia]);
-  const svgLoader = useDocumentSvg(p.sessionId, !p.commit && p.text === undefined ? p.documentPath : undefined, p.refresh);
+  const localDocumentImages = !!(p.documentRoot && typeof window !== 'undefined' && window.__acpira?.fileBase);
+  const svgLoader = useDocumentAssets(p.sessionId, !p.commit && p.text === undefined ? p.documentPath : undefined, p.refresh, localDocumentImages ? undefined : blobUrl);
   // Keep showing the file's text while its diff base switches between `session` and `head`, so the viewer never blanks
   const current = inline ?? (!workspaceMedia && read?.path === p.path && read.commitKey === commitKey ? read : undefined);
   // The same /file route + MediaView as a working-tree file; the inline image is for shells without that route
@@ -1046,10 +872,12 @@ export function FileViewer(p: FileViewerProps) {
       {svg && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('panel.imagePreview')} aria-label={t('panel.imagePreview')} aria-pressed={preview} onClick={togglePreview}><ImageIcon strokeWidth={1.5} /></IconButton>}
       {p.onToggleTree && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('settings.plugins.files')} aria-label={t('settings.plugins.files')} aria-pressed={p.treeOpen} onClick={p.onToggleTree}><FolderTree strokeWidth={1.5} /></IconButton>}
       {/* Open-in-editor stands after the view toggles, only the close button past it */}
-      {/* Media goes to the system's own app instead: a code editor has nothing to show for it */}
+      {/* Media and unpreviewable binary files go to the system app locally or download on SSH instead of a code editor */}
       {hasMedia && p.onOpenDefault
         ? <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('panel.openDefault')} aria-label={t('panel.openDefault')} onClick={p.onOpenDefault}><ExternalLink strokeWidth={1.5} /></IconButton>
-        : p.onOpenEditor && <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('panel.openFile')} aria-label={t('panel.openFile')} onClick={() => p.onOpenEditor!(p.selection?.start ?? p.line)}><ExternalLink strokeWidth={1.5} /></IconButton>}
+        : (hasMedia || current?.error === 'binary' || current?.error === 'tooLarge') && p.onDownload
+          ? <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('file.download')} aria-label={t('file.download')} onClick={p.onDownload}><Download strokeWidth={1.5} /></IconButton>
+          : p.onOpenEditor && <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('panel.openFile')} aria-label={t('panel.openFile')} onClick={() => p.onOpenEditor!(p.selection?.start ?? p.line)}><ExternalLink strokeWidth={1.5} /></IconButton>}
       {p.onClose && <CloseView onClose={p.onClose} />}
     </>
   );
@@ -1075,17 +903,17 @@ export function FileViewer(p: FileViewerProps) {
       )}
       <div className="relative min-h-0 flex-1">
         {plugin && blobUrl
-          ? <PluginPreview key={`${p.sessionId}:${p.path}:${plugin.plugin}/${plugin.id}`} piece={plugin} blobUrl={blobUrl} sessionId={p.sessionId} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} />
+          ? <PluginPreview key={`${p.sessionId}:${p.path}:${plugin.plugin}/${plugin.id}`} piece={plugin} blobUrl={blobUrl} sessionId={p.sessionId} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} onDownload={p.onDownload} />
           : p.media
-          ? <MediaView key={refreshMediaUrl(p.media.src, p.refresh)} kind={p.media.kind} src={refreshMediaUrl(p.media.src, p.refresh)} name={nameOf(p.path)} path={p.path} onOpenDefault={p.onOpenDefault} />
+          ? <MediaView key={refreshMediaUrl(p.media.src, p.refresh)} kind={p.media.kind} src={refreshMediaUrl(p.media.src, p.refresh)} name={nameOf(p.path)} path={p.path} onOpenDefault={p.onOpenDefault} onDownload={p.onDownload} />
           : commitSrc && current?.media
           ? <MediaView kind={current.media.kind} src={commitSrc} name={nameOf(p.path)} path={p.path} />
           : commitImage
           ? <MediaView kind="image" src={`data:${commitImage.mime};base64,${commitImage.image}`} name={nameOf(p.path)} path={p.path} />
-          : workspaceMedia
-          ? <WorkspaceImage key={`${p.sessionId}:${p.path}`} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} />
+          : remoteMediaKind
+          ? <WorkspaceMedia key={`${p.sessionId}:${p.path}`} kind={remoteMediaKind} sessionId={p.sessionId} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} onDownload={p.onDownload} />
           : current?.error !== undefined
-          ? <Notice text={readError(current.error)} onOpenDefault={current.error === 'binary' || current.error === 'tooLarge' ? p.onOpenDefault : undefined} />
+          ? <Notice text={readError(current.error)} onOpenDefault={current.error === 'binary' || current.error === 'tooLarge' ? p.onOpenDefault : undefined} onDownload={current.error === 'binary' || current.error === 'tooLarge' ? p.onDownload : undefined} />
           : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} path={p.path} /> : <MarkdownPreview text={current.text!} documentRoot={p.documentRoot} documentPath={p.documentPath} refresh={p.refresh} svgLoader={svgLoader} onOpenLink={p.onOpenLink} />)
           : (
             <div ref={bindScroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono outline-none" data-code tabIndex={-1}

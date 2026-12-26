@@ -4,11 +4,14 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
+use base64::Engine;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use acpira_shared::attachments::{MAX_IMAGE_BYTES, base64_bytes, ext_of_mime, sniff_image_mime};
 use acpira_shared::protocol::HostMsg;
 use acpira_shared::session_patch::{LastTurnParts, ViewParts};
+use acpira_shared::transcript::Draft;
 
 use super::{AUTO_BLOB_MAX, BLOB_SETTLE, HostRun, PARTIAL_KEEP, SessionManager};
 use crate::session_manager::remote_view;
@@ -18,9 +21,23 @@ use crate::remote::client::Event;
 const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl SessionManager {
-  /// Bring the blobs a host session's view shows into this machine's store, where every page loads them from (the
-  /// webview's blob URLs, a paired phone's blob requests). True while the session's view is held for a fetch, its own
-  /// or one already running; the latest view goes out once the last one ends
+  /// Keep the bytes just forwarded to the host. The host's view still decides which content hash to display.
+  /// Write after dispatch so a slow disk cannot let a stop or another send overtake this one.
+  pub(super) async fn cache_sent_images(self: &Arc<Self>, run: &Arc<HostRun>, id: &str, drafts: &[Draft]) {
+    for draft in drafts {
+      let Draft::Image { mime_type, data, .. } = draft else { continue };
+      if base64_bytes(data) > MAX_IMAGE_BYTES {
+        continue;
+      }
+      let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else { continue };
+      let ext = ext_of_mime(sniff_image_mime(&bytes).unwrap_or(mime_type));
+      // A miss or a different name on an older host falls back to the usual background fetch.
+      if let Ok((name, _)) = self.deps.store.save_blob(id, ext, &bytes).await {
+        self.blob_landed(run, id, &name);
+      }
+    }
+  }
+
   /// Bring blobs a host session's view names into this machine's store, in the background: the view went out without
   /// them (`Shown::publish`), and it goes out again as they land (`blob_landed`)
   pub(super) fn fetch_host_blobs(self: &Arc<Self>, run: &Arc<HostRun>, id: &str, names: Vec<String>) {
@@ -78,22 +95,25 @@ impl SessionManager {
     fetched.unwrap_or(false)
   }
 
-  /// A blob of a shown host session is on this machine now: its view goes out again with it, once for the blobs that
-  /// land within `BLOB_SETTLE` (each rebuild touches the whole view)
+  /// Batch a burst of history downloads (each rebuild touches the whole view). A lone image, such as a
+  /// workspace file attached by path, has nothing to batch with and can reach the page immediately.
   fn blob_landed(self: &Arc<Self>, run: &Arc<HostRun>, id: &str, name: &str) {
-    {
+    let more = {
       let mut shown = run.shown.lock();
       let Some(s) = shown.get_mut(id) else { return };
       if !s.absent.remove(name) {
         return;
       }
-    }
+      !s.absent.is_empty()
+    };
     if !run.settling.lock().insert(id.to_owned()) {
       return;
     }
     let (weak, run, id) = (Arc::downgrade(self), run.clone(), id.to_owned());
     tokio::spawn(async move {
-      tokio::time::sleep(BLOB_SETTLE).await;
+      if more {
+        tokio::time::sleep(BLOB_SETTLE).await;
+      }
       run.settling.lock().remove(&id);
       let Some(m) = weak.upgrade() else { return };
       let msg = {

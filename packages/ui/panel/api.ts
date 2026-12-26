@@ -12,9 +12,11 @@ type ProjectAsk = Extract<WebviewMsg, { type: ProjectReply['type'] }>;
 
 // A git status of a large tree or a file near the size cap can take a while; nothing waits on it but the panel
 const requests = requestTable<ProjectReply | undefined>(20000, undefined);
+// Staging large remote media (up to MAX_STAGED_FILE_BYTES) over SSH can take longer than an ordinary metadata read
+const stageRequests = requestTable<Extract<ProjectReply, { type: 'stagedFile' }> | undefined>(60000, undefined);
 
 // App's message switch hands every reply here
-export const settleProject = (m: ProjectReply) => requests.settle(m.seq, m);
+export const settleProject = (m: ProjectReply) => (m.type === 'stagedFile' ? stageRequests.settle(m.seq, m) : requests.settle(m.seq, m));
 
 // Source control asks wait as long as the engine lets a commit's hooks or a push run (scm.rs WRITE_WAIT / NET_WAIT)
 type ScmAnswer = Extract<HostMsg, { type: 'scm' }>;
@@ -80,8 +82,7 @@ export function sameRead(a: unknown, b: unknown): boolean {
 
 export const project = {
   async stageFile(sessionId: string, path: string) {
-    const m = await requests.ask(seq => vscodeApi().postMessage({ type: 'stageFile', sessionId, path, seq }));
-    return m?.type === 'stagedFile' ? m : undefined;
+    return stageRequests.ask(seq => vscodeApi().postMessage({ type: 'stageFile', sessionId, path, seq }));
   },
   async dir(sessionId: string, dir: string): Promise<DirListing> {
     const m = await ask('projectDir', { sessionId, dir });

@@ -115,6 +115,7 @@ fn deps(store: Store) -> SettingsDeps {
       &std::env::temp_dir().join("acpira-bridge-providers"),
       Arc::new(acpira_host::accounts::account_store::FileVault::new(std::env::temp_dir().join("acpira-bridge-providers/secrets.json"), Arc::new(|_: &str| {}))),
     )),
+    set_secrets_store: Arc::new(|_| Box::pin(async { Ok(()) })),
   }
 }
 
@@ -205,4 +206,32 @@ async fn set_appearance_writes_only_values_the_axis_declares() {
   c.set_appearance("nonsense", "none").await.ok();
   let written: Vec<(String, Value)> = store.lock().unwrap().iter().map(|(k, x)| (k.clone(), x.clone())).collect();
   assert_eq!(written, [("appearance.motion".to_owned(), json!("none"))]);
+}
+
+#[tokio::test]
+async fn failed_secrets_store_migration_keeps_previous_setting_and_reemits() {
+  let store: Store = Default::default();
+  let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+  let s = seen.clone();
+  let c = SettingsCenter::new(SettingsDeps {
+    set_secrets_store: Arc::new(|mode| {
+      Box::pin(async move {
+        if mode == "keyring" {
+          anyhow::bail!("OS keyring unavailable");
+        }
+        Ok(())
+      })
+    }),
+    ..deps(store.clone())
+  });
+  c.subscribe(None, Arc::new(move |view, _| s.lock().unwrap().push(view.secrets_store.clone())));
+
+  assert!(c.set("secretsStore", &json!("keyring")).await.is_err());
+  assert_eq!(c.view().secrets_store, "file");
+  assert!(store.lock().unwrap().get("secretsStore").is_none());
+  assert_eq!(*seen.lock().unwrap(), vec!["file".to_owned()]);
+
+  c.set("secretsStore", &json!("auto")).await.unwrap();
+  assert_eq!(c.view().secrets_store, "auto");
+  assert_eq!(store.lock().unwrap().get("secretsStore"), Some(&json!("auto")));
 }

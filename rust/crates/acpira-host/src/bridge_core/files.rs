@@ -557,3 +557,32 @@ pub(super) fn fallback_open_paths(roots: &[String], path: &str) -> Vec<String> {
   }
   out
 }
+
+/// Mirror a commit media file materialized by a remote SSH helper (`<remote_data_root>/run/scm-media/<oid>.<ext>`)
+/// into this machine's `run/scm-media/` cache so the desktop `/file` route can serve it locally
+pub(super) async fn cache_remote_scm_media(data_root: &Path, ws: &crate::workspace::Workspace, remote_path: &str) -> Option<String> {
+  let name = remote_path.rsplit('/').next().filter(|n| {
+    !n.is_empty() && !n.starts_with('.') && !n.contains('\\') && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+  })?;
+  let dir = data_root.join("run").join("scm-media");
+  let out = dir.join(name);
+  if tokio::fs::metadata(&out).await.is_ok_and(|m| m.is_file()) {
+    return Some(out.to_string_lossy().into_owned());
+  }
+  let bytes = ws.read_file(Path::new(remote_path), crate::limits::MAX_STAGED_FILE_BYTES).await?;
+  tokio::fs::create_dir_all(&dir).await.ok()?;
+  let tmp = dir.join(format!(".{name}.{}.tmp", crate::util::random_uuid()));
+  if tokio::fs::write(&tmp, &bytes).await.is_err() {
+    let _ = tokio::fs::remove_file(&tmp).await;
+    return None;
+  }
+  if tokio::fs::metadata(&out).await.is_err() {
+    if tokio::fs::rename(&tmp, &out).await.is_err() {
+      let _ = tokio::fs::remove_file(&tmp).await;
+      return None;
+    }
+  } else {
+    let _ = tokio::fs::remove_file(&tmp).await;
+  }
+  Some(out.to_string_lossy().into_owned())
+}

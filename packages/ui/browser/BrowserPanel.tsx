@@ -5,6 +5,7 @@ import type { BrowserHostMsg, BrowserLook, BrowserMsg, BrowserPage } from '@acpi
 import { optionClass } from '../ui/DropdownMenu';
 import { popupClass } from '../ui/Overlay';
 import { AppearanceContext, appearanceDataAttrs, BASE_APPEARANCE } from '../appearance';
+import { setPauseMotionOnBlur } from '../chrome/motion';
 import { LocaleContext, setLocale, t, whenLocale } from '../i18n';
 import { lookAttrs, resolveTheme, ThemeContext } from '../look';
 import { useVsCodeTheme } from '../useVsCodeTheme';
@@ -317,6 +318,7 @@ export function BrowserPanel() {
   const { theme, fixed } = resolveTheme(look?.theme ?? 'auto', hostTheme);
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
   const appearance = look?.appearance ?? BASE_APPEARANCE;
+  useEffect(() => { setPauseMotionOnBlur(appearance.motion === 'none' || appearance.pauseMotionOnBlur !== 'off'); }, [appearance.motion, appearance.pauseMotionOnBlur]);
   const shellLook = look && { fixedTheme: fixed, uiFontSize: look.uiFontSize, codeFontSize: look.codeFontSize, diffMarkers: 'color' as const, fontSmoothing: look.fontSmoothing, sessionListPosition: 'hidden' as const };
   const address = typed ?? shown;
   const badAddress = typed !== undefined && !!typed.trim() && !normalizePreviewUrl(typed);

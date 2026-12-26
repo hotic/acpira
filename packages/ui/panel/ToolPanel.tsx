@@ -944,8 +944,10 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
       }
     : openEditor && ((line?: number) => openEditor(absPath(parseRemoteFolder(root)?.path ?? root, file.path), line));
   // A file on this machine: media loads from the shell by its path, and anything the viewer cannot show opens in the
-  // system's own app. A file on an SSH host or a historical commit diff has neither
-  const local = !file.commit && !file.media && file.text === undefined && !parseRemoteFolder(root) ? absPath(root, file.path) : undefined;
+  // system's own app. A file on an SSH host stages media into the session's blob store and offers Download instead.
+  const remote = parseRemoteFolder(root);
+  const local = !file.commit && !file.media && file.text === undefined && !remote ? absPath(root, file.path) : undefined;
+  const downloadPath = !file.commit && !file.media && file.text === undefined && remote ? absPath(remote.path, file.path) : undefined;
   const kind = local !== undefined ? mediaKind(file.path) : undefined;
   const src = kind && mediaUrl(local!);
   return (
@@ -953,6 +955,7 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
       documentRoot={inProject && local !== undefined ? root : undefined} documentPath={inProject ? rel : undefined}
       media={file.media ?? (kind && src ? { kind, src } : undefined)}
       onOpenDefault={local !== undefined ? () => vscodeApi().postMessage({ type: 'openPath', path: local }) : undefined}
+      onDownload={downloadPath !== undefined ? () => vscodeApi().postMessage({ type: 'openFile', sessionId: f.sessionId, path: downloadPath, download: true }) : undefined}
       refresh={f.refresh} line={file.line} selection={file.selection}
       onSelect={f.select} onSelectionText={f.liveSelection} onAdd={f.addRange}
       onReveal={inProject ? () => panel.revealFile(root, file.path, !!actionsSlot) : undefined}

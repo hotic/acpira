@@ -59,10 +59,16 @@ export function documentResourcePath(document: string, reference: string): strin
   return joinFrom(path.startsWith('/') ? '' : dirOf(document), path);
 }
 
+// Project-relative path of an automatic Markdown raster image reference, or undefined when invalid, outside or non-image.
+export function documentImagePath(document: string, reference: string): string | undefined {
+  const rel = documentResourcePath(document, reference);
+  if (rel && mediaKind(rel) === 'image') return rel;
+}
+
 // Only relative repository images load automatically. The host repeats containment after resolving symlinks.
 export function documentImageUrl(base: string, root: string, document: string, reference: string): string | undefined {
-  const rel = documentResourcePath(document, reference);
-  if (rel && mediaKind(rel) === 'image') return `${base}?root=${encodeURIComponent(root)}&image=${encodeURIComponent(rel)}`;
+  const rel = documentImagePath(document, reference);
+  if (rel) return `${base}?root=${encodeURIComponent(root)}&image=${encodeURIComponent(rel)}`;
 }
 
 // Relative repository SVGs cannot be served directly from /file (scripts in a navigated SVG would share the app origin),
