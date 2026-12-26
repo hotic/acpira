@@ -16,6 +16,11 @@ const RULE_TESTS = [
   'test/architecture-layers.test.ts',
   'test/file-size.test.ts',
   'test/source-units.test.ts',
+  'test/react-hooks.test.ts',
+];
+const UI_BOOT_TESTS = [
+  'packages/ui/test/appBoot.test.ts',
+  'packages/ui/test/errorResilience.test.ts',
 ];
 
 const argv = process.argv.slice(2);
@@ -53,9 +58,14 @@ function selectLanes(files) {
   const tsChanged = files.some(f => /^(packages|apps\/vscode|test|scripts)\//.test(f) && /\.(ts|tsx|mts|mjs|json)$/.test(f));
   if (tsChanged) {
     const steps = [{ label: 'typecheck', cmd: 'pnpm', args: ['typecheck', '--no-lab'], cwd: ROOT }];
-    const testFiles = files.filter(f => /\.test\.ts$/.test(f) && existsSync(join(ROOT, f)) && !RULE_TESTS.includes(f));
-    if (testFiles.length > 0) {
-      steps.push({ label: 'changed vitest', cmd: 'pnpm', args: ['exec', 'vitest', 'run', ...testFiles], cwd: ROOT });
+    const testFiles = new Set(files.filter(f => /\.test\.ts$/.test(f) && existsSync(join(ROOT, f)) && !RULE_TESTS.includes(f)));
+    if (files.some(f => /^packages\/(ui|shared)\//.test(f))) {
+      for (const f of UI_BOOT_TESTS) {
+        if (existsSync(join(ROOT, f))) testFiles.add(f);
+      }
+    }
+    if (testFiles.size > 0) {
+      steps.push({ label: 'changed vitest', cmd: 'pnpm', args: ['exec', 'vitest', 'run', ...[...testFiles].sort()], cwd: ROOT });
     }
     lanes.push({ name: 'ts', steps });
   }

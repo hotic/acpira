@@ -34,9 +34,11 @@ catalog:
   class-variance-authority: ^0.7.1
   clsx: 2.1.1
   esbuild: ^0.28.2
+  happy-dom: 21.0.4
   katex: 0.19.1
   kotlin-parser: 0.0.12
   lucide-react: 1.35.0
+  oxlint: 1.99.0
   react: 19.2.8
   react-dom: 19.2.8
   shiki: ^4.4.3

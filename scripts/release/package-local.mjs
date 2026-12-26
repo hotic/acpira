@@ -31,6 +31,7 @@ function run(cmd, argv) {
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
 
+run('pnpm', ['exec', 'vitest', 'run', 'test/react-hooks.test.ts', 'packages/ui/test/appBoot.test.ts', 'packages/ui/test/errorResilience.test.ts']);
 run('pnpm', ['build']);
 run('node', ['scripts/release/build-sidecar.mjs', platform]);
 if (vsix) run('node', ['scripts/release/package-vsix.mjs']);
