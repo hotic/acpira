@@ -59,8 +59,9 @@
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.4);
   /* Card lift under the tonal surface axis; light themes rely on tonal contrast instead of resting shadows */
   --tonal-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-  /* Full-shell dim behind the image lightbox */
+  /* Full-shell dim behind media lightboxes; modal command dialogs use a lighter veil so the window palette reads through */
   --scrim: rgba(0, 0, 0, 0.72);
+  --dialog-scrim: rgba(0, 0, 0, 0.44);
 
   /* One teal green across the app (status text, check marks, diff tint, quota fill). The dark step is chosen so the quota
      fill below mixes out to #39745f, the original quota green */
@@ -162,6 +163,8 @@
   --ctl-sm: 22px;
   /* Send button square: matches --ctl-sm at compact / default, and stops one step shorter at airy so it never feels oversized */
   --send-size: var(--ctl-sm);
+  /* The send button and an empty side chat's close button share this trailing inset. */
+  --composer-end: max(8px, calc(var(--pad) - 6px));
   --lead: 20px;
   --icon: 14px;
   /* A folder on an SSH host (remote/RemoteFolderIcon): the globe badge's disc, hanging 4px past the icon's lower right
@@ -353,6 +356,7 @@
   --tonal-shadow: none;
   --shimmer-base: var(--action-fg);
   --scrim: rgba(0, 0, 0, 0.45);
+  --dialog-scrim: rgba(0, 0, 0, 0.24);
   --ok: #2f7a5b;
   --warn: #9a6700;
   --danger: #cf222e;
@@ -551,6 +555,7 @@
   --color-active: var(--active);
   --color-focus: var(--focus);
   --color-scrim: var(--scrim);
+  --color-dialog-scrim: var(--dialog-scrim);
   --color-accent: var(--accent);
   --color-command: var(--command);
   --color-summon: var(--summon);
@@ -630,12 +635,11 @@
      from the side as from the top and bottom, so a hover box around it sits evenly in the chip's corner */
   --spacing-tab-cap: calc((var(--ctl) - 2 * var(--icon-fill-inset) - var(--icon)) / 2);
   --spacing-bar-bleed: calc((var(--ctl) - var(--icon)) / 2 - 8px);
-  /* Bottom padding under a --ctl row whose corner controls are --ctl-sm (the composer bar): seats the send button
-     and quiet toolbar controls 8px–9px off the bottom edge so the bar never floats high */
-  --spacing-corner-b: calc(8px - (var(--ctl) - var(--ctl-sm)) / 2);
+  /* Take out the row's centring space so the send button has equal bottom and trailing insets. */
+  --spacing-corner-b: calc(var(--composer-end) - (var(--ctl) - var(--send-size)) / 2);
   /* Trailing padding of the composer toolbar: mirrors the leading quiet chip's hover edge (pad - 6px, 8px floor)
      so the send button sits symmetrically in the bottom-right corner across all densities */
-  --spacing-composer-end: max(8px, calc(var(--pad) - 6px));
+  --spacing-composer-end: var(--composer-end);
   /* Top and side inset of pill-led attachment rows (annotations / file tags): aligns pill left edges with
      leading /command and @summon pills (--pad - --mark-overhang = 14/12/10px) while bare image thumbnails stay on --pad */
   --spacing-mark-overhang: var(--mark-overhang);

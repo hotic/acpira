@@ -158,6 +158,7 @@ const OVERRIDE_ROUNDING_PX = 4;
 interface Reader {
   // Until when the reader counts as scrolling
   until: number;
+  lastMove?: { top: number; time: number; velocity: number };
   // Cached `scroller.scrollTop > 0` updated on scroll events so idle-timer sweeps avoid forcing layout on dirty DOM
   scrolled?: boolean;
   // Slices landed lately, oldest first, and where the content's end showed in the last frame
@@ -174,11 +175,19 @@ function readerOf(scroller: HTMLElement): Reader {
   const input = () => {
     const now = performance.now();
     // Keep the cached scrollTop>0 verdict across continuous wheel notches so sweeps do not force layout mid-scroll.
-    if (now >= state.until) state.scrolled = undefined;
+    if (now >= state.until) {
+      state.scrolled = undefined;
+      state.lastMove = undefined;
+    }
     state.until = now + SCROLL_QUIET_MS;
   };
   // A press or a key moves the view on purpose (a jump to a prompt, Home): nothing to undo after it
-  const pressed = () => { state.landed = undefined; state.scrolled = undefined; state.until = performance.now() + SCROLL_QUIET_MS; };
+  const pressed = () => {
+    state.landed = undefined;
+    state.scrolled = undefined;
+    state.lastMove = undefined;
+    state.until = performance.now() + SCROLL_QUIET_MS;
+  };
   for (const type of ['wheel', 'touchmove']) scroller.addEventListener(type, input, { passive: true });
   for (const type of ['keydown', 'pointerdown']) scroller.addEventListener(type, pressed, { passive: true });
   // Momentum, a wheel animation or a dragged scrollbar keep scrolling with no further input. A scroll with no input
@@ -187,7 +196,12 @@ function readerOf(scroller: HTMLElement): Reader {
     const now = performance.now();
     if (now < state.until) {
       state.until = now + SCROLL_QUIET_MS;
-      state.scrolled = scroller.scrollTop > 0;
+      const top = scroller.scrollTop;
+      state.scrolled = top > 0;
+      const prev = state.lastMove;
+      // Coalesced events can share a timestamp. A tiny delta then is not a fling.
+      const velocity = prev ? (top - prev.top) / Math.max(6, now - prev.time) : 0;
+      state.lastMove = { top, time: now, velocity };
     }
   }, { passive: true });
   readers.set(scroller, reader);
@@ -200,7 +214,42 @@ export function resetReaderScroll(scroller: HTMLElement) {
   if (!state) return;
   state.until = -Infinity;
   state.scrolled = undefined;
+  state.lastMove = undefined;
   state.landed = undefined;
+}
+
+// Keep the ordinary near observer for jumps, reversals and blocks already inside the outer band when a
+// fling begins. Only prefetch on its leading edge if the reader can cover a screen in the next 60 ms.
+// Both observers use the same geometry snapshot as layout. No per-scroll walks of a long transcript.
+const AHEAD_SCREENS = 4.5;
+const FAST_SCREEN_MS = 60;
+export function observeNear(
+  scroller: HTMLElement | null,
+  margin: string,
+  mount: (entries: IntersectionObserverEntry[], prefetch: boolean) => void,
+): Pick<IntersectionObserver, 'observe' | 'unobserve' | 'disconnect'> {
+  const near = new IntersectionObserver(entries => mount(entries, false), { root: scroller, rootMargin: margin });
+  if (!scroller) return near;
+  const reader = readerOf(scroller);
+  const ahead = new IntersectionObserver(entries => {
+    const move = reader.lastMove;
+    if (!move || performance.now() - move.time > FAST_SCREEN_MS || !move.velocity) return;
+    const approaching = entries.filter(({ isIntersecting, rootBounds, boundingClientRect }) => {
+      if (!isIntersecting || !rootBounds) return false;
+      // rootBounds includes both margins. Recover the scrollport without forcing another layout.
+      const height = rootBounds.height / (1 + 2 * AHEAD_SCREENS);
+      if (Math.abs(move.velocity) * FAST_SCREEN_MS < height) return false;
+      return move.velocity < 0
+        ? boundingClientRect.bottom <= rootBounds.top + AHEAD_SCREENS * height
+        : boundingClientRect.top >= rootBounds.bottom - AHEAD_SCREENS * height;
+    });
+    if (approaching.length) mount(approaching, true);
+  }, { root: scroller, rootMargin: `${AHEAD_SCREENS * 100}% 0px` });
+  return {
+    observe(el: Element) { near.observe(el); ahead.observe(el); },
+    unobserve(el: Element) { near.unobserve(el); ahead.unobserve(el); },
+    disconnect() { near.disconnect(); ahead.disconnect(); },
+  };
 }
 
 // Whether the reader is scrolling `scroller` right now, so a slice has to wait. Starts listening on its first call,

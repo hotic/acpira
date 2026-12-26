@@ -30,6 +30,15 @@ import kotlin.math.roundToInt
 enum class StepKind { thought, commentary, read, command, edit, other }
 
 /**
+ * A call whose observation was lost must not pass for running work (ToolCall.tsx): it shows settled, so nothing
+ * shimmers or ticks, and `toolVerb` says its result is unconfirmed
+ */
+fun observedBlock(block: AgentBlock): AgentBlock =
+  if (block is ToolCallBlock && block.observation == "unknown" && (block.status == ToolStatus.pending || block.status == ToolStatus.in_progress)) {
+    block.copy(status = ToolStatus.cancelled)
+  } else block
+
+/**
  * folding.ts stepKind: what a process block counts as for those switches. Delegations and shown images are no step
  * (their rows always show); null leaves the block in
  */

@@ -11,22 +11,43 @@ interface TurnPlanSummary {
 // Per-turn cache keyed by immutable AgentTurn identity (with blocks/length guard against in-place test mutations).
 const turnPlanCache = new WeakMap<AgentTurn, TurnPlanSummary>();
 
+function isValidPlanEntry(entry: unknown): entry is PlanEntry {
+  return !!entry && typeof entry === 'object'
+    && typeof (entry as PlanEntry).status === 'string'
+    && typeof (entry as PlanEntry).title === 'string';
+}
+
+// Keep the original array reference when every entry is valid (preserves memo stability);
+// allocate a filtered copy only when malformed entries are present.
+export function sanitizePlanEntries(raw: unknown): PlanEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  let allValid = true;
+  for (let i = 0; i < raw.length; i++) {
+    if (!isValidPlanEntry(raw[i])) {
+      allValid = false;
+      break;
+    }
+  }
+  return allValid ? (raw as PlanEntry[]) : raw.filter(isValidPlanEntry);
+}
+
 function summarizeTurnPlan(turn: AgentTurn): TurnPlanSummary {
+  const blocks = Array.isArray(turn.blocks) ? turn.blocks : [];
   const cached = turnPlanCache.get(turn);
-  if (cached && cached.blocks === turn.blocks && cached.length === turn.blocks.length) return cached;
+  if (cached && cached.blocks === blocks && cached.length === blocks.length) return cached;
   let entries: PlanEntry[] | undefined;
   let todos: PlanEntry[] | undefined;
   let unbuiltPlanDoc = false;
-  for (let j = turn.blocks.length - 1; j >= 0; j--) {
-    const b = turn.blocks[j];
+  for (let j = blocks.length - 1; j >= 0; j--) {
+    const b = blocks[j];
     if (!b) continue;
-    if (!entries && b.type === 'plan') entries = b.entries;
-    else if (!entries && !todos && b.type === 'tool_call') todos = toolTodoEntries(b);
+    if (!entries && b.type === 'plan') entries = sanitizePlanEntries(b.entries);
+    else if (!entries && !todos && b.type === 'tool_call') todos = sanitizePlanEntries(toolTodoEntries(b));
     else if (!unbuiltPlanDoc && b.type === 'plan_document' && b.status !== 'approved' && b.status !== 'executing') unbuiltPlanDoc = true;
   }
   const summary: TurnPlanSummary = {
-    blocks: turn.blocks,
-    length: turn.blocks.length,
+    blocks,
+    length: blocks.length,
     entries: entries ?? todos,
     unbuiltPlanDoc,
   };
@@ -43,6 +64,7 @@ export function dockPlan(turns: Turn[], running: boolean): PlanEntry[] | undefin
   // built (approved / executing), as Cursor's to-dos appear with Build. A drafted, pending or revised plan keeps it hidden
   const turn = turns[found.index];
   if (turn?.role !== 'agent' || summarizeTurnPlan(turn).unbuiltPlanDoc) return undefined;
+  if (!Array.isArray(found.entries) || found.entries.length === 0) return undefined;
   if (found.entries.some(entry => entry.status !== 'completed')) return found.entries;
   // The session starts running while the next prompt is staged, before it replaces the settled tail.
   if (running && found.index === turns.length - 1 && !turn.stop && turn.endedAt === undefined) return found.entries;

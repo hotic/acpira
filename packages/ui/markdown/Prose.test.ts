@@ -542,13 +542,14 @@ describe('markdown prose', () => {
   // acpira:// and vscode:// hrefs are rewritten before sanitize / harden, which would paint them ` [blocked]`
   it('renders session links as clickable links, in Markdown links and in backticks', () => {
     const md = [
-      'See [the plan](acpira://session/abc-1) and [VS Code](vscode://hotic.acpira/session/def_2).',
+      'See [the plan](acpira://session/abc-1), [turn 5](acpira://session/abc-1?turn=5&text=hello%20world) and [VS Code](vscode://hotic.acpira/session/def_2).',
       'Inline `[Wrapped](acpira://session/ghi)` and `acpira://session/jkl`.',
       'Web [site](https://example.com), file [a.ts](file:///repo/a.ts#L3), other <vscode://other.ext/x>.',
     ].join('\n\n');
     const html = renderToStaticMarkup(createElement(OpenSessionContext.Provider, { value: () => {} },
       createElement(OpenToolFileContext.Provider, { value: () => {} }, createElement(Prose, { block: { type: 'text', markdown: md } as never }))));
     expect(html).toContain('href="#acpira-session:abc-1"');
+    expect(html).toContain('href="#acpira-session:abc-1?turn=5&amp;t64=aGVsbG8gd29ybGQ"');
     expect(html).toContain('href="#acpira-session:def_2"');
     expect(html).toMatch(/<code[^>]*role="link"[^>]*>Wrapped<\/code>/);
     expect(html).toMatch(/<code[^>]*role="link"[^>]*title="jkl"[^>]*>acpira:\/\/session\/jkl<\/code>/);

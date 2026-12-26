@@ -10,6 +10,6 @@ export function reviseOption(permission: PermissionBlock) {
 // the turn reads as finished (no working row, no to-do dock) and the composer revises the plan instead of steering
 export function pendingPlanReview(turns: Turn[]): PermissionBlock | undefined {
   const last = turns.at(-1);
-  if (last?.role !== 'agent') return undefined;
-  return last.blocks.find((b): b is PermissionBlock => b.type === 'permission' && !!b.planId);
+  if (last?.role !== 'agent' || !Array.isArray(last.blocks)) return undefined;
+  return last.blocks.find((b): b is PermissionBlock => b?.type === 'permission' && !!b.planId);
 }

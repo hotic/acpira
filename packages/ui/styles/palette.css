@@ -11,6 +11,9 @@
   --suggest-bg: var(--bg-1);
   --suggest-fg: var(--fg-1);
   --suggest-border: var(--line);
+  --dialog-bg: var(--bg-0);
+  --dialog-fg: var(--fg-1);
+  --dialog-border: var(--conversation-line);
   --input-bg: var(--cmp-bg);
   --input-fg: var(--fg-1);
   --input-placeholder: var(--fg-3);
@@ -123,7 +126,7 @@
   }
   /* Menus and suggestions take the host surface but keep neutral tonal states: the host's
      menu / suggest selection colors are saturated accents that break the quiet palette. */
-  .popup-surface:is([data-palette="menu"], [data-palette="suggest"]) {
+  .popup-surface:is([data-palette="menu"], [data-palette="suggest"], [data-palette="dialog"]) {
     --option-hover-bg: var(--hover);
     --option-hover-fg: var(--popup-fg);
     --option-selected-bg: var(--active);
@@ -139,6 +142,14 @@
     --popup-bg: var(--suggest-bg);
     --popup-fg: var(--suggest-fg);
     --popup-border: var(--suggest-border);
+  }
+  /* Modal search palettes float over a dimmed shell: keep the window's own ground and card edge
+     instead of the host's lighter menu surface, while nested menu popups still lift one step above. */
+  .popup-surface[data-palette="dialog"] {
+    --popup-bg: var(--dialog-bg);
+    --popup-fg: var(--dialog-fg);
+    --popup-border: var(--dialog-border);
+    --line: color-mix(in srgb, var(--popup-fg) 10%, transparent);
   }
   :is(.vscode-high-contrast, .vscode-high-contrast-light) .acp-shell:not([data-theme-fixed]) .popup-surface {
     --fg-2: var(--popup-fg);

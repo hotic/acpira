@@ -3,6 +3,7 @@ import type { PluginSlot, PluginUiSlot } from '@acpira/shared/plugins';
 import { flyInto, motionOff } from '../effects/magic';
 import { usePluginPieces } from '../pluginSlots';
 import { cn } from '../ui/cn';
+import { SectionBoundary } from '../ui/SectionBoundary';
 import { digest } from './PluginFrame';
 import { SandboxFrame, type FrameState } from './SandboxFrame';
 import { SessionDrop } from './SessionDrop';
@@ -85,7 +86,11 @@ export const SlotPieces = memo(function SlotPieces({ slot, className, pieceClass
   if (!backdropsShown || !pieces.length) return null;
   return (
     <div data-plugin-slot={slot} className={className}>
-      {pieces.map(p => <PieceFrame key={versionKey(p)} piece={p} state={state} offscreen={offscreen} className={pieceClassName} />)}
+      {pieces.map(p => (
+        <SectionBoundary key={versionKey(p)} name="plugin-piece" resetKey={versionKey(p)} silent>
+          <PieceFrame piece={p} state={state} offscreen={offscreen} className={pieceClassName} />
+        </SectionBoundary>
+      ))}
     </div>
   );
 });
@@ -126,7 +131,11 @@ export const SessionRail = memo(function SessionRail() {
   return (
     <div ref={rail} data-plugin-slot="session.panel" aria-hidden={!room || undefined}
       className={cn('pointer-events-none absolute inset-y-pad-y right-dock z-1 flex gap-gap transition-[opacity,visibility] duration-(--dur-open) ease-out [&>*]:pointer-events-auto', !room && 'invisible opacity-0')}>
-      {seen && pieces.map(p => <PieceFrame key={versionKey(p)} piece={p} hidden={!room} offscreen={!room} />)}
+      {seen && pieces.map(p => (
+        <SectionBoundary key={versionKey(p)} name="plugin-piece" resetKey={versionKey(p)} silent>
+          <PieceFrame piece={p} hidden={!room} offscreen={!room} />
+        </SectionBoundary>
+      ))}
     </div>
   );
 });

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { readerScrolling } from './sliceScroll';
+import { observeNear, readerScrolling } from './sliceScroll';
 import { flushFrozenIn, isPaneResizing } from '../ui/paneResize';
 
 // True while in-thread search (ChatFind) needs every exchange and process chunk mounted.
@@ -97,7 +97,7 @@ export function useExchangeRecycle(
     everRecycled: new Set<number>(),
     revealedPins: new Set<number>(),
   }));
-  const nearObserver = useRef<IntersectionObserver | null>(null);
+  const nearObserver = useRef<ReturnType<typeof observeNear> | null>(null);
   const farObserver = useRef<IntersectionObserver | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const live = useRef(options);
@@ -199,19 +199,25 @@ export function useExchangeRecycle(
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller || typeof IntersectionObserver !== 'function') return;
-    const near = new IntersectionObserver(entries => {
+    const near = observeNear(scroller, NEAR_MARGIN, (entries, prefetch) => {
       const entering: number[] = [];
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
         const raw = (entry.target as HTMLElement).dataset.exchangeStart;
         if (raw === undefined) continue;
         const key = Number(raw);
-        store.outside.delete(key);
-        store.revealedPins.delete(key);
+        if (!prefetch) {
+          store.outside.delete(key);
+          store.revealedPins.delete(key);
+        }
         if (store.boxes.has(key)) entering.push(key);
       }
-      if (entering.length) unrecycle(entering);
-    }, { root: scroller, rootMargin: NEAR_MARGIN });
+      if (entering.length) {
+        unrecycle(entering);
+        // A fling can stop before a prefetched exchange ever enters FAR. Keep it eligible for the idle sweep.
+        if (prefetch) scheduleSweep();
+      }
+    });
 
     const far = new IntersectionObserver(entries => {
       let left = false;

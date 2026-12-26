@@ -206,68 +206,87 @@ struct StartingTitle: ViewModifier {
   @Environment(\.chatAgent) private var chatAgent
   @Environment(\.snapshot) private var snapshot
   @Environment(\.motionEnabled) private var motion
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.room) private var room
   @State private var late = false
+  @State private var keepTargetName = false
   @State private var locationOpen = false
+
+  /// A stable leading slot keeps the system bar from snapping to each new intrinsic width. Leave room for
+  /// Back, New and More, the two bar margins and the gaps between controls even on a narrow phone.
+  private var slotWidth: CGFloat {
+    let limit = Metrics.glassCtl * 4
+    let reserved = Metrics.glassCtl * 3 + Metrics.pad * 2 + Metrics.gap * 4
+    return room.size.width > 0 ? min(limit, max(Metrics.glassCtl, room.size.width - reserved)) : limit
+  }
 
   func body(content: Content) -> some View {
     let starting = active && (late || snapshot)
+    let machine = starting && !keepTargetName ? nil : location?.engine
+    let symbol = starting ? nil : location?.symbol
+    let animation = motion && !reduceMotion ? Motion.open : nil
     content
       #if os(iOS)
-      .toolbar {
-        if !aside && (starting || location != nil) {
-          ToolbarItem(placement: .topBarLeading) {
-            Button {
-              if !starting { locationOpen.toggle() }
-            } label: {
-              HStack(spacing: Metrics.s1_5) {
-                ZStack {
-                  if starting { Orb() }
-                  else if let location {
-                    Image(systemName: location.symbol).font(.system(size: Metrics.chevron, weight: .medium))
-                  }
-                }
-                .frame(width: WebMetrics.lead, height: WebMetrics.lead)
-                // Measure both labels even during the fade; only the ink changes beside the back button.
-                ZStack(alignment: .leading) {
-                  Text(web: t("devices.starting"), paragraph: false)
-                    .opacity(starting ? 1 : 0).accessibilityHidden(!starting)
-                  Text(verbatim: location?.engine ?? "")
-                    .opacity(starting ? 0 : 1).accessibilityHidden(starting)
-                }
-                .lineLimit(1)
-              }
-              .textStyle(TypeScale.text3, weight: .medium)
-              .foregroundStyle(Palette.popFg2)
-              .animation(motion ? Motion.open : nil, value: starting)
-            }
-            .barButtonBase(text: true)
-            .allowsHitTesting(!starting)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(web: starting
-              ? t("notice.connecting", ["agent": chatAgent?.name ?? agent])
-              : (location?.spoken ?? "")))
-            .accessibilityAddTraits(starting ? .updatesFrequently : .isButton)
-            .accessibilityRemoveTraits(starting ? .isButton : .updatesFrequently)
-            .popover(isPresented: $locationOpen) {
-              if let location {
-                RunLocationCard(location: location, onTakeOverLocal: onTakeOverLocal.map { act in
-                  {
-                    locationOpen = false
-                    act()
-                  }
-                })
-                .presentationCompactAdaptation(.popover)
+      .bareToolbarItem(placement: .topBarLeading, shown: !aside && (starting || location != nil)) {
+        Button {
+          if !starting { locationOpen.toggle() }
+        } label: {
+          HStack(spacing: Metrics.s1_5) {
+            ZStack {
+              if starting { Orb() }
+              else if let symbol {
+                Image(systemName: symbol).font(.system(size: Metrics.chevron, weight: .medium))
+                  .contentTransition(.opacity)
               }
             }
+            .frame(width: WebMetrics.lead, height: WebMetrics.lead)
+            (machine.map { Text(verbatim: $0) } ?? Text(web: t("devices.starting"), paragraph: false))
+              .lineLimit(1)
+              .id(machine)
+              .transition(.blurReplace)
+          }
+          .textStyle(TypeScale.text3, weight: .medium)
+          .foregroundStyle(Palette.popFg2)
+          .padding(.horizontal, Metrics.s2_5)
+          .frame(height: Metrics.glassCtl)
+          .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassSurface(.regular.interactive(), in: Capsule())
+        .contentShape(Capsule())
+        .animation(animation, value: machine)
+        .animation(animation, value: symbol)
+        .allowsHitTesting(!starting)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(web: starting
+          ? t("notice.connecting", ["agent": chatAgent?.name ?? agent])
+          : (location?.spoken ?? "")))
+        .accessibilityAddTraits(starting ? .updatesFrequently : .isButton)
+        .accessibilityRemoveTraits(starting ? .isButton : .updatesFrequently)
+        .popover(isPresented: $locationOpen) {
+          if let location {
+            RunLocationCard(location: location, onTakeOverLocal: onTakeOverLocal.map { act in
+              {
+                locationOpen = false
+                act()
+              }
+            })
+            .presentationCompactAdaptation(.popover)
           }
         }
+        .frame(width: slotWidth, alignment: .leading)
       }
       #endif
       .onChange(of: aside) { _, isAside in if isAside { locationOpen = false } }
       .onChange(of: starting) { _, isStarting in if isStarting { locationOpen = false } }
+      // A takeover can announce its destination before the slow-start delay expires. Swap just its glyph
+      // for the Orb then, so the new name never turns into "Starting…" and back.
+      .onChange(of: location?.engine) { previous, next in
+        if active, !starting, previous != nil, next != nil { keepTargetName = true }
+      }
       .task(id: active) {
         late = false
-        guard active else { return }
+        guard active else { keepTargetName = false; return }
         do { try await Task.sleep(for: startingDelay) } catch { return }
         late = true
       }

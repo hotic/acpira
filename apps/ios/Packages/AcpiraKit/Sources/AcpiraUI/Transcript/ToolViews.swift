@@ -243,10 +243,9 @@ struct SessionToolTarget: View {
   }
 }
 
-/// Commands end with ✓ / ✗ and their run time; other rows show their diff stat. A background task's state tag (and its
-/// Stop while it runs) stands in for the glyph and, unlike the webview, for the run time too: the tag is long, a row's
-/// trailing never truncates, and the command it names must keep room on a phone. A running command the session can
-/// stop on its own leads with Stop
+/// Commands end with ✓ / ✗ (or Stop while one runs) and their run time; other rows show their diff stat. A background
+/// task's state tag (and its Stop while it runs) stands in for the glyph and, unlike the webview, for the run time
+/// too: the tag is long, a row's trailing never truncates, and the command it names must keep room on a phone
 struct ToolTrailing: View {
   let block: ToolCallBlock
   let execute: Bool
@@ -257,10 +256,11 @@ struct ToolTrailing: View {
     if (execute || mcp), let task = block.asyncTask {
       TaskTag(task: task)
     } else if execute || mcp {
-      if execute && canStop && commandStoppable(block) { CommandStop(id: block.id) }
+      let stopId = execute && canStop && commandStoppable(block) ? block.id : nil
       let duration = block.startedAt.flatMap { start in block.endedAt.map { commandDuration(ms: $0 - start) } }
       CommandOutcome(status: block.status, duration: duration,
-                     since: block.status == .in_progress && block.observation != .unknown ? block.startedAt : nil)
+                     since: block.status == .in_progress && block.observation != .unknown ? block.startedAt : nil,
+                     stopId: stopId)
     } else {
       if let stat = block.diffStat {
         DiffStatView(add: stat.add, del: stat.del)
@@ -274,14 +274,15 @@ struct ToolTrailing: View {
   }
 }
 
-/// CommandOutcome.tsx: a command's ✓ / ✗ in a slot held while it runs, so its arrival moves nothing on the row, then its
-/// run time (a live command ticks in whole seconds from `since`; a finished one reads its host timestamps). A command that
-/// ends on screen draws its glyph with a small pop and fades its final time in; one already ended when the row mounted
-/// stays still. Two parts, so the row's trailing slot spaces them as its own
+/// CommandOutcome.tsx: a command's ✓ / ✗ in a slot held while it runs (or occupied by its Stop square), so its arrival
+/// moves nothing on the row, then its run time (a live command ticks in whole seconds from `since`; a finished one reads
+/// its host timestamps). A command that ends on screen draws its glyph with a small pop and fades its final time in; one
+/// already ended when the row mounted stays still. Two parts, so the row's trailing slot spaces them as its own
 struct CommandOutcome: View {
   let status: ToolStatus
   var duration: String?
   var since: Double?
+  var stopId: String?
   @Environment(\.quietEntrance) private var quiet
   @Environment(\.motionEnabled) private var motion
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -314,6 +315,9 @@ struct CommandOutcome: View {
       }
     }
     .accessibilityHidden(true)
+    .overlay {
+      if !done, let stopId { CommandStop(id: stopId) }
+    }
     // The slot keeps at least the width of the widest time below a minute ("0.1 s"), so the ticking whole seconds
     // turning into the final tenths never shift the command beside them
     ZStack(alignment: .trailing) {
@@ -379,7 +383,7 @@ func commandStoppable(_ block: ToolCallBlock) -> Bool {
     && block.verbKey == nil && !(block.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 
-/// Stop on a running command's row, the same square as a background task's: ends that command's process and the turn
+/// Stop on a running command's row, centred on the outcome glyph's slot: ends that command's process and the turn
 /// goes on. Gone once tapped, so a second tap has nothing to land on while the process dies
 struct CommandStop: View {
   let id: String
@@ -396,8 +400,6 @@ struct CommandStop: View {
         Icon(.square, size: WebMetrics.chevron, strokeWidth: 1.5)
       }
       .buttonStyle(IconButtonStyle(side: WebMetrics.ctlSm))
-      .padding(.vertical, -Metrics.s1)
-      .padding(.trailing, -Metrics.s1)
       .accessibilityLabel(Text(web: t("command.stop")))
     }
   }

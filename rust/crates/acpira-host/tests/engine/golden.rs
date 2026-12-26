@@ -12,7 +12,7 @@ use acpira_host::acp::transcript::normalize::{NormalizeState, activity_of, apply
 use acpira_host::util::mock_now;
 use acpira_shared::session_patch::{Delivery, SentViews, ViewParts, ViewPartsData, encode_turns, raw, session_patch};
 use acpira_shared::session_window::Earlier;
-use acpira_shared::transcript::{Draft, SessionView, Turn};
+use acpira_shared::transcript::{Draft, SessionView, Turn, TurnCounter};
 
 use crate::support::{expect_eq, v};
 
@@ -151,6 +151,19 @@ fn windowed(whole: &Value, at: Earlier) -> Value {
   let typed = |t: &Value| t["role"] == "user" && t.get("auto") != Some(&json!(true)) && t.get("planId").is_none();
   let holds_head = at.blocks == 0 && all.get(at.turns).is_some_and(typed);
   let lead = (!holds_head).then(|| (0..at.turns).rev().find(|&i| typed(&all[i]))).flatten();
+  let mut counter = TurnCounter::default();
+  let mut lead_round = None;
+  for (i, t) in all.iter().take(at.turns).enumerate() {
+    let r = if t["role"] == "user" {
+      counter.user(t.get("auto") == Some(&json!(true)))
+    } else {
+      counter.agent()
+    };
+    if lead == Some(i) {
+      lead_round = Some(r);
+    }
+  }
+  let (rounds, after_user) = counter.state();
   let turns = v["turns"].as_array_mut().unwrap();
   turns.drain(..at.turns);
   if at.blocks > 0 {
@@ -158,8 +171,18 @@ fn windowed(whole: &Value, at: Earlier) -> Value {
   }
   if !at.is_whole() {
     v["earlier"] = json!({ "turns": at.turns, "blocks": at.blocks });
+    if rounds > 0 {
+      v["earlier"]["rounds"] = json!(rounds);
+    }
+    if after_user {
+      v["earlier"]["afterUser"] = json!(true);
+    }
     if let Some(i) = lead {
-      v["earlier"]["prompt"] = json!({ "index": i, "turn": all[i] });
+      let mut prompt = json!({ "index": i, "turn": all[i] });
+      if let Some(r) = lead_round {
+        prompt["round"] = json!(r);
+      }
+      v["earlier"]["prompt"] = prompt;
     }
   }
   v
@@ -222,7 +245,7 @@ fn windowed_views_match_the_recorded_fixture() {
   // Everything that is left, a streamed chunk in between
   ask(&mut sent, &mut steps, &view);
   let mut view = push(&mut sent, &mut steps, false, opening(reply("a2", 6), "defg"));
-  let mut asked = 0;
+  let mut asked = 1;
   while !sent.window_of("s").unwrap().is_whole() {
     ask(&mut sent, &mut steps, &view);
     asked += 1;

@@ -82,7 +82,7 @@ const OUTLINE_EVERY_MS = 250;
 const SCROLL_WAIT_FRAMES = 30;
 
 export function useSessionOutline(scroller: RefObject<HTMLElement | null>, session: string | undefined, turns: readonly Turn[], starts: readonly number[], turnOffset: number, running: boolean,
-  nav: { mount: (turn: number) => void; release: () => void }) {
+  nav: { mount: (turn: number) => void; release: () => void }, enabled = true) {
   const live = useRef({ turns, starts, turnOffset, running, session, nav });
   const schedule = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
@@ -93,7 +93,7 @@ export function useSessionOutline(scroller: RefObject<HTMLElement | null>, sessi
   });
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el) return;
+    if (!enabled || !el) return;
     let stats: OutlineStats | undefined;
     const provide = (seen: SessionOutline['seen']): SessionOutline | undefined => {
       const { turns, starts, turnOffset, running, session } = live.current;
@@ -170,5 +170,5 @@ export function useSessionOutline(scroller: RefObject<HTMLElement | null>, sessi
       setScrollToExchange(undefined, go);
       unregister();
     };
-  }, [scroller]);
+  }, [scroller, enabled]);
 }

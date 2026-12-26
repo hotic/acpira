@@ -146,8 +146,9 @@ struct LiquidControls: View {
               .id(inside)
               .transition(.scale(scale: Metrics.gooSeed).combined(with: .opacity))
           } else {
-            ChipMark(cur: c.cur, fast: c.fast?.on == true || c.speed.map(ComposerControls.fastOn) == true,
-                     ultraFast: c.speed?.value == "ultrafast", sidekick: sidekickLive ? sidekickTint(c) : nil)
+            ChipMark(cur: c.cur, fast: c.fast?.on == true || c.speed.map(ComposerControls.fastOn) == true || c.curVar?.ultraFast == true,
+                     ultraFast: c.speed.map { ComposerControls.speedTier(of: $0) == .ultrafast } == true || c.curVar?.ultraFast == true,
+                     sidekick: sidekickLive ? sidekickTint(c) : nil)
               .transition(.scale(scale: Metrics.gooSeed).combined(with: .opacity))
           }
         }
@@ -284,7 +285,7 @@ struct LiquidControls: View {
 
   /// Keep the control and option ids on each row: the sidekick and lead can offer different tiers.
   private func speedBean(_ speed: ConfigControl, key: String) -> GooBean {
-    let tier = ComposerControls.SpeedTier(id: speed.value) ?? .standard
+    let tier = ComposerControls.speedTier(of: speed)
     return GooBean(key: key, title: "Fast",
                    glyph: AnyView(FastGlyph(on: tier != .standard, size: Metrics.barIcon, ultra: tier == .ultrafast)),
                    caption: AnyView(GooCaption(text: tier == .ultrafast ? tier.rawValue : "Fast")),

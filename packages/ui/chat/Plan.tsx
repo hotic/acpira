@@ -9,6 +9,7 @@ import { Row, RowLabel } from '../ui/Row';
 import { cn } from '../ui/cn';
 import { useScrollFade } from '../ui/useScrollFade';
 import { GoalHead, type GoalHeadProps } from './Goal';
+import { sanitizePlanEntries } from './dockPlan';
 
 // Dock entries use balanced text padding; the header retains its full hit area.
 const dockEntryClass = 'plan-dock-entry min-h-[calc(var(--text-2-lh)+var(--plan-entry-pad-y)*2)] py-(--plan-entry-pad-y)';
@@ -17,10 +18,12 @@ const dockEntryClass = 'plan-dock-entry min-h-[calc(var(--text-2-lh)+var(--plan-
 // the same row avoids a disappearing summary and a shrinking first frame.
 // A session goal takes the head row (GoalHead: objective, time, controls, then the count and caret), so goal and to-dos
 // share one card; with a goal and no list the card is the goal line alone.
-export const PlanCard = memo(function PlanCard({ entries, live, goal }: { entries?: PlanEntry[]; live?: boolean; goal?: GoalHeadProps }) {
+export const PlanCard = memo(function PlanCard({ entries: rawEntries, live, goal }: { entries?: PlanEntry[]; live?: boolean; goal?: GoalHeadProps }) {
   useLocale();
   const [open, setOpen] = useState(false);
   const fade = useScrollFade<HTMLDivElement>();
+  const cleanEntries = rawEntries ? sanitizePlanEntries(rawEntries) : undefined;
+  const entries = cleanEntries && cleanEntries.length > 0 ? cleanEntries : undefined;
   const done = entries?.filter(e => e.status === 'completed').length ?? 0;
   const current = entries?.find(e => e.status === 'in_progress') ?? entries?.find(e => e.status === 'pending');
   // A single entry always shows itself, so there is nothing to fold: no summary, caret or toggle
@@ -67,8 +70,9 @@ export const Plan = memo(function Plan({ block }: { block: PlanBlock }) {
 
 // Standard plans and todo-tool results share the same indented body and single
 // title-aligned rail. Entry status icons are not anchors for this outer rail.
-export function PlanDetails({ entries, label, trailing }: { entries: PlanEntry[]; label: ReactNode; trailing?: ReactNode }) {
+export function PlanDetails({ entries: rawEntries, label, trailing }: { entries: PlanEntry[]; label: ReactNode; trailing?: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const entries = sanitizePlanEntries(rawEntries) ?? [];
   const done = entries.filter(entry => entry.status === 'completed').length;
   return (
     <Disclosure className="action-details" tone="action"

@@ -52,11 +52,11 @@ export function QuickOpen({
       <Dialog.Portal>
         <Dialog.Popup
           onScrimClick={onClose}
-          className="acp-settings absolute inset-0 z-30 flex items-center justify-center bg-scrim p-pad"
+          className="acp-settings absolute inset-0 z-30 flex items-center justify-center bg-dialog-scrim p-pad"
         >
           <div
             data-quick-open
-            data-palette="menu"
+            data-palette="dialog"
             className="popup-surface flex w-(--dialog-w) max-w-full flex-col overflow-hidden rounded-lg border p-1 shadow-pop"
           >
             <Dialog.Title className="sr-only">{t('panel.searchFiles')}</Dialog.Title>

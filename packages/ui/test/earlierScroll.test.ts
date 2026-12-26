@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { markSelfScroll } from '../chat/sliceScroll';
-import { OpeningHistoryFill, watchEarlierScroll } from '../shell/Thread';
+import { OPENING_PARTS, OpeningHistoryFill, watchEarlierScroll } from '../shell/Thread';
 
 function scroller(top: number) {
   const events = new Map<string, (event: object) => void>();
@@ -27,12 +27,12 @@ function scroller(top: number) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('opening a thread too short to scroll', () => {
-  it('asks for at most two parts even if their blocks all land in a closed fold', () => {
+  it('caps opening fills even if their blocks all land in a closed fold', () => {
     const fill = new OpeningHistoryFill();
     const el = { clientHeight: 400, clientWidth: 300, scrollHeight: 400 };
     const load = vi.fn(() => true).mockReturnValueOnce(false);
-    for (let i = 0; i < 8; i++) fill.laidOut(el, load);
-    expect(load).toHaveBeenCalledTimes(3); // Two posted, one already in flight.
+    for (let i = 0; i < OPENING_PARTS + 6; i++) fill.laidOut(el, load);
+    expect(load).toHaveBeenCalledTimes(OPENING_PARTS + 1); // OPENING_PARTS posted, one already in flight.
   });
 
   it('fills a replacement tail showing just auto-compaction, without rearming on each history chunk', () => {
@@ -45,15 +45,15 @@ describe('opening a thread too short to scroll', () => {
     fill.windowMoved({ turns: 20, blocks: 0 });
     fill.laidOut(fit, load);
     expect(load).toHaveBeenCalledOnce();
-    for (const blocks of [8, 4, 0]) {
-      fill.windowMoved({ turns: 19, blocks });
+    for (let i = 0; i < OPENING_PARTS + 2; i++) {
+      fill.windowMoved({ turns: 19, blocks: Math.max(0, 20 - i) });
       fill.laidOut(fit, load);
     }
-    expect(load).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(OPENING_PARTS);
     // A fresh window can cut further into the very same turn.
-    fill.windowMoved({ turns: 19, blocks: 12 });
+    fill.windowMoved({ turns: 19, blocks: 25 });
     fill.laidOut(fit, load);
-    expect(load).toHaveBeenCalledTimes(3);
+    expect(load).toHaveBeenCalledTimes(OPENING_PARTS + 1);
   });
 
   it('does not fill when hidden, and stops once the thread overflows or the reader pulls', () => {

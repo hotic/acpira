@@ -217,6 +217,29 @@ function StaticProse({ text, className }: { text: string; className: string }) {
   const root = useRef<HTMLDivElement>(null);
   const restore = useRef<(() => void) | undefined>(undefined);
   const capture = useContext(StaticProseScrollContext);
+  const hasHiddenSlices = state.slices[0]!.start > 0;
+  // Register before parent layout effects (useLinkJump) so an initial-mount excerpt jump never misses the listener
+  useLayoutEffect(() => {
+    const block = root.current;
+    if (!hasHiddenSlices || !block) return;
+    const expandAll = () => {
+      setState(cur => {
+        const head = cur.slices[0];
+        if (!head || head.start <= 0) return cur;
+        const prepended: { start: number; text: string }[] = [];
+        let end = head.start;
+        while (end > 0) {
+          const next = staticSlice(cur.text, end);
+          prepended.push(next);
+          end = next.start;
+        }
+        prepended.reverse();
+        return { text: cur.text, slices: [...prepended, ...cur.slices] };
+      });
+    };
+    block.addEventListener('acpira:mount-all', expandAll);
+    return () => { block.removeEventListener('acpira:mount-all', expandAll); };
+  }, [hasHiddenSlices]);
   useEffect(() => {
     const shownStart = state.slices[0]!.start;
     const block = root.current;

@@ -4,6 +4,8 @@
   .acp-shell ::selection { background: color-mix(in srgb, var(--focus) 35%, transparent); }
   /* A quote being commented on keeps its selection paint while focus is in the comment field (chat/QuoteToolbar) */
   ::highlight(acpira-quote) { background: color-mix(in srgb, var(--focus) 35%, transparent); }
+  /* An excerpt jumped to via a session link (chat/linkJump) */
+  ::highlight(acpira-link-target) { background: color-mix(in srgb, var(--focus) 35%, transparent); }
   /* In-conversation search matches and the active match (chat/ChatFind) */
   ::highlight(acpira-find) { background: color-mix(in srgb, var(--warn) 28%, transparent); }
   ::highlight(acpira-find-active) { background: color-mix(in srgb, var(--warn) 62%, transparent); color: var(--fg-strong); }
@@ -73,6 +75,14 @@ html[data-macos-webkit] .acp-shell [data-scrollbar-anim]:is([data-scrolling], [d
 .acp-shell ::-webkit-scrollbar-thumb:active { --scrollbar-thumb: var(--line-strong); --scrollbar-inset: 2px; }
 .acp-shell ::-webkit-scrollbar-track { background-color: transparent; }
 .acp-shell ::-webkit-scrollbar-corner { background-color: transparent; }
+
+/* WKWebView can scroll past the last painted tile even with all rows mounted. A fixed background
+   keeps painting closer to the scroll offset on just these two scrollers. The attachment alone,
+   without an image, has no effect. Keep transparent skins and the native wheel gesture intact. */
+html[data-macos-webkit] .acp-shell :is([data-thread], [data-subagent-thread]) {
+  background-image: linear-gradient(transparent, transparent);
+  background-attachment: fixed;
+}
 
 /* Webview defaults are unlayered: keep these overrides outside Tailwind layers.
    Fenced code inherits its surface; only inline code gets a small background. */

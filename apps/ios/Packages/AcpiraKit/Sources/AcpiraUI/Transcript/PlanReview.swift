@@ -136,9 +136,14 @@ struct PlanExecutor {
   var pick: ModelPick? { control.flatMap { c in value.map { ModelPick(configId: c.id, value: $0) } } }
 }
 
-/// A variant's name inside its family's menu: the effort (Standard for the level-less one), Fast and 1M
+/// A variant's name inside its family's menu: the effort (Standard for the level-less one), speed, Priority and 1M
 func variantName(_ v: ModelVariant) -> String {
   if v.lead != nil { return ModelCatalog.fusionLabel(v) }
-  let parts = [v.effort.isEmpty ? t("composer.standard") : v.effort, v.fast ? "Fast" : "", v.long ? "1M" : ""]
+  let parts = [
+    v.effort.isEmpty ? t("composer.standard") : v.effort,
+    v.ultraFast ? "Ultra Fast" : (v.fast ? "Fast" : ""),
+    v.priority ? "Priority" : "",
+    v.long ? "1M" : "",
+  ]
   return parts.filter { !$0.isEmpty }.joined(separator: " ")
 }

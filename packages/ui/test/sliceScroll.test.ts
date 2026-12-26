@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { captureSliceScroll, clearSelfScroll, markSelfScroll, overriddenBy, peekSelfScroll, pinTranscriptBottom, readerScrolling, resetReaderScroll, restoreSliceScroll } from '../chat/sliceScroll';
+import { captureSliceScroll, clearSelfScroll, markSelfScroll, observeNear, overriddenBy, peekSelfScroll, pinTranscriptBottom, readerScrolling, resetReaderScroll, restoreSliceScroll } from '../chat/sliceScroll';
 
 // Model the browser's rounded scrollHeight separately from its fractional layout and scroll offset.
 function transcript(step: number, bottom: boolean, initialHeight = 1000.25) {
@@ -154,6 +154,49 @@ describe('history slices and the reader\'s own scroll', () => {
     expect(readerScrolling(view.scroller)).toBe(false);
     view.fire('wheel');
     expect(readerScrolling(view.scroller)).toBe(true);
+  });
+
+  it('prefetches only in the direction of fast reader motion and forgets it across sessions', () => {
+    const view = reader();
+    const observers: ((entries: IntersectionObserverEntry[]) => void)[] = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: (entries: IntersectionObserverEntry[]) => void) { observers.push(callback); }
+    });
+    try {
+      const mounted: string[] = [];
+      observeNear(view.scroller, '100% 0px', entries => mounted.push(...entries.map(e => e.target.id)));
+      const [near, ahead] = observers;
+      const entry = (id: string, top: number) => ({
+        target: { id }, isIntersecting: true, boundingClientRect: { top, bottom: top + 100 },
+        rootBounds: { top: -2700, bottom: 3300, height: 6000 },
+      }) as IntersectionObserverEntry;
+      const both = [entry('above', -2600), entry('below', 3100)];
+      const move = (top: number) => {
+        view.wait(16);
+        view.scroller.scrollTop = top;
+        view.fire('scroll');
+        ahead!(both);
+      };
+      move(2000); // A jump without input must not start prefetching.
+      view.fire('wheel');
+      move(2010);
+      move(2020);
+      expect(mounted).toEqual([]);
+      move(2500);
+      move(2000);
+      expect(mounted).toEqual(['below', 'above']);
+      view.wait(200);
+      ahead!(both);
+      view.fire('wheel');
+      move(2100);
+      move(2600);
+      resetReaderScroll(view.scroller);
+      ahead!(both);
+      near!([entry('near', 700)]);
+      expect(mounted).toEqual(['below', 'above', 'below', 'near']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('lets a slice land for a reader stopped at the top of what is mounted', () => {

@@ -22,14 +22,6 @@
   --rail-color: color-mix(in srgb, var(--action-fg) 50%, var(--bg-0));
 }
 
-/* Single-line text ellipsis without allocating a scrollable WebKit RenderLayer per truncated label.
-   Pixel-identical to overflow:hidden in WebKit and Chromium for both LTR and dir=rtl <bdi> paths. */
-@utility truncate {
-  overflow: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* Diffs and terminal output share the same frame. */
 @utility code-output {
   @apply relative min-w-0 overflow-clip rounded-md border border-line bg-code;
@@ -118,6 +110,11 @@
       --fade-top: inherit;
       height: var(--fade-top);
       background: linear-gradient(to bottom, var(--edge-surface), transparent);
+    }
+    &.thread-fade::before {
+      /* Seal the 1-device-pixel seam WKWebView can open at fractional top offsets or zoom. */
+      background: linear-gradient(to bottom, var(--edge-surface) 2px, transparent);
+      box-shadow: 0 -1px 0 var(--edge-surface);
     }
     &::after {
       bottom: 0;
@@ -331,7 +328,11 @@
   /* A stuck prompt card (HistoryMessage) is rounded, so the rows scrolling under it showed through its top corners: its
      frame paints the page's colour behind the card. Keyed on `sticky`, which a share capture strips from its clone; not
      over a skin's backdrop, where a square of opaque page colour would show on the translucent sheet */
-  .acp-shell:not([data-backdrop]) [data-sticky-prompt].sticky { background: var(--bg-0); }
+  .acp-shell:not([data-backdrop]) [data-sticky-prompt].sticky {
+    background: var(--bg-0);
+    /* Bleed 2px upward inside the scroller clip so WKWebView sticky rounding never opens a slit above the card. */
+    box-shadow: 0 -2px 0 var(--bg-0);
+  }
   /* Keep WebKit's row contents in the paint tree: skipped descendants can stay blank while the row's own hover fill
      still paints. This WebKit-only property leaves Chromium's off-screen optimization intact. */
   @supports (-webkit-nbsp-mode: space) {
@@ -581,6 +582,19 @@
   /* A closed fold's head (its trigger) already spans the hit area, and the process fold clips around it: no spread */
   [data-ctx-lit][aria-expanded] { box-shadow: none; }
 
+  /* A floor jumped to via a session link (chat/linkJump.ts): quiet neutral highlight that fades out cleanly */
+  :is([data-link-target], [data-link-fade]) {
+    transition: background-color var(--dur-close) var(--ease-close), box-shadow var(--dur-close) var(--ease-close);
+  }
+  [data-part="agent-message"][data-link-target] {
+    border-radius: var(--r-md);
+    background-color: var(--hover);
+    box-shadow: 0 calc(var(--spacing-gap) * -0.5) 0 0 var(--hover), 0 calc(var(--spacing-gap) * 0.5) 0 0 var(--hover);
+  }
+  [data-part="user-message"][data-link-target] .user-message-card {
+    box-shadow: inset 0 0 0 1px var(--conversation-line-focus);
+  }
+
   /* Model panel's lead / sidekick switch (chat/SidekickPair.tsx). The side being edited grows and spells out its model;
      the other folds to its mark and short level. Width moves through flex-grow and the name's grid track (0fr → 1fr), so
      both ends land on their natural sizes; the side's gap is cancelled while its name is folded */
@@ -671,9 +685,9 @@
    stroke draws with a small pop and the final run time fades in over the ticking one. The resting dash covers every
    lucide Check / X stroke, so the kill switch leaves the whole glyph */
 @layer components {
-  .cmd-outcome path { stroke-dasharray: 24; }
-  .cmd-outcome[data-enter] svg { animation: cmd-pop 420ms cubic-bezier(0.3, 1.5, 0.5, 1) backwards; }
-  .cmd-outcome[data-enter] path { animation: cmd-draw 360ms 60ms cubic-bezier(0.3, 0.7, 0.2, 1) backwards; }
+  .cmd-outcome > svg path { stroke-dasharray: 24; }
+  .cmd-outcome[data-enter] > svg { animation: cmd-pop 420ms cubic-bezier(0.3, 1.5, 0.5, 1) backwards; }
+  .cmd-outcome[data-enter] > svg path { animation: cmd-draw 360ms 60ms cubic-bezier(0.3, 0.7, 0.2, 1) backwards; }
   .cmd-time[data-enter] { animation: cmd-time-in 280ms 100ms ease-out backwards; }
 
   /* Watermarked screenshot card (chat/SharePreview.tsx): two layers, so the reply reads apart from the line naming the

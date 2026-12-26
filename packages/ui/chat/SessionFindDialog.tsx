@@ -152,7 +152,7 @@ export function SessionFindDialog({ sessions, agents, activeId, cwd, categories,
   let optionIndex = 0;
   return <Dialog.Root open modal disablePointerDismissal onOpenChange={open => { if (!open) close(); }}>
     <Dialog.Portal>
-      <Dialog.Popup onScrimClick={close} className="acp-settings absolute inset-0 z-50 flex justify-center bg-scrim p-gap"
+      <Dialog.Popup onScrimClick={close} className="acp-settings absolute inset-0 z-50 flex justify-center bg-dialog-scrim p-gap"
         initialFocus={() => { input.current?.select(); return input.current ?? false; }}
         onKeyDownCapture={e => {
           if (imeKey(e.nativeEvent)) { e.stopPropagation(); return; }
@@ -164,7 +164,7 @@ export function SessionFindDialog({ sessions, agents, activeId, cwd, categories,
           else close();
         }}>
         <div className="session-find-frame pointer-events-none flex min-h-0 w-(--dialog-w) max-w-full flex-col">
-          <section data-session-find data-palette="menu"
+          <section data-session-find data-palette="dialog"
             className="popup-surface @container pointer-events-auto flex max-h-full min-h-0 flex-col overflow-clip rounded-lg border shadow-pop">
             <Dialog.Title className="sr-only">{t('session.search')}</Dialog.Title>
             <div className="session-find-bar flex shrink-0 flex-wrap items-center gap-gap-half border-b border-line py-card-corner pr-card-corner pl-card-pad">

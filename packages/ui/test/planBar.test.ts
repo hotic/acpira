@@ -123,6 +123,26 @@ describe('PlanBar dock visibility', () => {
     expect(dockPlan(turns, true)).toBe(later);
   });
 
+  it('filters malformed plan entries and never leaks null entries into PlanCard', () => {
+    const activeEntry = entry('Keep going', 'in_progress');
+    const mixed: PlanBlock = {
+      type: 'plan',
+      entries: [null as unknown as PlanEntry, activeEntry, { status: 42 } as unknown as PlanEntry],
+    };
+    expect(dockPlan([{ role: 'agent', blocks: [mixed] }], false)).toEqual([activeEntry]);
+    expect(dockPlan([{ role: 'agent', blocks: [mixed] }], true)).toEqual([activeEntry]);
+
+    // A running turn whose plan list contains only corrupt entries must return undefined rather than [null],
+    // while still shadowing any older turn's stale list.
+    const allCorrupt: PlanBlock = { type: 'plan', entries: [null as unknown as PlanEntry] };
+    expect(dockPlan([{ role: 'agent', blocks: [allCorrupt] }], true)).toBeUndefined();
+    expect(dockPlan([
+      { role: 'agent', blocks: [open], stop: 'end_turn', endedAt: 1000 },
+      { role: 'user', text: 'retry' },
+      { role: 'agent', blocks: [allCorrupt] },
+    ], true)).toBeUndefined();
+  });
+
   it('renders the live plan over the thread without shrinking its scroll viewport', () => {
     const thread = shellSource.indexOf('<Thread ');
     const dock = shellSource.indexOf('data-plan-dock');

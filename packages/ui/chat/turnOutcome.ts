@@ -8,14 +8,14 @@ const NO_NOTICES: NoticeBlock[] = [];
 // (claude-agent-acp: "The connection to Claude was lost." with `new_session`, then -32000 Authentication required),
 // so they join the outcome row as detail lines instead of standing as separate warnings with remedies of their own
 export function absorbedNotices(turn: AgentTurn): NoticeBlock[] {
-  if (turn.stop !== 'error' || !turn.error || turn.error.failureId !== undefined) return NO_NOTICES;
-  const found = turn.blocks.filter((b): b is NoticeBlock => b.type === 'notice' && b.severity === 'error');
+  if (turn.stop !== 'error' || !turn.error || turn.error.failureId !== undefined || !Array.isArray(turn.blocks)) return NO_NOTICES;
+  const found = turn.blocks.filter((b): b is NoticeBlock => b?.type === 'notice' && b.severity === 'error');
   return found.length ? found : NO_NOTICES;
 }
 
 // Copy / fork / stats only mean something for a turn that produced something beyond failure notices and goal milestones
 export function hasTurnContent(turn: AgentTurn): boolean {
-  return turn.blocks.some(b => b.type !== 'notice' && b.type !== 'goal');
+  return Array.isArray(turn.blocks) && turn.blocks.some(b => b && b.type !== 'notice' && b.type !== 'goal');
 }
 
 // The stats card follows the content, except for a stop pressed before anything streamed: that turn still took time
@@ -35,7 +35,7 @@ export function showsTurnActions(turn: AgentTurn, canFork: boolean): boolean {
 // nothing else to show. The card already says the plan awaits changes, so that end reads as a normal one: no
 // "stopped" row and no stop glyph on the fold head. A stop pressed by hand leaves the plan as it was, never rejected
 export function revisedPlanEnd(turn: AgentTurn): boolean {
-  return turn.stop === 'cancelled' && turn.blocks.some(b => b.type === 'plan_document' && b.status === 'rejected');
+  return turn.stop === 'cancelled' && Array.isArray(turn.blocks) && turn.blocks.some(b => b?.type === 'plan_document' && b.status === 'rejected');
 }
 
 // An empty ACP completion is a receipt, not proof that a command took effect.

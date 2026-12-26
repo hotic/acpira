@@ -144,7 +144,9 @@ class PlanExecutor(controls: SessionControls, selected: String?, brandOf: (Sessi
         c.options.firstOrNull { it.id == c.value }?.let { tags += ComposerControls.effortLabel(it) }
       }
     }
-    if (variant?.fast == true) tags += "Fast"
+    if (variant?.ultraFast == true) tags += "Ultra Fast"
+    else if (variant?.fast == true) tags += "Fast"
+    if (variant?.priority == true) tags += "Priority"
     if (variant?.long == true) tags += "1M"
     tags.takeIf { it.isNotEmpty() }?.joinToString(" ")
   }
@@ -156,7 +158,11 @@ class PlanExecutor(controls: SessionControls, selected: String?, brandOf: (Sessi
   val pick: ModelPick? get() = control?.let { c -> value?.let { ModelPick(c.id, it) } }
 }
 
-/** A variant's name inside its family's menu: the effort (Standard for the level-less one), Fast and 1M */
+/** A variant's name inside its family's menu: the effort (Standard for the level-less one), speed, Priority and 1M */
 fun variantName(v: ModelVariant): String =
-  listOf(v.effort.ifEmpty { t("composer.standard") }, if (v.fast) "Fast" else "", if (v.long) "1M" else "")
-    .filter { it.isNotEmpty() }.joinToString(" ")
+  listOf(
+    v.effort.ifEmpty { t("composer.standard") },
+    if (v.ultraFast) "Ultra Fast" else if (v.fast) "Fast" else "",
+    if (v.priority) "Priority" else "",
+    if (v.long) "1M" else "",
+  ).filter { it.isNotEmpty() }.joinToString(" ")

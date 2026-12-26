@@ -5,8 +5,8 @@ import { QuietEntranceContext } from '../ui/Row';
 import { hasPinnedDom, RecyclePauseContext, selectionSpans } from './exchangeRecycle';
 import { SkipContext } from './exchangeSkip';
 import { AutoFoldContext } from './autoFold';
-import { chunkItems, itemCalls, itemExact, itemRows, itemSettled, type ItemChunk, type ProcessItem } from './processGroups';
-import { readerScrolling } from './sliceScroll';
+import { chunkItems, itemCalls, itemExact, itemRows, itemSettled, type FoldPart, type ItemChunk, type ProcessItem } from './processGroups';
+import { observeNear, readerScrolling } from './sliceScroll';
 import { scrollerOf } from './tailWindow';
 import { FollowContext } from './useBottomFollow';
 import { flushFrozenIn, isPaneResizing } from '../ui/paneResize';
@@ -47,9 +47,22 @@ function queueSweep(sweep: () => void) {
   }, RECYCLE_IDLE_MS);
 }
 
-// The chunks with rows from the first commit: a window's worth from the start (a fold opens downward from its head)
-// and, with `tail`, from the end as well (a working turn, or a fold that mounts open, is read from its end)
-function firstNear(chunks: ItemChunk[], tail: boolean): Near {
+// A steer or result splits one live process into parts, but the pinned reader sees just one screen
+// across them. Each item takes at least a row. Ignore the cards' own height to err on the safe side.
+export function firstTailPart(parts: readonly FoldPart[]): number {
+  if (!windowed()) return 0;
+  let rows = Math.ceil(window.innerHeight / MIN_ROW_PX);
+  for (let i = parts.length - 1; i > 0; i--) {
+    const part = parts[i]!;
+    if (part.type === 'items') rows -= part.items.length;
+    if (rows <= 0) return i;
+  }
+  return 0;
+}
+
+// A fold opens downward from its head. A restored live tail starts pinned to the end, so its offscreen
+// head can use the same boxes and near observer as the middle of the process.
+function firstNear(chunks: ItemChunk[], tail: boolean, restore?: 'above' | 'tail'): Near {
   const known = new Set(chunks.map(chunk => chunk.id));
   if (!windowed()) return { near: known, known };
   const want = Math.ceil(window.innerHeight / MIN_ROW_PX);
@@ -62,8 +75,8 @@ function firstNear(chunks: ItemChunk[], tail: boolean): Near {
       if (rows >= want) break;
     }
   };
-  take(chunks);
-  if (tail) take([...chunks].reverse());
+  if (!restore) take(chunks);
+  if (tail && restore !== 'above') take([...chunks].reverse());
   return { near, known };
 }
 
@@ -83,11 +96,12 @@ function nextAhead(chunks: ItemChunk[], near: ReadonlySet<string>, measured: Rea
 // around them shows them; a closed one that stays mounted (a working turn's) gains no rows ahead. `growing`: the turn is
 // still adding rows to the end of these items (the working turn's last part; a steered prompt closes the part before it).
 // A chunk with a call still running keeps changing too, in any part
-export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, growing, continuing, renderRows }: {
+export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, growing, restore, continuing, renderRows }: {
   items: ProcessItem[];
   open: boolean;
   tail: boolean;
   growing: boolean;
+  restore?: 'above' | 'tail';
   continuing?: string;
   renderRows: ComponentType<{ items: ProcessItem[]; continuing?: string }>;
 }) {
@@ -101,7 +115,7 @@ export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, gr
   const folds = useContext(AutoFoldContext);
   const follow = useContext(FollowContext);
   const pause = useContext(RecyclePauseContext);
-  const [state, setState] = useState(() => firstNear(chunks, tail));
+  const [state, setState] = useState(() => firstNear(chunks, tail, restore));
   // A chunk the process grew by has its rows when the one before it does: the reader is at that end
   if (chunks.some(chunk => !state.known.has(chunk.id))) {
     const near = new Set(state.near);
@@ -121,7 +135,7 @@ export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, gr
     mountedEls: new Map<string, HTMLElement>(),
     outside: new Set<string>(),
   }));
-  const observer = useRef<IntersectionObserver | null>(null);
+  const observer = useRef<ReturnType<typeof observeNear> | null>(null);
   const farObserver = useRef<IntersectionObserver | null>(null);
   const scroller = useRef<HTMLElement | undefined>(undefined);
   const liveFlags = useRef({ pause, open });
@@ -208,9 +222,7 @@ export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, gr
   const watch = useCallback((el: HTMLElement | null) => {
     if (!el) return;
     scroller.current ??= scrollerOf(el);
-    // Listening from here on, so a wheel turned before the first chunk mounts ahead holds it too
-    if (scroller.current) readerScrolling(scroller.current);
-    const io = observer.current ??= new IntersectionObserver(entries => {
+    const io = observer.current ??= observeNear(scroller.current ?? null, NEAR, entries => {
       const came: string[] = [];
       let needsRewrap = false;
       for (const entry of entries) {
@@ -225,7 +237,7 @@ export const ProcessChunks = memo(function ProcessChunks({ items, open, tail, gr
       // programmatic scroll back to the old reading position.
       if (needsRewrap) follow?.rewrap();
       setState(current => ({ ...current, near: new Set([...current.near, ...came]) }));
-    }, { root: scroller.current ?? null, rootMargin: NEAR });
+    });
     io.observe(el);
     return () => io.unobserve(el);
   }, [follow, store]);

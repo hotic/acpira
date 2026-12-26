@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -346,8 +347,8 @@ private fun RowScope.SessionToolTarget(block: ToolCallBlock) {
 }
 
 /**
- * Commands end with ✓ / ✗ and their run time; other rows show their diff stat; a background task its state. A running
- * command the session can stop on its own leads with Stop
+ * Commands end with ✓ / ✗ (or Stop while one runs) and their run time; other rows show their diff stat; a background
+ * task its state
  */
 @Composable
 internal fun RowScope.ToolTrailing(block: ToolCallBlock, execute: Boolean) {
@@ -357,13 +358,15 @@ internal fun RowScope.ToolTrailing(block: ToolCallBlock, execute: Boolean) {
     (execute || mcp) && task != null -> TaskTag(task)
     execute || mcp -> {
       val stop = LocalChatHandlers.current?.stopCommand
-      if (execute && stop != null && LocalCanStopCommands.current && commandStoppable(block)) CommandStop(block.id, stop)
+      val stopId = block.id.takeIf { execute && stop != null && LocalCanStopCommands.current && commandStoppable(block) }
       val start = block.startedAt
       val end = block.endedAt
       CommandOutcome(
         block.status,
         if (start != null && end != null) commandDuration(end - start) else null,
         if (block.status == ToolStatus.in_progress && block.observation != "unknown") start else null,
+        stopId = stopId,
+        onStop = if (stopId != null && stop != null) ({ stop(stopId) }) else null,
       )
     }
     else -> {
@@ -390,14 +393,24 @@ internal fun commandStoppable(block: ToolCallBlock): Boolean =
     block.targetMono == true && block.verbKey == null && !block.target.isNullOrBlank()
 
 /**
- * Stop on a running command's row, the same square as a background task's: ends that command's process and the turn
- * goes on. Gone once tapped, so a second tap has nothing to land on while the process dies
+ * Stop on a running command's row, centred on the outcome glyph's slot: ends that command's process and the turn
+ * goes on
  */
 @Composable
-private fun CommandStop(id: String, stop: (String) -> Unit) {
-  var asked by remember(id) { mutableStateOf(false) }
-  if (asked) return
-  StopSquare(t("command.stop"), "command.stop") { asked = true; stop(id) }
+private fun CommandStopSlot(onClick: () -> Unit) {
+  val haptics = LocalHapticFeedback.current
+  Box(
+    Modifier
+      .size(WebMetrics.chevron)
+      .requiredSize(WebMetrics.ctlSm)
+      .clip(CircleShape)
+      .clickable { haptics.play(Haptic.Stop); onClick() }
+      .semantics { contentDescription = t("command.stop"); role = Role.Button }
+      .testTag("command.stop"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Glyph("square", Palette.fg2, WebMetrics.chevron, IconStroke.icon)
+  }
 }
 
 /** The small stop square of a process row, as the webview's sm button with a size-3 glyph: the button's box overhangs
@@ -465,13 +478,21 @@ private const val OUTCOME_DAMPING = 0.7f
 private val OUTCOME_STIFFNESS = (2 * Math.PI / (RowMotion.outcomeDraw / 1000.0)).let { (it * it).toFloat() }
 
 /**
- * CommandOutcome.tsx: a command's ✓ / ✗ in a slot held while it runs, so its arrival moves nothing on the row, then
- * its run time (a live command ticks whole seconds; a finished one reads its timestamps). A command that ends on screen
- * draws its glyph with a small pop and fades its final time in; one already ended when the row was composed stays still
+ * CommandOutcome.tsx: a command's ✓ / ✗ in a slot held while it runs (or occupied by its Stop square), so its arrival
+ * moves nothing on the row, then its run time (a live command ticks whole seconds; a finished one reads its timestamps).
+ * A command that ends on screen draws its glyph with a small pop and fades its final time in; one already ended when the
+ * row was composed stays still
  */
 @Composable
-internal fun RowScope.CommandOutcome(status: ToolStatus, duration: String?, since: Double?) {
+internal fun RowScope.CommandOutcome(
+  status: ToolStatus,
+  duration: String?,
+  since: Double?,
+  stopId: String? = null,
+  onStop: (() -> Unit)? = null,
+) {
   val done = status == ToolStatus.completed || status == ToolStatus.failed
+  var stopAsked by remember(stopId) { mutableStateOf(false) }
   val motion = LocalMotion.current
   val live = remember { mutableStateOf(!done) }
   val draw = remember { Animatable(1f) }
@@ -492,14 +513,18 @@ internal fun RowScope.CommandOutcome(status: ToolStatus, duration: String?, sinc
   val ok = status == ToolStatus.completed
   val ink = if (ok) Palette.ok else Palette.danger
   val paths = remember(ok) { IconStore.lucidePaths(context, if (ok) "check" else "x").orEmpty() }
-  Canvas(
-    Modifier.size(WebMetrics.chevron).graphicsLayer {
-      val s = RowMotion.outcomePopFrom + (1 - RowMotion.outcomePopFrom) * draw.value
-      scaleX = s
-      scaleY = s
-    },
-  ) {
-    if (done) drawTrimmed(paths, draw.value.coerceIn(0f, 1f), ink, IconStroke.outcome)
+  if (!done && stopId != null && onStop != null && !stopAsked) {
+    CommandStopSlot { stopAsked = true; onStop() }
+  } else {
+    Canvas(
+      Modifier.size(WebMetrics.chevron).graphicsLayer {
+        val s = RowMotion.outcomePopFrom + (1 - RowMotion.outcomePopFrom) * draw.value
+        scaleX = s
+        scaleY = s
+      },
+    ) {
+      if (done) drawTrimmed(paths, draw.value.coerceIn(0f, 1f), ink, IconStroke.outcome)
+    }
   }
   // The slot keeps at least the width of the widest time below a minute, so the ticking whole seconds turning into
   // the final tenths never shift the command beside them

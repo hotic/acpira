@@ -1,6 +1,7 @@
 import { memo, useMemo } from 'react';
 import { usePluginPieces } from '../pluginSlots';
 import { PieceFrame, versionKey } from './Pieces';
+import { SectionBoundary } from '../ui/SectionBoundary';
 import type { FrameState } from './SandboxFrame';
 import { backdropsShown } from './skin';
 
@@ -15,7 +16,11 @@ export const ComposerAbove = memo(function ComposerAbove({ running, waiting }: {
   if (!backdropsShown || !pieces.length) return null;
   return (
     <div data-plugin-above aria-hidden="true">
-      <div>{pieces.map(p => <PieceFrame key={versionKey(p)} piece={p} state={state} hidden />)}</div>
+      <div>{pieces.map(p => (
+        <SectionBoundary key={versionKey(p)} name="plugin-piece" resetKey={versionKey(p)} silent>
+          <PieceFrame piece={p} state={state} hidden />
+        </SectionBoundary>
+      ))}</div>
     </div>
   );
 });

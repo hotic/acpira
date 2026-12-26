@@ -55,6 +55,7 @@ import cc.hotic.acpira.logic.displayTurn
 import cc.hotic.acpira.logic.hasTurnContent
 import cc.hotic.acpira.logic.modelLabel
 import cc.hotic.acpira.logic.hasLiveBranchRoot
+import cc.hotic.acpira.logic.observedBlock
 import cc.hotic.acpira.logic.showsTurnActions
 import cc.hotic.acpira.logic.turnStatsContent
 import cc.hotic.acpira.model.SessionControls
@@ -440,15 +441,6 @@ private fun sectionTurn(turn: AgentTurn, section: PlanSection, first: Boolean, l
  * "Working"
  */
 val LocalLiveStage = androidx.compose.runtime.compositionLocalOf<String?> { null }
-
-/**
- * A call whose observation was lost must not pass for running work (ToolCall.tsx): it shows settled, so nothing
- * shimmers or ticks, and `toolVerb` says its result is unconfirmed
- */
-private fun observedBlock(block: AgentBlock): AgentBlock =
-  if (block is ToolCallBlock && block.observation == "unknown" && (block.status == ToolStatus.pending || block.status == ToolStatus.in_progress)) {
-    block.copy(status = ToolStatus.cancelled)
-  } else block
 
 /** Marks every entrance identity of [turn] as entered (EntranceLedger.seed) */
 private fun seedEntrances(turn: AgentTurn, process: List<AgentBlock>, scope: String) {

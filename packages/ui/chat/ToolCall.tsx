@@ -121,7 +121,7 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
       size="sm"
       aria-label={t('command.stop')}
       title={t('command.stop')}
-      className="-mr-1 [&_svg]:size-3"
+      className="[&_svg]:size-3"
       onClick={e => { e.stopPropagation(); setCommandStopped(true); stopCommand(block.id); }}
     >
       <Square strokeWidth={1.5} />
@@ -147,8 +147,7 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
         {toolLine === 'rich' && block.meta && <span>{block.meta}</span>}
         {taskTag}
         {taskStop}
-        {commandStop}
-        <CommandOutcome status={block.status} duration={duration} glyph={!task} />
+        <CommandOutcome status={block.status} duration={duration} glyph={!task} stop={commandStop} />
       </>
     : toolLine === 'rich'
       ? <>
