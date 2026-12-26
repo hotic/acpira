@@ -23,6 +23,7 @@ pub enum TitleDoubleClick {
 pub type Log = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Target rect of the host window's clamped floating side-chat pane, in host viewport CSS pixels.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only macOS reads viewport geometry for native glides"))]
 #[derive(Clone, Copy, Debug)]
 pub struct DockTargetRect {
   pub x: f64,
