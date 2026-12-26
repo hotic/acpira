@@ -1,6 +1,6 @@
 # Protocol gotchas
 
-Cross-agent ACP behaviour the host depends on and its invariants; trust it over the spec. Single-CLI wire facts: `agent-quirks.md` (plus `-claude` / `-codex` / `-devin`); verified / source / unverified matrix: `docs/acp-agents-compat.md`.
+Observed ACP behaviour outranks the spec. See `agent-quirks.md` for CLI details and `docs/acp-agents-compat.md` for verification status.
 
 ## Edits and retries
 
@@ -30,11 +30,11 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 ## Permissions
 
-- Requests usually carry only `toolCall.title`; take the verb from the tool call. `_meta.permission` / `_meta.jetbrains.air.permission` v1 (codex / claude) override card text and `defaultToNo`; `rawInput.description` is the model's argument, never shown.
-- Full-access auto-approves: synthesized host approval (Grok `yolo`, Antigravity full) prefers `allow_always`; native bypass modes prefer one `allow_once`, so bypass-immune CLI safety asks write no lasting rules.
-- Quick choices use the first `allow_once` / `reject_once` by kind. Several `allow_once` without `allow_always` are equal answers (Antigravity questions), so yolo never picks; Codex's two under an `allow_always` form a ladder.
-- Under the built-in antigravity id, an `interaction_*` request with empty `rawInput` becomes a single-choice question (`Vendor::question_permission`); skip or withdrawal answers `cancelled`. Questions never ride yolo; plan-approval support does not imply question support.
-- Engine remote-tool cards and FX's session-allow option for the same project MCP tool share one grant in the owning live session or summoned thread. Explicit clicks record it, full-access auto-answers never do; read-only modes and hooks still win.
+- Requests often carry only `toolCall.title`. Get the verb from the tool call. Codex / Claude `_meta.permission` or `_meta.jetbrains.air.permission` v1 override card text and `defaultToNo`. Hide model-supplied `rawInput.description`.
+- Host full access (Grok `yolo`, Antigravity full) prefers `allow_always`. Native bypass prefers `allow_once` so residual CLI safety checks create no lasting rule.
+- Quick choices take the first `allow_once` / `reject_once` by kind. Multiple `allow_once` without `allow_always` are peer answers, so yolo abstains. Codex's pair under `allow_always` forms a ladder.
+- For built-in Antigravity, `interaction_*` with empty `rawInput` asks a single-choice question (`Vendor::question_permission`). Skip or withdrawal returns `cancelled`. Questions bypass yolo and require separate support from plans.
+- Remote-tool cards and FX share explicit session grants per project MCP tool and owning live session or summoned thread. Auto-answers never grant persistence. Read-only modes and hooks still win.
 
 ## Controls
 
@@ -59,9 +59,11 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 ## Workspace hooks
 
-- `.agents/hooks.json` gates all CLIs; Claude-style verdicts, other failures warn (`hooks/run.rs`). Unknown keys warn and skip; unreadable/malformed files or invalid known fields invalidate the config. Maintain `hooks::GUIDE` with its parser.
-- Context files accompany the native peer’s first prompt, including forks and rebuilds. Script blocks precede scoring; rules reserve batch slots before skills. Only acceptance consumes once/revision marks. Slash commands stay bare; suggestions do not prove loading or cache reuse.
-- Detached turns gate; active children defer it. Queue and lease hold through correction. Command spans can capture concurrent edits, later read-only spans miss background writes, and a stopped span without another prompt stays unaudited (`acp/session/hooks.rs`).
+- All CLIs share `HookPoint` for `beforePrompt`, `beforeEdit`, `beforePermission`, `beforeRelay`, `afterRelay`, `afterTurn` and `beforeCompact`. Command keys and `decisions[].on` accept the same aliases. Keep `hooks::GUIDE` in sync.
+- Run workspace then plugin commands, batch eligible rules in one decision-model call, then run resident handlers (`plugins.md`). A block skips later stages. Scoring failure preserves script verdicts. Edit audits have no runtime hook. Permission hooks cannot approve.
+- In `.agents/hooks.json`, warn on unknown keys and skip rules with unknown fields. Unreadable files, malformed JSON, invalid known fields or duplicate command aliases invalidate the config. Scripts use Claude-style verdicts. Other failures warn (`hooks/run.rs`).
+- Context files ride the peer's first prompt, including forks and rebuilds. Rules reserve batch slots before skills. Only acceptance consumes once/revision marks. Slash commands stay bare. Suggestions prove neither loading nor cache reuse.
+- Detached turns gate once children settle. Hold queue and lease through correction. Command spans can capture concurrent edits, later read-only spans miss background writes, and stopped spans need another prompt for audit (`acp/session/hooks.rs`).
 
 ## Scope and deletion
 
@@ -82,14 +84,13 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 ## Compaction and context usage
 
-- ACP has no compact request, so auto-compaction sends the advertised `/compact` at a turn boundary (Droid's native fallback: `agent-quirks.md`); it never resizes the window or interrupts a prompt. Settings ride `_meta["acpira/compaction"]` per `session/prompt` for the built-in agent, which compacts inside the turn.
-- `compactAtTokens` 0 is the model's own window (TS, Rust, Swift share the sentinel): the host compacts near the session's reported `size`, never while no size is known.
-- `usage_update` replaces the snapshot (Grok: polled `_x.ai/session/info`). Kimi 0.41.0 sends usage after acknowledging the prompt: auto-compaction holds the turn briefly for it.
-- A missing usage report never takes a transcript estimate (history still holds what the CLI compacted). A completed `/compact` with no new snapshot and no `Tokens after` (Devin) marks usage stale (`compactedFrom`).
-- Background compaction: Devin 3000.6.14 and Kimi 0.41.0 acknowledge `/compact` before it finishes; the queue holds to completion (`acp/session/compaction.rs`). Releasing on the RPC response cancels Devin's or loses Kimi's reply. Grok 1.0.18 waits inside the request.
-- Advertising `clientCapabilities.session.compaction` moves claude-agent-acp / codex-acp to structured `compaction_update`. Prose adapters (devin / kimi / pi) match exact whole-chunk sentences in `compaction_text.rs`; add new ones with the version seen.
-- The ring's split (`shared/context.ts`): the built-in agent (`_meta["acpira/context"]`) answers from its last request, or restored history before the first call after a reopen. Every other agent, and any session without a live process, gets `context_estimate.rs`: the transcript after the last finished compaction scaled into the agent's figure (it can hold more than was sent), the rest one unsplit `agent` part.
-- Reported windows are what the CLI says, not the model's limits.
+- ACP lacks a compact request. Host auto-compaction sends advertised `/compact` between turns without resizing the window (Droid fallback in `agent-quirks.md`). The built-in agent compacts mid-turn using `_meta["acpira/compaction"]` on each `session/prompt`.
+- TS, Rust and Swift share `compactAtTokens` 0. Compact near the CLI's reported `size`, which may differ from model limits. Wait if unknown.
+- `usage_update` replaces usage (Grok polls `_x.ai/session/info`). Wait briefly for Kimi 0.41.0 usage after prompt acknowledgement.
+- Never infer usage from history that still includes compacted text. After `/compact`, missing both a fresh snapshot and Devin's `Tokens after` marks usage stale (`compactedFrom`).
+- Hold the queue until compaction finishes (`acp/session/compaction.rs`). Releasing on early RPC acknowledgement cancels Devin 3000.6.14 compaction or loses Kimi 0.41.0's reply. Grok 1.0.18 waits in the request.
+- `clientCapabilities.session.compaction` enables `compaction_update` on claude-agent-acp / codex-acp. For Devin / Kimi / Pi, match whole-chunk sentences exactly in `compaction_text.rs` and record the version.
+- For the context ring (`shared/context.ts`), live built-in `_meta["acpira/context"]` uses the last request or restored history before the first call. Otherwise `context_estimate.rs` scales post-compaction history to reported usage (history can exceed what was sent), leaving one `agent` remainder.
 
 ## Questions
 

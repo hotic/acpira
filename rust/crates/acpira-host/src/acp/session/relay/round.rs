@@ -9,11 +9,11 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 
 use acpira_shared::subagents::RelayMode;
-use acpira_shared::transcript::Draft;
+use acpira_shared::transcript::{Draft, SessionStatus};
 
 use super::controls::{current_mode, relay_approval, relay_controls, relay_mode, running_controls, sidekick_unbound, stuck_in_bypass};
 use super::steer::GuidanceRx;
-use super::texts::{change_note, compose_brief, round_edits, short, wake_text};
+use super::texts::{BriefExtras, change_note, compose_brief_with, round_edits, short, wake_text};
 use super::{HostRun, MAX_WAKES, NOTE_FILES, Owed, PACK_NAME, RelayHandlers, RelayProc, Round, Starting, next_relay_proc_id, route_key};
 use crate::acp::session::attachments::{prepare_prompt, prompt_caps_of};
 use crate::acp::session::turn_usage::prompt_usage_of;
@@ -59,14 +59,15 @@ impl AcpSession {
     self.core.lock().relays.follow_ups.remove(&r.thread);
     // The work tree before the prompt: a round that runs commands is told what changed meanwhile, not only what its
     // edit rows name. Both snapshot and handoff pack abort immediately on cancel so a stop never waits on git work
-    let watch = [PathBuf::from(self.hook_folder())];
+    let folder = [PathBuf::from(self.hook_folder())];
+    let watch = r.hooks.as_ref().map_or(folder.as_slice(), |cfg| cfg.watch.as_slice());
     let (host, before) = tokio::select! {
       biased;
       _ = r.cancel.cancelled() => return Ok("cancelled".into()),
       res = async {
         let host = self.hook_host().await;
         let before = match &host {
-          Some(h) if h.in_work_tree(&watch[0]).await => Some(h.snapshot(&watch).await),
+          Some(h) if watch.len() > 1 || h.in_work_tree(&watch[0]).await => Some(h.snapshot(watch).await),
           _ => None,
         };
         (host, before)
@@ -83,23 +84,59 @@ impl AcpSession {
     if let Some(n) = handed {
       self.core.lock().relays.notes.entry(r.node.clone()).or_default().push(n);
     }
-    let end = self.relay_prompt(&proc, &sid, r, blocks, input).await;
-    let end = match end {
-      Ok(stop) => self.relay_follow_ups(&proc, &sid, r, stop).await,
-      Err(e) => Err(e),
+    let max_rounds = r.hooks.as_ref().map_or(2, |cfg| cfg.relay_rounds);
+    let mut gate_round = 0;
+    let (mut blocks, mut input) = (blocks, input);
+    let (end, note) = loop {
+      let end = match self.relay_prompt(&proc, &sid, r, blocks, input).await {
+        Ok(stop) => self.relay_follow_ups(&proc, &sid, r, stop).await,
+        Err(e) => Err(e),
+      };
+      // A stopped or failed attempt can still have written files. Keep the original baseline across corrections.
+      let (edits, anywhere) = round_edits(self.core.lock().tree.relay_turns(&r.node).unwrap_or(&[]));
+      let changed = match (&host, &before) {
+        (Some(h), Some(b)) if anywhere => Some(h.changes(watch, b).await.1),
+        (_, Some(_)) => Some(vec![]),
+        _ => None,
+      };
+      let clean = edits.is_empty() && changed.as_ref().is_none_or(|c| c.is_empty());
+      let note = (r.mode != RelayMode::Consult || !clean).then(|| change_note(&self.cwd, &edits, anywhere, changed.as_deref()));
+      let Ok(stop) = &end else { break (end, note) };
+      let stopped = |c: &Core| {
+        r.cancel.is_cancelled() || c.relays.closed || c.status == SessionStatus::Closed
+          || c.tree.relay_cancel_requested(&r.node) || c.tree.is_terminal_node(&r.node)
+      };
+      if stop != "end_turn" || stopped(&self.core.lock()) {
+        break (end, note);
+      }
+      let gate = tokio::select! {
+        biased;
+        _ = r.cancel.cancelled() => break (Ok("cancelled".into()), note),
+        gate = self.relay_after(r, host.as_ref(), gate_round, stop, &edits, changed.as_deref().unwrap_or_default()) => gate,
+      };
+      let mut c = self.core.lock();
+      if stopped(&c) {
+        break (Ok("cancelled".into()), note);
+      }
+      if gate.reasons.is_empty() {
+        if !gate.notes.is_empty() {
+          c.relays.notes.entry(r.node.clone()).or_default().extend(gate.notes);
+        }
+        break (end, note);
+      }
+      let reasons = gate.reasons.join("\n\n");
+      if gate_round >= max_rounds {
+        let warning = format!("Warning: afterRelay still blocked after {gate_round} correction(s): {reasons}");
+        c.relays.notes.entry(r.node.clone()).or_default().push(warning);
+        break (end, note);
+      }
+      gate_round += 1;
+      let text = format!("The afterRelay check requested a correction. Address these findings within the original scope and reply again.\n\n{reasons}");
+      c.tree.relay_follow_up(&r.node, &text);
+      input = c.relays.open_input(&r.node);
+      blocks = vec![json!({ "type": "text", "text": text })];
+      self.touch(&mut c);
     };
-    let (edits, anywhere) = round_edits(self.core.lock().tree.relay_turns(&r.node).unwrap_or(&[]));
-    let changed = match &before {
-      Some(b) if anywhere => match &host {
-        Some(h) => Some(h.changes(&watch, b).await.1),
-        None => Some(vec![]),
-      },
-      Some(_) => Some(vec![]),
-      None => None,
-    };
-    // A read-only round is told about only when it did change something
-    let clean = edits.is_empty() && changed.as_ref().is_none_or(|c| c.is_empty());
-    let note = (r.mode != RelayMode::Consult || !clean).then(|| change_note(&self.cwd, &edits, anywhere, changed.as_deref()));
     // Whatever this thread sent off and has not had by now goes unread: its round is over
     let mut c = self.core.lock();
     if let Some(note) = note {
@@ -157,8 +194,9 @@ impl AcpSession {
   /// when there was nothing to hand over, or the pack had to be cut down to fit
   async fn relay_blocks(&self, r: &Round, proc: &AgentProcess) -> (Vec<Value>, Option<String>) {
     let prompts = self.prompts();
+    let extras = BriefExtras { extra_context: &r.extra_context, review_frame: r.review_frame };
     let plain = |handover: Option<&str>| {
-      vec![json!({ "type": "text", "text": compose_brief(&r.prompt, &r.persona, r.mode, handover, r.user_request.as_ref(), &prompts) })]
+      vec![json!({ "type": "text", "text": compose_brief_with(&r.prompt, &r.persona, r.mode, handover, r.user_request.as_ref(), &extras, &prompts) })]
     };
     let Some(h) = &r.handoff else { return (plain(None), None) };
     let told = self.core.lock().relays.packs.get(&r.thread).cloned();
@@ -192,7 +230,7 @@ impl AcpSession {
     let def = self.deps.registry.try_get(&r.persona.agent).cloned().unwrap_or_default();
     let caps = prompt_caps_of(Some(&proc.init), &def);
     let draft = Draft::Text { name: PACK_NAME.into(), text: pack.text.clone(), context: None };
-    let brief = compose_brief(&r.prompt, &r.persona, r.mode, Some(&prompts.text("relay/pack", acpira_agent::prompt::BASE)), r.user_request.as_ref(), &prompts);
+    let brief = compose_brief_with(&r.prompt, &r.persona, r.mode, Some(&prompts.text("relay/pack", acpira_agent::prompt::BASE)), r.user_request.as_ref(), &extras, &prompts);
     let files = self.file_reader(Some(std::slice::from_ref(&draft))).await;
     let prepared = prepare_prompt(&self.id, &brief, &[draft], &self.deps.blobs, &files, Some(caps)).await;
     let cut = match pack.level {
@@ -209,7 +247,8 @@ impl AcpSession {
   /// automatic message opens the next turn of its transcript; at most `MAX_WAKES` follow-ups, then the last answer is
   /// the round's reply
   async fn relay_follow_ups(&self, proc: &AgentProcess, sid: &str, r: &Round, mut stop: String) -> Result<String> {
-    let mut sent = 0;
+    // Corrections keep the round's existing nested delivery budget and cohort numbering.
+    let mut sent = self.core.lock().relays.follow_ups.get(&r.thread).copied().unwrap_or(0);
     loop {
       if stop == "cancelled" {
         return Ok(stop);
@@ -220,7 +259,7 @@ impl AcpSession {
       };
       let text = {
         let mut c = self.core.lock();
-        if c.relays.closed || c.tree.relay_cancel_requested(&r.node) || !c.relays.owes(&r.thread) || sent >= MAX_WAKES {
+        if c.relays.closed || c.tree.relay_cancel_requested(&r.node) || !c.relays.owes(&r.thread) || sent >= MAX_WAKES as usize {
           return Ok(stop);
         }
         let nodes = c.relays.deliverable(Some(&r.thread));
@@ -245,7 +284,7 @@ impl AcpSession {
           c.relays.told.extend(asks.iter().map(|(_, b)| b.clone()));
           let text = wake_text(&c, Some(&r.thread), &nodes, &asks.into_iter().map(|(n, _)| n).collect::<Vec<_>>());
           sent += 1;
-          c.relays.follow_ups.insert(r.thread.clone(), sent as usize);
+          c.relays.follow_ups.insert(r.thread.clone(), sent);
           c.tree.relay_follow_up(&r.node, &text);
           self.touch(&mut c);
           Some(text)

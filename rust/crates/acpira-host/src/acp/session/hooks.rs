@@ -30,7 +30,7 @@ use crate::acp::transport::rpc::BoxFuture;
 use crate::hooks::host::HookHost;
 use crate::hooks::snapshot::Snapshot;
 use crate::hooks::run::{PromptVerdict, Verdict};
-use crate::hooks::{CONTEXT_MAX_BYTES, Hook, HooksConfig};
+use crate::hooks::{CONTEXT_MAX_BYTES, Hook, HookPoint, HooksConfig};
 use crate::i18n::{t, tp};
 use crate::platform::file_url::{path_to_file_url, posix_path_to_file_url};
 use crate::util::{now_ms, random_uuid};
@@ -156,11 +156,18 @@ struct GateJob {
 }
 
 /// The Claude Code tool name a payload carries for an edit of this kind
-fn tool_name(kind: ToolKind) -> &'static str {
+pub(super) fn tool_name(kind: ToolKind) -> &'static str {
   match kind {
     ToolKind::Delete => "Delete",
     ToolKind::Move => "Move",
-    _ => "Edit",
+    ToolKind::Edit => "Edit",
+    ToolKind::Read => "Read",
+    ToolKind::Search => "Search",
+    ToolKind::Execute => "Execute",
+    ToolKind::Think => "Think",
+    ToolKind::Fetch => "Fetch",
+    ToolKind::SwitchMode => "SwitchMode",
+    ToolKind::Other => "Other",
   }
 }
 
@@ -269,7 +276,7 @@ fn push_notice(c: &mut Core, block: AgentBlock) {
   }
 }
 
-fn path_text(p: &Path) -> String {
+pub(super) fn path_text(p: &Path) -> String {
   p.to_string_lossy().into_owned()
 }
 
@@ -285,7 +292,7 @@ impl AcpSession {
 
   /// Run a hook of `src`, one of `cfg`'s sources: a plugin's in its frozen copy with its folders added, the project's
   /// where the project's hooks run
-  async fn run_source(&self, host: &HookHost, cfg: &HooksConfig, src: &HooksConfig, hook: &Hook, payload: &Value) -> Verdict {
+  pub(super) async fn run_source(&self, host: &HookHost, cfg: &HooksConfig, src: &HooksConfig, hook: &Hook, payload: &Value) -> Verdict {
     let mut env = self.hook_env();
     match &src.plugin {
       Some(p) => {
@@ -297,7 +304,7 @@ impl AcpSession {
   }
 
   /// `run_source` for `beforePrompt`
-  async fn run_prompt_source(&self, host: &HookHost, cfg: &HooksConfig, src: &HooksConfig, hook: &Hook, payload: &Value) -> PromptVerdict {
+  pub(super) async fn run_prompt_source(&self, host: &HookHost, cfg: &HooksConfig, src: &HooksConfig, hook: &Hook, payload: &Value) -> PromptVerdict {
     let mut env = self.hook_env();
     match &src.plugin {
       Some(p) => {
@@ -346,7 +353,7 @@ impl AcpSession {
   }
 
   /// The project's hooks, read again (an edited file applies from the next turn); a broken file is reported once
-  async fn load_hooks(&self, host: &HookHost) -> Option<Arc<HooksConfig>> {
+  pub(super) async fn load_hooks(&self, host: &HookHost) -> Option<Arc<HooksConfig>> {
     let project = self.load_project_hooks(host).await;
     self.with_plugin_hooks(host, project).map(Arc::new)
   }
@@ -399,7 +406,11 @@ impl AcpSession {
     let cfg = match &host {
       Some(h) => self.load_hooks(h).await,
       None => None,
-    };
+    }.or_else(|| self.has_runtime_point(HookPoint::TurnAfter).then(|| {
+      let folder = self.hook_folder();
+      let root = if matches!(host, Some(HookHost::Local)) { crate::shared_config::project_root(&folder) } else { None };
+      Arc::new(HooksConfig::empty(&root.unwrap_or_else(|| PathBuf::from(folder))))
+    }));
     // The first prompt this peer sees: a fork's history still owed, or a native session no prompt reached yet (a new
     // session, an edit's rebuilt one), whatever the transcript already holds
     let first_of = |c: &Core| origin == Origin::User && (c.lineage.history_pending || c.unprompted);
@@ -447,6 +458,14 @@ impl AcpSession {
     let (mut routed, context) = self.decision_before(origin, text, cfg.as_deref()).await?;
     tail.extend(context);
     let mut plugins = self.plugin_prompt(origin, text, attachments, first, &mut tail).await?;
+    if origin == Origin::User && !plugins.dropped && plugins.redirect.is_none() {
+      let wire = plugins.text.as_deref().unwrap_or(text);
+      if super::compaction::is_compact_command(wire) {
+        let args = wire.trim().strip_prefix("/compact").unwrap_or_default().trim();
+        let cmd = self.manual_compact_command(args, host.as_ref().zip(cfg.as_deref())).await?;
+        if cmd != wire { plugins.text = Some(cmd); }
+      }
+    }
     let rewritten_command = plugins.text.as_deref().and_then(command_name).is_some();
     if rewritten_command {
       tail.clear();
@@ -493,14 +512,14 @@ impl AcpSession {
     };
     let Some(cfg) = cfg else { return Ok(TurnContext { lead: sidekick, tail, plugins, routed }) };
     if fresh
-      && cfg.needs_snapshot()
+      && (cfg.needs_snapshot() || self.has_runtime_point(HookPoint::TurnAfter))
       && let Some(h) = host.as_ref()
     {
       let snap = h.snapshot(&cfg.watch).await;
       self.core.lock().hooks.before = Some(snap);
     }
     let mut lead = match (&host, first) {
-      (Some(h), true) if !rewritten_command => self.context_blocks(h, &cfg).await,
+      (Some(h), true) if !rewritten_command && !super::compaction::is_compact_command(text) => self.context_blocks(h, &cfg).await,
       _ => vec![],
     };
     lead.extend(sidekick);
@@ -573,7 +592,8 @@ impl AcpSession {
       None => self.load_hooks(&host).await?,
     };
     let hooks: Vec<(&HooksConfig, &Hook)> = cfg.sources().filter_map(|s| s.before_edit.as_ref().map(|h| (s, h))).collect();
-    if hooks.is_empty() {
+    let has_decision = cfg.sources().any(|s| s.decisions.iter().any(|r| r.on == crate::hooks::decision::Event::BeforeEdit));
+    if hooks.is_empty() && !has_decision {
       return None;
     }
     let files: Vec<String> = paths.iter().map(|p| path_text(&self.absolute(p))).collect();
@@ -593,6 +613,9 @@ impl AcpSession {
         }
       }
     }
+    if blocked.is_none() && has_decision {
+      blocked = self.decision_before_edit(&cfg, kind, &files).await;
+    }
     let Some(reason) = blocked else {
       if all_passed {
         self.core.lock().hooks.asked.insert(tool_call_id.to_owned());
@@ -609,7 +632,7 @@ impl AcpSession {
     Some(reason)
   }
 
-  fn absolute(&self, p: &str) -> PathBuf {
+  pub(super) fn absolute(&self, p: &str) -> PathBuf {
     if let Some(f) = self.remote_folder() {
       return PathBuf::from(crate::hooks::join_posix(&f.path, p));
     }
@@ -643,7 +666,7 @@ impl AcpSession {
     self.run_source(host, cfg, src, hook, &payload).await
   }
 
-  fn hook_broken(&self, hook: &Hook, error: &str, category: FailureCategory) {
+  pub(super) fn hook_broken(&self, hook: &Hook, error: &str, category: FailureCategory) {
     self.log(&format!("hooks: `{}` broken: {error}", hook.run));
     let mut c = self.core.lock();
     push_notice(&mut c, notice(category, Severity::Warning, tp("host.hookBroken", &[("hook", &hook.run)]), Some(error.to_owned())));
@@ -699,7 +722,7 @@ impl AcpSession {
   fn gate_job(&self, c: &mut Core) -> Option<GateJob> {
     c.hooks.deferred = false;
     let cfg = c.hooks.config.clone()?;
-    if !cfg.needs_gate() && c.hooks.denied.is_empty() {
+    if !cfg.needs_gate() && !self.has_runtime_point(HookPoint::TurnAfter) && c.hooks.denied.is_empty() {
       return None;
     }
     let tools = span_tools(c);
@@ -727,7 +750,7 @@ impl AcpSession {
       return;
     };
     let (after, seen) = match &before {
-      _ if !cfg.needs_snapshot() => (None, vec![]),
+      _ if !cfg.needs_snapshot() && !self.has_runtime_point(HookPoint::TurnAfter) => (None, vec![]),
       Some(b) => {
         let (after, seen) = host.changes(&cfg.watch, b).await;
         (Some(after), seen)
@@ -781,6 +804,9 @@ impl AcpSession {
         Verdict::Broken(e) => self.hook_broken(hook, &e, FailureCategory::Request),
       }
     }
+    if !audit.is_empty() {
+      self.decision_before_edit_audit(&cfg, &audit, &mut reasons).await;
+    }
     if cfg.sources().any(|s| s.after_turn.is_some()) {
       let payload = json!({
         "hook_event_name": "Stop",
@@ -804,6 +830,11 @@ impl AcpSession {
       }
     }
     self.decision_after(&cfg, &turn, &turn_tools, &mut reasons).await;
+    if self.has_runtime_point(HookPoint::TurnAfter) {
+      let payload = json!({ "round": round, "stopHookActive": round > 0, "turnFiles": turn, "changedFiles": session_files,
+        "readFiles": read_inputs(&self.core.lock().state.turns), "turnTools": turn_tools, "fileSources": session_sources });
+      reasons.extend(self.plugin_turn_after(payload).await);
+    }
     self.gate_decided(&cfg, reasons).await;
   }
 

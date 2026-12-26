@@ -1,22 +1,13 @@
-//! Workspace hooks: one `<root>/.agents/hooks.json` gates every agent the same way, whatever its CLI does with hooks of
-//! its own. Acpira owns the parts of the loop every ACP agent shares — the prompt it is sent, the permission requests it
-//! makes and the end of its turn — so the gate runs there instead of once per harness:
-//!
-//! - `context`: files sent along with a session's first prompt (the instructions the agent must have read);
-//! - `beforePrompt`: asked before every prompt the user sends; its output rides along as extra context, a block keeps
-//!   the prompt from being sent;
-//! - `beforeEdit`: asked before an edit a permission request announces (deny → the request is rejected), and again at
-//!   the end of the turn for every file the turn changed without asking;
-//! - `afterTurn`: run when a turn ends; a block sends its reason back to the agent as an automatic follow-up, at most
-//!   `rounds` times in a row.
-//!
-//! Scripts speak the Claude Code hook protocol (JSON on stdin; `permissionDecision: deny` / `decision: block` on stdout,
-//! or exit code 2 with the reason on stderr), so a repository's existing hook scripts run unchanged
+//! Workspace hooks in `<root>/.agents/hooks.json` apply across CLIs at host-controlled [`HookPoint`]s.
+//! Commands speak the Claude Code hook protocol. Decision rules use the same names and aliases as commands.
 
 pub mod decision;
 pub mod host;
+mod point;
 pub mod run;
 pub mod snapshot;
+
+pub use point::HookPoint;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -31,10 +22,6 @@ use crate::shared_config::project_root;
 /// Where a project declares its hooks, relative to its root
 pub const HOOKS_FILE: &str = ".agents/hooks.json";
 
-/// Short: every send waits for it
-const BEFORE_PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
-const BEFORE_EDIT_TIMEOUT: Duration = Duration::from_secs(30);
-const AFTER_TURN_TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest timeout a hooks file may ask for; a larger one is cut to this (`Duration::from_secs_f64` panics past its
 /// range, and a gate that waits longer holds the queue for good anyway)
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -57,8 +44,14 @@ pub struct HooksConfig {
   pub context: Vec<PathBuf>,
   pub before_prompt: Option<Hook>,
   pub before_edit: Option<Hook>,
+  pub before_permission: Option<Hook>,
+  pub before_relay: Option<Hook>,
+  pub after_relay: Option<Hook>,
   pub after_turn: Option<Hook>,
+  pub before_compact: Option<Hook>,
   pub rounds: u32,
+  /// Corrective rounds per delegation, defaulting to the turn limit.
+  pub relay_rounds: u32,
   pub decisions: Vec<decision::Rule>,
   /// Git work trees whose changes count as the turn's edits (nested repositories the root's own status cannot see)
   pub watch: Vec<PathBuf>,
@@ -67,7 +60,7 @@ pub struct HooksConfig {
   /// Set on a plugin's hooks: where they run and what their environment adds. None for the project's own
   pub plugin: Option<PluginSource>,
   /// The hooks of the plugins in effect, run after the project's own in this order (`sources`); only the project's
-  /// `watch` and `rounds` count
+  /// `watch` and round limits count
   pub chained: Vec<HooksConfig>,
 }
 
@@ -86,13 +79,35 @@ pub type PluginHooks = std::sync::Arc<dyn Fn() -> Vec<HooksConfig> + Send + Sync
 pub type PluginPrompts = std::sync::Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 impl HooksConfig {
-  /// Whether turns need a before / after snapshot of the watched trees
+  /// Command for this source only. Iterate `sources()` for the whole chain.
+  pub fn hook_for(&self, point: HookPoint) -> Option<&Hook> {
+    match point {
+      HookPoint::Prompt => self.before_prompt.as_ref(),
+      HookPoint::Edit => self.before_edit.as_ref(),
+      HookPoint::Permission => self.before_permission.as_ref(),
+      HookPoint::RelayBefore => self.before_relay.as_ref(),
+      HookPoint::RelayAfter => self.after_relay.as_ref(),
+      HookPoint::TurnAfter => self.after_turn.as_ref(),
+      HookPoint::CompactBefore => self.before_compact.as_ref(),
+    }
+  }
+
+  /// Edit audits need unannounced writes. A pathless turn rule can use tool metadata alone.
+  /// Relay rounds take their own snapshots.
   pub fn needs_snapshot(&self) -> bool {
-    self.sources().any(|s| s.before_edit.is_some() || s.after_turn.is_some() || s.decisions.iter().any(|r| r.on == decision::Event::AfterTurn && !r.when.paths.is_empty()))
+    self.sources().any(|s| {
+      s.before_edit.is_some()
+        || s.after_turn.is_some()
+        || s.decisions.iter().any(|r| match r.on.point() {
+          HookPoint::Edit => true,
+          HookPoint::TurnAfter => !r.when.paths.is_empty(),
+          _ => false,
+        })
+    })
   }
 
   pub fn needs_gate(&self) -> bool {
-    self.needs_snapshot() || self.sources().any(|s| s.decisions.iter().any(|r| r.on == decision::Event::AfterTurn))
+    self.needs_snapshot() || self.sources().any(|s| s.decisions.iter().any(|r| r.on.point() == HookPoint::TurnAfter))
   }
 
   /// The project's own hooks, then each plugin's: every event runs them in this order, and the first block decides
@@ -107,8 +122,13 @@ impl HooksConfig {
       context: vec![],
       before_prompt: None,
       before_edit: None,
+      before_permission: None,
+      before_relay: None,
+      after_relay: None,
       after_turn: None,
+      before_compact: None,
       rounds: DEFAULT_ROUNDS,
+      relay_rounds: DEFAULT_ROUNDS,
       decisions: vec![],
       watch: vec![root.to_path_buf()],
       unknown: vec![],
@@ -144,15 +164,24 @@ struct RawConfig {
   #[serde(default)]
   context: Vec<String>,
   #[serde(default)]
-  before_prompt: Option<RawHook>,
-  #[serde(default)]
-  before_edit: Option<RawHook>,
-  #[serde(default)]
-  after_turn: Option<RawHook>,
-  #[serde(default)]
   watch: Option<Vec<String>>,
   #[serde(flatten)]
-  unknown: std::collections::BTreeMap<String, Value>,
+  commands: std::collections::BTreeMap<String, Value>,
+}
+
+impl RawConfig {
+  /// Check spellings before decoding the command, even if one is null or blank.
+  fn take_hook(&mut self, point: HookPoint) -> Result<(Option<Hook>, Option<u32>), String> {
+    let mut entries = std::iter::once(point.config_key())
+      .chain(point.aliases().iter().copied())
+      .filter_map(|key| self.commands.remove(key).map(|value| (key, value)));
+    let Some((key, value)) = entries.next() else { return Ok((None, None)) };
+    if let Some((other, _)) = entries.next() {
+      return Err(format!("duplicate hook `{}`: specify only one of `{key}` and `{other}`", point.config_key()));
+    }
+    let raw = serde_json::from_value(value).map_err(|e| format!("{key}: {e}"))?;
+    Ok(hook_of(raw, point.default_timeout()))
+  }
 }
 
 fn hook_of(raw: Option<RawHook>, default_timeout: Duration) -> (Option<Hook>, Option<u32>) {
@@ -204,15 +233,20 @@ pub fn parse_posix(root: &str, text: &str) -> Result<HooksConfig, String> {
 
 fn parse_with(root: PathBuf, text: &str, join: impl Fn(&str) -> PathBuf) -> Result<HooksConfig, String> {
   let value: Value = parse_json_loose(text).ok_or_else(|| "not valid JSON".to_owned())?;
-  let raw: RawConfig = serde_json::from_value(value).map_err(|e| e.to_string())?;
-  let (before_prompt, _) = hook_of(raw.before_prompt, BEFORE_PROMPT_TIMEOUT);
-  let (before_edit, _) = hook_of(raw.before_edit, BEFORE_EDIT_TIMEOUT);
-  let (after_turn, rounds) = hook_of(raw.after_turn, AFTER_TURN_TIMEOUT);
+  let mut raw: RawConfig = serde_json::from_value(value).map_err(|e| e.to_string())?;
+  let (before_prompt, _) = raw.take_hook(HookPoint::Prompt)?;
+  let (before_edit, _) = raw.take_hook(HookPoint::Edit)?;
+  let (before_permission, _) = raw.take_hook(HookPoint::Permission)?;
+  let (before_relay, _) = raw.take_hook(HookPoint::RelayBefore)?;
+  let (after_relay, relay_rounds) = raw.take_hook(HookPoint::RelayAfter)?;
+  let (after_turn, rounds) = raw.take_hook(HookPoint::TurnAfter)?;
+  let (before_compact, _) = raw.take_hook(HookPoint::CompactBefore)?;
+  let rounds = rounds.or(raw.decision_rounds).unwrap_or(DEFAULT_ROUNDS);
   let watch = match raw.watch {
     Some(list) if !list.is_empty() => list.iter().map(|p| join(p)).collect(),
     _ => vec![root.clone()],
   };
-  let mut unknown = raw.unknown.into_keys().collect();
+  let mut unknown = raw.commands.into_keys().collect();
   let decisions = decision::parse(raw.decisions, &mut unknown)?;
   Ok(HooksConfig {
     root,
@@ -220,8 +254,13 @@ fn parse_with(root: PathBuf, text: &str, join: impl Fn(&str) -> PathBuf) -> Resu
     context: raw.context.iter().filter(|p| !p.trim().is_empty()).map(|p| join(p)).collect(),
     before_prompt,
     before_edit,
+    before_permission,
+    before_relay,
+    after_relay,
     after_turn,
-    rounds: rounds.or(raw.decision_rounds).unwrap_or(DEFAULT_ROUNDS),
+    before_compact,
+    rounds,
+    relay_rounds: relay_rounds.unwrap_or(rounds),
     watch,
     unknown,
     plugin: None,
@@ -246,77 +285,89 @@ pub fn load(cwd: &str) -> Option<Result<HooksConfig, String>> {
 /// to the parser so the two are edited together
 pub const GUIDE: &str = r#"# Acpira workspace hooks
 
-`<project root>/.agents/hooks.json` (the root is the nearest ancestor holding `.git`) gates every agent the user runs
-through Acpira the same way, whatever CLI it is. Acpira runs the scripts itself; the agents' own hook settings are not
-involved. The file is JSON with comments and trailing commas allowed, and is read again before every prompt, so an edit
-takes effect from the next turn. An unknown key (a typo, or a key of a newer Acpira) is reported to the user and
-skipped; the keys this version knows still apply. Malformed JSON or a known key of the wrong type makes the whole file
-invalid (also reported).
+Acpira reads `<project root>/.agents/hooks.json` before each prompt for every CLI. The root is the nearest ancestor
+holding `.git`, or the working directory if none exists. JSON comments and trailing commas are allowed. Unknown keys
+are reported and skipped. An unknown rule field skips that entire rule. Malformed JSON, invalid known fields or two
+spellings of the same command invalidate the file.
 
 ```jsonc
 {
-  // Files sent with the first prompt of every session (paths relative to the root)
-  "context": ["AGENTS.md"],
-  // Asked before every prompt the user sends (slash commands included). Its output is sent along with the prompt as
-  // extra context; a block keeps the prompt from being sent and shows the user the reason
+  "context": ["AGENTS.md"],  // Files to send with the first prompt
   "beforePrompt": "python3 tools/hooks/route_prompt.py",
-  // Asked before an edit the agent requests permission for; deny = the request is rejected and the reason goes back
-  // to the agent. Asked again when the turn ends for every file the turn changed without asking (phase "audit")
   "beforeEdit": "python3 tools/hooks/check_edit.py",
-  // Run when a turn ends; a block sends the reason back to the agent as an automatic follow-up, at most `rounds`
-  // times per user prompt (default 2), then the user is told the gate gave up
-  "afterTurn": { "run": "python3 tools/hooks/stop_gate.py", "timeout": 90, "rounds": 1 },
-  // Git work trees whose changes count as the turn's edits when it ran a shell command, a subagent or another tool
-  // that can write anywhere (default: the root). List nested repositories the root's own `git status` cannot see
-  "watch": [".", "vendor/server"]
+  "beforePermission": "python3 tools/hooks/check_permission.py",
+  "beforeRelay": "python3 tools/hooks/check_brief.py",
+  "afterRelay": { "run": "python3 tools/hooks/check_result.py", "rounds": 1 },
+  "afterTurn": { "run": "python3 tools/hooks/stop_gate.py", "timeout": 90, "rounds": 2 },
+  "beforeCompact": "python3 tools/hooks/save_context.py",
+  "watch": [".", "vendor/server"],  // Git trees to audit, including nested repositories (default ["."])
+  "decisions": [
+    { "id": "protect-schema", "on": "beforeEdit", "when": { "tools": ["Edit"], "paths": ["db/**"] },
+      "question": "Does the edit affect a production schema?", "action": "block", "message": "Request a schema review." }
+  ]
 }
 ```
 
-Optional `decisions`: an array of `{ id, on, question, threshold?, action, message, when? }`. With explicit local authorization, `beforePrompt` evaluates the user's text (context or block); `afterTurn` evaluates only turn metadata (block). `when` supports `agents`, project-relative `paths` for afterTurn, `once` for beforePrompt, and `envPresent` (CI or ACPIRA_DECISION_HOOKS, presence only on local projects). A scoring failure leaves script verdicts intact. `decisionRounds` bounds corrective turns when no script sets `rounds`.
+## Hook points
 
-A hook is a bare command string or `{ "run": "...", "timeout": seconds }` (`rounds` only on afterTurn). Defaults:
-beforePrompt 10 s, beforeEdit 30 s, afterTurn 120 s; at most 3600 s. Commands run through `/bin/sh -c` (`cmd /c` on Windows) in the project root, with
-`ACPIRA_PROJECT_DIR` and `CLAUDE_PROJECT_DIR` set to the root,
-`ACPIRA_SESSION_ID` and `ACPIRA_AGENT` to the session's. A hook that times out, crashes or prints something
-unreadable lets the prompt / edit / turn through and shows the user a warning.
+Use the primary key or any alias for a command or a rule's `on`. Every point supports `block`.
+The last column lists additional `when` filters. All points accept `agents` and `envPresent`.
+Omit unsupported filters even when empty or false. Permission hooks can deny a request but cannot grant it.
+
+| Key | Aliases | Trigger | hook_event_name | Timeout | Allows context | Filters |
+| --- | --- | --- | --- | --- | --- | --- |
+| beforePrompt | prompt, prompt.before | User or goal prompt | UserPromptSubmit | 10 s | yes | once |
+| beforeEdit | edit, edit.before | Requested edit or turn audit | PreToolUse | 30 s | no | paths, tools |
+| beforePermission | permission, permission.before | Tool permission request | PermissionRequest | 10 s | no | paths, tools |
+| beforeRelay | relay.before | Before an `ask_agent` round | SubagentStart | 10 s | yes | duties, once |
+| afterRelay | relay.after | After an `ask_agent` round | SubagentStop | 60 s | yes | paths, duties |
+| afterTurn | turn.after | Completed turn | Stop | 120 s | no | paths |
+| beforeCompact | compact.before | Host-initiated compaction | PreCompact | 10 s | yes | once |
+
+## Decision rules
+
+With explicit local authorization, `decisions` asks the decision model each eligible rule's `question`. Use a unique
+`id` and an `action` of `block` or `context`. A score at or above `threshold` (default 0.55, range 0.05–0.99) applies
+`message` as the reason or extra context. Scoring failures leave command verdicts intact.
+
+Optional `when` filters must all match. Use arrays of agent IDs (`agents`), project-relative globs (`paths`, e.g.
+`src/**/*.rs`), relay roles (`duties`, e.g. `peer` or `reviewer`), or up to 16 ASCII tool names or kinds (`tools`,
+case-insensitive exact match, no whitespace). `envPresent` (alias `env_present`) checks local presence of every listed
+variable, limited to `CI` and `ACPIRA_DECISION_HOOKS`. `once: true` limits repeated context injection.
+
+## Commands
+
+Supply a command string or `{ "run": "...", "timeout": seconds }` (maximum 3600 s). A block at the end of a turn or
+relay can request a correction. `afterTurn.rounds` limits follow-ups per user prompt, falling back to `decisionRounds`
+then 2. `afterRelay.rounds` limits relay corrections separately and defaults to the resolved turn limit.
+
+Commands run via `/bin/sh -c` (`cmd /c` on Windows) in the project root with `ACPIRA_PROJECT_DIR` and
+`CLAUDE_PROJECT_DIR` set to that root, plus `ACPIRA_SESSION_ID` and `ACPIRA_AGENT`. A crash or timeout warns
+the user and lets the operation proceed.
 
 ## Input (JSON on stdin)
 
-beforePrompt: `hook_event_name: "UserPromptSubmit"`, `session_id`, `agent`, `cwd`, `prompt` (the text the user sent),
-`origin` (`"user"`, or `"goal"` for the prompt a session goal sends), `attachments` (what the prompt carries besides
-its text: images, files, selections, quotes), `first` (true on the session's first prompt). Automatic prompts Acpira
-sends itself (gate follow-ups, the continue after a Retry or an account switch, /compact before an over-budget prompt)
-and messages steered into a running turn are not asked.
+The payload includes `hook_event_name` from the table, `session_id`, `agent` and `cwd`.
 
-beforeEdit: `hook_event_name: "PreToolUse"`, `session_id`, `agent` (Acpira's agent id), `cwd` (the root),
-`tool_name` (`Edit` | `Delete` | `Move`), `tool_input` (the tool's raw input plus `file_path`), `files` (absolute paths
-of every target), `read_files` (absolute paths the session's tools have read), `phase` (`"permission"` | `"audit"`).
-The audit leaves out files whose every edit already passed the hook in a permission request, and adds `turn_tools` and
-`file_sources` (see afterTurn). A turn that ends without finishing (stopped, failed, out of quota) is not gated; its
-changes are audited with the next turn that finishes.
+- `beforePrompt` includes `prompt`, `origin` (`user` or `goal`), `attachments` and `first`. Slash commands stay bare.
+  Automatic follow-ups and steered messages skip this point.
+- `beforeEdit` includes `tool_name` (`Edit`, `Delete` or `Move`), `tool_input`, absolute `files`, `read_files` and
+  `phase` (`permission` or `audit`). The audit checks writes that did not all pass an edit permission check.
+  Stopped or failed turns carry their changes to the next completed turn.
+- `afterTurn` includes `round`, `stop_hook_active`, `turn_files`, session-wide `changed_files` and `read_files`.
+  Both the turn and edit audit include `turn_tools` (kind, status, locations) and `file_sources` (`tool` or `snapshot`).
+  Edits with named targets count directly. Commands, subagents and tools with unknown write targets can also pick
+  up concurrent changes in watched trees. A read-only turn claims no files.
 
-afterTurn: `hook_event_name: "Stop"`, `session_id`, `agent`, `cwd`, `stop_hook_active` (true on a follow-up round),
-`round`, `turn_files` (changed by this turn), `changed_files` (changed by the session so far), `read_files`,
-`turn_tools` (the turn's tool calls: `kind`, `status`, `locations`), `file_sources` (each changed file → `"tool"`, named
-by an edit tool call, or `"snapshot"`, only seen changing in a watched work tree). Other people and agents may share the
-work tree, so a turn that only read takes no files, and a turn whose only writes were edits naming their files takes
-just those; the work trees' changes count only after a shell command, a subagent, an MCP or unknown tool, or an edit
-naming no file. A script that wants to be stricter about `"snapshot"` files can look at `turn_tools` itself.
+## Answer (Claude Code hook protocol)
 
-## Answer (the Claude Code hook protocol, so existing Claude Code hook scripts work unchanged)
+- Exit 0 with no output or `{}` to pass.
+- Where context is allowed, exit 0 with plain text or `{"hookSpecificOutput": {"additionalContext": "..."}}`.
+- To block, exit 2 with a reason on stderr, or exit 0 with `{"decision": "block", "reason": "..."}`.
+  A denial can also use `{"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "..."}}`.
 
-- exit 0 with no output, or `{}`: pass;
-- beforePrompt only: exit 0 with plain text, or with `{"hookSpecificOutput": {"additionalContext": "..."}}`, passes
-  and sends that text to the agent after the prompt (not shown in the user's message; left out of a slash command,
-  which must stay the prompt's only text);
-- exit 2: block, stderr is the reason;
-- exit 0 with JSON: `{"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "..."}}`
-  (beforeEdit) or `{"decision": "block", "reason": "..."}` (beforePrompt, afterTurn) blocks with that reason.
-
-Write beforeEdit / afterTurn reasons for the agent: they are sent to it as they are, so say what is wrong and how to
-fix it. A beforePrompt reason is shown to the user instead (the prompt never reaches the agent) next to the prompt's
-text, so it can be changed and sent again. After writing
-or changing the file, call `workspace_hooks` again to check that it parses."#;
+A prompt block shows the reason to the user. For edits and corrective rounds, tell the agent what to fix.
+After changing the file, call `workspace_hooks` again to check that it parses."#;
 
 /// What `workspace_hooks` reports about the project `cwd` belongs to, after the guide
 pub fn describe(cwd: &str) -> String {
@@ -328,23 +379,36 @@ pub fn describe(cwd: &str) -> String {
     None => format!("This project ({}) has no `{HOOKS_FILE}` yet; create it at {}.", wire_path(&root), wire_path(&path)),
     Some(Err(e)) => format!("`{}` is invalid, so no gate runs until it is fixed: {e}", wire_path(&path)),
     Some(Ok(c)) => {
-      let hook = |h: &Option<Hook>| h.as_ref().map_or("none".to_owned(), |h| format!("`{}` ({} s)", h.run, h.timeout.as_secs_f64()));
       let missing: Vec<String> = c.context.iter().filter(|p| !p.is_file()).map(|p| wire_path(p)).collect();
       let mut text = format!(
-        "`{}` is valid. context: {} file(s); beforePrompt: {}; beforeEdit: {}; afterTurn: {}, rounds {}; watch: {}.",
+        "`{}` is valid. context: {} file(s), watch: {}. {} decision rule(s).",
         wire_path(&path),
         c.context.len(),
-        hook(&c.before_prompt),
-        hook(&c.before_edit),
-        hook(&c.after_turn),
-        c.rounds,
         c.watch.iter().map(|p| wire_path(p)).collect::<Vec<_>>().join(", "),
+        c.decisions.len(),
       );
+      for point in HookPoint::ALL {
+        let command = c.hook_for(point).map_or_else(|| "none".to_owned(), |h| format!("`{}` ({} s)", h.run, h.timeout.as_secs_f64()));
+        text.push_str(&format!("\n- {}: {command}", point.config_key()));
+        match point {
+          HookPoint::RelayAfter => text.push_str(&format!(", rounds {}", c.relay_rounds)),
+          HookPoint::TurnAfter => text.push_str(&format!(", rounds {}", c.rounds)),
+          _ => {}
+        }
+        text.push_str(&format!(" (aliases: {})", point.aliases().join(", ")));
+        for rule in c.decisions.iter().filter(|r| r.on.point() == point) {
+          let action = match rule.action {
+            decision::Action::Context => "context",
+            decision::Action::Block => "block",
+          };
+          text.push_str(&format!(", `{}` ({action} at {})", rule.id, rule.threshold));
+        }
+      }
       if !missing.is_empty() {
-        text.push_str(&format!(" Context files that do not exist: {}.", missing.join(", ")));
+        text.push_str(&format!("\n\nContext files that do not exist: {}.", missing.join(", ")));
       }
       if !c.unknown.is_empty() {
-        text.push_str(&format!(" Unknown keys, skipped: {}.", c.unknown.join(", ")));
+        text.push_str(&format!("\n\nUnknown keys, skipped: {}.", c.unknown.join(", ")));
       }
       text
     }
@@ -354,12 +418,136 @@ pub fn describe(cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use decision::Event;
+  use serde_json::json;
+
+  #[test]
+  fn commands_and_rules_share_all_lifecycle_spellings() {
+    let cases = [
+      (HookPoint::Prompt, Event::BeforePrompt, "beforePrompt", &["prompt", "prompt.before"][..], "UserPromptSubmit", 10),
+      (HookPoint::Edit, Event::BeforeEdit, "beforeEdit", &["edit", "edit.before"][..], "PreToolUse", 30),
+      (
+        HookPoint::Permission,
+        Event::BeforePermission,
+        "beforePermission",
+        &["permission", "permission.before"][..],
+        "PermissionRequest",
+        10,
+      ),
+      (HookPoint::RelayBefore, Event::BeforeRelay, "beforeRelay", &["relay.before"][..], "SubagentStart", 10),
+      (HookPoint::RelayAfter, Event::AfterRelay, "afterRelay", &["relay.after"][..], "SubagentStop", 60),
+      (HookPoint::TurnAfter, Event::AfterTurn, "afterTurn", &["turn.after"][..], "Stop", 120),
+      (HookPoint::CompactBefore, Event::BeforeCompact, "beforeCompact", &["compact.before"][..], "PreCompact", 10),
+    ];
+    assert_eq!(HookPoint::ALL, cases.map(|c| c.0));
+    for (point, event, primary, aliases, claude, seconds) in cases {
+      assert_eq!(point.config_key(), primary);
+      assert_eq!(point.aliases(), aliases);
+      assert_eq!(point.runtime_names(), if point == HookPoint::Edit { &[][..] } else { aliases });
+      assert_eq!(point.claude_event_name(), claude);
+      assert_eq!(event.point(), point);
+      for key in std::iter::once(primary).chain(aliases.iter().copied()) {
+        let text = json!({
+          (key): "check",
+          "decisions": [{"id":"check", "on":key, "question":"q", "action":"block", "message":"m"}]
+        });
+        let c = parse(Path::new("/w"), &text.to_string()).unwrap();
+        assert!(c.unknown.is_empty(), "{key}");
+        assert_eq!(c.hook_for(point), Some(&Hook { run: "check".into(), timeout: Duration::from_secs(seconds) }), "{key}");
+        assert_eq!(c.decisions[0].on, event, "{key}");
+      }
+    }
+    assert!(HookPoint::parse("beforeprompt").is_none());
+    assert!(serde_json::from_str::<Event>(r#""tool.before""#).is_err());
+  }
+
+  #[test]
+  fn command_collisions_name_both_keys_even_for_empty_commands() {
+    for point in HookPoint::ALL {
+      for &alias in point.aliases() {
+        let primary = point.config_key();
+        let text = json!({(primary): "one", (alias): "two"}).to_string();
+        let err = parse(Path::new("/w"), &text).unwrap_err();
+        assert!(err.contains("duplicate") && err.contains(primary) && err.contains(alias), "{err}");
+      }
+    }
+    let err = parse_posix("/w", r#"{"prompt.before":"", "prompt":null}"#).unwrap_err();
+    assert!(err.contains("`prompt`") && err.contains("`prompt.before`"), "{err}");
+    assert!(parse_posix("/w", r#"{"permission.before":42}"#).unwrap_err().contains("permission.before"));
+  }
+
+  #[test]
+  fn relay_rounds_inherit_the_resolved_turn_limit_unless_overridden() {
+    for (text, turn, relay) in [
+      ("{}", 2, 2),
+      (r#"{"decisionRounds":3,"afterRelay":"run"}"#, 3, 3),
+      (r#"{"decisionRounds":3,"turn.after":{"run":"gate","rounds":1}}"#, 1, 1),
+      (r#"{"afterTurn":{"run":"gate","rounds":1},"relay.after":{"run":"check","rounds":0}}"#, 1, 0),
+      (r#"{"afterRelay":{"run":"check","rounds":5}}"#, 2, 5),
+    ] {
+      let c = parse_posix("/w", text).unwrap();
+      assert_eq!((c.rounds, c.relay_rounds), (turn, relay), "{text}");
+    }
+  }
+
+  #[test]
+  fn only_edit_audits_and_turn_checks_gate_the_session_across_sources() {
+    let root = Path::new("/w");
+    let mut cfg = HooksConfig::empty(root);
+    for point in HookPoint::ALL {
+      let text = json!({(point.config_key()): "check"}).to_string();
+      cfg.chained = vec![parse(root, &text).unwrap()];
+      let gate = matches!(point, HookPoint::Edit | HookPoint::TurnAfter);
+      assert_eq!((cfg.needs_gate(), cfg.needs_snapshot()), (gate, gate), "{point:?}");
+    }
+    for (on, when, gate, snapshot) in [
+      ("edit", json!({"tools":["Move"]}), true, true),
+      ("turn.after", json!({}), true, false),
+      ("afterTurn", json!({"paths":["src/**"]}), true, true),
+      ("permission", json!({"paths":["src/**"]}), false, false),
+      ("relay.after", json!({"paths":["src/**"], "duties":["peer"]}), false, false),
+      ("relay.before", json!({}), false, false),
+      ("prompt", json!({}), false, false),
+      ("compact.before", json!({}), false, false),
+    ] {
+      let text = json!({"decisions":[{"id":"gate", "on":on, "when":when, "question":"q", "action":"block", "message":"m"}]}).to_string();
+      cfg.chained = vec![parse(root, &text).unwrap()];
+      assert_eq!((cfg.needs_gate(), cfg.needs_snapshot()), (gate, snapshot), "{on}");
+    }
+  }
+
+  #[test]
+  fn guide_example_parses_and_describe_groups_rules_by_canonical_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let example = GUIDE.split_once("```jsonc").unwrap().1.split_once("```").unwrap().0;
+    let config = parse(dir.path(), example).unwrap();
+    assert!(config.unknown.is_empty());
+    assert_eq!(config.decisions.len(), 1);
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".agents")).unwrap();
+    let text = json!({
+      "relay.after":{"run":"review","rounds":4}, "decisionRounds":3,
+      "decisions":[{"id":"hint","on":"relay.after","action":"context","question":"q","message":"m"}]
+    });
+    std::fs::write(dir.path().join(HOOKS_FILE), text.to_string()).unwrap();
+    let report = describe(&dir.path().to_string_lossy());
+    for point in HookPoint::ALL {
+      assert!(config.hook_for(point).is_some());
+      assert!(report.contains(&format!("{}:", point.config_key())), "{report}");
+      for alias in point.aliases() {
+        assert!(GUIDE.contains(alias) && report.contains(alias), "{alias}");
+      }
+    }
+    let relay = report.lines().find(|l| l.contains("afterRelay:")).unwrap();
+    assert!(relay.contains("`review` (60 s), rounds 4") && relay.contains("`hint` (context at 0.55)"), "{report}");
+    assert!(report.contains("afterTurn: none, rounds 3"), "{report}");
+  }
 
   #[test]
   fn bare_commands_take_the_default_timeouts_and_rounds() {
     let c = parse(Path::new("/w"), r#"{ "beforeEdit": "python3 a.py", "afterTurn": "python3 b.py" }"#).unwrap();
-    assert_eq!(c.before_edit, Some(Hook { run: "python3 a.py".into(), timeout: BEFORE_EDIT_TIMEOUT }));
-    assert_eq!(c.after_turn, Some(Hook { run: "python3 b.py".into(), timeout: AFTER_TURN_TIMEOUT }));
+    assert_eq!(c.before_edit, Some(Hook { run: "python3 a.py".into(), timeout: Duration::from_secs(30) }));
+    assert_eq!(c.after_turn, Some(Hook { run: "python3 b.py".into(), timeout: Duration::from_secs(120) }));
     assert_eq!(c.rounds, DEFAULT_ROUNDS);
     assert_eq!(c.watch, [PathBuf::from("/w")]);
     assert!(c.needs_snapshot());
@@ -403,10 +591,21 @@ mod tests {
 
   #[test]
   fn before_prompt_takes_its_short_default_and_tracks_nothing() {
-    let c = parse(Path::new("/w"), r#"{ "beforePrompt": "python3 p.py" }"#).unwrap();
-    assert_eq!(c.before_prompt, Some(Hook { run: "python3 p.py".into(), timeout: BEFORE_PROMPT_TIMEOUT }));
+    let c = parse(Path::new("/w"), r#"{ "beforePrompt": "python3 p.py", "beforeRelay": "python3 r.py" }"#).unwrap();
+    assert_eq!(c.before_prompt, Some(Hook { run: "python3 p.py".into(), timeout: Duration::from_secs(10) }));
+    assert_eq!(c.before_relay, Some(Hook { run: "python3 r.py".into(), timeout: Duration::from_secs(10) }));
     assert!(!c.needs_snapshot());
     assert!(c.unknown.is_empty());
+  }
+
+  #[test]
+  fn before_edit_decision_rules_enable_turn_snapshots_and_gates() {
+    let c = parse(
+      Path::new("/w"),
+      r#"{ "decisions": [{ "id": "guard-env", "on": "beforeEdit", "question": "touches prod secrets?", "action": "block", "message": "do not edit secrets", "when": { "paths": [".env*"] } }] }"#,
+    )
+    .unwrap();
+    assert!(c.needs_snapshot() && c.needs_gate());
   }
 
   // The shape a real project writes (Dev-Workspace, 2026-10-08): comments in another language, a bare beforeEdit, nested

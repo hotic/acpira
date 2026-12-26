@@ -1077,6 +1077,20 @@ impl AcpSession {
     self.touch(&mut c);
   }
 
+  /// Detach a sub-branch or side chat from its parent tree while keeping its fork origin for boundary and usage tracking
+  pub fn detach_branch(&self) -> bool {
+    let mut c = self.core.lock();
+    let Some(f) = c.lineage.forked_from.as_mut() else { return false };
+    if f.branch_of.is_none() && !f.side_chat {
+      return false;
+    }
+    f.branch_of = None;
+    f.side_chat = false;
+    c.pinned = None;
+    self.touch(&mut c);
+    true
+  }
+
   /// Filing keeps the session's time (the list order does not jump) and unpins it
   pub fn set_category(&self, category: Option<String>) {
     let mut c = self.core.lock();

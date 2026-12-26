@@ -26,7 +26,13 @@ const CONTRIBUTION_KEYS: &[&str] = &["tools", "mcp", "hooks", "theme", "style", 
 /// Acpira still loads
 pub const RUNTIME_HOOKS: &[&str] = &[
   "prompt",
+  "prompt.before",
   "permission",
+  "permission.before",
+  "relay.before",
+  "relay.after",
+  "turn.after",
+  "compact.before",
   "tool.before",
   "tool.after",
   "retry",

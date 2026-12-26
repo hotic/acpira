@@ -277,3 +277,356 @@ async fn user_request_passthrough_attaches_only_on_round_one_and_respects_call_o
   assert!(ok, "{nested_frozen}");
   assert!(nested_frozen.contains("Build the underwater cavern") && !nested_frozen.contains("Unrelated secret project B"), "{nested_frozen}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn before_relay_hooks_and_decision_model_route_context_block_and_semantic_flags() {
+  let fake = fake_or_skip!();
+  let Some((_keep, root)) = repo() else { return };
+  let hooks_dir = root.join(".agents");
+  std::fs::create_dir_all(&hooks_dir).unwrap();
+  std::fs::write(
+    hooks_dir.join("relay.cjs"),
+    r#"
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+if (input.prompt.includes('FORBIDDEN')) { process.stderr.write('script blocked relay'); process.exit(2); }
+process.stdout.write(`script saw ${input.hook_event_name} ${input.subagent.duty} ${input.mode} round ${input.round}`);
+"#,
+  )
+  .unwrap();
+  std::fs::write(
+    hooks_dir.join("hooks.json"),
+    json!({
+      "beforeRelay": "node .agents/relay.cjs",
+      "decisions": [{
+        "id": "peer-check",
+        "on": "beforeRelay",
+        "question": "Should this peer relay include workspace architecture notes?",
+        "action": "context",
+        "message": "DECISION-RELAY-NOTE",
+        "when": { "duties": ["peer"] }
+      }]
+    })
+    .to_string(),
+  )
+  .unwrap();
+
+  let mut h = Harness::new(&fake, json!({}));
+  h.deps.data_home = Some(h.dir.path().to_path_buf());
+  let calls = crate::acp_session::decision_fixture::scorer(h.dir.path(), 8);
+  let roster = Arc::new(Roster::new(h.dir.path()));
+  roster.save(&json!([{ "name": "Peer", "agent": "fake", "mode": "work", "duty": "peer" }])).await.unwrap();
+  let s = Disposing(h.session(&root.to_string_lossy()));
+  s.start().await;
+  prompt(&s, "Review the authentication design carefully.").await;
+
+  // 1) beforeRelay script can block a delegation cleanly back to the caller
+  let (ok, blocked) = last_text(&run(&s, &roster, 0, ask("peer", "relay: echo FORBIDDEN")).await);
+  assert!(!ok && blocked.contains("script blocked relay"), "{blocked}");
+
+  // 2) On round 1 with a long peer prompt and no explicit user_request, the loopback scorer batches the workspace rule
+  //    plus built-in _ur, _rev, and _mm probes in one request, injecting all four signals into the child brief
+  let long_prompt = format!("relay: echo {}", "verify every line and coordinate carefully ".repeat(6));
+  let (ok, routed) = last_text(&run(&s, &roster, 0, ask("peer", &long_prompt)).await);
+  assert!(ok, "{routed}");
+  assert!(routed.contains("script saw SubagentStart peer work round 1"), "{routed}");
+  assert!(routed.contains("DECISION-RELAY-NOTE"), "{routed}");
+  assert!(routed.contains("<user-request session=\"acpira://session/") && routed.contains("Review the authentication design carefully."), "{routed}");
+  assert!(routed.contains("<relay-guidance>"), "{routed}");
+  assert!(routed.contains("asked you for an independent review"), "{routed}");
+
+  let reqs = calls.lock().unwrap();
+  let relay_req = reqs.iter().find(|r| r["questions"].get("_rev").is_some()).expect("batched beforeRelay scorer request");
+  let qs = relay_req["questions"].as_object().unwrap();
+  assert!(qs.contains_key("r0") && qs.contains_key("_ur") && qs.contains_key("_rev") && qs.contains_key("_mm"), "{qs:?}");
+}
+
+/// The resident fixture logs the wire payload before returning its verdict.
+const RELAY_PLUGIN: &str = r#"
+import { createInterface } from 'node:readline';
+import { appendFileSync, mkdirSync } from 'node:fs';
+let data;
+const rl = createInterface({ input: process.stdin });
+rl.on('close', () => process.exit(0));
+rl.on('line', line => {
+  const { id, method, params: p } = JSON.parse(line);
+  const answer = result => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+  if (method === 'initialize') {
+    data = p.plugin.data;
+    mkdirSync(data, { recursive: true });
+    return answer({ protocolVersion: 1 });
+  }
+  if (!method.startsWith('hook/')) return;
+  appendFileSync(data + '/events.ndjson', JSON.stringify(p) + '\n');
+  if (method === 'hook/relay.before') {
+    if (p.prompt === 'denied') return answer({ block: 'resident refused task' });
+    return answer({ prompt: 'relay: echo rewritten', context: 'resident brief', userRequest: p.prompt !== 'omit', reviewFrame: true });
+  }
+  if (p.reply.includes('steer on retry')) return answer({ block: 'check a slow tool' });
+  if (p.gateRound === 0) return answer({ block: 'Please correct hook-fix:' + p.cwd + '/fixed.txt' });
+  answer({ context: 'resident accepted ' + p.reply });
+});
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resident_before_relay_rewrites_the_task_and_only_an_admitted_round_consumes_once() {
+  use crate::acp_session::plugin_runtime::{heard, plugin};
+
+  let fake = fake_or_skip!();
+  let Some((_keep, root)) = repo() else { return };
+  std::fs::create_dir_all(root.join(".agents")).unwrap();
+  std::fs::write(
+    root.join(".agents/hooks.json"),
+    json!({
+      "beforeRelay": "node -e \"console.log('command brief')\"",
+      "decisions": [{
+        "id": "once", "on": "relay.before", "question": "Include the first hint?", "action": "context",
+        "message": "one-time hint", "when": { "once": true }
+      }]
+    }).to_string(),
+  ).unwrap();
+  let mut h = Harness::new(&fake, json!({}));
+  h.deps.data_home = Some(h.dir.path().to_path_buf());
+  let calls = crate::acp_session::decision_fixture::scorer(h.dir.path(), 8);
+  let rt = plugin(h.dir.path(), "rec", RELAY_PLUGIN, &[], &["relay.before"]).await;
+  h.deps.plugin_runtime = Some(rt.clone());
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session(&root.to_string_lossy()));
+  s.start().await;
+  prompt(&s, "relay-call:original").await;
+  let (ok, blocked) = last_text(&run(&s, &roster, 0, ask("fake-review", "denied")).await);
+  assert!(!ok && blocked.contains("rec: resident refused task") && nodes(&s).is_empty(), "{blocked}");
+
+  let (ok, text) = last_text(&run(&s, &roster, 0, ask("fake-review", "original")).await);
+  assert!(ok && text.starts_with("reply to relay: echo rewritten"), "{text}");
+  assert!(text.contains("asked you for an independent review") && text.contains("<user-request "), "{text}");
+  let command = text.find("command brief").unwrap();
+  let rule = text.find("one-time hint").unwrap();
+  let resident = text.find("<plugin-context plugin=\"rec\">\nresident brief").unwrap();
+  assert!(command < rule && rule < resident, "{text}");
+  expect_match(&nodes(&s)[0], json!({ "task": "relay: echo rewritten", "peer": { "toolCallId": "ak1" } }));
+  expect_match(&heard(h.dir.path())[1], json!({
+    "session": s.id, "agent": "fake", "depth": 0, "round": 1, "mode": "consult", "prompt": "original",
+    "persona": { "id": "fake-review", "agent": "fake", "duty": "general", "name": "Fake Review" },
+    "changes": false, "userRequest": true,
+  }));
+  for (request, task) in [(true, "omit"), (false, "no forwarding")] {
+    let args = AskArgs { user_request: Some(request), ..ask("fake-review", task) };
+    let (ok, text) = last_text(&run(&s, &roster, 0, args).await);
+    assert!(ok && !text.contains("<user-request ") && !text.contains("one-time hint"), "{text}");
+  }
+  let scored = calls.lock().unwrap().iter().filter(|r| r["questions"]["r0"]["instructions"] == "Include the first hint?").count();
+  assert_eq!(scored, 2);
+  // An unconfigured workspace has no decision model to turn on request forwarding.
+  let plain = tempfile::tempdir().unwrap();
+  h.deps.data_home = None;
+  let other = Disposing(h.session(&plain.path().to_string_lossy()));
+  other.start().await;
+  prompt(&other, "Forward these words.").await;
+  let (ok, text) = last_text(&run(&other, &roster, 0, ask("fake-review", "forward")).await);
+  assert!(ok && text.contains("Forward these words.") && text.contains("<user-request "), "{text}");
+  assert_eq!(heard(h.dir.path()).last().unwrap()["userRequest"], false);
+  rt.stop_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resident_after_relay_alone_reworks_in_the_same_native_session_and_returns_only_the_final_reply() {
+  use crate::acp_session::plugin_runtime::{heard, plugin};
+
+  let fake = fake_or_skip!();
+  let Some((_keep, root)) = repo() else { return };
+  let logs = tempfile::tempdir().unwrap();
+  let log = logs.path().join("prompts.jsonl");
+  let mut h = Harness::new(&fake, json!({ "env": { "FAKE_PROMPT_LOG": log } }));
+  let rt = plugin(h.dir.path(), "rec", RELAY_PLUGIN, &[], &["relay.after"]).await;
+  h.deps.plugin_runtime = Some(rt.clone());
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session(&root.to_string_lossy()));
+  s.start().await;
+  let task = format!("relay: edit={} run={}", root.join("a.txt").display(), root.join("gen.txt").display());
+  let (ok, text) = last_text(&run(&s, &roster, 0, ask("fake-worker", &task)).await);
+  assert!(ok && text.starts_with("fixed") && text.contains("resident accepted fixed") && !text.contains("reply to relay:"), "{text}");
+  let thread = thread_of(&text);
+  let gates = heard(h.dir.path());
+  assert_eq!(gates.len(), 2);
+  expect_match(&gates[0], json!({
+    "session": s.id, "agent": "fake", "round": 1, "depth": 0, "gateRound": 0, "mode": "work", "thread": thread,
+    "persona": { "id": "fake-worker", "agent": "fake" }, "stop": "end_turn",
+    "changedFiles": [root.join("a.txt"), root.join("gen.txt")], "edits": [root.join("a.txt")],
+  }));
+  assert!(gates[0]["reply"].as_str().unwrap().starts_with("reply to relay: edit="));
+  expect_match(&gates[1], json!({
+    "round": 1, "gateRound": 1, "thread": thread, "reply": "fixed",
+    "changedFiles": [root.join("a.txt"), root.join("fixed.txt"), root.join("gen.txt")], "edits": [root.join("a.txt"), root.join("fixed.txt")],
+  }));
+  let list = nodes(&s);
+  assert_eq!(list.len(), 1);
+  let prompts: Vec<Value> = std::fs::read_to_string(log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+  assert_eq!(prompts.len(), 2);
+  for p in &prompts {
+    assert_eq!(p["sessionId"], list[0]["harness"]["sessionId"]);
+  }
+  assert!(prompts[1]["text"].as_str().unwrap().contains("rec: Please correct hook-fix:"));
+  let (turns, ..) = s.subagent_transcript(list[0]["id"].as_str().unwrap()).unwrap();
+  let turns: Value = serde_json::from_str(turns.get()).unwrap();
+  assert_eq!(turns.as_array().unwrap().len(), 4, "{turns}");
+  expect_match(&turns[2], json!({ "role": "user", "auto": true, "text": prompts[1]["text"] }));
+  let (ok, again) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "") }).await);
+  assert!(ok && again == text, "{again}");
+  assert_eq!(heard(h.dir.path()).len(), 2);
+  rt.stop_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_relay_commands_gate_the_batch_and_resident_checks_only_see_the_corrected_reply() {
+  use crate::acp_session::plugin_runtime::{heard, plugin};
+
+  let fake = fake_or_skip!();
+  let Some((_keep, root)) = repo() else { return };
+  std::fs::create_dir_all(root.join(".agents")).unwrap();
+  std::fs::write(
+    root.join(".agents/stop.cjs"),
+    r#"
+const fs = require('fs');
+const p = JSON.parse(fs.readFileSync(0, 'utf8'));
+fs.appendFileSync('.git/gates.jsonl', JSON.stringify(p) + '\n');
+if (!p.stop_hook_active) {
+  console.log(JSON.stringify({ decision: 'block', reason: 'hook-fix:' + p.cwd + '/fixed.txt' }));
+} else {
+  console.log(JSON.stringify({ hookSpecificOutput: { additionalContext: 'script accepted ' + p.reply } }));
+}
+"#,
+  ).unwrap();
+  std::fs::write(
+    root.join(".agents/hooks.json"),
+    json!({
+      "relay.after": { "run": "node .agents/stop.cjs", "rounds": 1 },
+      "decisions": [
+        { "id": "command", "on": "afterRelay", "question": "Inspect generated files?", "action": "context", "message": "checked command",
+          "when": { "paths": ["gen.txt"], "agents": ["helper"], "duties": ["guided"] } },
+        { "id": "edit", "on": "relay.after", "question": "Inspect edits?", "action": "context", "message": "checked edit",
+          "when": { "paths": ["fixed.txt"] } },
+        { "id": "other", "on": "afterRelay", "question": "Unrelated?", "action": "block", "message": "unrelated",
+          "when": { "paths": ["other/**"] } }
+      ],
+    }).to_string(),
+  ).unwrap();
+  let mut h = Harness::new(&fake, json!({}));
+  let mut settings = fake.setting(json!({}));
+  settings["helper"] = fake.setting_as("helper", json!({}))["helper"].clone();
+  h.deps.registry = Arc::new(acpira_host::acp::agents::registry::AgentRegistry::new(&settings));
+  h.deps.data_home = Some(h.dir.path().to_path_buf());
+  let calls = crate::acp_session::decision_fixture::scorer(h.dir.path(), 3);
+  let rt = plugin(h.dir.path(), "rec", RELAY_PLUGIN, &[], &["relay.after"]).await;
+  h.deps.plugin_runtime = Some(rt.clone());
+  let roster = Arc::new(Roster::new(h.dir.path()));
+  roster.save(&json!([{ "name": "Doer", "agent": "helper", "mode": "work", "duty": "guided" }])).await.unwrap();
+  let s = Disposing(h.session(&root.to_string_lossy()));
+  s.start().await;
+  let task = format!("relay: run={}", root.join("gen.txt").display());
+  let (ok, text) = last_text(&run(&s, &roster, 0, ask("doer", &task)).await);
+  assert!(ok && text.starts_with("fixed"), "{text}");
+  assert!(text.contains("script accepted fixed; checked command; checked edit; resident accepted fixed"), "{text}");
+  let scripts: Vec<Value> = std::fs::read_to_string(root.join(".git/gates.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+  assert_eq!(scripts.len(), 2);
+  expect_match(&scripts[0], json!({
+    "hook_event_name": "SubagentStop", "session_id": s.id, "thread": thread_of(&text), "depth": 0, "round": 1,
+    "gate_round": 0, "stop_hook_active": false, "subagent": { "agent": "helper", "duty": "guided" },
+    "changed_files": [root.join("gen.txt")], "edits": [],
+  }));
+  expect_match(&scripts[1], json!({
+    "gate_round": 1, "stop_hook_active": true, "reply": "fixed", "changed_files": [root.join("fixed.txt"), root.join("gen.txt")],
+    "edits": [root.join("fixed.txt")],
+  }));
+  let scored = calls.lock().unwrap().clone();
+  assert_eq!(scored.len(), 1, "{scored:?}");
+  assert_eq!(scored[0]["questions"].as_object().unwrap().len(), 2);
+  let state: Value = serde_json::from_str(scored[0]["state"].as_str().unwrap()).unwrap();
+  expect_match(&state, json!({ "changed_files": ["fixed.txt", "gen.txt"], "edits": ["fixed.txt"], "gate_round": 1, "reply": "fixed" }));
+  let resident = heard(h.dir.path());
+  assert_eq!(resident.len(), 1);
+  assert_eq!(resident[0]["gateRound"], 1);
+  rt.stop_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_relay_combines_reasons_and_warns_at_the_limit_without_leaking_rejected_context() {
+  let fake = fake_or_skip!();
+  let Some((_keep, root)) = repo() else { return };
+  std::fs::create_dir_all(root.join(".agents")).unwrap();
+  std::fs::write(
+    root.join(".agents/hooks.json"),
+    json!({
+      "afterRelay": { "run": "node -e \"console.log('unaccepted note')\"", "rounds": 1 },
+      "decisions": [
+        { "id": "a", "on": "afterRelay", "question": "Recheck A?", "action": "block", "message": "first reason" },
+        { "id": "b", "on": "afterRelay", "question": "Recheck B?", "action": "block", "message": "second reason" }
+      ],
+    }).to_string(),
+  ).unwrap();
+  let mut h = Harness::new(&fake, json!({}));
+  h.deps.data_home = Some(h.dir.path().to_path_buf());
+  let calls = crate::acp_session::decision_fixture::scorer(h.dir.path(), 4);
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session(&root.to_string_lossy()));
+  s.start().await;
+  let (ok, text) = last_text(&run(&s, &roster, 0, ask("fake-review", "relay: look")).await);
+  assert!(ok && text.contains("Warning: afterRelay") && text.contains("first reason") && text.contains("second reason"), "{text}");
+  assert!(!text.contains("unaccepted note"), "{text}");
+  let (turns, ..) = s.subagent_transcript(nodes(&s)[0]["id"].as_str().unwrap()).unwrap();
+  let turns: Value = serde_json::from_str(turns.get()).unwrap();
+  assert_eq!(turns.as_array().unwrap().len(), 4);
+  assert!(turns[2]["text"].as_str().unwrap().contains("first reason\n\nsecond reason"));
+  assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_relay_skips_errored_interrupted_and_cancelled_children() {
+  use crate::acp_session::plugin_runtime::{heard, plugin};
+
+  let fake = fake_or_skip!();
+  let Some((_keep, root)) = repo() else { return };
+  let mut h = Harness::new(&fake, json!({}));
+  let rt = plugin(h.dir.path(), "rec", RELAY_PLUGIN, &[], &["relay.after"]).await;
+  h.deps.plugin_runtime = Some(rt.clone());
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session(&root.to_string_lossy()));
+  s.start().await;
+  let (ok, text) = last_text(&run(&s, &roster, 0, ask("fake-worker", "relay: fail")).await);
+  assert!(!ok && text.contains("model overloaded"), "{text}");
+  let (_, text) = last_text(&run(&s, &roster, 0, ask("fake-worker", "truncate")).await);
+  assert!(text.starts_with("once upon a"), "{text}");
+  let (_, started) = last_text(&run(&s, &roster, 0, send_off("fake-worker", "relay: slow")).await);
+  let thread = thread_of(&started);
+  until(|| nodes(&s).last().is_some_and(|n| n["harness"]["sessionId"].is_string()), 8000).await;
+  let (ok, text) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), stop: Some(true), ..ask("", "") }).await);
+  assert!(ok && text.contains("was cancelled"), "{text}");
+  assert!(heard(h.dir.path()).is_empty());
+  rt.stop_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_after_relay_correction_takes_guidance_and_stop_on_the_original_node() {
+  use crate::acp_session::plugin_runtime::{heard, plugin};
+
+  let fake = fake_or_skip!();
+  let root = tempfile::tempdir().unwrap();
+  let mut h = Harness::new(&fake, json!({ "env": { "FAKE_STEERING": "codex" } }));
+  let rt = plugin(h.dir.path(), "rec", RELAY_PLUGIN, &[], &["relay.after"]).await;
+  h.deps.plugin_runtime = Some(rt.clone());
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session(&root.path().to_string_lossy()));
+  s.start().await;
+  let (_, sent) = last_text(&run(&s, &roster, 0, send_off("fake-worker", "relay: steer on retry")).await);
+  let thread = thread_of(&sent);
+  let transcript = || s.subagent_transcript(&thread).unwrap().0;
+  until(|| transcript().get().contains("slow-tool"), 8000).await;
+  let guidance = AskArgs { thread: Some(thread.clone()), ..send_off("", "check the second file too") };
+  let (ok, receipt) = last_text(&run(&s, &roster, 0, guidance).await);
+  assert!(ok && receipt.contains("Guidance sent"), "{receipt}");
+  assert!(transcript().get().contains("check the second file too"));
+  let (ok, stopped) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), stop: Some(true), ..ask("", "") }).await);
+  assert!(ok && stopped.contains("was cancelled"), "{stopped}");
+  assert_eq!(heard(h.dir.path()).len(), 1);
+  assert_eq!(nodes(&s).len(), 1);
+  rt.stop_all().await;
+}

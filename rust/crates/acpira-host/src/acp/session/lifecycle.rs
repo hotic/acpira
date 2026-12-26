@@ -843,6 +843,11 @@ impl AcpSession {
     self.releasable() || self.stalled_on_sign_in()
   }
 
+  /// Whether this session was opened as a floating side chat off another session
+  pub fn is_side_chat(&self) -> bool {
+    self.core.lock().lineage.forked_from.as_ref().is_some_and(|f| f.side_chat)
+  }
+
   /// Re-authenticate a replacement process, then resume / load the same native session
   pub async fn rebind_account(self: &Arc<Self>, account_id: &str) -> Result<()> {
     {

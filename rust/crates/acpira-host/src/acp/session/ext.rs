@@ -174,6 +174,9 @@ pub type HookOutcomeFuture<'a> = Pin<Box<dyn Future<Output = Option<Result<Value
 /// Narrow plugin runtime surface consumed by `acp::session`
 pub trait PluginRuntimePort: Send + Sync {
   fn has_hook(&self, hook: &str) -> bool;
+  fn has_any_hook(&self, hooks: &[&str]) -> bool {
+    hooks.iter().any(|h| self.has_hook(h))
+  }
   fn declared(&self) -> Vec<String>;
   fn hears(&self, event: &str) -> bool;
   fn emit_value(&self, event: &str, data: Value);
@@ -183,6 +186,7 @@ pub trait PluginRuntimePort: Send + Sync {
   fn hook_of<'a>(&'a self, plugin: &'a str, hook: &'a str, payload: Value) -> HookOutcomeFuture<'a>;
   fn hook_clicked<'a>(&'a self, plugin: &'a str, hook: &'a str, payload: Value) -> HookOutcomeFuture<'a>;
   fn chain<'a>(&'a self, hook: &'a str, payload: Value, step: ChainStep<'a>) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
+  fn chain_any<'a>(&'a self, hooks: &'a [&'a str], payload: Value, step: ChainStep<'a>) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
   fn redirect(&self) -> Option<RedirectFn>;
 }
 

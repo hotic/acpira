@@ -259,26 +259,114 @@ declare module '@acpira/plugin' {
     };
   }
 
-  export interface PromptPayload {
+  export interface HostHookPayload {
+    session?: string;
+    agent?: string;
+    cwd?: string;
+    // The session's menu picks, keyed by plugin command
+    menus?: Record<string, MenuPicks>;
+  }
+
+  export interface PromptPayload extends HostHookPayload {
     origin: 'user' | 'goal';
     text: string;
     attachments: unknown[];
     first: boolean;
     command?: string;
-    agent?: string;
-    session?: string;
-    cwd?: string;
-    // Every hook's payload carries it while a plugin command has a menu: the session's picks, by command
-    menus?: Record<string, MenuPicks>;
     [key: string]: unknown;
   }
 
-  // Fields to change (`text`, `context`), `block` with a reason, `redirect` to another agent, or null for no opinion
+  // Replace the text, append context or text attachments, block with a reason, or redirect to another agent
   export interface PromptAnswer {
     text?: string;
     context?: string;
+    attachments?: { name: string; text: string }[];
     block?: string;
     redirect?: string;
+  }
+
+  export interface PermissionPayload extends HostHookPayload {
+    toolCall: Record<string, unknown>;
+    options: unknown[];
+    row?: Record<string, unknown>;
+    autoApprove: boolean;
+  }
+
+  // A hook can require a card even under auto-approval. It cannot grant permission.
+  export interface PermissionAnswer {
+    decision?: 'deny' | 'ask';
+    reason?: string;
+    block?: string;
+  }
+
+  export interface RelayPersona {
+    id: string;
+    name: string;
+    agent: string;
+    duty: string;
+    model?: string;
+  }
+
+  interface RelayPayload extends HostHookPayload {
+    caller?: string;
+    depth: number;
+    round: number;
+    persona: RelayPersona;
+    mode: string;
+  }
+
+  export interface RelayBeforePayload extends RelayPayload {
+    prompt: string;
+    changes: boolean;
+    userRequest: boolean;
+  }
+
+  export interface RelayBeforeAnswer {
+    prompt?: string;
+    context?: string;
+    userRequest?: boolean;
+    reviewFrame?: boolean;
+    block?: string;
+  }
+
+  export interface RelayAfterPayload extends RelayPayload {
+    gateRound: number;
+    thread: string;
+    stop: string;
+    reply: string;
+    changedFiles: string[];
+    edits: string[];
+  }
+
+  export interface RelayAfterAnswer {
+    context?: string;
+    block?: string;
+  }
+
+  export interface TurnAfterPayload extends HostHookPayload {
+    round: number;
+    stopHookActive: boolean;
+    turnFiles: string[];
+    changedFiles: string[];
+    readFiles: string[];
+    turnTools: unknown[];
+    fileSources: Record<string, string>;
+  }
+
+  export interface TurnAfterAnswer {
+    block?: string;
+  }
+
+  // Host compaction instructions are separate from the built-in agent's `compaction` summary.
+  export interface CompactBeforePayload extends HostHookPayload {
+    auto: boolean;
+    usedTokens?: number;
+    windowSize?: number;
+  }
+
+  export interface CompactBeforeAnswer {
+    instructions?: string;
+    block?: string;
   }
 
   export interface AcpiraEvent {
@@ -312,8 +400,17 @@ declare module '@acpira/plugin' {
     activate?(ctx: Context): Maybe<() => unknown>;
     // The version stored last differs from this one: move the data along (the first run has nothing to migrate)
     migrate?(from: string, to: string, ctx: Context): Maybe<unknown>;
-    // `prompt`, `permission`, `retry`, `title`, `tool.before`, `tool.after`, ...
-    hooks?: { prompt?: Handler<PromptPayload, PromptAnswer> } & Record<string, Handler>;
+    // Use the same spelling as in contributes.runtime.hooks. Other hooks include `retry` and `tool.before`.
+    hooks?: {
+      prompt?: Handler<PromptPayload, PromptAnswer>;
+      'prompt.before'?: Handler<PromptPayload, PromptAnswer>;
+      permission?: Handler<PermissionPayload, PermissionAnswer>;
+      'permission.before'?: Handler<PermissionPayload, PermissionAnswer>;
+      'relay.before'?: Handler<RelayBeforePayload, RelayBeforeAnswer>;
+      'relay.after'?: Handler<RelayAfterPayload, RelayAfterAnswer>;
+      'turn.after'?: Handler<TurnAfterPayload, TurnAfterAnswer>;
+      'compact.before'?: Handler<CompactBeforePayload, CompactBeforeAnswer>;
+    } & Record<string, Handler>;
     // An exact name (`turn.ended`), a family (`tool.*`) or `*`
     events?: Record<string, (event: AcpiraEvent, ctx: Context) => unknown>;
     // Called by interface pieces (`rpc.name()`) and by plugins that depend on this one. A piece's `drop` method gets

@@ -1,31 +1,28 @@
 # Plugins
 
-The plugin system's design contract: the engine (`rust/crates/acpira-host/src/plugins/`) and the hand-written `plugin_guide` text (`plugins/guide.rs`) both follow it. Status: draft, pending the repository owner's sign-off.
-
-A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing in it runs until the user confirms it, and a confirmed version is frozen.
+Draft contract for the engine and `plugin_guide` (`plugins/guide.rs`), pending repository owner sign-off.
 
 ## Kernel and plugins
 
-- The kernel (sessions, storage, push bus, permission cards, hook runner, plugin host, Acpira's MCP server, the built-in agent's loop) is never a plugin and has no switch: a broken plugin must never take away the means to repair it.
-- Built-in plugins only describe what the engine has; not frozen.
-- User plugins come only from `~/.acpira/plugins/`: cloning a repository must never add code that runs.
+- Sessions, storage, push bus, permission cards, hook runner, plugin host, Acpira MCP server and built-in agent loop stay in the kernel so a broken plugin cannot disable recovery.
+- Built-in plugins describe engine features and need no freeze.
+- Only `~/.acpira/plugins/<id>/plugin.json` defines a user plugin. Cloning a project must never install one.
 
 ## Threat model
 
-- Guarded against: loading a half-written plugin; a change taking effect unnoticed; a model on the documented path enabling a plugin without the user; a broken plugin leaving no way back.
-- Not guarded against: a same-user process forging `state.json` or a snapshot (as it could `~/.zshrc`); the digest proves integrity, not consent. The built-in agent's file tools ask before touching plugin state (`permission.rs` `Guard`); its shell is not covered.
-- A plugin runs with the user's rights.
+- Only user-confirmed snapshots run, with the user's rights. A model cannot confirm them via the plugin API.
+- A digest checks integrity. A same-user process can forge `state.json` or a snapshot. The built-in agent's file tools ask before touching plugin state (`permission.rs` `Guard`). Its shell is outside that guard.
 
 ## Layout
 
-- Folder map: `plugins/store.rs`. Only frozen read-only copies under `.versions/<id>/<hash>/` are ever loaded; `.sdk/` is not a valid id, so never read as a plugin.
-- `state.json` is the single source of truth, written under its lock; unknown fields survive a write (an older engine loses nothing). It keeps its last change, so a crash before the `changes.jsonl` append is repaired on the next start or commit.
-- Other engines learn of changes via the bus `touch` or config poll, never by watching the source.
+- `plugins/store.rs` loads only read-only snapshots in `.versions/<id>/<hash>/`. The invalid id `.sdk` excludes SDK files.
+- Locked writes to authoritative `state.json` preserve unknown fields and the last change, so startup or commit can repair a missed `changes.jsonl` append.
+- Engines learn of changes by bus `touch` or config poll. Source edits stay inert.
 - `.blobs/` hard-links `node_modules` into snapshots on Unix only (on Windows the read-only flag is the file's, so they copy).
 
 ## Manifest
 
-- Fields: `plugins/manifest.rs` (parser and static check in `manifest/validate.rs`). A `package.json` is read only for dependencies.
+- `plugins/manifest.rs` defines the schema. `manifest/validate.rs` reads `package.json` only for dependencies.
 - `id` = folder name, capped (`NAME_MAX`) so `mcp__acpira__<id>_<tool>` fits 64-char tool names; no `_`, so `<id>_<name>` is unique.
 - An unknown `schema` skips the plugin; unknown keys elsewhere are reported and ignored.
 
@@ -33,7 +30,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 - `tools`: changes emit `tools/list_changed`; CLIs that do not re-list pick them up next session (`agent-quirks.md`).
 - `mcp`: appended after shared servers on new local sessions (shared entries win clashes). Skipped on SSH sessions.
-- `hooks`: chained after `.agents/hooks.json` (`HooksConfig.chained`), even when absent. Runs in the frozen copy with project `cwd` / `ACPIRA_PROJECT_DIR`; only the project's `watch` / `rounds` count. Skipped on SSH sessions.
+- Local `contributes.hooks` run even without a workspace file. Scripts run in the snapshot with project `cwd` / `ACPIRA_PROJECT_DIR`. Only project `watch` / `rounds` count. SSH skips these contributions.
 - `theme`: exclusive (`state.json` `skin`; absent = last committed, `""` = none), dropped in safe mode; page drops stale generations.
   - Tokens live on `.acp-shell.acp-shell[data-skin]` to beat `palette.css` auto-derivation; `styles/skin.css` derives the rest from seeds, never `--vscode-*`. Glass tiers are page CSS.
 - `style`: every plugin's sheet layers after the skin; detail rules (rows by state) belong here.
@@ -57,17 +54,17 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Runtime
 
-- One process per enabled plugin, ndjson JSON-RPC 2.0; exits on stdin EOF. Events queue per process and drop with a count when full.
-- `initialize` may narrow manifest hooks, never widen. Failed/late calls count as no opinion; repeated failures pause the plugin.
-- Within one engine a new plugin initializes before the old one stops. Failed starts keep the old version. Disabled plugins stay stopped. Dependency changes restart the process. A plugin that answers initialize after a bind error must retry the listener itself. Machine-engine upgrades stop resident plugins before giving up the endpoint, including plugins that supplied hooks to unfinished turns.
-- **SDK** (`sdk.rs`): Node/Python freeze their copy; TypeScript compiles against the engine's `@acpira/plugin`, so wire changes stay backward compatible.
-- `migrate` (skipped on first install) and `activate` run before `initialize` answers; concurrent engines serialize migration via `storage/swap`. Dynamic-check `probe` runs neither.
+- Each enabled runtime speaks ndjson JSON-RPC 2.0 until stdin EOF. Per-process event queues count drops on overflow.
+- `initialize` can only narrow manifest hooks. SDKs match the entire name, dots included. Failed or late calls abstain. Repeated failures pause the plugin.
+- Keep the old process until its replacement initializes. Dependency changes restart it. Disabled plugins stay stopped. A plugin accepting initialization after a bind error must retry binding itself. Engine upgrades stop all plugins before endpoint handoff, even mid-turn.
+- Keep the wire compatible across frozen Node/Python SDKs and the engine's `@acpira/plugin` for TypeScript (`sdk.rs`).
+- Before answering `initialize`, run `migrate` (skip first install, serialize via `storage/swap`) then `activate`. A `probe` skips both.
 
 ## Building
 
-- `plugins/build.rs` compiles TypeScript with oxc after the freeze and before the card: transforms only, types stripped not checked, no plugin code runs.
-- No bundler for the runtime: one `.mjs` per module, Node's own resolution; resolution never leaves the plugin folder.
-- An interface piece becomes one self-contained HTML document; React and `@acpira/plugin-ui` are sent in by the page (the webview build's `plugin-ui` bundle), so plugin code still never runs in the page.
+- Between freeze and card, oxc strips types without checking or running code (`plugins/build.rs`).
+- Node resolves one `.mjs` per runtime module within the plugin folder.
+- Each UI piece runs in its own HTML document. The page supplies React and `@acpira/plugin-ui` via its `plugin-ui` bundle and never runs plugin code.
 
 ## Dependencies
 
@@ -111,10 +108,12 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Hooks
 
-- External CLI tools reach `permission`, not MCP `tool.before/after` (`acp/session/plugin_hooks.rs`). Chained hooks see prior changes; permission can deny or force a card, never approve.
-- Plugin `prompt` follows workspace `beforePrompt`; redirects cannot redirect again. `session.mcp` hides the engine server. `agent.launch` hides account variables and precludes warm reuse.
+- Per `HookPoint`, run `.agents/hooks.json` commands then `contributes.hooks` commands, score eligible `decisions[]` together in one model round trip, then call resident `runtime.hooks`. A block stops the chain. Later handlers see earlier changes.
+- Keep `RUNTIME_HOOKS`, `acpira.d.ts` and `plugin_guide` aligned with `HookPoint::runtime_names`. `beforePrompt` maps to `prompt` or `prompt.before`, `beforePermission` to `permission` or `permission.before`, `beforeRelay` / `afterRelay` to `relay.before` / `relay.after`, `afterTurn` to `turn.after`, and `beforeCompact` to `compact.before`. The built-in agent's `compaction` supplies a summary separately.
+- `beforeEdit` audits use commands and rules only. External CLI permission requests reach `permission`, never MCP `tool.before` / `tool.after` (`acp/session/plugin_hooks.rs`). Hooks can deny or force a card, never approve.
+- Prompt redirects cannot redirect again. `session.mcp` hides the engine server. `agent.launch` hides account variables and precludes warm reuse.
 - `transcript` splits/retypes sealed root replies and thoughts, preserving words. Replay skips it; elicitation alone does not seal a thought (`reclassify.rs`).
-- `model/decide`: state and 1–32 questions, no endpoint or key. Off sends nothing. Enabling the owner’s decision model enables rules and skill suggestions unless `allowHooks` or `skillRouting.enabled` is explicitly false. After-turn rules receive audited metadata only.
+- `model/decide` takes state and 1–32 questions, never an endpoint or key. Off sends nothing. `allowHooks` gates rules and relay routing, `skillRouting.enabled` gates skill suggestions. Edit and turn rules send audited metadata only.
 
 ## Built-in agent hooks
 

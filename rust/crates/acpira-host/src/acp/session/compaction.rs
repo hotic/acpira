@@ -1,12 +1,13 @@
 //! Compaction: the completion latch and the automatic /compact policy. Devin and Kimi run /compact in the background and
 //! report the result as prose; other peers use the RPC lifetime plus structured compaction_update events
 
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Result, anyhow};
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use acpira_shared::transcript::{SessionStatus, TurnStop};
@@ -15,9 +16,13 @@ use crate::acp::session::late_reply::has_background_commands;
 use crate::acp::session::{AcpSession, Core};
 use crate::acp::transport::rpc::BoxFuture;
 use crate::acp::vendors::Vendor;
-use crate::i18n::t;
+use crate::hooks::{HookPoint, HooksConfig, decision::Eligibility, host::HookHost, run::PromptVerdict};
+use crate::i18n::{t, tp};
 use crate::json::str_of;
 use crate::util::js_num;
+
+// A manual click can return its staging error to the caller. Queued or typed commands report it through the transcript.
+tokio::task_local! { static MANUAL_BLOCK: Cell<Option<String>>; }
 
 static COMPACT: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"^/compact(?:\s|$)"));
 static TOKENS_AFTER: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"- Tokens after:\s*([\d,]+)"));
@@ -36,6 +41,8 @@ fn model_threshold(size: f64) -> f64 {
 pub(crate) struct CompactionState {
   /// Usage when the last compaction ran; auto-compaction waits for another tenth of the threshold beyond it
   pub at: Option<f64>,
+  /// Compaction context rules already accepted in this session.
+  pub(super) once: BTreeSet<String>,
   /// The running turn's completion latch
   pub completion: Option<CompactionCompletion>,
   /// The last turn was a live, successfully completed user turn: a late usage report may still trigger auto-compaction
@@ -142,6 +149,53 @@ impl AcpSession {
     self.log(&format!("usage {used} ≥ threshold, {what}"));
   }
 
+  pub(super) async fn hooks_before_compact(&self, auto: bool, extra_args: &str) -> Result<Option<String>, String> {
+    let host = self.hook_host().await;
+    let cfg = match &host { Some(h) => self.load_hooks(h).await, None => None };
+    self.compact_instructions(auto, extra_args, host.as_ref().zip(cfg.as_deref())).await
+  }
+
+  async fn compact_instructions(&self, auto: bool, args: &str, source: Option<(&HookHost, &HooksConfig)>) -> Result<Option<String>, String> {
+    let point = HookPoint::CompactBefore;
+    let (used, size) = self.core.lock().state.usage.map(|u| (Some(u.used.0), Some(u.size.0))).unwrap_or_default();
+    let mut lines = vec![args.to_owned()];
+    let mut once = BTreeSet::new();
+    if let Some((host, cfg)) = source {
+      if cfg.sources().any(|s| s.hook_for(point).is_some()) {
+        let payload = json!({ "hook_event_name": point.claude_event_name(), "session_id": self.id, "agent": self.agent, "cwd": super::hooks::path_text(&cfg.root),
+          "auto": auto, "arguments": args, "used_tokens": used, "window_size": size });
+        for src in cfg.sources() {
+          let Some(hook) = src.hook_for(point) else { continue };
+          match self.run_prompt_source(host, cfg, src, hook, &payload).await {
+            PromptVerdict::Block(reason) => return Err(reason),
+            PromptVerdict::Pass(Some(context)) => lines.push(context),
+            PromptVerdict::Pass(None) => {}
+            PromptVerdict::Broken(e) => {
+              self.log(&format!("hooks: `{}` broken: {e}", hook.run));
+              self.notify(&format!("{}\n{e}", tp("host.hookBroken", &[("hook", &hook.run)])));
+            }
+          }
+        }
+      }
+      let seen = self.core.lock().compaction.once.clone();
+      let elig = Eligibility { event: point.into(), agent: &self.agent, files: &[], duty: None, tool: None, local: matches!(host, HookHost::Local) };
+      let state = json!({ "hook": point.config_key(), "agent": self.agent, "auto": auto, "arguments": args, "used_tokens": used, "window_size": size });
+      let (context, marks) = self.lifecycle_decisions(cfg, &elig, state, &seen).await?;
+      lines.extend(context);
+      once = marks;
+    }
+    lines.extend(self.plugin_compact_before(auto, used, size).await?);
+    self.core.lock().compaction.once.extend(once);
+    let text = lines.iter().flat_map(|l| l.split_whitespace()).collect::<Vec<_>>().join(" ");
+    Ok((!text.is_empty()).then_some(text))
+  }
+
+  pub(super) async fn manual_compact_command(&self, args: &str, source: Option<(&HookHost, &HooksConfig)>) -> Result<String, String> {
+    self.compact_instructions(false, args, source).await.map(compact_command).inspect_err(|reason| {
+      let _ = MANUAL_BLOCK.try_with(|slot| slot.set(Some(reason.clone())));
+    })
+  }
+
   /// ACP has no dedicated compaction request: send the agent's own /compact (queued behind a running turn).
   /// Skip while a compaction is already running, or when a manual click would append a second trailing /compact
   pub fn compact(self: &Arc<Self>, auto: bool) -> BoxFuture<Result<()>> {
@@ -158,7 +212,23 @@ impl AcpSession {
       if skip {
         return Ok(());
       }
-      me.prompt("/compact".into(), vec![], auto, None, None).await;
+      if !auto {
+        return MANUAL_BLOCK.scope(Cell::new(None), async {
+          me.prompt("/compact".into(), vec![], false, None, None).await;
+          MANUAL_BLOCK.with(Cell::take).map_or(Ok(()), |reason| Err(anyhow!(reason)))
+        }).await;
+      }
+      match me.hooks_before_compact(true, "").await {
+        Ok(instructions) => me.prompt(compact_command(instructions), vec![], true, None, None).await,
+        Err(reason) => {
+          me.log(&format!("auto /compact skipped by hook: {reason}"));
+          {
+            let mut c = me.core.lock();
+            c.compaction.at = c.state.usage.map(|u| u.used.0);
+          }
+          me.flush_queue();
+        }
+      }
       Ok(())
     })
   }
@@ -220,6 +290,10 @@ impl AcpSession {
     }
     self.flush_queue();
   }
+}
+
+fn compact_command(instructions: Option<String>) -> String {
+  instructions.map_or_else(|| "/compact".into(), |s| format!("/compact {s}"))
 }
 
 fn tail16(s: &str, n: usize) -> String {

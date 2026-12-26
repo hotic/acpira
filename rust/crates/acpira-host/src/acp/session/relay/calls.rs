@@ -13,6 +13,7 @@ use acpira_shared::subagents::{
 };
 
 use super::controls::{caller_access, relay_approval, relay_mode, round_mode};
+use super::hooks::BeforeRelay;
 use super::personas::{
   NO_SIDEKICK, SIDEKICK_CATEGORY, SIDEKICK_CONFIG, SIDEKICK_EFFORT_CATEGORY, SIDEKICK_EFFORT_CONFIG, SIDEKICK_FAST_CATEGORY, SIDEKICK_FAST_CONFIG, call_fits, idle_thread,
   node_persona, thread_persona, who,
@@ -225,7 +226,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     } else {
       None
     };
-    let user_request = if members.iter().any(|p| args.user_request.unwrap_or(p.user_request)) {
+    let user_request = if args.user_request != Some(false) {
       Some(Arc::new(self.resolve_user_request(caller.as_deref())))
     } else {
       None
@@ -465,13 +466,11 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       recipe: handoff::recipe_in(&roster.dir()),
       shared: via.as_ref().and_then(|v| v.pack.clone()),
     });
-    let title = args.title.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(|x| clip(x, TITLE_MAX)).unwrap_or_else(|| clip(&prompt, TITLE_MAX));
     let round = latest.as_ref().map(|r| r.harness.round + 1).unwrap_or(1);
     let peer = latest.as_ref().and_then(|r| r.native.clone());
-    // Attach a frozen raw user request on round 1 when enabled by the call or the persona. Root calls freeze the
-    // session's latest user turn; nested calls only forward the snapshot their caller already received
-    let want_user_request = round == 1 && args.user_request.unwrap_or(persona.user_request);
-    let user_request = if want_user_request {
+    // Freeze any eligible raw user request once for round 1 (root reads the latest user turn; nested calls only forward
+    // their caller's frozen snapshot), then run `beforeRelay` scripts, decision rules, and built-in semantic routing
+    let candidate_user_request = if round == 1 && args.user_request != Some(false) {
       match via.as_ref().and_then(|v| v.user_request.as_ref()) {
         Some(shared) => shared.as_ref().clone(),
         None => self.resolve_user_request(caller.as_deref()),
@@ -479,6 +478,21 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     } else {
       None
     };
+    let mut brief = self
+      .relay_before(BeforeRelay {
+        caller: caller.as_deref(),
+        depth,
+        round,
+        persona: &persona,
+        mode,
+        prompt: &prompt,
+        changes: handoff.is_some(),
+        user_request_explicit: args.user_request,
+        user_request_preview: candidate_user_request.as_ref().map(|u| u.text.as_str()),
+      })
+      .await?;
+    let title = args.title.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(|x| clip(x, TITLE_MAX)).unwrap_or_else(|| clip(&brief.prompt, TITLE_MAX));
+    let user_request = candidate_user_request.filter(|_| brief.user_request);
     let (tx, rx) = watch::channel::<RoundEnd>(None);
     let cancel = crate::acp::transport::cancel::Cancel::new();
     // Everything that decides whether the round may start, and the round's registration, happen under one lock: two
@@ -513,9 +527,10 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         group: via.as_ref().map(|v| v.group.clone()),
       };
       let model = persona.model.clone();
-      let node = c.tree.relay_open(RelayOpen { parent, turn_index, harness, role: persona.name.clone(), title, task: prompt.clone(), model });
+      let node = c.tree.relay_open(RelayOpen { parent, turn_index, harness, role: persona.name.clone(), title, task: brief.prompt.clone(), model });
+      brief.commit_context(&mut c.relays);
       let thread = c.tree.relay_thread_of(&node).unwrap_or_else(|| node.clone());
-      // A root row announced before the round existed takes the node now
+      // A root row still names the caller's original prompt, even if a plugin rewrote the task.
       let opened = c.tree.relay_latest(&thread).map(|r| r.harness);
       let pending = opened.and_then(|h| {
         c.relays.calls.iter().position(|p| p.turn_index == turn_index && norm(&p.prompt) == norm(&prompt) && call_fits(&p.agent, p.thread.as_deref(), &h, Some(&persona.name)))
@@ -524,6 +539,11 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         let call = c.relays.calls.remove(i);
         let Core { tree, state, .. } = &mut *c;
         tree.relay_link_call(&node, &call.tool_call_id, &mut RouteCtx { turn_index, root_turns: &mut state.turns });
+      } else if caller.is_none() && prompt != brief.prompt {
+        c.relays.rewrites.retain(|w| w.turn_index >= turn_index);
+        c.relays.rewrites.push(super::PendingRewrite {
+          node: node.clone(), thread: thread.clone(), round, turn_index, original: norm(&prompt),
+        });
       }
       if let Some(rp) = c.relays.procs.get_mut(&thread) {
         rp.idle_since = None;
@@ -545,7 +565,25 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       (node, thread, starting, input)
     };
     let me = self.clone();
-    let round = Round { thread: thread.clone(), node, persona: persona.clone(), mode, approval, settings_from: self.settings_from(), peer, depth, prompt: prompt.clone(), handoff, user_request, cancel };
+    let round = Round {
+      thread: thread.clone(),
+      node,
+      caller,
+      round,
+      hooks: brief.hooks,
+      persona: persona.clone(),
+      mode,
+      approval,
+      settings_from: self.settings_from(),
+      peer,
+      depth,
+      prompt: brief.prompt,
+      handoff,
+      user_request,
+      extra_context: brief.extra_context,
+      review_frame: brief.review_frame,
+      cancel,
+    };
     tokio::spawn(async move {
       let end = me.clone().relay_round(&round, starting, input).await;
       let reply = {

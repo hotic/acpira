@@ -107,15 +107,35 @@ pub(super) fn latest_user_request(turns: &[Turn], session_id: &str, caller: Stri
   Some(UserRequestContext { session_link, turn, caller, text, attachments })
 }
 
+/// Optional per-round additions produced by `beforeRelay` hooks and semantic routing
+#[derive(Debug, Default)]
+pub(super) struct BriefExtras<'a> {
+  pub extra_context: &'a [String],
+  pub review_frame: bool,
+}
+
 /// The task the child receives: optionally the parent session's raw user request separated from the caller's handoff,
 /// the persona's standing brief, the read-only rule for a consult, what is handed over of the caller's changes, and
 /// how to end (by collaboration style and mode)
+#[cfg_attr(not(test), allow(dead_code, reason = "convenience wrapper used by unit tests"))]
 pub(super) fn compose_brief(
   prompt: &str,
   persona: &SubagentPersona,
   mode: RelayMode,
   handover: Option<&str>,
   user_request: Option<&UserRequestContext>,
+  prompts: &Library,
+) -> String {
+  compose_brief_with(prompt, persona, mode, handover, user_request, &BriefExtras::default(), prompts)
+}
+
+pub(super) fn compose_brief_with(
+  prompt: &str,
+  persona: &SubagentPersona,
+  mode: RelayMode,
+  handover: Option<&str>,
+  user_request: Option<&UserRequestContext>,
+  extras: &BriefExtras<'_>,
   prompts: &Library,
 ) -> String {
   let mut parts = vec![];
@@ -140,22 +160,30 @@ pub(super) fn compose_brief(
   if let Some(b) = persona.brief.as_deref().filter(|b| !b.trim().is_empty()) {
     parts.push(b.trim().to_owned());
   }
+  for ctx in extras.extra_context {
+    let trimmed = ctx.trim();
+    if !trimmed.is_empty() {
+      parts.push(trimmed.to_owned());
+    }
+  }
   if mode == RelayMode::Consult {
     parts.push(prompts.text("relay/consult", BASE));
   }
   if let Some(h) = handover {
     parts.push(h.to_owned());
   }
-  let closing = prompts.text(closing(persona.duty, mode), BASE);
-  parts.push(prompts.render(frame_name(persona), BASE, &[("closing", &closing)]));
+  let effective_duty = if extras.review_frame { SubagentDuty::Reviewer } else { persona.duty };
+  let closing = prompts.text(closing(effective_duty, mode), BASE);
+  parts.push(prompts.render(frame_name(persona, extras.review_frame), BASE, &[("closing", &closing)]));
   parts.join("\n\n")
 }
 
 /// Which relay closing frame matches the persona's collaboration style; reviewers still carrying the legacy
 /// `REVIEWER_BRIEF` preset keep the neutral frame to avoid duplicating review instructions, while short custom notes
 /// (such as language preferences) keep `relay/frame-reviewer`
-fn frame_name(persona: &SubagentPersona) -> &'static str {
-  match persona.duty {
+fn frame_name(persona: &SubagentPersona, review_frame: bool) -> &'static str {
+  let effective = if review_frame { SubagentDuty::Reviewer } else { persona.duty };
+  match effective {
     SubagentDuty::Peer => "relay/frame-peer",
     SubagentDuty::Guided => "relay/frame-guided",
     SubagentDuty::Reviewer => {
@@ -559,5 +587,22 @@ mod tests {
     assert!(ctx.text.starts_with("START_GOAL"), "{}", ctx.text);
     assert!(ctx.text.ends_with("END_CONSTRAINT_DO_NOT_DEPLOY"), "{}", ctx.text);
     assert!(ctx.text.contains("from=2 to=2"), "{}", ctx.text);
+  }
+
+  #[test]
+  fn brief_extras_inject_relay_context_and_promote_peer_to_review_frame() {
+    let lib = Library::builtin();
+    let extra = vec!["<relay-guidance>\nVerify caller constants.\n</relay-guidance>".into()];
+    let out = compose_brief_with(
+      "Review the auth diff",
+      &stub(SubagentDuty::Peer),
+      RelayMode::Work,
+      None,
+      None,
+      &BriefExtras { extra_context: &extra, review_frame: true },
+      &lib,
+    );
+    assert!(out.contains("Verify caller constants."), "{out}");
+    assert!(out.contains("asked you for an independent review") && out.contains("severity (high / medium / low)"), "{out}");
   }
 }

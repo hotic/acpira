@@ -981,9 +981,19 @@ impl Runtimes {
   /// Ask every process that answers `hook` in load order, each seeing the payload as the ones before left it: `step` gets
   /// the plugin and its answer (failed calls and null answers are skipped), folds it into the payload and returns false
   /// to stop the chain. The payload as the chain ended
-  pub async fn chain(&self, hook: &str, mut payload: Value, mut step: impl FnMut(&str, Value, &mut Value) -> bool) -> Value {
-    let workers: Vec<Arc<Worker>> = self.ordered_workers().into_iter().filter(|w| w.answers(hook) && w.serves(&payload)).collect();
+  pub async fn chain(&self, hook: &str, payload: Value, step: impl FnMut(&str, Value, &mut Value) -> bool) -> Value {
+    self.chain_any(&[hook], payload, step).await
+  }
+
+  /// Like `chain`, matching any alias in `hooks` per worker in load order while invoking each worker at most once
+  /// (using the first name in `hooks` that worker answers) and preserving `serves(&payload)` scoping
+  pub async fn chain_any(&self, hooks: &[&str], mut payload: Value, mut step: impl FnMut(&str, Value, &mut Value) -> bool) -> Value {
+    let workers: Vec<Arc<Worker>> = self.ordered_workers().into_iter().filter(|w| hooks.iter().any(|h| w.answers(h))).collect();
     for w in workers {
+      if !w.serves(&payload) {
+        continue;
+      }
+      let Some(&hook) = hooks.iter().find(|h| w.answers(h)) else { continue };
       match w.call(&format!("hook/{hook}"), payload.clone()).await {
         Ok(Value::Null) => {}
         Ok(answer) => {
@@ -1063,6 +1073,15 @@ impl crate::acp::session::ext::PluginRuntimePort for Runtimes {
     step: crate::acp::session::ext::ChainStep<'a>,
   ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
     Box::pin(Runtimes::chain(self, hook, payload, step))
+  }
+
+  fn chain_any<'a>(
+    &'a self,
+    hooks: &'a [&'a str],
+    payload: Value,
+    step: crate::acp::session::ext::ChainStep<'a>,
+  ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+    Box::pin(Runtimes::chain_any(self, hooks, payload, step))
   }
 
   fn redirect(&self) -> Option<crate::acp::session::plugin_hooks::RedirectFn> {

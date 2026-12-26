@@ -150,7 +150,7 @@ async fn decision_batch_dispatches_once_after_script_passes() {
   let fake=crate::support::FakeAgent::locate().expect("fake agent installed");
   let p=Project::new(json!({"beforePrompt":"prompt.cjs","decisions":[{"id":"context","on":"beforePrompt","question":"Include reminder?","action":"context","message":"REVIEW-ONCE","when":{"once":true}}]}));
   let skill=p.root.join(".agents/skills/fixture-folder"); std::fs::create_dir_all(&skill).unwrap();
-  std::fs::write(skill.join("SKILL.md"),"---\nname: alpha-fixture\ndescription: Check fixture inputs\n---\nUse the project fixture.").unwrap();
+  std::fs::write(skill.join("SKILL.md"),"---\nname: alpha-fixture\ndescription: >-\n  Check fixture inputs\n  across folded lines\n---\nUse the project fixture.").unwrap();
   let mut h=Harness::for_agent(&fake,"codex",json!({})); h.deps.data_home=Some(h.dir.path().into());
   let calls=decision_fixture::scorer(h.dir.path(),3); let s=started(&h,&p.cwd()).await;
   prompt(&s,"forbidden").await; assert!(calls.lock().unwrap().is_empty());
@@ -158,6 +158,7 @@ async fn decision_batch_dispatches_once_after_script_passes() {
   assert!(first.contains("REVIEW-ONCE") && first.contains("Read skill alpha-fixture"),"{first}");
   assert_eq!(calls.lock().unwrap().len(),1);
   assert!(calls.lock().unwrap()[0]["questions"].get("r0").is_some());
+  assert!(calls.lock().unwrap()[0]["questions"].to_string().contains("Check fixture inputs across folded lines"));
   prompt(&s,"echo-text next").await; let calls=calls.lock().unwrap();
   assert!(calls.iter().skip(1).all(|r|r["questions"].get("r0").is_none() && !r["questions"].to_string().contains("Check fixture inputs")));
 }
@@ -896,4 +897,37 @@ async fn a_plugin_s_hooks_run_where_the_project_declares_none() {
   prompt(&s, "echo-text wish:x").await;
   let reply = view(&s)["turns"][1]["blocks"][0]["markdown"].as_str().unwrap().to_owned();
   assert!(reply.contains("plugin ran in"), "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn before_edit_decision_rules_deny_permission_without_a_script_hook() {
+  let fake = fake_or_skip!();
+  if !git_or_skip() {
+    return;
+  }
+  let p = Project::new(json!({
+    "decisions": [{
+      "id": "guard-secrets",
+      "on": "beforeEdit",
+      "question": "Does this edit touch a guarded file without review?",
+      "action": "block",
+      "message": "decision guard: review guarded.txt first",
+      "when": { "paths": ["guarded.txt"] }
+    }]
+  }));
+  let mut h = Harness::new(&fake, json!({}));
+  h.deps.data_home = Some(h.dir.path().to_path_buf());
+  let calls = decision_fixture::scorer(h.dir.path(), 8);
+  let s = started(&h, &p.cwd()).await;
+  let guarded = p.file("guarded.txt");
+  prompt(&s, &format!("hook-perm-write:{guarded}")).await;
+  decisions(&h, 1).await;
+  let vw = view(&s);
+  let n = notices(&vw);
+  assert!(n.iter().any(|x| x["details"].as_str().is_some_and(|d| d.contains("decision guard: review guarded.txt first"))), "{n:?}");
+  let recorded = calls.lock().unwrap();
+  assert!(!recorded.is_empty(), "beforeEdit decision scorer should have been called");
+  let state: Value = serde_json::from_str(recorded[0]["state"].as_str().unwrap()).unwrap();
+  assert_eq!(state["phase"], "permission");
+  assert_eq!(state["files"], json!(["guarded.txt"]));
 }

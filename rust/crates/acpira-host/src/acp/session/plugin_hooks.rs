@@ -22,6 +22,7 @@ use super::prompt::Origin;
 use crate::acp::agents::registry::AgentDef;
 use crate::acp::transcript::normalize::reclassify::{Prose, parse_parts, parts_json, reclassify, same_words};
 use crate::acp::transport::rpc::BoxFuture;
+use crate::hooks::HookPoint;
 
 /// A prompt a plugin's `prompt` hook sent to another agent: the engine starts a session for it in the same folder
 pub struct Redirect {
@@ -174,7 +175,7 @@ fn text_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 impl AcpSession {
-  fn plugin_payload(&self, mut data: Value) -> Value {
+  pub(super) fn plugin_payload(&self, mut data: Value) -> Value {
     if let Some(o) = data.as_object_mut() {
       o.insert("session".into(), json!(self.id));
       o.insert("agent".into(), json!(self.agent));
@@ -184,6 +185,10 @@ impl AcpSession {
       }
     }
     data
+  }
+
+  pub(crate) fn has_runtime_point(&self, point: HookPoint) -> bool {
+    self.deps.plugin_runtime.as_ref().is_some_and(|rt| rt.has_any_hook(point.runtime_names()))
   }
 
   /// Every plugin command menu's picks in this session, defaults filled in, by command name; None when no plugin
@@ -275,7 +280,7 @@ impl AcpSession {
     {
       tail.push(block);
     }
-    if !rt.has_hook("prompt") {
+    if !rt.has_any_hook(HookPoint::Prompt.runtime_names()) {
       return Ok(PromptOutcome { text: expanded, ..Default::default() });
     }
     let embedded = self.caps(&self.core.lock()).embedded_context;
@@ -290,7 +295,7 @@ impl AcpSession {
     let mut blocked = None;
     let mut redirect = None;
     let out = rt
-      .chain("prompt", payload, &mut |plugin, answer, p| {
+      .chain_any(HookPoint::Prompt.runtime_names(), payload, &mut |plugin, answer, p| {
         if let Some(reason) = text_of(&answer, "block") {
           blocked = Some(format!("{plugin}: {}", clipped(reason)));
           return false;
@@ -434,10 +439,44 @@ impl AcpSession {
     self.core.lock().plugin_state.redirected = true;
   }
 
+  pub(super) async fn plugin_turn_after(&self, payload: Value) -> Vec<String> {
+    let mut reasons = vec![];
+    if let Some(rt) = &self.deps.plugin_runtime && rt.has_any_hook(HookPoint::TurnAfter.runtime_names()) {
+      rt.chain_any(HookPoint::TurnAfter.runtime_names(), self.plugin_payload(payload), &mut |plugin, answer, _| {
+        if let Some(reason) = text_of(&answer, "block") {
+          reasons.push(format!("{plugin}: {}", clipped(reason)));
+        }
+        true
+      }).await;
+    }
+    reasons
+  }
+
+  pub(super) async fn plugin_compact_before(&self, auto: bool, used_tokens: Option<f64>, window_size: Option<f64>) -> Result<Option<String>, String> {
+    let names = HookPoint::CompactBefore.runtime_names();
+    let Some(rt) = self.deps.plugin_runtime.as_ref().filter(|rt| rt.has_any_hook(names)) else { return Ok(None) };
+    let payload = self.plugin_payload(json!({ "auto": auto, "usedTokens": used_tokens, "windowSize": window_size }));
+    let mut blocked = None;
+    let result = rt.chain_any(names, payload, &mut |plugin, answer, p| {
+      if let Some(reason) = text_of(&answer, "block") {
+        blocked = Some(format!("{plugin}: {}", clipped(reason)));
+        return false;
+      }
+      if let Some(text) = text_of(&answer, "instructions") {
+        p["instructions"] = json!(clipped(text).split_whitespace().collect::<Vec<_>>().join(" "));
+      }
+      true
+    }).await;
+    match blocked {
+      Some(reason) => Err(reason),
+      None => Ok(text_of(&result, "instructions").map(str::to_owned)),
+    }
+  }
+
   /// `permission`: asked about every permission request before yolo, a plan's auto-approval or the card. An answer
   /// `{ decision: "deny" | "ask", reason? }`; any other decision is no opinion, so a plugin can never approve
   pub(crate) async fn plugin_permission(&self, req: &Value, row: Option<Value>, auto: bool) -> PermVerdict {
-    let Some(rt) = self.deps.plugin_runtime.clone().filter(|rt| rt.has_hook("permission")) else { return PermVerdict::Pass };
+    let Some(rt) = &self.deps.plugin_runtime else { return PermVerdict::Pass };
     let payload = self.plugin_payload(json!({
       "toolCall": req.get("toolCall").cloned().unwrap_or(Value::Null),
       "options": req.get("options").cloned().unwrap_or(Value::Null),
@@ -445,17 +484,14 @@ impl AcpSession {
       "autoApprove": auto,
     }));
     let mut verdict = PermVerdict::Pass;
-    rt.chain("permission", payload, &mut |plugin, answer, _| match answer.get("decision").and_then(Value::as_str) {
-      Some("deny") => {
-        let reason = text_of(&answer, "reason").map(clipped).unwrap_or_default();
-        verdict = PermVerdict::Deny(plugin.to_owned(), reason);
-        false
+    rt.chain_any(HookPoint::Permission.runtime_names(), payload, &mut |plugin, answer, _| {
+      let decision = text_of(&answer, "decision");
+      if let Some(reason) = text_of(&answer, "block").or_else(|| (decision == Some("deny")).then(|| text_of(&answer, "reason").unwrap_or_default())) {
+        verdict = PermVerdict::Deny(plugin.to_owned(), clipped(reason));
+        return false;
       }
-      Some("ask") => {
-        verdict = PermVerdict::Ask;
-        true
-      }
-      _ => true,
+      if decision == Some("ask") { verdict = PermVerdict::Ask; }
+      true
     })
     .await;
     verdict

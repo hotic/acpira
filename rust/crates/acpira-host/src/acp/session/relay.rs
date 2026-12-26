@@ -39,6 +39,7 @@ use crate::relay_wire::{HubReply, MAX_RUNNING};
 
 mod calls;
 mod controls;
+mod hooks;
 pub(crate) mod personas;
 mod round;
 mod steer;
@@ -165,6 +166,8 @@ pub(crate) struct Relays {
   pub cancels: HashMap<String, Cancel>,
   /// Root `ask_agent` rows seen before their round existed
   calls: Vec<PendingCall>,
+  /// Rewritten rounds waiting for a root row whose arguments arrived after the hub call.
+  rewrites: Vec<PendingRewrite>,
   /// Root rows recognized as `ask_agent` by name: claude-agent-acp 0.83.0 names the tool only on the first `tool_call`
   /// (with an empty `rawInput`) and streams the arguments in later updates that omit the unchanged title
   rows: HashSet<String>,
@@ -197,6 +200,8 @@ pub(crate) struct Relays {
   /// Frozen raw user request snapshot held by each summoned thread that received one on round 1, so nested calls only
   /// forward what their own caller already holds instead of re-reading later root turns
   user_requests: HashMap<String, texts::UserRequestContext>,
+  /// Session-wide beforeRelay context already claimed by admitted rounds, keyed by source and rule.
+  hook_once: HashSet<String>,
 }
 
 impl Relays {
@@ -279,6 +284,7 @@ impl Default for Relays {
       inputs: HashMap::new(),
       cancels: HashMap::new(),
       calls: vec![],
+      rewrites: vec![],
       rows: HashSet::new(),
       notes: HashMap::new(),
       starting: Arc::new(watch::channel(0).0),
@@ -293,6 +299,7 @@ impl Default for Relays {
       telling: vec![],
       packs: HashMap::new(),
       user_requests: HashMap::new(),
+      hook_once: HashSet::new(),
     }
   }
 }
@@ -320,6 +327,14 @@ struct PendingCall {
   thread: Option<String>,
   prompt: String,
   turn_index: usize,
+}
+
+struct PendingRewrite {
+  node: String,
+  thread: String,
+  round: u32,
+  turn_index: usize,
+  original: String,
 }
 
 /// The client side of a summoned child's process: everything goes to the parent session, which routes by session id
@@ -489,6 +504,10 @@ impl Drop for Waiting<'_> {
 struct Round {
   thread: String,
   node: String,
+  caller: Option<String>,
+  round: u32,
+  /// Keep the gate and its correction limit fixed even if another root turn reloads the hooks.
+  hooks: Option<Arc<crate::hooks::HooksConfig>>,
   persona: SubagentPersona,
   mode: RelayMode,
   /// The caller's approval level a sidekick round copies onto its session; None for any other round
@@ -503,6 +522,10 @@ struct Round {
   handoff: Option<Handoff>,
   /// Optional raw user request from the parent session (round 1 only), kept separate from the caller's handoff
   user_request: Option<texts::UserRequestContext>,
+  /// Extra context injected by `beforeRelay` scripts, declarative decision rules, or built-in relay guidance
+  extra_context: Vec<String>,
+  /// Whether `beforeRelay` semantic routing promoted this round to independent review framing
+  review_frame: bool,
   /// Fired when this round is cancelled or the session closes, aborting pre-prompt work and waits immediately
   cancel: Cancel,
 }

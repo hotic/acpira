@@ -15,13 +15,54 @@ use crate::acp::transport::rpc::RpcError;
 use crate::acp::session::Core;
 use crate::acp::session::controls::in_full_access;
 use crate::acp::session::errors::{auto_allow, permission_kind};
-use crate::acp::session::hooks::edit_paths;
+use crate::acp::session::hooks::{edit_paths, path_text, tool_name};
+use crate::hooks::{HookPoint, decision::Eligibility, host::HookHost, run::Verdict};
 use crate::acp::session::plugin_hooks::PermVerdict;
 use crate::i18n::{t, tp};
 use crate::limits::PLAN_PREVIEW_MAX_BYTES;
 
 impl AcpSession {
-  // Permission gate
+  pub(crate) async fn hooks_check_permission(&self, tool_call_id: &str, tool_label: &str, paths: &[String], tool_call: &Value, row: Option<&Value>, auto: bool) -> Option<String> {
+    let point = HookPoint::Permission;
+    let host = self.hook_host().await?;
+    let known = self.core.lock().hooks.config.clone();
+    let cfg = match known {
+      Some(c) => c,
+      None => self.load_hooks(&host).await?,
+    };
+    let has_script = cfg.sources().any(|s| s.hook_for(point).is_some());
+    let has_decision = cfg.sources().any(|s| s.decisions.iter().any(|r| r.on == point.into()));
+    if !has_script && !has_decision {
+      return None;
+    }
+    let abs_paths: Vec<_> = paths.iter().map(|p| self.absolute(p)).collect();
+    let files: Vec<_> = abs_paths.iter().map(|p| path_text(p)).collect();
+    let deny = |reason: String| {
+      self.log(&format!("hooks: beforePermission rejected {tool_label}: {reason}"));
+      self.notify(&reason);
+      Some(reason)
+    };
+    if has_script {
+      let payload = json!({ "hook_event_name": point.claude_event_name(), "session_id": self.id, "agent": self.agent, "cwd": path_text(&cfg.root),
+        "tool_call_id": tool_call_id, "tool_name": tool_label, "tool_call": tool_call, "row": row, "files": files, "auto_approve": auto });
+      for src in cfg.sources() {
+        let Some(hook) = src.hook_for(point) else { continue };
+        match self.run_source(&host, &cfg, src, hook, &payload).await {
+          Verdict::Block(reason) => return deny(reason),
+          Verdict::Broken(e) => self.hook_broken(hook, &e, FailureCategory::Request),
+          Verdict::Pass => {}
+        }
+      }
+    }
+    if !has_decision {
+      return None;
+    }
+    let rel: Vec<_> = abs_paths.iter().filter_map(|p| p.strip_prefix(&cfg.root).ok()).map(|p| path_text(p).replace('\\', "/")).collect();
+    let elig = Eligibility { event: point.into(), agent: &self.agent, files: &rel, duty: None, tool: Some(tool_label), local: matches!(host, HookHost::Local) };
+    let title = tool_call["title"].as_str().or_else(|| row.and_then(|r| r["target"].as_str()));
+    let state = json!({ "hook": point.config_key(), "agent": self.agent, "tool": tool_label, "title": title, "files": rel, "auto_approve": auto });
+    self.lifecycle_decisions(&cfg, &elig, state, &Default::default()).await.err().and_then(deny)
+  }
 
   /// A permission request from the agent: the plugins hear it asked and answered around everything that decides it
   pub(crate) async fn on_permission(self: &Arc<Self>, req: Value, cancel: Cancel) -> Result<Value, RpcError> {
@@ -53,8 +94,8 @@ impl AcpSession {
     if vendor.question_permission(&tool_call) {
       return Ok(self.on_permission_question(req, tool_call_id, cancel).await);
     }
-    let judged = self.deps.plugin_runtime.as_ref().is_some_and(|rt| rt.has_hook("permission"));
-    let (target, epoch, plan_file, last_agent, captured, edit, row) = {
+    let judged = self.has_runtime_point(HookPoint::Permission);
+    let (target, epoch, plan_file, last_agent, captured, tool_info, auto) = {
       let mut c = self.core.lock();
       let Some(target) = self.target_for_call(&mut c, vendor, session_id.as_deref(), Some(&tool_call_id)) else {
         drop(c);
@@ -62,6 +103,7 @@ impl AcpSession {
         return Ok(cancelled_permission());
       };
       let epoch = c.perms.epoch;
+      let auto = c.perms.auto_approve || in_full_access(&c.state.controls) || Self::access_native_full(&c) || auto_rechecked;
       let Some(state) = Self::target_state(&mut c, &target) else { return Ok(cancelled_permission()) };
       let last_agent = matches!(state.turns.last(), Some(Turn::Agent(_))).then(|| state.turns.len() - 1);
       // The verb / command on the card come from the tool row; the request itself often carries only a title
@@ -75,23 +117,10 @@ impl AcpSession {
       });
       apply_update(state, &permission_tool_update(existing.as_ref(), &tool_call));
       // The row as the request left it (a low-fidelity request may not say it edits; the row already knows)
-      let edit = last_agent.and_then(|i| {
-        state.turns[i].as_agent().and_then(|t| {
-          t.blocks.iter().find_map(|b| match b {
-            AgentBlock::ToolCall(tc) if tc.id == tool_call_id => Some((tc.kind, edit_paths(tc))),
-            _ => None,
-          })
-        })
-      });
-      // The row as the plugins' `permission` hooks see it
-      let row = last_agent.filter(|_| judged).and_then(|i| {
-        state.turns[i].as_agent().and_then(|t| {
-          t.blocks.iter().find_map(|b| match b {
-            AgentBlock::ToolCall(tc) if tc.id == tool_call_id => Some(crate::acp::session::plugin_events::tool_view(tc)),
-            _ => None,
-          })
-        })
-      });
+      let tool_info = state.turns.last().and_then(Turn::as_agent).and_then(|t| t.blocks.iter().find_map(|b| match b {
+        AgentBlock::ToolCall(tc) if tc.id == tool_call_id => Some((tc.kind, edit_paths(tc), crate::acp::session::plugin_events::tool_view(tc))),
+        _ => None,
+      }));
       let plan_id = capture_plan(&mut state.turns, &tool_call);
       let plan_file = plan_id.as_ref().and_then(|id| {
         plan_documents_mut(&mut state.turns)
@@ -101,12 +130,12 @@ impl AcpSession {
           .and_then(|p| p.path.clone())
           .map(|path| (id.clone(), path))
       });
-      (target, epoch, plan_file, last_agent, plan_id, edit, row)
+      (target, epoch, plan_file, last_agent, plan_id, tool_info, auto)
     };
     // A stand-in's gate reads the call as its row knows it: a sparse request (an id and a title) says neither its kind
     // nor its paths, and would pass as no write or command at all
-    let classified = match (&edit, tool_call.as_object()) {
-      (Some((kind, paths)), Some(o)) => {
+    let classified = match (&tool_info, tool_call.as_object()) {
+      (Some((kind, paths, _)), Some(o)) => {
         let mut o = o.clone();
         o.entry("kind").or_insert_with(|| json!(kind));
         if !paths.is_empty() {
@@ -117,18 +146,25 @@ impl AcpSession {
       _ => tool_call.clone(),
     };
     // The workspace gate sees an announced edit before anyone approves it, yolo included
-    if let Some((kind, paths)) = edit
-      && self.hooks_check_edit(&tool_call_id, kind, paths, tool_call.get("rawInput").cloned()).await.is_some()
+    let (kind, paths, row) = match tool_info {
+      Some((kind, paths, row)) => (kind, paths, Some(row)),
+      None => {
+        let kind = tool_call["kind"].as_str().and_then(ToolKind::parse).unwrap_or(ToolKind::Other);
+        let paths = tool_call["locations"].as_array().into_iter().flatten().filter_map(|l| l["path"].as_str().map(str::to_owned)).collect();
+        (kind, paths, None)
+      }
+    };
+    if matches!(kind, ToolKind::Edit | ToolKind::Delete | ToolKind::Move)
+      && self.hooks_check_edit(&tool_call_id, kind, paths.clone(), tool_call.get("rawInput").cloned()).await.is_some()
     {
+      return Ok(rejected_permission(&req));
+    }
+    if self.hooks_check_permission(&tool_call_id, tool_name(kind), &paths, &classified, row.as_ref(), auto).await.is_some() {
       return Ok(rejected_permission(&req));
     }
     // The plugins' processes judge it before yolo, a plan's auto-approval or a card: a denial rejects it, an ask insists
     // on the card
     let insist = if judged {
-      let auto = {
-        let c = self.core.lock();
-        c.perms.auto_approve || in_full_access(&c.state.controls) || Self::access_native_full(&c) || auto_rechecked
-      };
       match self.plugin_permission(&req, row, auto).await {
         PermVerdict::Deny(plugin, reason) => {
           self.log(&format!("plugin {plugin}: permission denied: {reason}"));

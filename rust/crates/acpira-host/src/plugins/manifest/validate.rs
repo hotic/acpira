@@ -640,3 +640,26 @@ pub fn inside(dir: &Path, rel: &str) -> Option<std::path::PathBuf> {
 pub fn safe_css_value(v: &str) -> bool {
   !v.trim().is_empty() && !v.contains([';', '{', '}', '<', '>']) && !v.contains("/*")
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn runtime_accepts_lifecycle_hooks_and_only_notes_unknown_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, mut findings) = parse(br#"{
+      "schema": 1, "id": "guard", "version": "1.0.0", "description": "Lifecycle guards",
+      "contributes": { "runtime": { "command": ["node"], "hooks": [
+        "prompt", "prompt.before", "permission", "permission.before",
+        "relay.before", "relay.after", "turn.after", "compact.before", "compaction"
+      ] } }
+    }"#).unwrap();
+    check(&m, "guard", dir.path(), &|p| p == "node", &mut findings);
+    assert_eq!(findings, Findings::default());
+
+    m.contributes.runtime.as_mut().unwrap().hooks.push("relay.unknown".into());
+    check(&m, "guard", dir.path(), &|p| p == "node", &mut findings);
+    assert!(findings.ok() && findings.notes.len() == 1 && findings.notes[0].contains("relay.unknown"), "{findings:?}");
+  }
+}

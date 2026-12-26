@@ -42,7 +42,9 @@ pub struct SkillRoutingConfig {
   pub disabled_skills: Vec<String>,
 }
 impl Default for SkillRoutingConfig {
-  fn default() -> Self { Self { enabled: true, threshold: 0.55, max_skills: 16, disabled_skills: vec![] } }
+  // Workspace beforePrompt rules still reserve batch slots first; allow skills to fill remaining slots up to the
+  // batch cap so alphabetically late skills (such as ui-craft / ui-pick) are not truncated prematurely.
+  fn default() -> Self { Self { enabled: true, threshold: 0.55, max_skills: MAX_QUESTIONS, disabled_skills: vec![] } }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

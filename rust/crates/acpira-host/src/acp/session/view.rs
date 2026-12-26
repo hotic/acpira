@@ -45,6 +45,11 @@ pub struct ChangeSnapshot {
 
 /// What a live session knows of its list entry ahead of the index: `(state, question)`, and the fields that follow them
 pub struct ListRow {
+  pub pinned: Option<bool>,
+  pub archived: Option<bool>,
+  pub category: Option<String>,
+  pub branch_of: Option<String>,
+  pub side_chat_of: Option<String>,
   pub marks: (Option<SummaryState>, bool),
   pub wake_at: Option<i64>,
   pub completed_at: Option<i64>,
@@ -194,7 +199,17 @@ impl AcpSession {
     let c = self.core.lock();
     let mut history = ListHistory::default();
     let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms(), &mut history);
-    ListRow { marks, wake_at, completed_at: completed_at(visible_turns(&c)), live: Self::live_for(&c, marks.0, &mut history) }
+    ListRow {
+      pinned: c.pinned,
+      archived: c.archived,
+      category: c.category.clone(),
+      branch_of: c.lineage.forked_from.as_ref().and_then(|f| f.branch_of.clone()),
+      side_chat_of: c.lineage.forked_from.as_ref().filter(|f| f.side_chat).map(|f| f.session_id.clone()),
+      marks,
+      wake_at,
+      completed_at: completed_at(visible_turns(&c)),
+      live: Self::live_for(&c, marks.0, &mut history),
+    }
   }
 
   /// Single-lock metadata for `SessionManager::own_live`: `(summary, (state, question), wake_at)`.

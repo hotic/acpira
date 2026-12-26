@@ -201,7 +201,19 @@ impl AcpSession {
     if c.tree.relay_linked(&tool_call_id) {
       return;
     }
-    match c.tree.relay_unlinked(&prompt, turn_index, |h, role| call_fits(&agent, thread.as_deref(), h, role)) {
+    // Some adapters send the original arguments only at completion. A rewritten task must not
+    // claim an unrelated row whose original prompt happens to match the plugin's replacement.
+    let rewritten = c.relays.rewrites.iter().position(|w| {
+      w.turn_index == turn_index && w.original == super::texts::norm(&prompt)
+        && c.tree.relay_harness(&w.node).is_some_and(|(h, role)| call_fits(&agent, thread.as_deref(), &h, role.as_deref()))
+    });
+    let node = match rewritten {
+      Some(i) => Some(c.relays.rewrites.remove(i).node),
+      None => c.tree.relay_unlinked(&prompt, turn_index, |h, role| {
+        call_fits(&agent, thread.as_deref(), h, role) && !c.relays.rewrites.iter().any(|w| w.thread == h.thread && w.round == h.round)
+      }),
+    };
+    match node {
       Some(node) => {
         c.relays.calls.retain(|p| p.tool_call_id != tool_call_id);
         let Core { tree, state, .. } = &mut *c;
@@ -294,6 +306,7 @@ impl AcpSession {
       cancel.cancel();
     }
     c.relays.calls.clear();
+    c.relays.rewrites.clear();
     c.relays.notes.clear();
     c.relays.ledger.clear();
     (c.relays.procs.drain().map(|(_, rp)| rp.proc).collect(), c.relays.starting.subscribe())
@@ -302,6 +315,7 @@ impl AcpSession {
   /// History rewritten at turn_index (an edit, a retry): the summoned rounds of the removed turns are cancelled before
   /// their nodes go, so no child keeps working for a turn that no longer exists
   pub(crate) fn relay_truncate(&self, c: &mut Core, turn_index: usize) {
+    c.relays.rewrites.retain(|w| w.turn_index < turn_index);
     let doomed = c.tree.relay_running_from(turn_index);
     self.relay_cancel(c, &doomed);
     // Results owed for the removed turns go with them, finished or not
@@ -345,4 +359,39 @@ impl AcpSession {
       tunnel.stop_commands();
     }
   }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_late_ask_row_uses_the_original_prompt_even_when_another_row_names_the_replacement() {
+  use crate::acp::session::test_support::make_session;
+  use crate::acp::transcript::subagent_tree::RelayOpen;
+  use acpira_shared::transcript::{AgentTurn, Turn};
+
+  let (_dir, s) = make_session(json!({
+    "id": "relay", "agent": "antigravity", "cwd": "/tmp", "acpSessionId": "root", "turns": [],
+    "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z",
+  }));
+  {
+    let mut c = s.core.lock();
+    c.phase.running = true;
+    c.status = SessionStatus::Ready;
+    c.state.turns.push(Turn::Agent(AgentTurn::default()));
+    let node = c.tree.relay_open(RelayOpen {
+      parent: None, turn_index: 0, role: "Reviewer".into(), title: "Review".into(), task: "rewritten".into(), model: None,
+      harness: serde_json::from_value(json!({ "agent": "fake", "persona": "reviewer", "mode": "consult" })).unwrap(),
+    });
+    c.relays.rewrites.push(super::PendingRewrite {
+      thread: node.clone(), node, round: 1, turn_index: 0, original: "original".into(),
+    });
+  }
+  for (id, prompt) in [("other", "rewritten"), ("correct", "original")] {
+    s.on_update(json!({ "sessionId": "root", "update": {
+      "sessionUpdate": "tool_call", "toolCallId": id, "kind": "other", "status": "completed",
+      "title": "mcp__acpira__ask_agent", "rawInput": { "agent": "reviewer", "prompt": prompt },
+    }}));
+  }
+  let mut c = s.core.lock();
+  assert_eq!(c.tree.summaries()[0].core.peer.tool_call_id.as_deref(), Some("correct"));
+  assert!(c.relays.rewrites.is_empty());
 }
