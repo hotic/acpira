@@ -23,5 +23,22 @@
   { "input": "two words", "link": null, "ref": null },
   { "input": "file:///tmp/session/abc", "link": null, "ref": null },
   { "input": "1http://acpira/session/abc", "link": null, "ref": null },
-  { "input": "", "link": null, "ref": null }
+  { "input": "", "link": null, "ref": null },
+  { "input": "acpira://session/abc?turn=5", "link": "abc", "ref": "abc", "locator": { "turn": 5 } },
+  { "input": "acpira://session/abc?turn=5-7", "link": "abc", "ref": "abc", "locator": { "turn": 5, "to": 7 } },
+  { "input": "acpira://session/abc?turn=7-5", "link": "abc", "ref": "abc", "locator": { "turn": 5, "to": 7 } },
+  { "input": "acpira://session/abc?turn=5-5", "link": "abc", "ref": "abc", "locator": { "turn": 5 } },
+  { "input": "vscode://hotic.acpira/session/abc?windowId=3&turn=4#frag", "link": "abc", "ref": "abc", "locator": { "turn": 4 } },
+  { "input": "acpira://session/abc?turn=5&text=hello%20world", "link": "abc", "ref": "abc", "locator": { "turn": 5, "text": "hello world" } },
+  { "input": "acpira://session/abc?turn=5&text=hello+world&end=foo%20bar", "link": "abc", "ref": "abc", "locator": { "turn": 5, "text": "hello world", "end": "foo bar" } },
+  { "input": "acpira://session/abc?turn=2&text=%E4%BD%A0%E5%A5%BD%20%E4%B8%96%E7%95%8C", "link": "abc", "ref": "abc", "locator": { "turn": 2, "text": "你好 世界" } },
+  { "input": "acpira://session/abc?turn=0", "link": "abc", "ref": "abc", "locator": {} },
+  { "input": "acpira://session/abc?turn=abc&end=orphan", "link": "abc", "ref": "abc", "locator": {} },
+  { "input": "acpira://session/abc?turn=3&turn=9", "link": "abc", "ref": "abc", "locator": { "turn": 3 } },
+  { "input": "acpira://session/abc?turn=5&text=%ZZ", "link": "abc", "ref": "abc", "locator": { "turn": 5 } },
+  { "input": "acpira://session/abc?turn=5&t64=QysrIEEmQiAjaW5jbHVkZSAxMDAl&e64=5L2g5aW9IOS4lueVjA", "link": "abc", "ref": "abc", "locator": { "turn": 5, "text": "C++ A&B #include 100%", "end": "你好 世界" } },
+  { "input": "acpira://session/abc?turn=5&t64=!!bad!!", "link": "abc", "ref": "abc", "locator": { "turn": 5 } },
+  { "input": "acpira://session/abc?turn=2147483648", "link": "abc", "ref": "abc", "locator": { "turn": 2147483648 } },
+  { "input": "acpira://session/abc?turn=4294967296", "link": "abc", "ref": "abc", "locator": {} },
+  { "input": "acpira://session/abc#?turn=5", "link": "abc", "ref": "abc", "locator": {} }
 ]

@@ -1113,9 +1113,15 @@ impl Serialize for RawJson {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SideChatOp {
-  Create { agent: String, #[serde(default)] blank: bool },
+  Create {
+    agent: String,
+    #[serde(default)]
+    blank: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_index: Option<i64>,
+  },
   Open { id: String },
-  Close,
+  Close { #[serde(default)] discard_empty: bool },
   Handoff { id: String, turn_index: usize, text: String },
 }
 
@@ -1506,6 +1512,13 @@ pub enum WebviewMsg {
     agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<bool>,
+  },
+  /// Detach a sub-branch or side chat from its parent so it becomes an independent top-level session;
+  /// `select` switches the asking view to it in the same step
+  DetachBranch {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    select: Option<bool>,
   },
   ExportSession {
     id: String,

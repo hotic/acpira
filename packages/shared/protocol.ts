@@ -70,10 +70,26 @@ export type DesktopMenuEntry =
   | { kind: 'separator' };
 export interface DesktopMenu { label: string; items: DesktopMenuEntry[] }
 // The window controls the page draws when the window has no system title bar (Windows)
-export type WindowControl = 'minimize' | 'maximize' | 'close';
+export type WindowControl = 'minimize' | 'maximize' | 'close' | 'pin' | 'unpin';
 
 // What a shell toast's button posts back (HostMsg toast `action`)
 export type ToastCommand = 'updateInstall';
+
+// Desktop crash recovery (RootBoundary.tsx): works directly with the desktop shell even before engine init.
+export type RecoveryAction = 'init' | 'showLog' | 'enableSafeMode' | 'openEmpty' | 'openReleases';
+
+export interface RecoveryState {
+  update?: UpdateState;
+  safeMode: boolean;
+  canSafeMode: boolean;
+  canSkipSession: boolean;
+  maximized?: boolean;
+  releasesUrl: string;
+  action?: 'enableSafeMode' | 'openEmpty';
+  requestId?: string;
+  ok?: boolean;
+  error?: string;
+}
 // A toast's file: the Open button's label and path, and the label of a second button that shows it in the OS file manager
 // (labels already localized by the engine)
 export interface ToastOpen { label: string; path: string; reveal?: string }
@@ -361,12 +377,18 @@ export type HostMsg =
   | { type: 'toast'; level: 'info' | 'error'; text: string; open?: ToastOpen; action?: { label: string; command: ToastCommand } }
   // The desktop shell's updater: its state, sent to each page on init and on every change. Never sent by the sidecar
   | { type: 'updateState'; state: UpdateState }
+  // The desktop shell's recovery snapshot and action results, sent directly to RootBoundary without waiting for init
+  | { type: 'recoveryState'; state: RecoveryState }
   // The desktop shell's menu bar: the page runs the command as its own shortcut would. Never sent by the sidecar
   | { type: 'shellCommand'; command: ShellCommand }
   // The desktop shell's menu bar for the page to draw (Windows), on init and whenever it changes (language, layout, the
   // updater's item), and whether the window is maximized (the restore glyph). Never sent by the sidecar
   | { type: 'desktopMenu'; menus: DesktopMenu[] }
-  | { type: 'windowState'; maximized: boolean }
+  | { type: 'windowState'; maximized: boolean; pinned?: boolean }
+  // Desktop shell only: re-dock a popped-out standalone side chat into its parent window's floating stage
+  | { type: 'openSideChat'; sessionId: string; parentId: string; token?: string; x?: number; y?: number; width?: number; height?: number; hostW?: number; hostH?: number }
+  // Desktop shell only: Option C pop-out / dock-back handoff phases (prepare -> reveal? -> commit | cancel)
+  | { type: 'sideChatHandoff'; sessionId: string; token: string; phase: 'prepare' | 'reveal' | 'commit' | 'cancel'; role: 'popout' | 'dock' }
   // The first-run flow (packages/ui/welcome), never sent by the sidecar: the agent CLIs the shell found on PATH before any
   // engine ran (answering detectAgents), and why the data folder could not be created (answering createDataHome)
   | { type: 'detectedAgents'; agents: DetectedAgent[] }
@@ -394,7 +416,7 @@ export type HostMsg =
   // selects it and leaves the settings page if it is there. Never sent by the sidecar
   // The shell asks the page to leave settings if needed and focus the main composer (IDE host focus-toggle shortcut)
   | { type: 'focusComposer' }
-  | { type: 'showSession'; id: string }
+  | { type: 'showSession'; id: string; detach?: boolean; turn?: number; to?: number; text?: string; end?: string }
   | { type: 'editTurnResult'; requestId: string; error?: string }
   // Completion belongs to this delete request; only the engine holding its undo may offer Restore.
   | { type: 'deleteSessionResult'; requestId: string; undo: boolean; error?: string }
@@ -534,9 +556,9 @@ export interface NativeSessionsState {
 // clientId (send, stop, permission, answer, steerQueued): set by a paired device, which resends with the same id after a
 // lost link; the engine running the session runs each id once
 export type SideChatOp =
-  | { action: 'create'; agent: string; blank?: boolean }
+  | { action: 'create'; agent: string; blank?: boolean; turnIndex?: number }
   | { action: 'open'; id: string }
-  | { action: 'close' }
+  | { action: 'close'; discardEmpty?: boolean }
   | { action: 'handoff'; id: string; turnIndex: number; text: string };
 
 export type WebviewMsg =
@@ -576,6 +598,15 @@ export type WebviewMsg =
   // Desktop shell only: an item of the menu the page draws (desktopMenu), and the window's own controls
   | { type: 'menuCommand'; id: string }
   | { type: 'windowControl'; op: WindowControl }
+  // Desktop shell only: crash-screen recovery actions that bypass engine init
+  | { type: 'recovery'; action: RecoveryAction; url?: string; requestId?: string }
+  // Desktop shell only: detach a side chat into its own native OS window, dock it back, detach to top-level, or focus/stage a handoff into its parent
+  | { type: 'popoutSideChat'; sessionId: string; parentId: string; token?: string; x?: number; y?: number; width?: number; height?: number; viewportW?: number; viewportH?: number }
+  | { type: 'dockSideChat'; sessionId: string; parentId: string; token?: string }
+  | { type: 'detachSideChat'; sessionId: string; parentId: string }
+  | { type: 'handoffSideChat'; sessionId: string; parentId: string; attachment?: Draft }
+  | { type: 'sideChatHandoffReady'; sessionId: string; token: string; role: 'popout' | 'dock' | 'dock-reveal'; x?: number; y?: number; width?: number; height?: number; viewportW?: number; viewportH?: number; hidden?: boolean; animate?: boolean }
+  | { type: 'growSideChat'; height: number }
   // Desktop shell only, macOS: the traffic lights' left edge in CSS px, the leading line of what the page has under them
   | { type: 'windowLights'; x: number }
   // Desktop shell only: the tool panel's browser tabs. A tab opens (on `url`, or empty), its page's messages go up, it
@@ -690,6 +721,9 @@ export type WebviewMsg =
   // settings); absent, the same agent and account. `branch` nests the fork as a single-level sub-branch under the root
   // session in the list; absent or false keeps it as an independent sibling session
   | { type: 'forkSession'; sessionId: string; turnIndex?: number; agent?: string; branch?: boolean }
+  // Detach a sub-branch or side chat from its parent so it becomes an independent top-level session;
+  // `select` switches the asking view to it in the same step (used when detaching a side chat)
+  | { type: 'detachBranch'; id: string; select?: boolean }
   // Write the session as a file under the data dir's exports/ folder (an unchanged transcript reuses its last export); the toast offers to open it
   | { type: 'exportSession'; id: string; format: ExportFormat }
   // "Copy as Markdown": the export's Markdown as text, nothing written; answered with a `sessionMarkdown` message echoing seq.

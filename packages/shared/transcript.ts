@@ -23,10 +23,14 @@ export interface RemoteAuth {
 export interface ViewEarlier {
   turns: number;
   blocks: number;
+  // 1-based round state right before `turns[0]` (mirroring Rust TurnCounter), carried on windows and chunks
+  // (never patches) so turn numbers stay session-wide even before earlier history is loaded
+  rounds?: number;
+  afterUser?: boolean;
   // The typed prompt heading the first exchange held, when the window leaves it out (a reply cut inside its blocks, or
-  // turns held after their prompt), with its session index: the page shows it as that exchange's head. Only windows and
-  // chunks carry it; a patch keeps the window's start and the page keeps the prompt (sessionPatch.ts)
-  prompt?: { index: number; turn: UserTurn };
+  // turns held after their prompt), with its session index and 1-based round: the page shows it as that exchange's head.
+  // Only windows and chunks carry it; a patch keeps the window's start and the page keeps the prompt (sessionPatch.ts)
+  prompt?: { index: number; round?: number; turn: UserTurn };
 }
 
 // Structured dictionary message behind SessionView.error when it is one of Acpira's own notices, so each page renders

@@ -1,4 +1,5 @@
 // Attachment helpers shared by host and webview: which files count as images, and the size ceilings both sides enforce
+import { parseSessionLink, sessionTurnTag } from './sessionLinks';
 import type { Attachment, Draft } from './transcript';
 
 // Inline image payloads above this are refused (the webview refuses the paste, the host falls back to a resource_link for dropped files)
@@ -53,6 +54,11 @@ export function lineRangeLabel(startLine: number, endLine: number): string {
 export function attachmentLabel(a: Attachment | Draft): string | undefined {
   switch (a.kind) {
     case 'selection': return `${a.name} ${lineRangeLabel(a.startLine, a.endLine)}`;
+    case 'file': {
+      const parsed = parseSessionLink(a.uri);
+      const tag = parsed ? sessionTurnTag(parsed) : undefined;
+      return tag ? (a.name ? `${a.name} ${tag}` : tag) : a.name;
+    }
     case 'quote': return undefined;
     default: return a.name;
   }

@@ -1023,6 +1023,25 @@ impl SentViews {
 
   /// Deliver a window or a patch inside it using the page's negotiated patch features.
   pub fn deliver_window_with_options(&mut self, next: &ViewParts, budget: usize, options: DiffOptions) -> Delivery {
+    self.deliver_window_or(next, budget, options, |parts| {
+      let at = session_window::open(parts, budget);
+      (!at.is_whole()).then(|| session_window::window_view(parts, at)).flatten().map(|view| (at, view))
+    })
+  }
+
+  /// Side viewers have no loadEarlier: send the entire branch, with patch indices relative to its fork point.
+  pub fn deliver_branch(&mut self, next: Option<&ViewParts>, options: DiffOptions) -> Delivery {
+    let Some(next) = next else { return self.deliver_with_options(None, options) };
+    self.deliver_window_or(next, usize::MAX, options, session_window::branch_view)
+  }
+
+  fn deliver_window_or(
+    &mut self,
+    next: &ViewParts,
+    budget: usize,
+    options: DiffOptions,
+    open: impl FnOnce(PartsRef<'_>) -> Option<(Earlier, RawJson)>,
+  ) -> Delivery {
     if self.stale(next) {
       return Delivery::Stale;
     }
@@ -1033,9 +1052,8 @@ impl SentViews {
       self.record(next, at);
       return Delivery::Patch(patch);
     }
-    let at = session_window::open(&next.0, budget);
-    match (!at.is_whole()).then(|| session_window::window_view(&next.0, at)).flatten() {
-      Some(view) => {
+    match open((&next.0).into()) {
+      Some((at, view)) => {
         self.record(next, at);
         Delivery::Window(view)
       }

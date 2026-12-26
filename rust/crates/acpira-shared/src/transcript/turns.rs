@@ -105,10 +105,58 @@ impl Attachment {
   pub fn label(&self) -> Option<String> {
     match self {
       Attachment::Image { name, .. } => name.clone(),
-      Attachment::Text { name, .. } | Attachment::File { name, .. } => Some(name.clone()),
+      Attachment::Text { name, .. } => Some(name.clone()),
+      Attachment::File { uri, name } => Some(match crate::session_links::parse_session_link(uri).and_then(|l| l.locator.turn_range()) {
+        Some((from, to)) => {
+          let tag = if from == to { format!("(#{from})") } else { format!("(#{from}-{to})") };
+          if name.is_empty() { tag } else { format!("{name} {tag}") }
+        }
+        None => name.clone(),
+      }),
       Attachment::Selection { name, start_line, end_line, .. } => Some(format!("{name} {}", line_range_label(*start_line, *end_line))),
       Attachment::Quote { .. } => None,
     }
+  }
+}
+
+/// Numbers turns as readers and `read_session` count them (1-based): one typed user message plus its agent replies is
+/// one turn; an automatic user message continues the current turn; an agent turn with no user message before it opens a
+/// turn of its own. Shared by `session_digest`, `session_search` and `session_window`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TurnCounter {
+  n: u32,
+  after_user: bool,
+}
+
+impl TurnCounter {
+  /// Resume numbering from the state captured at a window boundary (`ViewEarlier.rounds` / `afterUser`).
+  #[must_use]
+  pub fn with_state(n: u32, after_user: bool) -> Self {
+    Self { n, after_user }
+  }
+
+  /// Current counter state `(rounds_opened, previous_was_user)`.
+  #[must_use]
+  pub fn state(&self) -> (u32, bool) {
+    (self.n, self.after_user)
+  }
+
+  /// A user message: a typed one opens the next turn, an automatic one continues the current turn.
+  pub fn user(&mut self, auto: bool) -> u32 {
+    if !auto || self.n == 0 {
+      self.n += 1;
+    }
+    self.after_user = true;
+    self.n
+  }
+
+  /// An agent turn answers the user message before it; after another agent turn (or first in the record) it opens a turn.
+  pub fn agent(&mut self) -> u32 {
+    if !self.after_user || self.n == 0 {
+      self.n += 1;
+    }
+    self.after_user = false;
+    self.n
   }
 }
 

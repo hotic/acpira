@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use acpira_shared::session_links::session_link;
 use acpira_shared::subagents::SubagentState;
 use acpira_shared::time::iso_of_ms;
+pub use acpira_shared::transcript::TurnCounter;
 use acpira_shared::transcript::{
   AgentBlock, AgentTurn, AutoReason, DiffKind, PlanEntry, PlanStatus, ToolCallBlock, ToolContent, ToolKind, ToolStatus,
   Turn, UserTurn,
@@ -29,32 +30,6 @@ pub const SEARCH_BYTES: usize = 4 * 1024;
 /// Hits of one in-session search, by default and at most
 pub const GREP_HITS: usize = 8;
 pub const GREP_HITS_MAX: usize = 20;
-
-/// Numbers turns as they stream past; `session_search` runs the same counter over its lighter parse
-#[derive(Default)]
-pub struct TurnCounter {
-  n: u32,
-  after_user: bool,
-}
-
-impl TurnCounter {
-  /// A user message: a typed one opens the next turn, an automatic one continues the current turn
-  pub fn user(&mut self, auto: bool) -> u32 {
-    if !auto || self.n == 0 {
-      self.n += 1;
-    }
-    self.after_user = true;
-    self.n
-  }
-  /// An agent turn answers the user message before it; after another agent turn (or first in the record) it opens a turn
-  pub fn agent(&mut self) -> u32 {
-    if !self.after_user || self.n == 0 {
-      self.n += 1;
-    }
-    self.after_user = false;
-    self.n
-  }
-}
 
 /// One numbered turn: its records in order
 struct Round<'a> {
