@@ -238,6 +238,8 @@ impl Assembler {
               emit(Event::ToolCallArgs { id: call.call_id.clone(), piece: call.arguments.clone() });
             }
           }
+        } else if item["type"] == "reasoning" {
+          emit(Event::ReasoningStart);
         }
       }
       "response.function_call_arguments.delta" => {
@@ -406,9 +408,6 @@ pub fn stream(http: &ureq::Agent, endpoint: &Endpoint, req: &Request, tx: &mpsc:
   let mut events = SseReader::new(BufReader::new(res.into_body().into_reader()));
   let mut asm = Assembler::new(origin);
   let mut pulse = super::Pulse::new();
-  let mut emit = |e: Event| {
-    let _ = tx.send(Ok(e));
-  };
   loop {
     let ev = match events.next_event() {
       Ok(Some(ev)) => ev,
@@ -420,14 +419,24 @@ pub fn stream(http: &ureq::Agent, endpoint: &Endpoint, req: &Request, tx: &mpsc:
       continue;
     }
     let v: Value = serde_json::from_str(data).map_err(|e| LlmError::Protocol(format!("{e}: {}", data.chars().take(200).collect::<String>())))?;
-    pulse.beat(&v, tx);
-    asm.event(&v, &mut emit)?;
+    let mut emitted = false;
+    asm.event(&v, &mut |e| {
+      emitted = true;
+      let _ = tx.send(Ok(e));
+    })?;
+    if emitted {
+      pulse.note_activity();
+    } else {
+      pulse.beat(&v, tx);
+    }
     // A closed receiver means the turn is gone: stop reading, which drops the connection
     if tx.is_closed() {
       return Ok(());
     }
   }
-  asm.finish(&mut emit)
+  asm.finish(&mut |e| {
+    let _ = tx.send(Ok(e));
+  })
 }
 
 #[cfg(test)]
@@ -481,8 +490,9 @@ mod tests {
       json!({ "type": "response.completed", "response": { "output": [], "usage": { "input_tokens": 100, "output_tokens": 20, "input_tokens_details": { "cached_tokens": 80 }, "output_tokens_details": { "reasoning_tokens": 12 } } } }),
     ]);
     r.unwrap();
-    assert_eq!(events[0], Event::ReasoningSummary("Look.".into()));
-    assert_eq!(events[1], Event::ToolCallStart { id: "call_1".into(), name: "read".into() });
+    assert_eq!(events[0], Event::ReasoningStart);
+    assert_eq!(events[1], Event::ReasoningSummary("Look.".into()));
+    assert_eq!(events[2], Event::ToolCallStart { id: "call_1".into(), name: "read".into() });
     let Some(Event::Done { reply, stop, usage }) = events.last() else { panic!("{events:?}") };
     assert_eq!(*stop, StopReason::ToolUse);
     assert_eq!(*usage, Some(Usage { input: 100, output: 20, cache_read: 80, cache_write: 0, reasoning: 12 }));

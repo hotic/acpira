@@ -672,13 +672,17 @@ async fn responses_gpt62_places_system_in_developer_message_and_keeps_prefix_sta
 }
 
 #[tokio::test]
-async fn decode_ms_does_not_time_buffered_tokens_against_another_call() {
+async fn decode_ms_falls_back_per_call_for_buffered_bursts() {
   let h = Harness::start().await;
   let server = MockModel::start();
   h.providers_in("openai-responses", &server.base_url(), json!([{ "id": "gpt-6.3-astra" }]));
   let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
   let call = json!({ "type": "function_call", "call_id": "c1", "name": "list", "arguments": "{\"path\":\".\"}" });
-  server.push(Reply::Sse(vec![json!({ "type": "response.completed", "response": { "output": [call], "usage": { "input_tokens": 1000, "output_tokens": 500 } } })]));
+  // First call waits ~600 ms before dumping the full tool call in one chunk; second call streams cleanly over ~250 ms.
+  server.push(Reply::Paced(Duration::from_millis(300), vec![
+    json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
+    json!({ "type": "response.completed", "response": { "output": [call], "usage": { "input_tokens": 1000, "output_tokens": 500 } } }),
+  ]));
   server.push(Reply::Paced(Duration::from_millis(250), vec![
     json!({ "type": "response.output_text.delta", "delta": "all " }),
     json!({ "type": "response.output_text.delta", "delta": "done" }),
@@ -687,16 +691,27 @@ async fn decode_ms_does_not_time_buffered_tokens_against_another_call() {
   let r = prompt(&h, &sid, "list files").await;
   assert_eq!(r["_meta"]["usage"]["modelCalls"], 2);
   assert_eq!(r["usage"]["outputTokens"], 505);
-  assert_eq!(r["_meta"]["usage"]["decodeMs"], 0, "the 500 buffered tokens have no observable decode interval");
+  let decode_ms = r["_meta"]["usage"]["decodeMs"].as_u64().unwrap();
+  // Call 1 contributes its full ~600 ms duration instead of 0 ms or erasing call 2's ~250 ms span.
+  assert!((700..2500).contains(&decode_ms), "decodeMs ({decode_ms}) should include the buffered call's wall time plus call 2's decode span");
 }
 
 #[tokio::test]
-async fn decode_ms_does_not_time_hidden_reasoning_from_its_summary() {
+async fn decode_ms_times_hidden_reasoning_from_reasoning_item_start() {
   let h = Harness::start().await;
   let server = MockModel::start();
   h.providers_in("openai-responses", &server.base_url(), json!([{ "id": "gpt-6.3-astra" }]));
   let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
-  server.push(Reply::Paced(Duration::from_millis(250), vec![
+  // 350 ms per chunk: 5 prefill frames (~1750 ms, firing `Event::Alive` at ~1050 ms), then
+  // `output_item.added(reasoning)` at ~2100 ms, then summary, 2 text deltas and completion (~1400 ms from
+  // ReasoningStart to Done — excluding prefill/Alive (~2450 ms / ~3500 ms) and avoiding text-only ~350 ms).
+  server.push(Reply::Paced(Duration::from_millis(350), vec![
+    json!({ "type": "response.created", "response": { "id": "r1" } }),
+    json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
+    json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
+    json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
+    json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
+    json!({ "type": "response.output_item.added", "output_index": 0, "item": { "type": "reasoning", "id": "rs_1" } }),
     json!({ "type": "response.reasoning_summary_text.delta", "delta": "summary" }),
     json!({ "type": "response.output_text.delta", "delta": "all " }),
     json!({ "type": "response.output_text.delta", "delta": "done" }),
@@ -705,8 +720,27 @@ async fn decode_ms_does_not_time_hidden_reasoning_from_its_summary() {
   let r = prompt(&h, &sid, "hi").await;
   assert_eq!(r["usage"]["outputTokens"], 505);
   assert_eq!(r["usage"]["thoughtTokens"], 500);
-  assert_eq!(r["_meta"]["usage"]["decodeMs"], 0);
+  let decode_ms = r["_meta"]["usage"]["decodeMs"].as_u64().unwrap();
+  assert!((1000..2100).contains(&decode_ms), "decodeMs ({decode_ms}) should run from ReasoningStart to completion, excluding prefill");
   assert!(h.updates().iter().any(|u| u["sessionUpdate"] == "agent_thought_chunk" && u["content"]["text"] == "summary"));
+}
+
+#[tokio::test]
+async fn decode_ms_falls_back_to_call_duration_when_hidden_reasoning_is_silent() {
+  let h = Harness::start().await;
+  let server = MockModel::start();
+  h.providers_in("openai-responses", &server.base_url(), json!([{ "id": "gpt-6.3-astra" }]));
+  let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
+  // No `output_item.added(reasoning)` and no `Alive`: summary + 2 text deltas arrive over ~1000 ms total.
+  server.push(Reply::Paced(Duration::from_millis(250), vec![
+    json!({ "type": "response.reasoning_summary_text.delta", "delta": "summary" }),
+    json!({ "type": "response.output_text.delta", "delta": "all " }),
+    json!({ "type": "response.output_text.delta", "delta": "done" }),
+    json!({ "type": "response.completed", "response": { "output": [], "usage": { "input_tokens": 1000, "output_tokens": 505, "output_tokens_details": { "reasoning_tokens": 500 } } } }),
+  ]));
+  let r = prompt(&h, &sid, "hi").await;
+  let decode_ms = r["_meta"]["usage"]["decodeMs"].as_u64().unwrap();
+  assert!((800..2000).contains(&decode_ms), "decodeMs ({decode_ms}) should fall back to full call duration instead of text-only 250 ms or 0");
 }
 
 #[tokio::test]

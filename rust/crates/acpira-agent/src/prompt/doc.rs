@@ -101,21 +101,74 @@ pub fn split_frontmatter(text: &str) -> (Vec<(String, Meta)>, String) {
 }
 
 fn parse_meta(front: &str) -> Vec<(String, Meta)> {
-  front
-    .lines()
-    .filter_map(|line| {
-      let (k, v) = line.split_once(':')?;
-      let (k, v) = (k.trim(), v.trim());
-      if k.is_empty() || k.starts_with('#') {
-        return None;
+  let lines: Vec<&str> = front.lines().collect();
+  let mut out = Vec::new();
+  let mut i = 0;
+  while i < lines.len() {
+    let line = lines[i];
+    i += 1;
+    // Ignore indented continuation lines outside a block scalar so colons inside folded prose are not misread as keys.
+    if line.starts_with(char::is_whitespace) {
+      continue;
+    }
+    let Some((k, v)) = line.split_once(':') else { continue };
+    let (k, v) = (k.trim(), v.trim());
+    if k.is_empty() || k.starts_with('#') {
+      continue;
+    }
+    if matches!(v, ">" | "|" | ">-" | "|-" | ">+" | "|+") {
+      let folded = v.starts_with('>');
+      let mut block = Vec::new();
+      while i < lines.len() {
+        let next = lines[i];
+        if next.trim().is_empty() {
+          // Keep blank lines inside a block scalar only when another indented line follows.
+          let more = lines[i + 1..].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with(char::is_whitespace));
+          if more {
+            if !block.is_empty() {
+              block.push("");
+            }
+            i += 1;
+            continue;
+          }
+          break;
+        }
+        if !next.starts_with(char::is_whitespace) {
+          break;
+        }
+        block.push(next.trim());
+        i += 1;
       }
-      let value = match v.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-        Some(inner) => Meta::List(inner.split(',').map(unquote).filter(|s| !s.is_empty()).collect()),
-        None => Meta::Text(unquote(v)),
+      let joined = if folded {
+        let mut paragraphs = Vec::new();
+        let mut cur = Vec::new();
+        for part in block {
+          if part.is_empty() {
+            if !cur.is_empty() {
+              paragraphs.push(cur.join(" "));
+              cur.clear();
+            }
+          } else {
+            cur.push(part);
+          }
+        }
+        if !cur.is_empty() {
+          paragraphs.push(cur.join(" "));
+        }
+        paragraphs.join("\n")
+      } else {
+        block.join("\n")
       };
-      Some((k.to_owned(), value))
-    })
-    .collect()
+      out.push((k.to_owned(), Meta::Text(joined)));
+      continue;
+    }
+    let value = match v.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+      Some(inner) => Meta::List(inner.split(',').map(unquote).filter(|s| !s.is_empty()).collect()),
+      None => Meta::Text(unquote(v)),
+    };
+    out.push((k.to_owned(), value));
+  }
+  out
 }
 
 fn unquote(s: &str) -> String {
@@ -138,5 +191,21 @@ mod tests {
     merged.overlay(&top);
     assert_eq!(merged.render(), "Intro.\n\n## Working\n- a\n\n## Tools\n- replaced\n\n## Extra\n- new");
     assert_eq!(Doc::parse("plain text").preamble, "plain text");
+  }
+
+  #[test]
+  fn frontmatter_parses_yaml_block_scalars() {
+    let folded = "---\nname: ui-pick\ndescription: >-\n  Pick a UI direction.\n  Includes colon: value text.\n\n  Second paragraph.\nrouting: true\n---\nBody\n";
+    let (meta, body) = split_frontmatter(folded);
+    let get = |k: &str| meta.iter().find(|(key, _)| key == k).and_then(|(_, v)| match v { Meta::Text(t) => Some(t.as_str()), _ => None });
+    assert_eq!(get("name"), Some("ui-pick"));
+    assert_eq!(get("description"), Some("Pick a UI direction. Includes colon: value text.\nSecond paragraph."));
+    assert_eq!(get("Includes colon"), None);
+    assert_eq!(get("routing"), Some("true"));
+    assert_eq!(body, "Body\n");
+
+    let literal = "---\nname: notes\ndescription: |-\n  line one\n  line two\n---\n";
+    let (meta, _) = split_frontmatter(literal);
+    assert_eq!(meta.iter().find(|(k, _)| k == "description").map(|(_, v)| v), Some(&Meta::Text("line one\nline two".into())));
   }
 }

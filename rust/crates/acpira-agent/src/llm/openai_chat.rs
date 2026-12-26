@@ -380,9 +380,6 @@ pub fn stream(http: &ureq::Agent, endpoint: &Endpoint, req: &Request, tx: &mpsc:
   let mut events = SseReader::new(BufReader::new(res.into_body().into_reader()));
   let mut asm = Assembler::default();
   let mut pulse = super::Pulse::new();
-  let mut emit = |e: Event| {
-    let _ = tx.send(Ok(e));
-  };
   let mut done = false;
   loop {
     let ev = match events.next_event() {
@@ -399,14 +396,24 @@ pub fn stream(http: &ureq::Agent, endpoint: &Endpoint, req: &Request, tx: &mpsc:
       continue;
     }
     let v: Value = serde_json::from_str(data).map_err(|e| LlmError::Protocol(format!("{e}: {}", data.chars().take(200).collect::<String>())))?;
-    pulse.beat(&v, tx);
-    asm.chunk(&v, &mut emit)?;
+    let mut emitted = false;
+    asm.chunk(&v, &mut |e| {
+      emitted = true;
+      let _ = tx.send(Ok(e));
+    })?;
+    if emitted {
+      pulse.note_activity();
+    } else {
+      pulse.beat(&v, tx);
+    }
     // A closed receiver means the turn is gone: stop reading, which drops the connection
     if tx.is_closed() {
       return Ok(());
     }
   }
-  asm.finish(done, &mut emit)
+  asm.finish(done, &mut |e| {
+    let _ = tx.send(Ok(e));
+  })
 }
 
 #[cfg(test)]

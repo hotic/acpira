@@ -156,6 +156,8 @@ pub struct Reply {
 pub enum Event {
   Text(String),
   Reasoning(String),
+  /// Hidden reasoning started (Responses `output_item.added` for a reasoning item), marking the end of prefill
+  ReasoningStart,
   /// A visible summary of hidden reasoning; its delivery cannot time the billed reasoning tokens.
   ReasoningSummary(String),
   /// A tool call's name is known (arguments still streaming)
@@ -179,6 +181,11 @@ pub(crate) struct Pulse {
 impl Pulse {
   pub(crate) fn new() -> Pulse {
     Pulse { last: std::time::Instant::now() }
+  }
+
+  /// Record that the stream emitted a real event, resetting the pulse window without sending a redundant `Alive`
+  pub(crate) fn note_activity(&mut self) {
+    self.last = std::time::Instant::now();
   }
 
   pub(crate) fn beat(&mut self, event: &Value, tx: &mpsc::UnboundedSender<Result<Event, LlmError>>) {

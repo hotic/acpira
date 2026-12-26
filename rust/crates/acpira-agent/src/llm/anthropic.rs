@@ -472,9 +472,6 @@ pub fn stream(http: &ureq::Agent, endpoint: &Endpoint, req: &Request, tx: &mpsc:
   let mut events = SseReader::new(BufReader::new(res.into_body().into_reader()));
   let mut asm = Assembler::new(origin);
   let mut pulse = super::Pulse::new();
-  let mut emit = |e: Event| {
-    let _ = tx.send(Ok(e));
-  };
   loop {
     let ev = match events.next_event() {
       Ok(Some(ev)) => ev,
@@ -490,8 +487,16 @@ pub fn stream(http: &ureq::Agent, endpoint: &Endpoint, req: &Request, tx: &mpsc:
       continue;
     }
     let v: Value = serde_json::from_str(data).map_err(|e| LlmError::Protocol(format!("{e}: {}", data.chars().take(200).collect::<String>())))?;
-    pulse.beat(&v, tx);
-    asm.event(&v, &mut emit)?;
+    let mut emitted = false;
+    asm.event(&v, &mut |e| {
+      emitted = true;
+      let _ = tx.send(Ok(e));
+    })?;
+    if emitted {
+      pulse.note_activity();
+    } else {
+      pulse.beat(&v, tx);
+    }
     if asm.done {
       break;
     }
@@ -500,7 +505,9 @@ pub fn stream(http: &ureq::Agent, endpoint: &Endpoint, req: &Request, tx: &mpsc:
       return Ok(());
     }
   }
-  asm.finish(&mut emit)
+  asm.finish(&mut |e| {
+    let _ = tx.send(Ok(e));
+  })
 }
 
 #[cfg(test)]

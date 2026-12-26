@@ -59,6 +59,65 @@ use self::setup::{
 /// Misnamed tool calls taken as the tool they map to, per turn; later ones get the error so a confused model stops
 const MAX_CORRECTIONS: u32 = 2;
 
+/// Minimum observable decode span for a single call before falling back to an earlier marker or full call time
+const MIN_CALL_DECODE: Duration = Duration::from_millis(200);
+
+/// Per-call timing marks used to compute `_meta.usage.decodeMs`
+struct CallClock {
+  started: Instant,
+  first_output: Option<Instant>,
+  last_output: Option<Instant>,
+  first_reasoning_start: Option<Instant>,
+  first_alive: Option<Instant>,
+  raw_reasoning: bool,
+}
+
+impl CallClock {
+  fn start(started: Instant) -> Self {
+    Self { started, first_output: None, last_output: None, first_reasoning_start: None, first_alive: None, raw_reasoning: false }
+  }
+
+  fn observe(&mut self, ev: &Event) {
+    match ev {
+      Event::Text(_) | Event::Reasoning(_) | Event::ToolCallStart { .. } | Event::ToolCallArgs { .. } => {
+        let now = Instant::now();
+        self.first_output.get_or_insert(now);
+        self.last_output = Some(now);
+        self.raw_reasoning |= matches!(ev, Event::Reasoning(_));
+      }
+      Event::ReasoningStart if self.first_output.is_none() => {
+        self.first_reasoning_start.get_or_insert_with(Instant::now);
+      }
+      Event::Alive if self.first_output.is_none() => {
+        self.first_alive.get_or_insert_with(Instant::now);
+      }
+      _ => {}
+    }
+  }
+
+  /// Prefer the exact visible stream span when every billed token streamed; otherwise fall back per call to the
+  /// reasoning-start marker, a pre-output watchdog pulse, or the full call duration so hidden reasoning and buffered
+  /// tool bursts neither inflate TPS nor erase it
+  fn finish(self, done_at: Instant, usage: Option<Usage>) -> Duration {
+    let clean_stream = usage.is_some_and(|u| u.reasoning == 0 || self.raw_reasoning);
+    if clean_stream
+      && let Some((first, last)) = self.first_output.zip(self.last_output)
+    {
+      let span = last.saturating_duration_since(first);
+      if span >= MIN_CALL_DECODE {
+        return span;
+      }
+    }
+    for mark in [self.first_reasoning_start, self.first_alive].into_iter().flatten() {
+      let span = done_at.saturating_duration_since(mark);
+      if span >= MIN_CALL_DECODE {
+        return span;
+      }
+    }
+    done_at.saturating_duration_since(self.started)
+  }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
   EndTurn,
@@ -91,9 +150,8 @@ struct Stats {
   prompt: Option<(String, String, String)>,
   /// Tool calls other than goal and to-do bookkeeping (`goal::end_turn`)
   tools: u64,
-  /// First-to-last output spans. Only publish their sum when every call in the token tally could be timed.
+  /// Per-call decode durations summed across the turn's completed model calls
   decode: Duration,
-  timed_calls: u64,
   /// The turn ended waiting for the user: an action rejected, the questions closed, the plan not approved
   held: bool,
 }
@@ -235,8 +293,7 @@ pub async fn run(server: Arc<Server>, params: Value, cancel: Cancel) -> Result<V
       "inputTokens": u.input, "outputTokens": u.output, "totalTokens": u.input + u.output,
       "thoughtTokens": u.reasoning, "cachedReadTokens": u.cache_read, "cachedWriteTokens": u.cache_write,
     });
-    // An explicit zero suppresses the speed tile; an absent field would make clients estimate it again.
-    let decode_ms = if s.timed_calls == s.calls { u64::try_from(s.decode.as_millis()).unwrap_or(u64::MAX) } else { 0 };
+    let decode_ms = u64::try_from(s.decode.as_millis()).unwrap_or(u64::MAX);
     response["_meta"] = json!({ "modelId": s.pick, "usage": { "modelCalls": s.calls, "decodeMs": decode_ms } });
     if let Some((variant, version, digest)) = &s.prompt {
       response["_meta"]["acpira/prompt"] = json!({ "variant": variant, "version": version, "digest": digest });
@@ -463,7 +520,7 @@ async fn body(
     // retry still overflowed, which the summary then answers
     let mut overflows = 0u32;
     let mut summarized_overflow = false;
-    let mut decode = None;
+    let mut decode = Duration::ZERO;
     let (reply, stop, usage, started) = loop {
       attempt += 1;
       let started = std::time::Instant::now();
@@ -471,9 +528,7 @@ async fn body(
       let mut rx = llm::stream(server.http.clone(), endpoint.clone(), request.clone());
       let mut outcome = Err(LlmError::Protocol("the stream ended without a result".into()));
       let idle = stream_idle();
-      // Completion metadata can arrive well after the last output chunk, even for a single buffered reply.
-      let (mut first, mut last) = (None, None);
-      let mut raw_reasoning = false;
+      let mut clock = CallClock::start(started);
       // The edits whose file is still to be read out of their streaming arguments, by model call id
       let mut naming: HashMap<String, arg_path::PathScan> = HashMap::new();
       loop {
@@ -486,11 +541,8 @@ async fn body(
             break;
           }
         };
-        if matches!(ev, Ok(Event::Text(_) | Event::Reasoning(_) | Event::ToolCallStart { .. } | Event::ToolCallArgs { .. })) {
-          let now = Instant::now();
-          first.get_or_insert(now);
-          last = Some(now);
-          raw_reasoning |= matches!(ev, Ok(Event::Reasoning(_)));
+        if let Ok(event) = &ev {
+          clock.observe(event);
         }
         match ev {
           Ok(Event::Text(t)) => {
@@ -528,13 +580,10 @@ async fn body(
               }
             }
           }
-          // Already counted: receiving it restarted the idle timeout
-          Ok(Event::Alive) => {}
+          // Already counted: receiving it restarted the idle timeout and updated `clock`
+          Ok(Event::Alive | Event::ReasoningStart) => {}
           Ok(Event::Done { reply, stop, usage }) => {
-            // Apply the clients' 200 ms minimum per call: a series of delivery bursts is still not a decode sample.
-            decode = first.zip(last).map(|(a, b)| b.duration_since(a)).filter(|d| {
-              *d >= Duration::from_millis(200) && usage.is_some_and(|u| u.reasoning == 0 || raw_reasoning)
-            });
+            decode = clock.finish(Instant::now(), usage);
             outcome = Ok((reply, stop, usage));
             break;
           }
@@ -637,10 +686,7 @@ async fn body(
     {
       let mut st = stats.lock();
       st.calls += 1;
-      if let Some(span) = decode {
-        st.decode += span;
-        st.timed_calls += 1;
-      }
+      st.decode += decode;
     }
     if let Some(u) = usage {
       let mut st = stats.lock();
@@ -784,5 +830,68 @@ mod tests {
     );
     let [Part::Text(t)] = &parts[..] else { panic!("{parts:?}") };
     assert!(t.contains("look") && t.contains("<attachment uri=\"file:///a.rs\">") && t.contains("does not accept images"));
+  }
+
+  #[test]
+  fn call_clock_uses_exact_span_for_clean_streams_and_falls_back_per_call() {
+    let t0 = Instant::now();
+    let ms = |n: u64| t0 + Duration::from_millis(n);
+    let plain = Some(Usage { input: 100, output: 50, cache_read: 0, cache_write: 0, reasoning: 0 });
+    let hidden = Some(Usage { input: 100, output: 505, cache_read: 0, cache_write: 0, reasoning: 500 });
+
+    // Clean stream ignores pre-output Alive and trailing completion wait
+    let clean = CallClock {
+      started: t0,
+      first_output: Some(ms(2400)),
+      last_output: Some(ms(2900)),
+      first_reasoning_start: None,
+      first_alive: Some(ms(1200)),
+      raw_reasoning: false,
+    };
+    assert_eq!(clean.finish(ms(3400), plain), Duration::from_millis(500));
+
+    // Raw streamed reasoning keeps the exact stream span even when reasoning_tokens > 0
+    let raw = CallClock {
+      started: t0,
+      first_output: Some(ms(1000)),
+      last_output: Some(ms(4500)),
+      first_reasoning_start: Some(ms(800)),
+      first_alive: None,
+      raw_reasoning: true,
+    };
+    assert_eq!(raw.finish(ms(4700), hidden), Duration::from_millis(3500));
+
+    // Hidden reasoning prefers ReasoningStart (end of prefill) over an earlier prefill Alive pulse
+    let with_reasoning_start = CallClock {
+      started: t0,
+      first_output: Some(ms(8000)),
+      last_output: Some(ms(8500)),
+      first_reasoning_start: Some(ms(2500)),
+      first_alive: Some(ms(1200)),
+      raw_reasoning: false,
+    };
+    assert_eq!(with_reasoning_start.finish(ms(8600), hidden), Duration::from_millis(6100));
+
+    // Buffered tool burst (< 200 ms) falls back to pre-output Alive when present
+    let buffered_with_alive = CallClock {
+      started: t0,
+      first_output: Some(ms(18900)),
+      last_output: Some(ms(18900)),
+      first_reasoning_start: None,
+      first_alive: Some(ms(1000)),
+      raw_reasoning: false,
+    };
+    assert_eq!(buffered_with_alive.finish(ms(18900), plain), Duration::from_millis(17900));
+
+    // Silent hidden-reasoning or silent buffered call falls back to the full call duration
+    let silent_hidden = CallClock {
+      started: t0,
+      first_output: Some(ms(10800)),
+      last_output: Some(ms(11200)),
+      first_reasoning_start: None,
+      first_alive: None,
+      raw_reasoning: false,
+    };
+    assert_eq!(silent_hidden.finish(ms(11300), hidden), Duration::from_millis(11300));
   }
 }
