@@ -70,6 +70,12 @@ try {
   Assert (@(Backups).Count -eq 1) "Failure discarded the recovery copy"
   Assert ([IO.File]::ReadAllText(@(Backups)[0].FullName) -eq "old") "Recovery copy was changed"
 
+  New-Case "trailing interactive setup wizard"
+  $script:vendor = $vendorSuccess + "`r`n" + '$EntryExe = Join-Path $env:LOCALAPPDATA "missing-devin.exe"' + "`r`n" + '& $EntryExe setup'
+  & $install
+  Assert ([IO.File]::ReadAllText($script:entry) -eq "new") "Trailing interactive setup aborted installation"
+  Assert (@(Backups).Count -eq 0) "Trailing interactive setup left a backup behind"
+
   New-Case "native setup failure"
   $script:vendor = $vendorSuccess + '; $native = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName; & $native -NoProfile -Command "exit 23"'
   Expect-Failure "Devin setup failed"

@@ -5,6 +5,9 @@
 
   # Fetch before moving the entrypoint, so an offline retry leaves it untouched.
   $installer = Invoke-RestMethod https://cli.devin.ai/install.ps1;
+  # Devin's script finishes with `& $EntryExe setup`, an interactive login wizard that exits 1 without a TTY;
+  # ACP mode (`ACP_BACKEND=windsurf`) ignores CLI credentials anyway.
+  $installer = $installer -replace '(?m)^[ \t]*&[ \t]+[^\r\n]+[ \t]+setup(?:[ \t]+[^\r\n#;|&]+)?[ \t]*\r?$', '';
   $entry = Join-Path $env:LOCALAPPDATA "devin\cli\bin\devin.exe";
   $backup = $null;
   if (Test-Path -LiteralPath $entry) {

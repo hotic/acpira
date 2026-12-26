@@ -12,6 +12,7 @@
 //!
 //! - an npm install that fails on the backup folder an interrupted earlier install left behind (`ENOTEMPTY` renaming
 //!   `<pkg>` to `.<pkg>-<hash>`) has that folder removed and runs once more
+//! - Devin's POSIX installer drops its trailing interactive `devin setup` wizard, which exits 1 without a TTY
 //!
 //! Cancelling ends the whole process tree: a POSIX process group, a Windows job object.
 
@@ -179,9 +180,32 @@ pub async fn plan(line: &str, os: Os) -> Result<Plan, PlanError> {
   }
   let (program, args) = match os {
     Os::Windows => powershell(line, proxy.as_deref()),
-    Os::Posix => (posix_shell(), vec!["-c".into(), line.to_owned()]),
+    Os::Posix => (posix_shell(), vec!["-c".into(), posix_line(line)]),
   };
   Ok(Plan { program, args, env, proxy, prefix })
+}
+
+/// Devin's `install.sh` (3000.18.13) ends with `"$VERSION_DIR/bin/$COMPILED_BIN_NAME" setup`, an interactive TUI login
+/// wizard that exits 1 ("Error: Login canceled") without a controlling terminal — or stalls on SIGTTIN when the host
+/// inherited one. Fetch the script first so a curl error still fails the run, and neutralize the trailing `setup` call;
+/// ACP mode (`ACP_BACKEND=windsurf`) ignores CLI credentials anyway.
+fn posix_line(line: &str) -> String {
+  let Some((fetch, shell)) = devin_posix_pipe(line) else { return line.to_owned() };
+  format!(
+    "set -eu; acpira_script=\"$({fetch})\"; printf '%s\\n' \"$acpira_script\" | sed \
+     -e 's@^[[:space:]]*\\(exec[[:space:]]\\{{1,\\}}\\)\\{{0,1\\}}[^[:space:]#;|&]*[$\"/][^[:space:]#;|&]*[[:space:]]\\{{1,\\}}setup\\([[:space:]][^#;|&]*\\)\\{{0,1\\}}[[:space:]]*$@:@' \
+     -e 's@^[[:space:]]*\\(exec[[:space:]]\\{{1,\\}}\\)\\{{0,1\\}}devin[[:space:]]\\{{1,\\}}setup\\([[:space:]][^#;|&]*\\)\\{{0,1\\}}[[:space:]]*$@:@' \
+     | {shell}"
+  )
+}
+
+fn devin_posix_pipe(line: &str) -> Option<(&str, &str)> {
+  let (left, right) = line.split_once('|')?;
+  let (fetch, shell) = (left.trim(), right.trim());
+  let is_curl = fetch.split_whitespace().next() == Some("curl") && !fetch.contains([';', '&', '\n', '`']);
+  let is_devin = fetch.contains("https://cli.devin.ai/install.sh") || fetch.contains("https://static.devin.ai/cli/setup.sh");
+  let is_shell = matches!(shell, "bash" | "sh" | "/bin/bash" | "/bin/sh");
+  (is_curl && is_devin && is_shell).then_some((fetch, shell))
 }
 
 /// The vendor lines are written for bash (`curl … | bash`); a machine without it still gets a POSIX shell
@@ -1026,5 +1050,64 @@ mod tests {
     assert_eq!(last.error.as_deref(), Some("failed Some(2)"));
     assert!(last.log.iter().any(|l| l == "hello"), "{:?}", last.log);
     assert_eq!(pushed.lock().first().unwrap()[0].status, AgentInstallStatus::Running);
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn devin_posix_install_skips_interactive_setup_and_keeps_real_failures() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let curl = dir.path().join("curl");
+    let target = dir.path().join("installed-devin");
+    let devin_line = super::super::registry::AgentRegistry::with_os(&serde_json::json!({}), Os::Posix)
+      .install("devin")
+      .and_then(|i| i.command)
+      .expect("devin POSIX install command");
+    let base_plan = plan(&devin_line, Os::Posix).await.expect("devin plan");
+    assert_ne!(base_plan.args[1], devin_line, "devin POSIX plan should wrap the raw curl|bash line");
+
+    let path_env = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
+    let run_with_curl = |body: String| {
+      std::fs::write(&curl, body).unwrap();
+      std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
+      let mut p = base_plan.clone();
+      p.env.push(("PATH".into(), path_env.clone()));
+      let log = Arc::new(Mutex::new(Log::default()));
+      async move {
+        let outcome = run(&p, Cancel::default(), log.clone(), || {}).await;
+        (outcome, log.lock().lines())
+      }
+    };
+
+    // Realistic install.sh ending with `"$VERSION_DIR/bin/$COMPILED_BIN_NAME" setup`, where `devin setup` exits 1 without a TTY
+    let vendor_ok = format!(
+      "#!/bin/sh\ncat <<'EOF'\n#!/usr/bin/env bash\nset -euo pipefail\nVERSION_DIR='{d}'\nCOMPILED_BIN_NAME='devin'\n\
+       mkdir -p \"$VERSION_DIR/bin\"\n\
+       printf '#!/bin/sh\\nif [ \"$1\" = setup ]; then echo \"Error: Login canceled\" >&2; exit 1; fi\\n' > \"$VERSION_DIR/bin/$COMPILED_BIN_NAME\"\n\
+       chmod +x \"$VERSION_DIR/bin/$COMPILED_BIN_NAME\"\n\
+       cp \"$VERSION_DIR/bin/$COMPILED_BIN_NAME\" '{t}'\n\
+       echo 'Installed devin v3000.18.13'\n\
+       echo 'Run devin setup'\n\
+       \"$VERSION_DIR/bin/$COMPILED_BIN_NAME\" setup\n\
+       EOF\n",
+      d = dir.path().join("ver").display(),
+      t = target.display(),
+    );
+    let (outcome, lines) = run_with_curl(vendor_ok).await;
+    assert_eq!(outcome, Outcome::Success, "lines: {lines:?}");
+    assert!(target.exists(), "installer body must still run");
+    assert!(lines.iter().any(|l| l == "Installed devin v3000.18.13"), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "Run devin setup"), "echo prose ending in setup must stay intact: {lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("Login canceled")), "interactive setup must not run: {lines:?}");
+
+    // Download error from curl itself still fails with curl's exit code instead of running an empty bash script
+    let (outcome, lines) = run_with_curl("#!/bin/sh\necho 'curl: (22) 502 Bad Gateway' >&2\nexit 22\n".into()).await;
+    assert_eq!(outcome, Outcome::Failed(Some(22)), "lines: {lines:?}");
+
+    // Failure inside install.sh before the trailing setup step still fails
+    let vendor_checksum_fail = "#!/bin/sh\ncat <<'EOF'\n#!/usr/bin/env bash\nset -euo pipefail\necho 'Error: Checksum mismatch' >&2\nexit 1\n\"$VERSION_DIR/bin/$COMPILED_BIN_NAME\" setup\nEOF\n";
+    let (outcome, lines) = run_with_curl(vendor_checksum_fail.into()).await;
+    assert_eq!(outcome, Outcome::Failed(Some(1)), "lines: {lines:?}");
+    assert!(lines.iter().any(|l| l.contains("Checksum mismatch")), "{lines:?}");
   }
 }
