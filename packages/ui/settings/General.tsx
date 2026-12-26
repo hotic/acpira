@@ -1,7 +1,7 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useDesktop } from '../desktop';
 import type { AgentInfo } from '@acpira/shared/transcript';
-import { ACCOUNT_SWITCH_STRATEGIES, AGENT_CPU_CAP, AGENT_PRIORITIES, AUTO_PROXY_URL, FILE_OPENER_NAMES, FILE_OPENERS, COMPACT_AT_MODEL, DEFAULT_SETTINGS, MIN_COMPACT_AT_TOKENS, proxyUrl, SESSION_SCOPES, type AccountSwitchStrategy, type AgentPriority, type FileOpener, type SessionScope, type SettingsView } from '@acpira/shared/settings';
+import { ACCOUNT_SWITCH_STRATEGIES, AGENT_CPU_CAP, AGENT_PRIORITIES, AUTO_PROXY_URL, FILE_OPENER_NAMES, FILE_OPENERS, COMPACT_AT_MODEL, DEFAULT_SETTINGS, MIN_COMPACT_AT_TOKENS, proxyUrl, SECRETS_STORE_MODES, SESSION_SCOPES, SIDE_HANDOFF_MODES, type AccountSwitchStrategy, type AgentPriority, type FileOpener, type SecretsStoreMode, type SessionScope, type SettingsView, type SideHandoffMode } from '@acpira/shared/settings';
 import { LANGUAGES, type Language } from '@acpira/shared/i18n/core';
 import { launchable, pickDefaultAgent } from '@acpira/shared/agentOrder';
 import { AgentMark } from '../chat/AgentMark';
@@ -39,6 +39,8 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
   const scopes = SESSION_SCOPES.map(s => ({ value: s, label: t(`settings.sessionScope.${s}` as const) }));
   const switchStrategies = ACCOUNT_SWITCH_STRATEGIES.map(s => ({ value: s, label: t(`settings.accountSwitch.${s}` as const) }));
   const agentPriorities = AGENT_PRIORITIES.map(p => ({ value: p, label: t(`settings.agentPriority.${p}` as const) }));
+  const secretsStoreModes = SECRETS_STORE_MODES.map(m => ({ value: m, label: t(`settings.secretsStore.${m}` as const) }));
+  const sideHandoffModes = SIDE_HANDOFF_MODES.map(m => ({ value: m, label: t(`settings.sideHandoffMode.${m}` as const) }));
   const fileOpeners = FILE_OPENERS.map(o => ({ value: o, label: o === 'system' ? t('settings.openFilesWith.system') : FILE_OPENER_NAMES[o], icon: openerIcon(o) }));
   return (
     <>
@@ -71,14 +73,17 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
         <Field label={t('settings.steerQueued')} desc={t('settings.steerQueued.desc')}>
           <Switch checked={settings.steerQueued} onChange={v => on.setSetting('steerQueued', v)} label={t('settings.steerQueued')} />
         </Field>
+        <Field label={t('settings.sideHandoffMode')} desc={t('settings.sideHandoffMode.desc')}>
+          <Select<SideHandoffMode> options={sideHandoffModes} value={settings.sideHandoffMode} onChange={v => on.setSetting('sideHandoffMode', v)} label={t('settings.sideHandoffMode')} />
+        </Field>
       </Section>
 
       <Section title={t('settings.compaction.title')}>
         <Field label={t('settings.autoCompact')} desc={t('settings.autoCompact.desc')}>
           <Switch checked={settings.autoCompact} onChange={v => on.setSetting('autoCompact', v)} label={t('settings.autoCompact')} />
         </Field>
-        <Field label={t('settings.compactAt')} desc={t('settings.compactAt.desc')}>
-          <CompactAtField value={settings.compactAtTokens} onCommit={v => on.setSetting('compactAtTokens', v)} />
+        <Field label={t('settings.compactAt')} desc={t('settings.compactAt.desc')} disabled={!settings.autoCompact}>
+          <CompactAtField value={settings.compactAtTokens} disabled={!settings.autoCompact} onCommit={v => on.setSetting('compactAtTokens', v)} />
         </Field>
       </Section>
 
@@ -102,6 +107,9 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
         </Field>
         <Field label={t('settings.proxy')} desc={t('settings.proxy.desc')}>
           <ProxyField value={settings.proxy} onCommit={v => on.setSetting('proxy', v)} />
+        </Field>
+        <Field label={t('settings.secretsStore')} desc={t('settings.secretsStore.desc')}>
+          <Select<SecretsStoreMode> options={secretsStoreModes} value={settings.secretsStore} onChange={v => on.setSetting('secretsStore', v)} label={t('settings.secretsStore')} />
         </Field>
       </Section>
 
@@ -127,7 +135,7 @@ type ProxyChoice = 'auto' | 'off' | 'custom';
 type CompactChoice = 'model' | 'custom';
 
 // The compaction threshold: the model's own window, or a fixed token count typed beside the picker (as ProxyField)
-function CompactAtField({ value, onCommit }: { value: number; onCommit: (v: number) => void }) {
+function CompactAtField({ value, disabled, onCommit }: { value: number; disabled?: boolean; onCommit: (v: number) => void }) {
   const saved: CompactChoice = value === COMPACT_AT_MODEL ? 'model' : 'custom';
   const choices: { value: CompactChoice; label: string }[] = [
     { value: 'model', label: t('settings.compactAt.model') },
@@ -146,10 +154,11 @@ function CompactAtField({ value, onCommit }: { value: number; onCommit: (v: numb
           step={10}
           unit={t('settings.compactAt.unit')}
           label={t('settings.compactAt')}
+          disabled={disabled}
           onCommit={v => onCommit(v * K)}
         />
       )}
-      <Select<CompactChoice> options={choices} value={saved} onChange={pick} label={t('settings.compactAt')} />
+      <Select<CompactChoice> options={choices} value={saved} disabled={disabled} onChange={pick} label={t('settings.compactAt')} />
     </div>
   );
 }

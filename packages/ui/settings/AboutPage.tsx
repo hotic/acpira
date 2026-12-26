@@ -84,7 +84,7 @@ function VersionCard({ state, on }: { state: UpdateState; on: UpdateHandlers }) 
   );
   return (
     <Section title={head} action={action}>
-      <Field label={t('settings.update.auto')} desc={reason && canCheck ? reason : t('settings.update.auto.desc')}>
+      <Field label={t('settings.update.auto')} desc={reason && canCheck ? reason : t('settings.update.auto.desc')} disabled={!!manual}>
         <Switch checked={state.auto} disabled={!!manual} onChange={on.setAuto} label={t('settings.update.auto')} />
       </Field>
     </Section>

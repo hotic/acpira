@@ -391,12 +391,12 @@ export function FormRows({ children }: { children: ReactNode }) {
 }
 
 // One setting: label + description on the left, the control on the right. `stack` puts the control under the text (wide controls)
-export function Field({ label, desc, htmlFor, stack: stacked, children }: { label?: ReactNode; desc?: ReactNode; htmlFor?: string; stack?: boolean; children?: ReactNode }) {
+export function Field({ label, desc, htmlFor, stack: stacked, disabled, children }: { label?: ReactNode; desc?: ReactNode; htmlFor?: string; stack?: boolean; disabled?: boolean; children?: ReactNode }) {
   const inForm = useContext(FormRowsContext);
   return (
     <div className={cn(useSettingRow(), 'flex flex-wrap gap-x-pad gap-y-2', stacked ? 'flex-col' : 'items-center')} data-detail={!!desc || undefined}>
       <div className={cn(stack, stacked ? 'w-full' : 'flex-[1_1_var(--setting-header-copy)]', inForm && 'pl-(--form-label-inset)')}>
-        {label !== undefined && <label htmlFor={htmlFor} className="block text-2 text-fg-1">{label}</label>}
+        {label !== undefined && <label htmlFor={htmlFor} className={cn('block text-2', disabled ? 'text-fg-3' : 'text-fg-1')}>{label}</label>}
         {desc && <div className={cn(second, '[overflow-wrap:anywhere]')}>{desc}</div>}
       </div>
       {/* max-w-full: once the row wraps, a long Select label truncates inside the card instead of overflowing it */}
@@ -434,7 +434,7 @@ export interface Option<V extends string> { value: V; label: string; icon?: Reac
 // The boxed trigger for a form select, including selectors with a specialized popup.
 export function SelectTrigger({ icon, className, children, ...props }: ComponentProps<'button'> & { icon?: ReactNode }) {
   return <button type="button" {...props}
-    className={cn('flex h-ctl w-(--ctl-w) max-w-full min-w-0 items-center gap-2 rounded-md border border-line bg-hover px-3 text-left text-2 text-fg-1 transition-colors hover:border-line-strong hover:bg-active data-[popup-open]:border-line-strong data-[popup-open]:bg-hover', className)}>
+    className={cn('flex h-ctl w-(--ctl-w) max-w-full min-w-0 items-center gap-2 rounded-md border border-line bg-hover px-3 text-left text-2 text-fg-1 transition-colors enabled:hover:border-line-strong enabled:hover:bg-active data-[popup-open]:border-line-strong data-[popup-open]:bg-hover disabled:cursor-not-allowed disabled:opacity-40', className)}>
     {icon && <span className="flex shrink-0 items-center [&_svg]:size-icon">{icon}</span>}
     {children}
     <ChevronsUpDown className="size-icon shrink-0 text-fg-3" strokeWidth={1.75} aria-hidden />
@@ -446,7 +446,7 @@ export function SelectTrigger({ icon, className, children, ...props }: Component
 // lines up; a label longer than that truncates, its list row keeps it whole. A className width (w-full in a form
 // dialog) wins; the list follows it. The list is painted in the field's own material (`fieldTone`), and the field
 // keeps its resting fill while open, so the two read as one control instead of a lighter field over a darker menu
-export function Select<V extends string>({ options, value, onChange, label, className }: { options: Option<V>[]; value: V; onChange: (v: V) => void; label: string; className?: string }) {
+export function Select<V extends string>({ options, value, onChange, label, className, disabled }: { options: Option<V>[]; value: V; onChange: (v: V) => void; label: string; className?: string; disabled?: boolean }) {
   const cur = options.find(o => o.value === value);
   // Rows with a caption get the model panels' two-line padding, all of them so the list keeps one rhythm
   const twoLine = options.some(o => o.description);
@@ -455,8 +455,13 @@ export function Select<V extends string>({ options, value, onChange, label, clas
   const trigger = useRef<HTMLButtonElement>(null);
   const [tone, setTone] = useState<CSSProperties>();
   const [open, setOpen] = useState(false);
-  const onOpen = (next: boolean) => { setOpen(next); if (next) setTone(fieldTone(trigger.current)); };
-  const field = <SelectTrigger ref={trigger} aria-label={label} className={className} icon={cur?.icon}>
+  const shownOpen = !disabled && open;
+  const onOpen = (next: boolean) => {
+    if (disabled) { setOpen(false); return; }
+    setOpen(next);
+    if (next) setTone(fieldTone(trigger.current));
+  };
+  const field = <SelectTrigger ref={trigger} aria-label={label} disabled={disabled} className={className} icon={cur?.icon}>
     {/* Every label laid out in one cell, only the current one visible: a pick never moves the caret */}
     <StableText className="min-w-0 flex-1" itemClassName="truncate" current={value}
       items={[...options.map(o => ({ key: o.value, text: o.label })), ...(cur ? [] : [{ key: value, text: value }])]} />
@@ -467,7 +472,7 @@ export function Select<V extends string>({ options, value, onChange, label, clas
   // The list is at least the field's width and grows (leftwards, from the field's right edge) to fit a long label
   const place = { side: 'bottom', align: 'end', width: 'anchor', className: 'w-max max-w-pop-xl min-w-(--anchor-width)' } as const;
   // A long list (many models) opens with a search line on top, as the composer's model menus do
-  if (options.length >= SEARCH_FROM) return <Popover.Root open={open} onOpenChange={onOpen}>
+  if (options.length >= SEARCH_FROM) return <Popover.Root open={shownOpen} onOpenChange={onOpen}>
     <Popover.Trigger render={field} />
     <Popover.Portal><Popover.Positioner {...place}><Popover.Popup palette="menu" style={tone}>
       <Command.Root items={options} value={cur ?? null} itemToStringValue={o => o.value} isItemEqualToValue={(a, b) => a.value === b.value}
@@ -478,7 +483,7 @@ export function Select<V extends string>({ options, value, onChange, label, clas
       </Command.Root>
     </Popover.Popup></Popover.Positioner></Popover.Portal>
   </Popover.Root>;
-  return <DropdownMenu.Root open={open} onOpenChange={onOpen}>
+  return <DropdownMenu.Root open={shownOpen} onOpenChange={onOpen}>
     <DropdownMenu.Trigger render={field} />
     <DropdownMenu.Portal><DropdownMenu.Positioner {...place}><DropdownMenu.Popup style={tone}>
       <DropdownMenu.RadioGroup value={value} className="scroll-none flex max-h-pop flex-col overflow-y-auto">
@@ -549,7 +554,7 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 // Numeric input committing on blur / Enter: a plain text field at the control width, the unit at its trailing edge.
 // Local text state so half-typed values don't round-trip through the host; out-of-range input snaps back to the
 // current value rather than being clamped, so a typo never silently lands on a bound; ArrowUp / ArrowDown step within bounds
-export function NumberField({ value, onCommit, min, max, step = 1, unit, label }: { value: number; onCommit: (v: number) => void; min?: number; max?: number; step?: number; unit?: string; label: string }) {
+export function NumberField({ value, onCommit, min, max, step = 1, unit, label, disabled }: { value: number; onCommit: (v: number) => void; min?: number; max?: number; step?: number; unit?: string; label: string; disabled?: boolean }) {
   const [text, setText] = useState(String(value));
   useEffect(() => { setText(String(value)); }, [value]);
   const commit = () => {
@@ -573,16 +578,17 @@ export function NumberField({ value, onCommit, min, max, step = 1, unit, label }
     else if (e.key === 'ArrowDown') { e.preventDefault(); bump(-1); }
   };
   return (
-    <label className="flex h-ctl w-(--ctl-w) max-w-full cursor-text items-center gap-1.5 rounded-md border border-line bg-hover px-3 text-2 text-fg-1 tabular-nums transition-colors hover:border-line-strong focus-within:border-line-strong focus-within:bg-active">
+    <label className={cn('flex h-ctl w-(--ctl-w) max-w-full items-center gap-1.5 rounded-md border border-line bg-hover px-3 text-2 text-fg-1 tabular-nums transition-colors', disabled ? 'cursor-not-allowed opacity-40' : 'cursor-text hover:border-line-strong focus-within:border-line-strong focus-within:bg-active')}>
       <input
         type="text"
         inputMode="numeric"
         aria-label={label}
+        disabled={disabled}
         value={text}
         onChange={e => setText(e.target.value)}
         onBlur={commit}
         onKeyDown={onKey}
-        className="min-w-0 flex-1 bg-transparent outline-none"
+        className="min-w-0 flex-1 bg-transparent outline-none disabled:cursor-not-allowed"
       />
       {unit && <span className="shrink-0 select-none text-fg-3">{unit}</span>}
     </label>
