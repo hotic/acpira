@@ -110,3 +110,54 @@ describe('hasForkableTurn', () => {
     expect(hasForkableTurn([user('hi'), { role: 'agent', blocks: [], stop: 'error' }], false)).toBe(true);
   });
 });
+
+describe('Header SessionMenu detachBranch', () => {
+  const root = { id: 'root', title: 'Root', agent: 'antigravity', cwd: '/Users/dev/acpira', updatedAt: '2026-12-26T10:00:00Z' };
+  const branch = { id: 'b-1', title: 'Sub', agent: 'antigravity', cwd: '/Users/dev/acpira', updatedAt: '2026-12-26T10:01:00Z', branchOf: 'root' };
+  const side = { id: 'side-1', title: 'Side', agent: 'antigravity', cwd: '/Users/dev/acpira', updatedAt: '2026-12-26T10:02:00Z', branchOf: 'root', sideChatOf: 'root' };
+
+  it('offers Detach branch only for sessions attached to a live branch root or side chat', () => {
+    const withDetach = (sessions: typeof root[], activeSessionId: string) => renderHeader({
+      cwd: '/Users/dev/acpira',
+      remoteAuth: false,
+      activeSessionId,
+      activeSession: sessions.find(s => s.id === activeSessionId),
+      sessions,
+      on: {
+        selectSession: vi.fn(),
+        newSession: vi.fn(),
+        renameSession: vi.fn(),
+        deleteSession: vi.fn(),
+        pinSession: vi.fn(),
+        detachBranch: vi.fn(),
+        selectAccount: vi.fn(),
+        addAccount: vi.fn(),
+        removeAccount: vi.fn(),
+      },
+    });
+
+    expect(withDetach([root, branch], 'root')).not.toContain('Detach branch');
+    expect(withDetach([root, branch], 'b-1')).toContain('Detach branch');
+    // Orphaned sub-branch (root gone) already stands at top level, so Detach branch is omitted
+    expect(withDetach([branch], 'b-1')).not.toContain('Detach branch');
+    // Side chat keeps Detach branch available even without a visible tree root
+    expect(withDetach([side], 'side-1')).toContain('Detach branch');
+  });
+
+  it('shows the float-as-side-chat button only when onFloatSideChat is provided outside plugin views', () => {
+    const plain = renderHeader({ cwd: '/Users/dev/acpira', remoteAuth: false });
+    expect(plain).not.toContain('data-part="header-float-side"');
+
+    const child = renderHeader({ cwd: '/Users/dev/acpira', remoteAuth: false, onFloatSideChat: vi.fn() });
+    expect(child).toContain('data-part="header-float-side"');
+    expect(child).toContain('Open as side chat');
+
+    const plugin = renderHeader({
+      cwd: '/Users/dev/acpira',
+      remoteAuth: false,
+      onFloatSideChat: vi.fn(),
+      pluginView: { plugin: 'demo', id: 'p', subtitle: 'Demo' },
+    });
+    expect(plugin).not.toContain('data-part="header-float-side"');
+  });
+});

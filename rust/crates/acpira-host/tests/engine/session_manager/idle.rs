@@ -181,3 +181,29 @@ async fn dispose_waits_for_an_already_released_native_session() {
   assert_eq!(std::fs::read_to_string(closed).unwrap().trim(), native);
   assert!(matches!(other.claim(&id), Claim::Held(_)));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_side_chat_releases_idle_process_and_resumes_on_reopen() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let native = dir.path().join("native");
+  std::fs::create_dir(&native).unwrap();
+  let m = Mgr::new(&dir.path().join("sessions"), Opts::with_agents(fake.setting(json!({ "env": { "FAKE_SESSION_DIR": native } })), "fake"));
+  m.init().await;
+  m.new_session(None).await;
+  let parent = m.active_id().unwrap();
+  m.handle(json!({ "type": "send", "text": "parent" })).await;
+  m.handle(json!({ "type": "sideChat", "requestId": "s1", "sessionId": parent, "op": { "action": "create", "agent": "fake" } })).await;
+  let child = m.sessions().into_iter().find(|s| s["sideChatOf"] == parent).unwrap()["id"].as_str().unwrap().to_owned();
+  m.handle(json!({ "type": "send", "sessionId": child, "text": "side question" })).await;
+  // Open side window is actively viewed and must not be released.
+  assert!(m.m.release_idle(Duration::ZERO, 0).await.is_empty());
+  // Closing the side window detaches its viewer so idle sweep reclaims its CLI process.
+  m.handle(json!({ "type": "sideChat", "requestId": "s1", "sessionId": parent, "op": { "action": "close" } })).await;
+  assert_eq!(m.m.release_idle(Duration::ZERO, 0).await, vec![child.clone()]);
+  assert!(m.view_of(&child).is_none());
+  // Reopening resumes the side chat transparently.
+  m.handle(json!({ "type": "sideChat", "requestId": "s2", "sessionId": parent, "op": { "action": "open", "id": child } })).await;
+  assert_eq!(m.view_of(&child).unwrap()["status"], "ready");
+  m.dispose().await;
+}

@@ -7,7 +7,7 @@ import { RemoteFolderIcon } from '../remote/RemoteFolderIcon';
 import { cn } from '../ui/cn';
 import { useRoving } from '../ui/roving';
 import { Popover } from '../ui/Popover';
-import { t } from '../i18n';
+import { t, useLocale } from '../i18n';
 import { shortcutLabel } from '../desktop';
 import { AgentMark } from './AgentMark';
 import { projectName } from './SessionList';
@@ -41,7 +41,8 @@ export function usePresence(open: boolean): { mounted: boolean; shown: boolean }
 // rounded-md segments). The picked segment's name opens on its own grid track while the last one's closes, both on one
 // curve, and the fill cross-fades with them, so the segments slide aside instead of jumping. A pick shows at once; the
 // session it starts follows. An agent that is not installed stays in place, greyed out, saying why
-export function StartPicker({ open, agents, current, onPick }: { open: boolean; agents: AgentInfo[]; current: AgentId; onPick: (agent: AgentId) => void }) {
+export function StartPicker({ open, agents, current, onPick, showSlot = true }: { open: boolean; agents: AgentInfo[]; current: AgentId; onPick: (agent: AgentId) => void; showSlot?: boolean }) {
+  useLocale();
   const [want, setWant] = useState<AgentId>();
   // A pick slides the segments under a still pointer: whichever lands beneath it stays unlit until the pointer moves
   const [settling, setSettling] = useState(false);
@@ -73,7 +74,7 @@ export function StartPicker({ open, agents, current, onPick }: { open: boolean; 
           </div>
         </div>
         {/* Plugin pieces of the start page (plugins/Pieces.tsx), under the picker, folding away with it */}
-        <SlotPieces slot="start" className="flex flex-col gap-gap pt-gap" pieceClassName="w-full" />
+        {showSlot && <SlotPieces slot="start" className="flex flex-col gap-gap pt-gap" pieceClassName="w-full" />}
       </div>
     </div>
   );

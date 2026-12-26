@@ -210,17 +210,17 @@ impl SessionManager {
 
   /// Keep `list` and push it to every page when it differs from what they have; returns whether anything changed
   fn set_categories(&self, list: SessionCategories) -> bool {
-    let filed_changed = {
+    let grouping_changed = {
       let mut st = self.state.lock();
       if st.categories == list {
         return false;
       }
-      let changed = st.categories.host_filed != list.host_filed;
+      let changed = st.categories.host_filed != list.host_filed || st.categories.project_meta != list.project_meta;
       st.categories = list.clone();
       changed
     };
     self.emit(HostMsg::Categories { categories: list });
-    if filed_changed {
+    if grouping_changed {
       self.emit_sessions();
     }
     self.sync_host_scopes();

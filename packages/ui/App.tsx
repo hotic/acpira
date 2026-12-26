@@ -8,10 +8,12 @@ import { parseRemoteFolder, runsHereOnSsh, setSshLocal } from '@acpira/shared/re
 import type { AgentInventory } from '@acpira/shared/inventory';
 import { isLocale, resolveLocale, type Locale } from '@acpira/shared/i18n/core';
 import { reuseById } from '@acpira/shared/reuse';
-import { SideChatClient } from './chat/side/client';
+import { SideChatClient, type SideDockRect } from './chat/side/client';
 import { applySessionsPatch } from '@acpira/shared/sessionPatch';
+import type { SessionLocator } from '@acpira/shared/sessionLinks';
 import { effortLabel } from '@acpira/shared/composerControls';
-import { EarlierRequests, isPureTextStreamPatch, sessionAccess, SessionViews } from './sessionViews';
+import { makeSessionLinkTarget, type SessionLinkTarget } from './chat/linkJump';
+import { EarlierRequests, isPureTextStreamPatch, mayHaveGrown, sessionAccess, SessionViews } from './sessionViews';
 import { restoredStreamText } from './markdown/streamMotion';
 import type { BeforeHistoryPrepend } from './shell/ShellProps';
 import { BASE_APPEARANCE, type Appearance } from './appearance';
@@ -21,6 +23,7 @@ import { Shell, type ShellHandlers } from './shell/Shell';
 import { SubagentObserverController, SubagentTranscriptStore } from './chat/subagents/sidekickInlineContext';
 import { setAgentMarks } from './chat/AgentMark';
 import { setProviderMarks } from './chrome/marks';
+import { setPauseMotionOnBlur } from './chrome/motion';
 import { setProviderBrands } from '@acpira/shared/models';
 import { lookFromSettings, resolveTheme } from './look';
 import { useVsCodeTheme } from './useVsCodeTheme';
@@ -31,7 +34,7 @@ import { panel, panelState } from './panel/store';
 import { deliverTerminal, startTerminals, terminalsConnected } from './panel/terminals';
 import { vscodeApi } from './vscodeApi';
 import { requestTable } from './requestTable';
-import { desktopShell, postWindowControl, pushShellToast, runShellCommand, setDesktopMenu, setUpdateState, setWindowMaximized } from './desktop';
+import { deliverSideChatHandoff, desktopShell, postWindowControl, pushShellToast, runShellCommand, setDesktopMenu, setUpdateState, setWindowMaximized, setWindowPinned } from './desktop';
 import { setActiveKeybindings } from './keybindings';
 import { syncImageRendering } from './markdown/imageRendering';
 import { connectionOp, deliverRemote, getConnections, subscribeConnections, watchConnections } from './remote/api';
@@ -41,13 +44,14 @@ import type { SettingsHandlers } from './settings/SettingsShell';
 import type { UsageView } from '@acpira/shared/usage';
 import { useDraftSwap } from './chat/draftSwap';
 import { contextDrafts, sameContext, sameRange, selectionDraft, setContextSelection, setEditorCopy, setEditorSelection } from './chat/editorContext';
-import { focusMainComposer, updateMainComposer, writeMainComposer } from './chat/useComposerDraft';
+import { focusMainComposer, restoreStashedDraft, updateMainComposer, writeMainComposer } from './chat/useComposerDraft';
 import { playChime } from './effects/chime';
 import { setWhooshOn } from './effects/whoosh';
 import { probeUrl } from './probeUrl';
 import { isWidgetFrame } from './chat/AgentWidget';
 import { receivePluginBackdrop, receivePluginTheme, setPluginsView, useSkin } from './plugins/skin';
 import { SkinBackdrop } from './plugins/SkinBackdrop';
+import { safeT, SectionBoundary } from './ui/SectionBoundary';
 import { deliverPluginCalled, deliverPluginPost, setPluginSlots } from './pluginSlots';
 import { setPluginRows } from './plugins/pluginSurfaces';
 import type { SettingsPage } from './settings/Nav';
@@ -60,6 +64,7 @@ import type { WelcomeMode } from './welcome/Welcome';
 // Cold routes split out of the chat bundle so normal startups skip parsing settings, usage, and onboarding code.
 const loadSettingsShell = () => import('./settings/SettingsShell');
 const SettingsShell = lazy(() => loadSettingsShell().then(m => ({ default: m.SettingsShell })));
+const StandaloneSideShell = lazy(() => import('./shell/StandaloneSideShell').then(m => ({ default: m.StandaloneSideShell })));
 const SampleShell = lazy(() => import('./welcome/SampleShell').then(m => ({ default: m.SampleShell })));
 const Welcome = lazy(() => import('./welcome/Welcome').then(m => ({ default: m.Welcome })));
 
@@ -77,7 +82,7 @@ declare global {
   // `opensTour`: the shell plays the tour in a tab of its own when the General page asks (VS Code)
   // `imageCopy`: the shell answers copyImage with copiedImage, putting an image on the system clipboard (VS Code, local)
   // `imageSave`: the shell answers saveImage with savedImage via the host's save dialog (VS Code)
-  interface Window { __acpira?: { host: 'sidebar' | 'editor' | 'browser'; font?: Appearance['font']; sessionLinkBase?: string; shell?: 'desktop'; platform?: 'mac' | 'win' | 'linux'; tab?: string; remote?: boolean; fileBase?: string; firstRun?: { home?: string; locale: string }; tourPage?: { locale: string }; opensTour?: boolean; imageCopy?: boolean; imageSave?: boolean } }
+  interface Window { __acpira?: { host: 'sidebar' | 'editor' | 'browser' | 'side'; font?: Appearance['font']; sessionLinkBase?: string; shell?: 'desktop'; platform?: 'mac' | 'win' | 'linux'; tab?: string; remote?: boolean; fileBase?: string; firstRun?: { home?: string; locale: string }; tourPage?: { locale: string }; opensTour?: boolean; imageCopy?: boolean; imageSave?: boolean } }
 }
 
 // Always through the memo: acquireVsCodeApi() throws when called twice, and other components (Link) reach the api via vscodeApi()
@@ -86,6 +91,7 @@ const post = (m: WebviewMsg) => vscode.postMessage(m);
 const sideChats = new SideChatClient(post);
 // The desktop app's page (rust/crates/acpira-desktop/src/page.rs): its frame, start page and project registry (Shell's `desktop`)
 const desktop = desktopShell();
+const standaloneSide = window.__acpira?.host === 'side';
 // Before any engine (the first run, VS Code's tour tab) the shell's language is the page's until init brings the setting's
 const firstRun = window.__acpira?.firstRun;
 const tourPage = window.__acpira?.tourPage;
@@ -185,6 +191,8 @@ function syncPanelScope(incoming: SettingsView): SettingsView {
 // The settings page is a local view swap over the chat (Codex-style), not a separate webview
 // How long a picked session's row stays selected with no view of it landing
 const PENDING_MS = 20_000;
+// A rAF requested during input can run before even a local patch gets its message task.
+const PREVIEW_GRACE_MS = 16;
 // Pure live streaming text appends are trailing-coalesced to match Prose's reveal cadence (66 ms motion-on, 100 ms
 // motion-off) so incoming 30-35 ms bridge patches do not force throwaway full-shell React renders between reveals.
 const STREAM_COMMIT_ON_MS = 66;
@@ -209,6 +217,8 @@ export function App() {
   useEffect(() => setAgentMarks(agents), [agents]);
   const [hidden, setHidden] = useState<HiddenMap>({});
   const [view, setView] = useState<'chat' | 'settings'>('chat');
+  const [standaloneHandoffError, setStandaloneHandoffError] = useState<string>();
+  const pendingDockSideRef = useRef<{ parentId: string; sessionId: string; dock?: SideDockRect } | undefined>(undefined);
   const lastView = useRef(view);
   const [session, setSession] = useState<SessionView>();
   const committedSessionRef = useRef<SessionView | undefined>(undefined);
@@ -222,7 +232,16 @@ export function App() {
     streamCommitTimerRef.current = undefined;
   }, []);
   const chatCovered = useCallback(() => document.hidden || lastView.current !== 'chat', []);
+  const previewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const previewPending = useRef<string | undefined>(undefined);
+  const cancelPreviewTimer = useCallback(() => {
+    clearTimeout(previewTimer.current);
+    previewTimer.current = undefined;
+    previewPending.current = undefined;
+  }, []);
+  useEffect(() => cancelPreviewTimer, [cancelPreviewTimer]);
   const commitSessionNow = useCallback((next: SessionView | undefined, restoring = false) => {
+    cancelPreviewTimer();
     cancelStreamTimer();
     // A tool or turn end can seal the buffered text before the reader comes back. Show that
     // snapshot in place too, even if the text is no longer the last block in the turn.
@@ -242,7 +261,7 @@ export function App() {
     committedSessionRef.current = next;
     lastStreamCommitRef.current = performance.now();
     setSession(next);
-  }, [cancelStreamTimer, chatCovered]);
+  }, [cancelPreviewTimer, cancelStreamTimer, chatCovered]);
   const flushStreamCommit = useCallback((restoring = false) => {
     const latest = pendingStreamViewRef.current;
     if (!latest) return;
@@ -277,13 +296,15 @@ export function App() {
   // The session picked while its view is on the way: the page holds no current preview, and a long one read from disk (or
   // sent whole from an SSH host) takes a moment. Its row is selected at once; any session landing ends the wait, and so
   // does PENDING_MS, since a pick the host turns down (a record it cannot read) answers with a toast only
-  const [pending, setPending] = useState<string>();
-  useEffect(() => setPending(undefined), [session?.id]);
+  const [pending, setPendingState] = useState<string>();
+  const pendingRef = useRef<string | undefined>(undefined);
+  const setPending = useCallback((next?: string) => { pendingRef.current = next; setPendingState(next); }, []);
+  useEffect(() => setPending(undefined), [session?.id, setPending]);
   useEffect(() => {
     if (!pending) return;
-    const timer = setTimeout(() => setPending(undefined), PENDING_MS);
-    return () => clearTimeout(timer);
-  }, [pending]);
+    const t = setTimeout(() => setPending(undefined), PENDING_MS);
+    return () => clearTimeout(t);
+  }, [pending, setPending]);
   // A blank draft given another agent is replaced by a new session: its row stays until that one can take its place
   const draftSwap = useDraftSwap(sessions, session?.id, !!session && !session.turns.length && !session.queued?.length);
   const beginSwap = draftSwap.begin;
@@ -311,13 +332,47 @@ export function App() {
     const held = views.current;
     return held?.id === id && !!held.earlier && earlierRequests.ask(id);
   }, [views, earlierRequests]);
-  const selectSession = useCallback((id: string) => {
-    const kept = views.select(id, wireSessionsRef.current.find(s => s.id === id));
-    if (kept) { setNoProject(false); commitSessionNow(kept); }
+  const linkSeq = useRef(0);
+  const [linkTarget, setLinkTarget] = useState<SessionLinkTarget>();
+  const selectSession = useCallback((id: string, locator?: SessionLocator) => {
+    const target = makeSessionLinkTarget(id, locator, () => ++linkSeq.current);
+    setLinkTarget(target);
+    // Only skip IPC on a same-session jump when no other switch is pending or catching up
+    if (target && committedSessionRef.current?.id === id && views.current?.id === id && !pendingRef.current && !views.catchingUp) return;
+    if (pendingRef.current && pendingRef.current !== id) views.leave(pendingRef.current);
+    const delayed = previewPending.current;
+    cancelPreviewTimer();
+    const kept = views.select(id);
+    if (!kept && delayed !== undefined) views.abandon(committedSessionRef.current?.id);
     setCatchingUp(views.catchingUp);
-    setPending(kept ? undefined : id);
     post({ type: 'selectSession', id });
-  }, [views, commitSessionNow]);
+    if (kept && views.catchingUp === id && committedSessionRef.current?.id !== id
+      && mayHaveGrown(kept, wireSessionsRef.current.find(s => s.id === id))) {
+      previewPending.current = id;
+      setPending(id);
+      previewTimer.current = setTimeout(() => {
+        previewTimer.current = undefined;
+        previewPending.current = undefined;
+        if (views.catchingUp !== id || views.current?.id !== id) return;
+        flushSync(() => { setNoProject(false); commitSessionNow(views.current); setPending(undefined); });
+      }, PREVIEW_GRACE_MS);
+      return;
+    }
+    if (kept) { setNoProject(false); commitSessionNow(kept); }
+    setPending(kept ? undefined : id);
+  }, [views, cancelPreviewTimer, commitSessionNow, setPending]);
+  const detachBranch = useCallback((id: string, select?: boolean) => {
+    if (!select) { post({ type: 'detachBranch', id }); return; }
+    if (pendingRef.current && pendingRef.current !== id) views.leave(pendingRef.current);
+    const delayed = previewPending.current;
+    cancelPreviewTimer();
+    const kept = views.select(id);
+    if (!kept && delayed !== undefined) views.abandon(committedSessionRef.current?.id);
+    setCatchingUp(views.catchingUp);
+    post({ type: 'detachBranch', id, select: true });
+    if (kept) { setNoProject(false); commitSessionNow(kept); }
+    setPending(kept ? undefined : id);
+  }, [views, cancelPreviewTimer, commitSessionNow, setPending]);
   activeId.current = session?.id;
   // Where an editor range pinned by "Add to chat" is labeled relative to
   const cwdRef = useRef<string>('');
@@ -392,6 +447,7 @@ export function App() {
 
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+  useEffect(() => { setPauseMotionOnBlur(appearance.motion === 'none' || appearance.pauseMotionOnBlur !== 'off'); }, [appearance.motion, appearance.pauseMotionOnBlur]);
 
   // VS Code passes this webview state to the panel serializer after a window reload. Keep the active editor session
   // alongside the other local UI preferences so a revived tab attaches to the same conversation.
@@ -491,14 +547,20 @@ export function App() {
         case 'agentInstalls': setAgentInstalls(m.installs); break;
         case 'hidden': setHidden(m.hidden); break;
         // Keep unchanged turns / blocks by reference so memoized history skips re-rendering during streaming
-        case 'sideChat': sideChats.receive(m); break;
-        case 'session':
+        case 'sideChat':
+          if (standaloneSide && m.requestId === 'standalone' && m.error) setStandaloneHandoffError(m.error);
+          else sideChats.receive(m);
+          break;
+        case 'session': {
           earlierRequests.settle(m.session.id);
+          const next = views.whole(m.session);
+          views.evict(m.evicted);
+          if (next.id !== m.session.id) break;
           resyncAsked.current = false;
           setNoProject(false);
-          commitSessionNow(views.whole(m.session));
-          views.evict(m.evicted);
+          commitSessionNow(next);
           break;
+        }
         case 'sessionEarlier': {
           earlierRequests.settle(m.chunk.id);
           const next = views.earlier(m.chunk);
@@ -508,8 +570,15 @@ export function App() {
           });
           break;
         }
-        case 'sessionUnavailable': setPending(cur => (cur === m.id ? undefined : cur)); break;
-        case 'noSession': setNoProject(true); commitSessionNow(undefined); break;
+        case 'sessionUnavailable':
+          if (pendingRef.current === m.id) setPending(undefined);
+          setLinkTarget(cur => (cur?.sessionId === m.id ? undefined : cur));
+          if (views.catchingUp === m.id) {
+            commitSessionNow(views.unavailable(m.id));
+            post({ type: 'resync' });
+          }
+          break;
+        case 'noSession': setNoProject(true); views.deselect(); commitSessionNow(undefined); break;
         case 'pickedFolder': { const settle = folderPick.current; folderPick.current = undefined; settle?.(m.path); break; }
         case 'pickedFile': { const settle = filePick.current; filePick.current = undefined; settle?.(m.path); break; }
         case 'toast': pushShellToast(m); break;
@@ -534,7 +603,22 @@ export function App() {
         }
         case 'updateState': setUpdateState(m.state); break;
         case 'desktopMenu': setDesktopMenu(m.menus); break;
-        case 'windowState': setWindowMaximized(m.maximized); break;
+        case 'windowState':
+          setWindowMaximized(m.maximized);
+          if (m.pinned !== undefined) setWindowPinned(m.pinned);
+          break;
+        case 'openSideChat': {
+          restoreStashedDraft(m.sessionId);
+          setView('chat');
+          const dock = m.token ? { token: m.token, x: m.x, y: m.y, width: m.width, height: m.height, hostW: m.hostW, hostH: m.hostH } : undefined;
+          if (activeId.current === m.parentId) sideChats.open(m.parentId, m.sessionId, undefined, dock);
+          else {
+            pendingDockSideRef.current = { parentId: m.parentId, sessionId: m.sessionId, dock };
+            selectSession(m.parentId);
+          }
+          break;
+        }
+        case 'sideChatHandoff': deliverSideChatHandoff(m); break;
         // The menu bar: settings is this page's switch, the rest are the chat's shortcuts (queued while settings is up)
         case 'shellCommand':
           if (m.command === 'settings') { setView('settings'); break; }
@@ -562,6 +646,7 @@ export function App() {
           views.evict(m.evicted);
           if (next === 'stale') break;
           if (next) {
+            setNoProject(false);
             if (isPureTextStreamPatch(patchBase, next, m.patch, committedSessionRef.current?.id, !!previousCatchUp)) scheduleStreamCommit(next);
             else commitSessionNow(next);
             break;
@@ -641,7 +726,9 @@ export function App() {
         case 'probeUrl': { const { id, url } = m; void probeUrl(url).then(r => post({ type: 'probeResult', id, ...r })); break; }
         case 'focusComposer': setView('chat'); focusMainComposer(); break;
         case 'showSession': {
-          selectSession(m.id);
+          restoreStashedDraft(m.id);
+          if (m.detach) { setLinkTarget(makeSessionLinkTarget(m.id, m, () => ++linkSeq.current)); detachBranch(m.id, true); }
+          else selectSession(m.id, m);
           setView('chat');
           break;
         }
@@ -653,7 +740,10 @@ export function App() {
         }
       }
       // Even a same-value dispatch after a session commit can run App again on the next chunk.
-      if (previousCatchUp !== views.catchingUp) setCatchingUp(views.catchingUp);
+      if (previousCatchUp !== views.catchingUp) {
+        setCatchingUp(views.catchingUp);
+        if (previousCatchUp && pendingRef.current === previousCatchUp) setPending(undefined);
+      }
     };
     window.addEventListener('message', onMsg);
     post({ type: 'ready', patches: true, listPatches: true, textAppends: true, window: true, subagentPatches: true });
@@ -663,7 +753,7 @@ export function App() {
     const onFocus = () => post({ type: 'viewFocus' });
     window.addEventListener('focus', onFocus);
     return () => { window.removeEventListener('message', onMsg); window.removeEventListener('focus', onFocus); earlierRequests.clear(); };
-  }, [selectSession, earlierRequests]);
+  }, [selectSession, detachBranch, earlierRequests, setPending]);
 
   // Observed transcripts belong to the session they streamed from
   const sessionId = session?.id;
@@ -812,6 +902,7 @@ export function App() {
     steerQueued: (sessionId, id) => post({ type: 'steerQueued', sessionId, id }),
     editQueued: (sessionId, id, text, retainedAttachments, attachments) => post({ type: 'editQueued', sessionId, id, text, retainedAttachments, attachments }),
     forkSession: (sessionId, turnIndex, agent, branch) => post({ type: 'forkSession', sessionId, ...(turnIndex !== undefined ? { turnIndex } : {}), ...(agent ? { agent } : {}), ...(branch ? { branch: true } : {}) }),
+    detachBranch,
     exportSession: (id, format) => post({ type: 'exportSession', id, format }),
     sessionMarkdown,
     openInEditor: sessionId => post({ type: 'openInEditor', sessionId }),
@@ -831,7 +922,11 @@ export function App() {
       folderPick.current = resolve;
       post({ type: 'pickFolder' });
     }) : undefined,
-  }), [observeSubagent, unobserveSubagent, beginSwap, selectSession, init?.openDefaultApp]);
+  }), [observeSubagent, unobserveSubagent, beginSwap, selectSession, detachBranch, init?.openDefaultApp]);
+
+  const [probedThisVisit] = useState(() => new Set<string>());
+  const [probedLive] = useState(() => new Set<string>());
+  const clearProbed = useCallback(() => { probedThisVisit.clear(); probedLive.clear(); }, [probedThisVisit, probedLive]);
 
   const settingsOn = useMemo<SettingsHandlers>(() => ({
     setSetting: (key, value) => {
@@ -859,10 +954,10 @@ export function App() {
       post({ type: 'controls', agent, fresh: true });
       post({ type: 'refreshQuota', agent });
     },
-    selectAccount: id => post({ type: 'selectAccount', id }),
-    addAccount: agent => post({ type: 'addAccount', agent, via: 'auto' }),
-    addAccountKey: (agent, key) => post({ type: 'addAccountKey', agent, key }),
-    removeAccount: id => post({ type: 'removeAccount', id }),
+    selectAccount: id => { clearProbed(); post({ type: 'selectAccount', id }); },
+    addAccount: agent => { clearProbed(); post({ type: 'addAccount', agent, via: 'auto' }); },
+    addAccountKey: (agent, key) => { clearProbed(); post({ type: 'addAccountKey', agent, key }); },
+    removeAccount: id => { clearProbed(); post({ type: 'removeAccount', id }); },
     refreshQuota: (agent, manual) => post({ type: 'refreshQuota', agent, ...(manual ? { manual: true } : {}) }),
     unlockCredentials: agent => post({ type: 'unlockCredentials', agent }),
     installAgent: (agent, installNode) => post({ type: 'installAgent', agent, ...(installNode ? { installNode: true } : {}) }),
@@ -888,19 +983,20 @@ export function App() {
       setProviders(s => s && ({ ...s, drafts, picks }));
     },
     providerProbe: (id, probe) => post({ type: 'providerProbe', id, probe }),
-  }), []);
+  }), [clearProbed]);
 
-  // An agent no session has run yet (just added, enabled or installed) has nothing cached: its open page probes it once per
-  // settings visit, as the refresh button does (a cold CLI start, no prompt). A probe that also comes back empty is not retried
-  const [probedThisVisit] = useState(() => new Set<string>());
+  // An open agent or persona dialog probes an empty model list once per visit, and refreshes a cached disk snapshot once per window.
+  const personaAgent = page.kind === 'subagents' && page.persona ? settings?.subagents.find(p => p.id === page.persona)?.agent : undefined;
   useEffect(() => {
     if (view !== 'settings') { probedThisVisit.clear(); return; }
-    if (page.kind !== 'agent' || controls[page.id]?.length !== 0 || probedThisVisit.has(page.id)) return;
-    const info = agents.find(a => a.id === page.id);
-    if (!info || info.disabled || info.available === false) return;
-    probedThisVisit.add(page.id);
-    settingsOn.refreshAgent(page.id);
-  }, [view, page, controls, agents, settingsOn, probedThisVisit]);
+    const id = page.kind === 'agent' ? page.id : personaAgent;
+    if (!id || id === 'acpira' || controls[id] === undefined) return;
+    const empty = controls[id]!.length === 0;
+    const info = agents.find(a => a.id === id);
+    if (!info || info.disabled || info.available === false || (empty ? probedThisVisit.has(id) : probedLive.has(id))) return;
+    probedThisVisit.add(id); probedLive.add(id);
+    if (empty && page.kind === 'agent') settingsOn.refreshAgent(id); else post({ type: 'controls', agent: id, fresh: true });
+  }, [view, page, personaAgent, controls, agents, settingsOn, probedThisVisit, probedLive]);
 
   const openSettings = useCallback((target?: SettingsPage) => {
     void loadSettingsShell();
@@ -958,6 +1054,14 @@ export function App() {
   // so it outlives the swap from the sample shell to the real one. Folder consent waits for init; the intro and tour
   // without consent finish only on the user's action, even when init arrives behind them
   const ready = !!init && !!settings;
+  const hasAgent = !!agent;
+  // Open a side chat docked back from a standalone desktop window once its parent session finishes loading.
+  useEffect(() => {
+    const req = pendingDockSideRef.current;
+    if (!req || !ready || !hasAgent || sessionId !== req.parentId) return;
+    pendingDockSideRef.current = undefined;
+    sideChats.open(req.parentId, req.sessionId, undefined, req.dock);
+  }, [ready, hasAgent, sessionId]);
   const layer = welcome && (
     <LocaleContext.Provider value={locale}>
       <Suspense fallback={null}>
@@ -983,42 +1087,46 @@ export function App() {
   // names) reads the locale from LocaleContext. Remounting on key={locale} replayed every mount animation, closed open
   // menus and reset scroll positions, which read as the window blinking
   // The skin's backdrop, first in both branches below so React keeps it across the swap (plugins/SkinBackdrop.tsx)
-  const backdrop = <SkinBackdrop paused={view === 'settings'} motion={appearance.motion} />;
+  const backdrop = <SectionBoundary name="skin-backdrop" silent><SkinBackdrop paused={view === 'settings'} motion={appearance.motion} /></SectionBoundary>;
+  if (standaloneSide) {
+    return <>
+      {backdrop}
+      <LocaleContext.Provider value={locale}>
+        <Suspense fallback={null}>
+          <StandaloneSideShell
+            appearance={appearance} theme={theme} look={look} agent={agent} agents={agents}
+            accounts={session?.remoteAuth?.accounts ?? accounts} accountId={session?.accountId} hidden={hidden}
+            title={session?.title ?? t('session.untitled')} status={sessionAccess(session).status}
+            error={session?.error} errorNote={session?.errorNote} authMethods={session?.authMethods}
+            turns={session?.turns ?? EMPTY_TURNS} earlier={session?.earlier} running={session?.running ?? false}
+            queued={session?.queued} canStopCommands={session?.canStopCommands} forkedFrom={session?.forkedFrom}
+            controls={session?.controls ?? EMPTY_CONTROLS} commands={session?.commands}
+            steerQueued={settings.steerQueued && !!session?.canSteer} sideHandoffMode={settings.sideHandoffMode} personas={personas}
+            activeSessionId={session?.id} cwd={session?.cwd} blobBase={init.blobBase}
+            subagents={session?.subagents} on={on} session={session} post={post} handoffError={standaloneHandoffError}
+          />
+        </Suspense>
+      </LocaleContext.Provider>
+    </>;
+  }
   return <>
     {backdrop}
     <LocaleContext.Provider value={locale}>
     {view === 'settings' && (
-      <Suspense fallback={null}>
-        <SettingsShell
-          appearance={appearance}
-          theme={theme}
-          look={look}
-          host={init.host}
-          locale={locale}
-          settings={settings}
-          agents={agents}
-          accounts={accounts}
-          installs={agentInstalls}
-          accountActions={accountActions}
-          inventories={inventories}
-          shared={shared}
-          providers={providers}
-          storage={storage}
-          usage={usageView}
-          chats={init.chats}
-          projects={categories?.projects}
-          controls={controls}
-          modelShapes={modelShapes}
-          refreshing={refreshing}
-          env={{ home: init.home, cwd: session?.cwd ?? init.cwd }}
-          page={page}
-          onPage={setPage}
-          onBack={() => setView('chat')}
-          desktop={desktop}
-          on={settingsOn}
-          onTour={desktop || window.__acpira?.opensTour ? startTour : undefined}
-        />
-      </Suspense>
+      <SectionBoundary name="settings" resetKey={view} centered theme={theme} action={{ label: safeT('common.back', 'Back'), onClick: () => setView('chat') }}>
+        <Suspense fallback={null}>
+          <SettingsShell
+            appearance={appearance} theme={theme} look={look} host={init.host} locale={locale}
+            settings={settings} agents={agents} accounts={accounts} installs={agentInstalls}
+            accountActions={accountActions} inventories={inventories} shared={shared} providers={providers}
+            storage={storage} usage={usageView} chats={init.chats} projects={categories?.projects}
+            controls={controls} modelShapes={modelShapes} refreshing={refreshing}
+            env={{ home: init.home, cwd: session?.cwd ?? init.cwd }}
+            page={page} onPage={setPage} onBack={() => setView('chat')}
+            desktop={desktop} on={settingsOn} onTour={desktop || window.__acpira?.opensTour ? startTour : undefined}
+          />
+        </Suspense>
+      </SectionBoundary>
     )}
     <Shell
       viewHidden={view === 'settings'}
@@ -1062,20 +1170,15 @@ export function App() {
       commands={session?.commands}
       compactAt={settings.autoCompact && settings.compactAtTokens > 0 ? settings.compactAtTokens : undefined}
       shareEditorSelection={settings.shareEditorSelection}
-      steerQueued={settings.steerQueued && !!session?.canSteer}
+      steerQueued={settings.steerQueued && !!session?.canSteer} sideHandoffMode={settings.sideHandoffMode}
       sshLocalAgents={settings.sshLocalAgents}
       personas={personas}
       sessions={draftSwap.sessions}
       categories={categories}
-      activeSessionId={session?.id}
-      pendingSessionId={pending ?? draftSwap.activeId}
-      cwd={session?.cwd}
-      workspace={init.cwd}
-      sessionScope={settings.sessionScope}
-      nativeSessions={nativeSessions}
-      blobBase={init.blobBase}
-      subagents={session?.subagents}
-      subagentStore={subagentStore}
+      activeSessionId={session?.id} pendingSessionId={pending ?? draftSwap.activeId}
+      cwd={session?.cwd} workspace={init.cwd} sessionScope={settings.sessionScope}
+      nativeSessions={nativeSessions} blobBase={init.blobBase}
+      subagents={session?.subagents} subagentStore={subagentStore}
       on={on}
       replayKey={session?.id}
       catchingUp={!!session && catchingUp === session.id}
@@ -1085,6 +1188,7 @@ export function App() {
       home={init.home}
       chats={init.chats}
       pluginView={session?.pluginView}
+      linkTarget={linkTarget}
     />
     </LocaleContext.Provider>
     {layer}

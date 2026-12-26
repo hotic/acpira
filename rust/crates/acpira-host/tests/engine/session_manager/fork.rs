@@ -338,6 +338,11 @@ async fn fork_branch_flattens_to_single_root_and_sibling_stays_independent() {
   let pushed_b1 = latest_pushed_sessions().into_iter().find(|s| s["id"] == b1.as_str()).expect("b1 in pushed sessions");
   assert_eq!(pushed_b1["branchOf"].as_str(), Some(root.as_str()));
 
+  // Pinning a child pins its parent; a new child joins even when its record carries no pin.
+  m.handle(json!({ "type": "pinSession", "id": b1, "pinned": true })).await;
+  let pinned_ids = || m.sessions().into_iter().filter(|s| s["pinned"] == true).map(|s| s["id"].as_str().unwrap().to_owned()).collect::<std::collections::HashSet<_>>();
+  assert_eq!(pinned_ids(), [root.clone(), b1.clone()].into_iter().collect());
+
   // Sub-branching again from a sub-branch keeps branch_of pinned to the single top-level root (at most 1 level deep)
   m.handle(json!({ "type": "forkSession", "sessionId": b1, "turnIndex": 1, "branch": true })).await;
   let b2 = m.active_id().unwrap();
@@ -358,6 +363,10 @@ async fn fork_branch_flattens_to_single_root_and_sibling_stays_independent() {
   assert_eq!(rs.title, r2.title, "forking a session that already carries a Fork: prefix must not stack another prefix");
   let pushed_sib = latest_pushed_sessions().into_iter().find(|s| s["id"] == sibling.as_str()).expect("sibling in pushed sessions");
   assert!(pushed_sib.get("branchOf").is_none());
+
+  assert_eq!(pinned_ids(), [root.clone(), b1.clone(), b2.clone()].into_iter().collect());
+  m.handle(json!({ "type": "pinSession", "id": b2, "pinned": false })).await;
+  assert!(pinned_ids().is_empty());
 
   // Once the root is archived or deleted, an orphaned sub-branch stands on its own and becomes the new root for its sub-branches.
   m.handle(json!({ "type": "archiveSession", "id": root, "archived": true })).await;
@@ -574,4 +583,268 @@ async fn side_chat_steers_while_busy_or_waits_off_the_user_queue() {
     assert_eq!(m.active_id().as_ref(), Some(&parent));
     m.dispose().await;
   }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_chat_streams_only_its_branch_but_keeps_the_parent_for_the_agent() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  let parent = m.active_id().unwrap();
+  m.handle(json!({"type":"send","text":"previous topic ".repeat(4096)})).await;
+  m.handle(json!({"type":"sideChat","sessionId":parent,"requestId":"overlay","op":{"action":"create","agent":"fake"}})).await;
+  let child = m.sessions().into_iter().find(|s| s["sideChatOf"] == parent).unwrap()["id"].as_str().unwrap().to_owned();
+  // The fake echoes the history resource on the first turn, then streams the second.
+  m.handle(json!({"type":"send","sessionId":child,"text":"first"})).await;
+  let run = m.spawn_handle(json!({"type":"send","sessionId":child,"text":"slow"}));
+  until(|| m.events.lock().unwrap().iter().any(|f| f["type"] == "sideChat" && f["patch"]["textAppend"].is_string()), 5000).await;
+  m.handle(json!({"type":"stop","sessionId":child})).await;
+  run.await.unwrap();
+  let frames: Vec<_> = m.events.lock().unwrap().iter().filter(|f| f["type"] == "sideChat").cloned().collect();
+  let first = &frames[0]["session"];
+  assert_eq!(first["earlier"], json!({"turns":2,"blocks":0}));
+  assert_eq!(first["turns"], json!([]));
+  assert!(m.view_of(&child).unwrap()["turns"][3]["blocks"].to_string().contains("resource:acpira://history/"));
+  assert!(frames.iter().any(|f| f["patch"]["keep"] == 0 && f["patch"]["turns"][0]["text"] == "first"));
+  assert!(frames.iter().any(|f| f["patch"]["keep"] == 3 && f["patch"]["textAppend"].is_string()));
+  assert_eq!(turns_len(m.view_of(&child)), 6);
+  assert_eq!(m.active_id(), Some(parent));
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_chat_holds_the_first_prompt_for_the_source_model() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::with_agents(fake.setting(json!({ "env": { "FAKE_CONFIG_DELAY_MS": "300" } })), "fake"));
+  m.init().await;
+  m.new_session(None).await;
+  m.handle(json!({"type":"setConfig","configId":"model","value":"m2"})).await;
+  m.handle(json!({"type":"send","text":"topic"})).await;
+  let parent = m.active_id().unwrap();
+  let opening = m.spawn_handle(json!({"type":"sideChat","sessionId":parent,"requestId":"overlay","op":{"action":"create","agent":"fake"}}));
+  let ready = |f: &Value| f["type"] == "sideChat" && (f["session"]["status"] == "ready" || f["patch"]["view"]["status"] == "ready");
+  until(|| m.events.lock().unwrap().iter().any(ready), 5000).await;
+  let child = m.sessions().into_iter().find(|s| s["sideChatOf"] == parent).unwrap()["id"].as_str().unwrap().to_owned();
+  m.handle(json!({"type":"send","sessionId":child,"text":"first"})).await;
+  opening.await.unwrap();
+  until(|| m.view_of(&child).is_some_and(|v| v["running"] == false && v["turns"].as_array().unwrap().len() == 4), 5000).await;
+  // Ready can precede the model switch. Both the displayed choice and the settings saved with the turn must agree.
+  for frame in m.events.lock().unwrap().iter().filter(|f| ready(f)) {
+    let head = if frame["session"].is_object() { &frame["session"] } else { &frame["patch"]["view"] };
+    assert_eq!(head["controls"]["options"][0]["value"], "m2");
+  }
+  assert_eq!(m.view_of(&child).unwrap()["turns"][2]["settings"]["config"]["model"], "m2");
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_chat_discard_empty_drops_unprompted_draft_but_preserves_prompted_chat() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  let parent = m.active_id().unwrap();
+  m.handle(json!({"type":"send","text":"root topic"})).await;
+  let side = |req: &str, op: Value| json!({"type":"sideChat","requestId":req,"sessionId":parent,"op":op});
+
+  // Closing an unprompted draft with discardEmpty removes it completely.
+  m.handle(side("r1", json!({"action":"create","agent":"fake"}))).await;
+  let draft_id = m.sessions().into_iter().find(|s| s["sideChatOf"] == parent).unwrap()["id"].as_str().unwrap().to_owned();
+  m.handle(side("r1", json!({"action":"close","discardEmpty":true}))).await;
+  assert!(!m.sessions().iter().any(|s| s["id"] == draft_id));
+  assert!(m.view_of(&draft_id).is_none());
+
+  // Closing an unprompted draft with discardEmpty=false (e.g. pop-out) keeps it alive.
+  m.handle(side("r2", json!({"action":"create","agent":"fake"}))).await;
+  let kept_draft = m.sessions().into_iter().find(|s| s["sideChatOf"] == parent).unwrap()["id"].as_str().unwrap().to_owned();
+  m.handle(side("r2", json!({"action":"close","discardEmpty":false}))).await;
+  assert!(m.sessions().iter().any(|s| s["id"] == kept_draft));
+
+  // Closing a prompted side chat with discardEmpty=true still preserves it.
+  m.handle(side("r3", json!({"action":"create","agent":"fake"}))).await;
+  let prompted = m.sessions().into_iter().find(|s| s["sideChatOf"] == parent && s["id"] != kept_draft).unwrap()["id"].as_str().unwrap().to_owned();
+  m.handle(json!({"type":"send","sessionId":prompted,"text":"real question"})).await;
+  m.handle(side("r3", json!({"action":"close","discardEmpty":true}))).await;
+  assert!(m.sessions().iter().any(|s| s["id"] == prompted));
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_chat_standalone_viewer_can_handoff_and_switch_agent() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  let parent = m.active_id().unwrap();
+  m.handle(json!({"type":"send","text":"parent topic"})).await;
+
+  // Create a side chat, pop it out into a standalone viewer, and switch agent while empty.
+  m.handle(json!({"type":"sideChat","requestId":"r1","sessionId":parent,"op":{"action":"create","agent":"fake"}})).await;
+  let draft_a = m.sessions().into_iter().find(|s| s["sideChatOf"] == parent).unwrap()["id"].as_str().unwrap().to_owned();
+  m.handle(json!({"type":"sideChat","requestId":"r1","sessionId":parent,"op":{"action":"close","discardEmpty":false}})).await;
+  let standalone = m.m.attach(None);
+  m.m.select_session_for(&standalone, &draft_a).await;
+  m.handle_on(&standalone, json!({"type":"sideChat","requestId":"sw","sessionId":parent,"op":{"action":"create","agent":"fake"}})).await;
+  let draft_b = standalone.active_id().unwrap();
+  assert_ne!(draft_a, draft_b);
+  assert!(!m.sessions().iter().any(|s| s["id"] == draft_a), "old empty draft should be discarded on standalone agent switch");
+
+  // Send a prompt in the standalone window, then hand off back to parent from the standalone viewer.
+  m.handle_on(&standalone, json!({"type":"send","sessionId":draft_b,"text":"standalone finding"})).await;
+  let handoff_turn = turns_len(m.view_of(&draft_b)) - 1;
+  m.handle_on(&standalone, json!({
+    "type":"sideChat",
+    "requestId":"standalone",
+    "sessionId":parent,
+    "op":{"action":"handoff","id":draft_b,"turnIndex":handoff_turn,"text":"standalone finding"}
+  })).await;
+  until(|| turns_len(m.active()) == 4 && !m.active().unwrap()["running"].as_bool().unwrap_or(false), 5000).await;
+  assert!(m.active().unwrap()["turns"][2]["text"].as_str().unwrap_or("").contains("standalone finding"));
+
+  // Closing an empty standalone draft discards it cleanly; prompted `draft_b` stays intact.
+  m.handle_on(&standalone, json!({"type":"sideChat","requestId":"standalone","sessionId":parent,"op":{"action":"close","discardEmpty":true}})).await;
+  assert!(m.sessions().iter().any(|s| s["id"] == draft_b));
+  m.m.detach(&standalone);
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detach_branch_promotes_sub_branches_and_side_chats_into_independent_sessions() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  let root = m.active_id().unwrap();
+  m.handle(json!({ "type": "send", "text": "parent context" })).await;
+
+  // Spawn two sub-branches under root and pin the family so both inherit the pin.
+  m.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": true })).await;
+  let b1 = m.active_id().unwrap();
+  m.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": true })).await;
+  let b2 = m.active_id().unwrap();
+  m.handle(json!({ "type": "pinSession", "id": root, "pinned": true })).await;
+  assert!(m.sessions().iter().any(|s| s["id"] == b1 && s["branchOf"] == root && s["pinned"] == true));
+
+  // Detach b1 in place (without switching active session away from b2): b1 becomes an unpinned independent session,
+  // keeping its fork origin for boundary/usage tracking, while b2 remains nested under root.
+  m.handle(json!({ "type": "detachBranch", "id": b1 })).await;
+  assert_eq!(m.active_id().as_deref(), Some(b2.as_str()));
+  let list = m.sessions();
+  let b1_row = list.iter().find(|s| s["id"] == b1).expect("b1 listed");
+  let b2_row = list.iter().find(|s| s["id"] == b2).expect("b2 listed");
+  assert!(b1_row.get("branchOf").is_none(), "{b1_row}");
+  assert!(b1_row.get("pinned").is_none(), "{b1_row}");
+  assert_eq!(b2_row["branchOf"].as_str(), Some(root.as_str()));
+  let store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);
+  let r1 = store.load(&b1).await.unwrap();
+  assert_eq!(r1.forked_from.as_ref().map(|f| (f.session_id.as_str(), f.turn_index, f.branch_of.as_deref(), f.side_chat)), Some((root.as_str(), 1, None, false)));
+
+  // Create a side chat on root, send a prompt, then detach with `select: true`: it leaves side-chat mode and becomes the active main session.
+  m.m.select_session_for(&m.v, &root).await;
+  m.handle(json!({"type":"sideChat","requestId":"s1","sessionId":root,"op":{"action":"create","agent":"fake"}})).await;
+  let side = m.sessions().into_iter().find(|s| s["sideChatOf"] == root).unwrap()["id"].as_str().unwrap().to_owned();
+  m.handle(json!({"type":"send","sessionId":side,"text":"side investigation"})).await;
+  m.handle(json!({"type":"detachBranch","id":side,"select":true})).await;
+  assert_eq!(m.active_id().as_deref(), Some(side.as_str()));
+  let side_row = m.sessions().into_iter().find(|s| s["id"] == side).expect("side listed");
+  assert!(side_row.get("sideChatOf").is_none() && side_row.get("branchOf").is_none(), "{side_row}");
+  let r_side = store.load(&side).await.unwrap();
+  assert_eq!(r_side.forked_from.as_ref().map(|f| (f.session_id.as_str(), f.branch_of.as_deref(), f.side_chat)), Some((root.as_str(), None, false)));
+
+  // Fresh index reload preserves the detached state of both b1 and side.
+  let fresh_store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);
+  let reloaded = fresh_store.load_index().await.unwrap();
+  assert_eq!(reloaded.iter().find(|s| s.id == b1).and_then(|s| s.branch_of.as_deref()), None);
+  assert_eq!(reloaded.iter().find(|s| s.id == side).and_then(|s| s.side_chat_of.as_deref()), None);
+  assert_eq!(reloaded.iter().find(|s| s.id == side).and_then(|s| s.branch_of.as_deref()), None);
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_chat_create_and_open_work_when_parent_is_not_live_locally() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m1 = Mgr::new(dir.path(), Opts::fake(&fake));
+  m1.init().await;
+  m1.new_session(None).await;
+  let parent = m1.active_id().unwrap();
+  m1.handle(json!({ "type": "send", "text": "held on older engine" })).await;
+  // Keep m1 alive holding the parent session's lease so m2 sees parent as held elsewhere (not live in m2).
+  let m2 = Mgr::new(dir.path(), Opts::fake(&fake));
+  m2.init().await;
+  m2.handle(json!({ "type": "selectSession", "id": parent })).await;
+  assert_eq!(m2.active_id().as_deref(), Some(parent.as_str()));
+
+  // Creating a side chat on m2 must fork from the persisted parent record just like ordinary fork_session.
+  m2.handle(json!({ "type": "sideChat", "requestId": "sc-elsewhere", "sessionId": parent, "op": { "action": "create", "agent": "fake" } })).await;
+  let side_id = m2.sessions().into_iter().find(|s| s["sideChatOf"] == parent).map(|s| s["id"].as_str().unwrap().to_owned());
+  let side_id = side_id.expect("side chat should be created even while another engine holds the parent lease");
+  m2.handle(json!({ "type": "send", "sessionId": side_id, "text": "side question" })).await;
+  m2.handle(json!({ "type": "sideChat", "requestId": "sc-elsewhere", "sessionId": parent, "op": { "action": "close" } })).await;
+  m2.handle(json!({ "type": "sideChat", "requestId": "sc-reopen", "sessionId": parent, "op": { "action": "open", "id": side_id } })).await;
+  until(|| m2.events.lock().unwrap().iter().any(|e| e["type"] == "sideChat" && e["requestId"] == "sc-reopen" && e["session"]["id"] == side_id), 3000).await;
+
+  m2.dispose().await;
+  m1.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_chat_respects_explicit_turn_index_and_unifies_sub_branch_open_and_handoff() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  let parent = m.active_id().unwrap();
+  m.handle(json!({ "type": "send", "text": "turn one" })).await;
+  m.handle(json!({ "type": "send", "text": "turn two" })).await;
+  assert_eq!(turns_len(m.active()), 4);
+
+  // Creating a side chat with an explicit earlier turnIndex cuts at turn 1, not the latest turn 3.
+  m.handle(json!({
+    "type": "sideChat",
+    "requestId": "sc-turn1",
+    "sessionId": parent,
+    "op": { "action": "create", "agent": "fake", "turnIndex": 1 }
+  })).await;
+  let cut_side = m.sessions().into_iter().find(|s| s["sideChatOf"] == parent).unwrap()["id"].as_str().unwrap().to_owned();
+  let cut_view = m.view_of(&cut_side).unwrap();
+  assert_eq!(cut_view["forkedFrom"]["turnIndex"].as_i64(), Some(1));
+  assert_eq!(turns_len(Some(cut_view)), 2);
+
+  // A legacy sub-branch (forkSession with branch=true, side_chat=false) can open as a floating side chat
+  // and hand off a reply back to its parent directly from main view.
+  m.handle(json!({ "type": "forkSession", "sessionId": parent, "turnIndex": 1, "branch": true })).await;
+  let branch_id = m.active_id().unwrap();
+  m.handle(json!({ "type": "send", "sessionId": branch_id, "text": "branch discovery" })).await;
+  let handoff_turn = turns_len(m.view_of(&branch_id)) - 1;
+
+  // Hand off directly while viewing the sub-branch in main view (in_standalone path).
+  m.handle(json!({
+    "type": "sideChat",
+    "requestId": "main",
+    "sessionId": parent,
+    "op": { "action": "handoff", "id": branch_id, "turnIndex": handoff_turn, "text": "branch conclusion" }
+  })).await;
+
+  // Switch back to parent and open the legacy sub-branch as a floating side window.
+  m.handle(json!({ "type": "selectSession", "id": parent })).await;
+  until(|| turns_len(m.active()) >= 6 && !m.active().unwrap()["running"].as_bool().unwrap_or(false), 5000).await;
+  assert!(m.active().unwrap()["turns"][4]["text"].as_str().unwrap_or("").contains("branch conclusion"));
+
+  m.handle(json!({
+    "type": "sideChat",
+    "requestId": "open-branch",
+    "sessionId": parent,
+    "op": { "action": "open", "id": branch_id }
+  })).await;
+  until(|| m.events.lock().unwrap().iter().any(|e| e["type"] == "sideChat" && e["requestId"] == "open-branch" && e["session"]["id"] == branch_id), 3000).await;
+
+  m.dispose().await;
 }

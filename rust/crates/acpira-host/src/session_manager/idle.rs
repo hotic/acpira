@@ -4,7 +4,10 @@ use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use super::{DISPOSE_GRACE, IDLE_KEEP, IDLE_KEEP_MIN, IDLE_RELEASE, IDLE_SWEEP, SessionManager, Trash};
+use super::{
+  DISPOSE_GRACE, IDLE_KEEP, IDLE_KEEP_MIN, IDLE_RELEASE, IDLE_SIDE_KEEP, IDLE_SIDE_KEEP_MIN, IDLE_SIDE_RELEASE, IDLE_SWEEP,
+  SessionManager, Trash,
+};
 use crate::acp::session::AcpSession;
 use crate::store::record::RecordSource;
 use super::leases::LeaseHold;
@@ -12,6 +15,19 @@ use crate::store::session_lease::Claim;
 
 /// How long a finished, restorable summoned child CLI may stay idle before its process is reclaimed.
 const IDLE_RELAY_RELEASE: Duration = Duration::from_secs(5 * 60);
+
+/// Whether an unseen, releasable session at `rank` (0 = most recently seen in its partition)
+/// should release its agent process now.
+fn should_release_idle(is_side: bool, rank: usize, unseen: Duration, after: Duration, keep: usize) -> bool {
+  if is_side {
+    let side_after = after.min(IDLE_SIDE_RELEASE);
+    let side_keep = keep.min(IDLE_SIDE_KEEP);
+    let side_min = IDLE_SIDE_KEEP_MIN.min(side_after);
+    unseen >= side_after || (rank >= side_keep && unseen >= side_min)
+  } else {
+    unseen >= after || (rank >= keep && unseen >= IDLE_KEEP_MIN.min(after))
+  }
+}
 
 /// Every IDLE_SWEEP, background sessions with nothing in flight give their agent process back (`release_idle`)
 pub(super) async fn idle_loop(weak: Weak<SessionManager>) {
@@ -62,12 +78,19 @@ impl SessionManager {
         }
       }
     }
-    // Most recently seen first: the first `keep` of them only go after the full wait
-    idle.sort_by_key(|(since, _)| std::cmp::Reverse(*since));
+    // Partition main sessions and closed side chats so side chats keep their own tighter warm budget
+    // without evicting recently visited main sessions from `keep`.
+    let (mut side_idle, mut main_idle): (Vec<_>, Vec<_>) = idle.into_iter().partition(|(_, s)| s.is_side_chat());
+    main_idle.sort_by_key(|(since, _)| std::cmp::Reverse(*since));
+    side_idle.sort_by_key(|(since, _)| std::cmp::Reverse(*since));
     let mut released = vec![];
-    for (i, (since, s)) in idle.into_iter().enumerate() {
-      let unseen = now.duration_since(since);
-      if (unseen >= after || (i >= keep && unseen >= IDLE_KEEP_MIN.min(after))) && self.release(&s).await {
+    for (i, (since, s)) in main_idle.into_iter().enumerate() {
+      if should_release_idle(false, i, now.duration_since(since), after, keep) && self.release(&s).await {
+        released.push(s.id.clone());
+      }
+    }
+    for (i, (since, s)) in side_idle.into_iter().enumerate() {
+      if should_release_idle(true, i, now.duration_since(since), after, keep) && self.release(&s).await {
         released.push(s.id.clone());
       }
     }
@@ -317,5 +340,28 @@ impl SessionManager {
     self.deps.store.dispose().await;
     self.leases.release_all();
     self.sync_index().await;
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn side_chats_use_tighter_idle_budget_without_changing_main_budget() {
+    let after = IDLE_RELEASE;
+    let keep = IDLE_KEEP;
+    // Main sessions: top 4 stay warm until 20 min; 5th releases at 2 min.
+    assert!(!should_release_idle(false, 0, Duration::from_secs(10 * 60), after, keep));
+    assert!(!should_release_idle(false, 3, Duration::from_secs(10 * 60), after, keep));
+    assert!(should_release_idle(false, 3, Duration::from_secs(20 * 60), after, keep));
+    assert!(should_release_idle(false, 4, Duration::from_secs(2 * 60), after, keep));
+    // Closed side chats: only the most recent 1 stays warm up to 5 min; 2nd+ releases at 1 min.
+    assert!(!should_release_idle(true, 0, Duration::from_secs(4 * 60), after, keep));
+    assert!(should_release_idle(true, 0, Duration::from_secs(5 * 60), after, keep));
+    assert!(!should_release_idle(true, 1, Duration::from_secs(30), after, keep));
+    assert!(should_release_idle(true, 1, Duration::from_secs(60), after, keep));
+    // Explicit zero-wait sweep releases both immediately.
+    assert!(should_release_idle(true, 0, Duration::ZERO, Duration::ZERO, 0));
   }
 }

@@ -24,6 +24,7 @@ pub(super) struct ForkOptions {
   pub turn_index: Option<i64>,
   pub agent: Option<String>,
   pub branch: Option<bool>,
+  pub side_chat: bool,
 }
 
 /// Whether the preceding user prompt ran `/compact` (`Thread.tsx` `isCompacting`)
@@ -200,7 +201,7 @@ impl SessionManager {
         .values()
         .flatten()
         .any(|s| s.id == source_id && matches!(s.state, Some(SummaryState::Working | SummaryState::Waiting)));
-    self.fork_record(v, source, running, None, ForkOptions { turn_index, agent, branch: Some(branch) }).await
+    self.fork_record(v, source, running, None, ForkOptions { turn_index, agent, branch: Some(branch), side_chat: false }).await
   }
 
   /// `fork_session` from the source's record. `host`: the source is a session of that SSH host's engine forked onto this
@@ -214,10 +215,10 @@ impl SessionManager {
     host: Option<&Arc<super::hosts::HostRun>>,
     options: ForkOptions,
   ) -> Result<()> {
-    let ForkOptions { turn_index, agent, branch } = options;
+    let ForkOptions { turn_index, agent, branch, side_chat: opt_side } = options;
     let branch = branch.unwrap_or(false);
     let source_id = source.id.as_str();
-    let side_chat = v.state.lock().is_side;
+    let side_chat = opt_side || v.state.lock().is_side;
     // A blank window, or one opened while the very first answer is streaming, has no completed prefix.
     let cut = if side_chat && turn_index == Some(-1) { None } else { Some(resolve_fork_turn(&source.turns, running, turn_index)?) };
     let turn_index = cut.map_or(-1, |i| i as i64);
@@ -372,9 +373,18 @@ impl SessionManager {
         if let Some(run) = host {
           self.ensure_host_blob(run, &source.id, &name).await;
         }
-        let result = match self.deps.store.read_blob(&source.id, &name).await {
-          Ok(bytes) => self.deps.store.save_blob(&fork_id, &ext, &bytes).await.map(|(n, _)| n),
-          Err(e) => Err(e),
+        let hashed = name
+          .rsplit_once('.')
+          .is_some_and(|(stem, _)| stem.len() == 16 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        // Already content-hashed blobs link straight into the fork without reading file bytes into RAM;
+        // legacy pre-hash names still re-hash through `save_blob`.
+        let result = if hashed {
+          self.deps.store.copy_blob(&source.id, &fork_id, &name).await.map(|()| name.clone())
+        } else {
+          match self.deps.store.read_blob(&source.id, &name).await {
+            Ok(bytes) => self.deps.store.save_blob(&fork_id, &ext, &bytes).await.map(|(n, _)| n),
+            Err(e) => Err(e),
+          }
         };
         let next = result.map_err(|e| self.log(&format!("fork: blob {name} not copied ({e})"))).ok();
         copied.insert(name.clone(), next);
@@ -391,12 +401,18 @@ impl SessionManager {
     s.emit("session.created", || serde_json::json!({ "how": "fork", "forkedFrom": source_id }));
     // The target's controls the way new_session_for seeds them: its known controls with the remembered settings laid
     // over before the spawn (held, so a prompt sent while it spawns waits for them), adopted once it is up
-    let last = target.as_ref().and_then(|id| self.last_settings(id));
+    // A side window accepts input as soon as the child is ready, before replay finishes.
+    // Even a same-agent fork must hold the source model across that interval.
+    let last = match &target {
+      Some(id) => self.last_settings(id),
+      None if side_chat => Some(capture_turn_settings(&source.controls)),
+      None => None,
+    };
     if let Some(id) = &target {
       s.preview_controls(&self.known_start_controls(id, last.as_ref()).await, last.as_ref());
-      if let Some(last) = &last {
-        s.hold_settings(last);
-      }
+    }
+    if let Some(last) = &last {
+      s.hold_settings(last);
     }
     self.state.lock().live.insert(s.id.clone(), s.clone());
     self.set_active(v, Some(s.id.clone()));
@@ -409,21 +425,15 @@ impl SessionManager {
       s.start().await;
     }
     self.note_session_controls(&s);
-    match &target {
-      Some(_) => {
-        if let Some(last) = last {
-          let picked = s.adopt_controls(last).await;
-          self.remember_picked(&s, &picked);
-        }
-      }
-      None if s.status() == SessionStatus::Ready => {
-        s.adopt_controls(capture_turn_settings(&source.controls)).await;
-      }
-      None => {}
+    if let Some(last) = last {
+      let picked = s.adopt_controls(last).await;
+      self.remember_picked(&s, &picked);
+    } else if target.is_none() && s.status() == SessionStatus::Ready {
+      s.adopt_controls(capture_turn_settings(&source.controls)).await;
     }
     Ok(())
   }
-  /// True when `root_id` still exists under the same pin / archive / category / project scope as `source`.
+  /// True when `root_id` still exists under the same archive / category / project scope as `source`.
   /// Checks trash/deleting and mounted live state first so an immediately preceding archive, delete, pin, or move
   /// on a live root is never stale behind `st.index` (closed records update `st.index` synchronously in `patch_record`).
   fn is_live_branch_root(&self, root_id: &str, source: &SessionRecord, category: Option<&str>) -> bool {
@@ -440,7 +450,6 @@ impl SessionManager {
     let Some(root) = summary else { return false };
     let cats = self.categories();
     root.archived.unwrap_or(false) == source.archived.unwrap_or(false)
-      && root.pinned.unwrap_or(false) == source.pinned.unwrap_or(false)
       && root.category.as_deref() == category
       && cats.project_of(&root.cwd) == cats.project_of(&source.cwd)
   }

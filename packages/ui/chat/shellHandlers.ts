@@ -1,3 +1,4 @@
+import type { SessionLocator } from '@acpira/shared/sessionLinks';
 import type { AgentId, AgentInfo, CategoryOp, Draft, FullDiffSource, GoalAction, ImageDraft, NativeSessionInfo, QuestionAnswers } from '@acpira/shared/transcript';
 import type { AddAccountVia, EditTurnRequest, ExportFormat, FileHit, SessionFindOptions, SessionHit, SessionMatch } from '@acpira/shared/protocol';
 import type { MoveTarget } from './sessionTree';
@@ -33,7 +34,7 @@ export interface ShellHandlers {
   openBlob?: (sessionId: string, name: string) => void;
   setMode: (id: string) => void;
   setConfig: (configId: string, value: string, also?: Record<string, string>) => void;
-  selectSession: (id: string) => void;
+  selectSession: (id: string, locator?: SessionLocator) => void;
   // Without an agent the host falls back to the configured defaultAgent; with a category the new session is filed there;
   // `cwd` (a project shell, the desktop app) starts it in that folder; `chat` in a fresh folder of its own (no project)
   newSession: (agent?: AgentInfo['id'], category?: string, cwd?: string, chat?: boolean) => void;
@@ -92,6 +93,8 @@ export interface ShellHandlers {
   // Start a new session whose transcript is this session's turns through the given agent turn (absent: the last forkable
   // reply). `agent`: the agent the fork continues on (the session's own for a plain fork). `branch`: true nests under root
   forkSession?: (sessionId: string, turnIndex?: number, agent?: AgentId, branch?: boolean) => void;
+  // Detach a sub-branch or side chat into an independent top-level session; `select` switches this view to it in the same step
+  detachBranch?: (id: string, select?: boolean) => void;
   // Write the session under the data dir's exports/; the toast that follows offers to open it
   exportSession?: (id: string, format: ExportFormat) => void;
   // The session in an export format (Markdown by default), without writing a file; rejects if it could not be read

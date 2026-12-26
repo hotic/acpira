@@ -7,6 +7,7 @@ import { t } from '../i18n';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
 import { AgentMark } from './AgentMark';
+import { BranchDetachIcon } from './BranchDetachIcon';
 import { CategoryAddIcon } from './CategoryIcon';
 import { useDesktop } from '../desktop';
 import type { PluginSlot } from '@acpira/shared/plugins';
@@ -41,6 +42,8 @@ export interface SessionMenuItemsProps {
   onFork?: (agent?: AgentId, branch?: boolean) => void;
   forkTargets?: () => AgentInfo[];
   inBranch?: boolean;
+  // Detach a sub-branch or side chat from its parent tree so it stands as an independent top-level conversation
+  onDetachBranch?: () => void;
   // "Archive", or "unarchive" for an archived session; sits beside delete as its keeping alternative
   onArchive?: (archived: boolean) => void;
   // "Move to this project", only when the row offers it and there is no "move to project" submenu (which lists this project)
@@ -98,7 +101,7 @@ export const isUnread = (s: SessionSummary) => s.state === 'unread' || !!s.unrea
 // header and by the row's right-click menu; Base UI's context menu is built from the same Menu parts, so the rows are one set.
 // An item only renders when its handler exists; a separator only between two non-empty groups
 // `inWindow`: the desktop app, where "open in editor" opens the session in a window of its own
-function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, onPin, onUnread, onFork, forkTargets, inBranch, onArchive, onMove, projects = [], onMoveTo, onExport, onCopy, onDelete, categories = [], onFile, onNewCategory }: SessionMenuItemsProps, inWindow = false): ReactElement[] {
+function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, onPin, onUnread, onFork, forkTargets, inBranch, onDetachBranch, onArchive, onMove, projects = [], onMoveTo, onExport, onCopy, onDelete, categories = [], onFile, onNewCategory }: SessionMenuItemsProps, inWindow = false): ReactElement[] {
   const subSide = inWindow ? 'inline-end' : 'inline-start';
   const top: ReactElement[] = [];
   if (onOpenInEditor) {
@@ -234,6 +237,13 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
         forkKind(false, t('session.fork.sibling'), <GitBranch strokeWidth={1.5} />),
       ]}</Submenu>);
     }
+  }
+  if (onDetachBranch && ((inBranch ?? Boolean(session.branchOf)) || Boolean(session.sideChatOf))) {
+    middle.push(
+      <DropdownMenu.Item key="detach" onClick={onDetachBranch}>
+        <OptionContent icon={<BranchDetachIcon />}>{t('session.detachBranch')}</OptionContent>
+      </DropdownMenu.Item>,
+    );
   }
   // Plugin pieces that take a dropped session (`drop`): the same call as dragging the row onto them, for the keyboard, a
   // touch screen, or a piece whose tab is not open. One piece is an item, more gather under a submenu

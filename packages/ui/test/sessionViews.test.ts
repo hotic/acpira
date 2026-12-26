@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentBlock, AgentTurn, SessionSummary, SessionView, Turn } from '@acpira/shared/transcript';
 import type { SessionPatch } from '@acpira/shared/sessionPatch';
 import type { SessionEarlier } from '@acpira/shared/sessionWindow';
-import { EarlierRequests, isPureTextStreamPatch, sessionAccess, SessionViews, VIEW_CACHE_ENTRIES } from '../sessionViews';
+import { EarlierRequests, isPureTextStreamPatch, mayHaveGrown, sessionAccess, SessionViews, VIEW_CACHE_ENTRIES } from '../sessionViews';
 
 const user = (id: string): Turn => ({ role: 'user', id, text: id });
 function view(id: string, rev: number, turns: Turn[]): SessionView {
@@ -46,17 +46,19 @@ describe('page session view cache', () => {
     expect(v.kept()).toEqual(['b', 'a']);
   });
 
-  it('waits for a reply finished while away, keeping its partial view as a patch base', () => {
+  it('previews a running reply and quietly patches it when it finished while away', () => {
     const v = new SessionViews();
     const prompt = user('question');
-    v.whole({ ...view('a', 3, [prompt, { role: 'agent', blocks: [{ type: 'text', markdown: 'part', streaming: true }] }]), running: true });
+    const partial = v.whole({ ...view('a', 3, [prompt, { role: 'agent', blocks: [{ type: 'text', markdown: 'part', streaming: true }] }]), running: true });
     const other = v.whole(view('b', 1, []));
-    expect(v.select('a')).toBeUndefined();
-    expect(v.current).toBe(other);
+    expect(v.select('a')).toBe(partial);
+    expect(mayHaveGrown(partial)).toBe(true);
+    expect(v.catchingUp).toBe('a');
     const reply: AgentTurn = { role: 'agent', stop: 'end_turn', blocks: [{ type: 'text', markdown: 'part two' }] };
     const fresh = v.patch(patch('a', 3, 4, 1, [reply])) as SessionView;
     expect(fresh.turns).toEqual([prompt, reply]);
     expect(fresh.turns[0]).toBe(prompt);
+    expect(v.catchingUp).toBeUndefined();
     v.whole(other);
     expect(v.select('a')).toBe(fresh);
   });
@@ -67,10 +69,55 @@ describe('page session view cache', () => {
     v.whole(view('b', 2, []));
     v.select('a'); // its confirmation has not landed yet
     const summary: SessionSummary = { id: 'b', title: 't', agent: 'fake', cwd: '/w', updatedAt: 'b', state: 'background', unread: true };
-    expect(v.select('b', summary)).toBeUndefined();
+    const back = v.select('b')!;
+    expect(mayHaveGrown(back, summary)).toBe(true);
+    expect(v.current).toBe(back);
     const fresh = v.patch(patch('b', 2, 3, 0, [user('new')])) as SessionView;
     expect(ids(fresh)).toEqual(['new']);
     expect(v.current).toBe(fresh);
+  });
+
+  it('keeps a rapid third pick through earlier confirmations and a missing patch base until resync', () => {
+    const v = new SessionViews();
+    const c = v.whole({ ...view('c', 1, []), running: true });
+    v.whole(view('b', 2, []));
+    v.whole(view('a', 1, []));
+    v.select('b');
+    v.select('c');
+    expect(v.patch(patch('a', 1, 2, 0, [user('late')]))).toBe('stale');
+    expect(v.whole(view('b', 0, [user('reopened')]))).toBe(c);
+    expect(v.patch(patch('c', 3, 4, 0, []))).toBeUndefined();
+    expect(v.catchingUp).toBe('c');
+    expect(v.whole(view('c', 0, [user('fresh')])).rev).toBe(0);
+    expect(v.catchingUp).toBeUndefined();
+    expect(ids(v.select('b')!)).toEqual(['reopened']);
+    expect(ids(v.select('a')!)).toEqual(['late']);
+  });
+
+  it('restores the previous live session with in-flight changes when a cached pick is refused', () => {
+    const v = new SessionViews();
+    v.whole({ ...view('a', 3, []), running: true });
+    v.whole(view('b', 1, []));
+    v.select('a');
+    v.patch(patch('b', 1, 2, 0, [user('late')]));
+    expect(ids(v.unavailable('a')!)).toEqual(['late']);
+    expect(v.catchingUp).toBeUndefined();
+    expect(v.select('a')).toBeUndefined();
+  });
+
+  it('abandons an uncommitted cached preview when switching to an uncached session without dropping late cache updates', () => {
+    const v = new SessionViews();
+    v.whole({ ...view('b', 2, []), running: true });
+    const a = v.whole(view('a', 1, [user('shown')]));
+    v.select('b');
+    expect(v.select('c')).toBeUndefined();
+    v.abandon('a');
+    expect(v.current).toBe(a);
+    expect(v.catchingUp).toBeUndefined();
+    expect(v.patch(patch('b', 2, 3, 0, [user('late-b')]))).toBe('stale');
+    expect(v.whole(view('b', 0, [user('reopened-b')]))).toBe(a);
+    expect(ids(v.whole(view('c', 1, [user('fresh-c')])))).toEqual(['fresh-c']);
+    expect(ids(v.select('b')!)).toEqual(['reopened-b']);
   });
 
   it('copies the kept turn and block prefixes once and reuses equal entries in the incoming tail', () => {
@@ -195,6 +242,27 @@ describe('page session view cache', () => {
     expect(v.kept()).toHaveLength(VIEW_CACHE_ENTRIES);
     expect(v.kept()[0]).toBe('s1');
     expect(v.current?.id).toBe(`s${VIEW_CACHE_ENTRIES}`);
+  });
+
+  it('leave ignores a late whole view and subsequent patches for an abandoned uncached pick', () => {
+    const v = new SessionViews();
+    v.whole(view('a', 1, [user('a1')]));
+    expect(v.select('b')).toBeUndefined();
+    v.leave('b');
+    // Normal streaming patches on A must not drop the abandoned guard for B
+    const patched = v.patch(patch('a', 1, 2, 1, [user('a2')]));
+    expect(patched !== 'stale' && patched && patched.id).toBe('a');
+    const kept = v.whole(view('b', 1, [user('b1')]));
+    expect(kept.id).toBe('a');
+    expect(v.current?.id).toBe('a');
+    expect(v.kept()).toContain('b');
+    // A streaming patch for B arriving right after its late whole view must stay silent and update B's cache only
+    expect(v.patch(patch('b', 1, 2, 1, [user('b2')]))).toBe('stale');
+    expect(v.current?.id).toBe('a');
+    // Explicitly picking B afterward clears the guard and shows the patched content
+    const pickedB = v.select('b');
+    expect(pickedB?.id).toBe('b');
+    expect(ids(pickedB!)).toEqual(['b1', 'b2']);
   });
 
   it('init starts the cache over with the active view', () => {

@@ -11,6 +11,7 @@ import { promptMarks } from './slashCommands';
 import { absorbedNotices, hasTurnStats, revisedPlanEnd, turnOutcome } from './turnOutcome';
 import { EntranceOnce, Row, RowLabel, RowTarget, RowEntranceContext, RowLeadsContext, EntranceScopeContext, QuietEntranceContext } from '../ui/Row';
 import { Button } from '../ui/Button';
+import { SectionBoundary } from '../ui/SectionBoundary';
 import { Disclosure } from '../ui/Disclosure';
 import { Collapsible, LazyPanelContext } from '../ui/Collapsible';
 import { useStableList } from '../ui/useStableList';
@@ -25,7 +26,7 @@ import { RetryRow } from './RetryRow';
 import { ToolGroup } from './ToolGroup';
 import { blockItemId, blockSettled, continuingToolItem, foldStates, groupProcess, hasProcessResult, isDelegation, itemEntrance, itemSettled, processParts, type FoldPart, type ProcessItem } from './processGroups';
 import { useTailWindow } from './tailWindow';
-import { ProcessChunks } from './ProcessChunks';
+import { firstTailPart, ProcessChunks } from './ProcessChunks';
 import { AutoFoldContext, AutoFoldItem, AutoFoldStore } from './autoFold';
 import { useFollowing } from './useBottomFollow';
 import { Prose } from '../markdown/Prose';
@@ -349,7 +350,7 @@ export const AgentMessage = memo(function AgentMessage({ turn, index, running, o
       </Fragment>;
     })}
     {/* Plugins an agent offered in this turn (plugin_activate): after the reply, clickable for good */}
-    {cards?.map(card => <PluginCard key={card.id} card={card} />)}
+    {cards?.map(card => <SectionBoundary key={card.id} name="plugin-card" resetKey={card.id}><PluginCard card={card} /></SectionBoundary>)}
     {/* A reply that failed before producing anything still offers the fork: another agent can take the message over.
         One stopped before anything streamed keeps its stats (`hasTurnStats`) */}
     {actions && !running && !compacting && (hasTurnStats(turn) || turn.stop === 'error') && <TurnActions turn={turn} turnIndex={turnIndex} settings={settings} />}
@@ -782,6 +783,7 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replying, rep
     prevParts.current = next;
     return next;
   }, [activeProcess, items]);
+  const restoreFrom = running && open && following && quiet.current ? firstTailPart(parts) : undefined;
   // The reply retains the full prose gap under a card (chat.css).
   const isCard = (part: FoldPart | undefined) => part?.type === 'steer' || part?.type === 'result';
   const cardTail = open ? isCard(parts.at(-1)) : parts.some(isCard);
@@ -848,7 +850,8 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replying, rep
               const body = (
                 <div data-under-head={(!retired && i === 0) || undefined} className={cn(!retired && i > 0 && 'pt-(--process-prose-gap)', !retired && i === parts.length - 1 && 'pb-1.5')}>
                   <ProcessHistory>
-                    <ProcessChunks items={part.items} open={open} tail={running || bornOpen} growing={running && i === parts.length - 1} continuing={partContinuing} renderRows={ProcessChunkRows} />
+                    <ProcessChunks items={part.items} open={open} tail={running || bornOpen} growing={running && i === parts.length - 1}
+                      restore={restoreFrom === undefined ? undefined : i < restoreFrom ? 'above' : 'tail'} continuing={partContinuing} renderRows={ProcessChunkRows} />
                   </ProcessHistory>
                 </div>
               );

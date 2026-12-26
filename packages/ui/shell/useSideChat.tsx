@@ -1,89 +1,376 @@
-import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import type { AgentInfo, Turn } from '@acpira/shared/transcript';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { Check, CornerUpLeft } from 'lucide-react';
+import { launchable } from '@acpira/shared/agentOrder';
+import { firstPlainLine } from '@acpira/shared/subagents';
+import type { AgentBlock, AgentInfo, AgentTurn, Turn } from '@acpira/shared/transcript';
+import { forkTargets } from '../chat/turnActionHelpers';
+import { t } from '../i18n';
+import { useStableList } from '../ui/useStableList';
+import { Button, IconButton } from '../ui/Button';
+import { safeT, SectionBoundary, SectionErrorCard } from '../ui/SectionBoundary';
 import type { ShellProps } from './ShellProps';
 import type { ShellHandlers } from '../chat/shellHandlers';
 import type { QuoteAction } from '../chat/QuoteToolbar';
-import { forkTargets } from '../chat/turnActionHelpers';
-import { dropDraft } from '../chat/useComposerDraft';
+import { appendSessionDraft, dropDraft } from '../chat/useComposerDraft';
+import { buildSideHandoffDraft, handoffButtonHint, resolveHandoffMode, sameSideHandoffDraft } from '../chat/side/handoff';
 import { ChatList } from '../chat/side/List';
-import { AgentPicker } from '../chat/side/Selection';
+import { AgentPicker, ShareExcerpt } from '../chat/side/Selection';
 import { unwrapResult } from '../chat/side/Receipt';
-import { SideWindow, offsetOf } from './SideWindow';
-import { useSideWindows } from '../chat/side/windows';
-import type { SideChatClient } from '../chat/side/client';
+import { SideWindow, offsetOf, type SideHost } from './SideWindow';
+import { paneStyle, useSideWindows, type Place, type Point, type SideWindowStore } from '../chat/side/windows';
+import { SIDE_STREAM_COMMIT_OFF_MS, SIDE_STREAM_COMMIT_ON_MS, type SideChatClient, type SideOpenMeta } from '../chat/side/client';
 import '../chat/side/side.css';
 
-export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[], enabled: boolean) {
-  const parent = p.activeSessionId;
-  const client = p.sideChats;
-  const sessions = useMemo(() => {
-    if (!client || !p.sessions.some(s => s.sideChatOf)) return p.sessions;
-    const ids = new Set(p.sessions.map(s => s.id));
-    return p.sessions.filter(s => !s.sideChatOf || !ids.has(s.sideChatOf) || s.id === parent);
-  }, [p.sessions, client, parent]);
-  const entries = useMemo(() => parent ? p.sessions.filter(s => s.sideChatOf === parent) : [], [p.sessions, parent]);
-  const targets = useMemo(() => forkTargets(agents, p.agent.id), [agents, p.agent.id]);
-  const sources = useMemo(() => new Map(entries.map(s => [s.id, (at: number) => client?.open(parent!, s.id, at)])), [entries, client, parent]);
-  if (!client || !parent || !enabled) return { sessions };
-  function remove(id: string) {
-    for (const key of p.sideHandoffs ?? []) if (key.startsWith('side:' + id + ':')) on.dequeue?.(parent!, key);
-    const item = client!.snapshot().find(i => i.id === id);
-    if (item) client!.close(item);
-    dropDraft(id);
-    void on.deleteSession(id);
+const EMPTY_HANDOFFS: string[] = [];
+const EMPTY_RECEIPTS: readonly ReceiptItem[] = [];
+const EMPTY_META: SideOpenMeta = { open: [], drafts: [] };
+const NOOP_SUBSCRIBE = () => () => {};
+
+type ReceiptItem = { id?: string; text: string };
+const blockReceiptCache = new WeakMap<readonly AgentBlock[], readonly ReceiptItem[]>();
+
+function agentReceipts(blocks: readonly AgentBlock[]): readonly ReceiptItem[] {
+  if (!Array.isArray(blocks)) return EMPTY_RECEIPTS;
+  const cached = blockReceiptCache.get(blocks);
+  if (cached) return cached;
+  let found: ReceiptItem[] | undefined;
+  for (const b of blocks) {
+    if (b?.type === 'steer' && b.id?.startsWith('side:')) (found ??= []).push(b);
   }
-  return { sessions, sources,
-    entry: <ChatList entries={entries} agents={targets} show={id => client.open(parent, id)}
-      rename={on.renameSession} suggest={on.suggestSessionTitle} remove={remove} create={agent => client.create(parent, agent)} />,
-    extra: (pick: QuoteAction) => <AgentPicker pick={pick} agents={targets} onPick={agent => client.create(parent, agent, pick.text)} />,
-    windows: <SideWindows key={parent} parent={parent} client={client} shell={p} />,
-  };
+  const result = found ?? EMPTY_RECEIPTS;
+  blockReceiptCache.set(blocks, result);
+  return result;
 }
 
-function delivered(turns: Turn[]) {
+// A streaming main reply changes the turns array on every push. Settled agent turns keep their
+// `blocks` array reference via `reusePatch`, so only the live tail turn is scanned per push.
+function receipts(turns: Turn[]): ReceiptItem[] {
+  const found: ReceiptItem[] = [];
+  for (const turn of turns) {
+    if (!turn) continue;
+    if (turn.role === 'user') {
+      if (turn.id?.startsWith('side:')) found.push(turn);
+    } else {
+      const list = agentReceipts(turn.blocks);
+      for (const item of list) found.push(item);
+    }
+  }
+  return found;
+}
+
+function delivered(items: readonly ReceiptItem[]) {
   const sent = new Map<string, Set<string>>();
-  function add(id: string | undefined, text: string) {
-    if (!id?.startsWith('side:')) return;
+  for (const { id, text } of items) {
+    if (!id) continue;
     const key = id.slice(0, id.lastIndexOf(':') + 1);
     if (!sent.has(key)) sent.set(key, new Set());
     sent.get(key)!.add(unwrapResult(text));
   }
-  for (const turn of turns) {
-    if (turn.role === 'user') add(turn.id, turn.text);
-    else for (const b of turn.blocks) if (b.type === 'steer') add(b.id, b.text);
-  }
   return sent;
 }
 
-function SideWindows({ client, parent, shell }: { client: SideChatClient; parent: string; shell: ShellProps }) {
-  const all = useSyncExternalStore(client.subscribe, client.snapshot);
-  const items = useMemo(() => all.filter(i => i.parent === parent), [all, parent]);
-  const sent = useMemo(() => items.length ? delivered(shell.turns) : new Map<string, Set<string>>(), [shell.turns, !!items.length]);
+export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[], enabled: boolean, showListEntry = true) {
+  const parent = p.activeSessionId;
+  const client = p.sideChats;
+  const active = !!(client && parent && enabled);
+  const subscribeMeta = useCallback(
+    (cb: () => void) => (client && parent ? client.subscribeMeta(parent, cb) : NOOP_SUBSCRIBE()),
+    [client, parent],
+  );
+  const getMeta = useCallback(
+    () => (client && parent ? client.openMeta(parent) : EMPTY_META),
+    [client, parent],
+  );
+  const meta = useSyncExternalStore(subscribeMeta, getMeta);
+  const floatingIds = useMemo(() => (meta.open.length ? new Set(meta.open) : undefined), [meta.open]);
+  // All prompted side chats stay visible under their parent in the session tree; only hide unprompted floating drafts
+  // until the first message is sent or the draft is expanded into the main view.
+  const sessions = useMemo(() => {
+    if (!meta.drafts.length) return p.sessions;
+    const drafts = new Set(meta.drafts);
+    return p.sessions.filter(s => !drafts.has(s.id) || s.id === parent);
+  }, [p.sessions, meta.drafts, parent]);
+  const entries = useStableList(useMemo(() => {
+    if (!parent) return [];
+    const drafts = meta.drafts.length ? new Set(meta.drafts) : undefined;
+    return p.sessions.filter(s => s.id !== parent && (s.sideChatOf === parent || s.branchOf === parent) && !drafts?.has(s.id));
+  }, [p.sessions, parent, meta.drafts]));
+  const targets = useStableList(useMemo(() => launchable(agents), [agents]));
+  const forkList = useStableList(useMemo(() => forkTargets(agents, p.agent.id), [agents, p.agent.id]));
+  const sources = useMemo(() => new Map(entries.map(s => [s.id, (at: number) => client?.open(parent!, s.id, at)])), [entries, client, parent]);
+  const sideHandoffs = useStableList(p.sideHandoffs ?? EMPTY_HANDOFFS);
+  const sideHandoffsRef = useRef(sideHandoffs);
+  sideHandoffsRef.current = sideHandoffs;
+  const parentRef = useRef(parent);
+  parentRef.current = parent;
+  const sessionsRef = useRef(p.sessions);
+  sessionsRef.current = p.sessions;
+  const forkedFromRef = useRef(p.forkedFrom);
+  forkedFromRef.current = p.forkedFrom;
+  const turnsRef = useRef(p.turns);
+  turnsRef.current = p.turns;
+  const baseRef = useRef(p.earlier?.turns ?? 0);
+  baseRef.current = p.earlier?.turns ?? 0;
+  const pendingOpenRef = useRef<{ parentId: string; id: string } | undefined>(undefined);
+  // Open a pending float-back once the parent session becomes active in the main window.
+  useEffect(() => {
+    const req = pendingOpenRef.current;
+    if (!req || !active || !client || parent !== req.parentId) return;
+    pendingOpenRef.current = undefined;
+    client.open(parent, req.id);
+  }, [active, client, parent]);
+  const showSide = useCallback((id: string) => {
+    if (client && parentRef.current) client.open(parentRef.current, id);
+  }, [client]);
+  const createSide = useCallback((agent: string, turnIndex?: number) => {
+    if (client && parentRef.current) client.create(parentRef.current, agent, undefined, turnIndex);
+  }, [client]);
+  const openInMain = useCallback((id: string) => {
+    if (!client) return;
+    const item = client.snapshot().find(i => i.id === id);
+    if (item) client.close(item, false);
+    on.selectSession(id);
+  }, [client, on.selectSession]);
+  const resolveParent = useCallback((id: string): string | undefined => {
+    const list = sessionsRef.current;
+    const summary = list.find(s => s.id === id);
+    const direct = summary?.sideChatOf ?? (id === parentRef.current && summary?.branchOf ? forkedFromRef.current?.sessionId : undefined);
+    if (direct && direct !== id && list.some(s => s.id === direct)) return direct;
+    const root = summary?.branchOf;
+    if (root && root !== id && list.some(s => s.id === root)) return root;
+    return undefined;
+  }, []);
+  const floatSession = useCallback((id: string, explicitParentId?: string) => {
+    if (!client) return;
+    const targetParent = explicitParentId ?? resolveParent(id);
+    if (!targetParent || targetParent === id) return;
+    if (targetParent === parentRef.current) {
+      client.open(targetParent, id);
+      return;
+    }
+    pendingOpenRef.current = { parentId: targetParent, id };
+    on.selectSession(targetParent);
+  }, [client, resolveParent, on.selectSession]);
+  const activeFloatParent = useMemo(() => {
+    if (!active || !parent) return undefined;
+    const summary = p.sessions.find(s => s.id === parent);
+    const direct = summary?.sideChatOf ?? (summary?.branchOf ? p.forkedFrom?.sessionId : undefined);
+    if (direct && direct !== parent && p.sessions.some(s => s.id === direct)) return direct;
+    const root = summary?.branchOf;
+    if (root && root !== parent && p.sessions.some(s => s.id === root)) return root;
+    return undefined;
+  }, [active, parent, p.sessions, p.forkedFrom?.sessionId]);
+  const activeFloatParentRef = useRef(activeFloatParent);
+  activeFloatParentRef.current = activeFloatParent;
+  const floatActive = useMemo(
+    () => (activeFloatParent && parent ? () => floatSession(parent, activeFloatParent) : undefined),
+    [activeFloatParent, parent, floatSession],
+  );
+  // Track handoffs sent while viewing a child branch in the main window (matching StandaloneSideShell).
+  const [mainDelivered, setMainDelivered] = useState<Set<string>>(() => new Set());
+  useEffect(() => { setMainDelivered(new Set()); }, [parent]);
+  const mainDeliveredRef = useRef(mainDelivered);
+  mainDeliveredRef.current = mainDelivered;
+  const sideHandoffModeRef = useRef(p.sideHandoffMode);
+  sideHandoffModeRef.current = p.sideHandoffMode;
+  const titleRef = useRef(p.title);
+  titleRef.current = p.title;
+  const sendMainHandoff = useCallback((turnIndex: number, text: string, altKey = false) => {
+    const id = parentRef.current;
+    const targetParent = activeFloatParentRef.current;
+    if (!client || !id || !targetParent) return;
+    const mode = resolveHandoffMode(sideHandoffModeRef.current, altKey);
+    if (mode === 'composer') {
+      const draft = buildSideHandoffDraft({ sessionId: id, title: titleRef.current, turnIndex, text });
+      appendSessionDraft(targetParent, draft, sameSideHandoffDraft, true);
+      on.selectSession(targetParent);
+      return;
+    }
+    const key = `${turnIndex}:${text}`;
+    setMainDelivered(prev => new Set(prev).add(key));
+    client.post({ type: 'sideChat', sessionId: targetParent, requestId: 'main', op: { action: 'handoff', id, turnIndex, text } });
+    on.selectSession(targetParent);
+  }, [client, on.selectSession]);
+  const forkCut = p.forkedFrom?.turnIndex ?? -1;
+  const forkCutRef = useRef(forkCut);
+  forkCutRef.current = forkCut;
+  const mainTurnStart = useMemo(() => {
+    if (!activeFloatParent || !parent) return undefined;
+    return (turn: AgentTurn, index: number, text: string) => {
+      if (!text || index <= forkCut || !turn.stop || ['error', 'cancelled'].includes(turn.stop)) return null;
+      const done = mainDelivered.has(`${index}:${text}`) && p.sideHandoffMode !== 'composer';
+      const Icon = done ? Check : CornerUpLeft;
+      const label = done ? t('sideChat.sent') : handoffButtonHint(p.sideHandoffMode);
+      return <span className="inline-flex" title={done ? label : undefined}>
+        <IconButton size="sm" data-action="hand-off" data-delivery={done ? 'sent' : 'ready'}
+          disabled={done} title={label} aria-label={label}
+          onClick={e => sendMainHandoff(index, text, e.altKey)}>
+          <Icon strokeWidth={1.5} />
+        </IconButton>
+      </span>;
+    };
+  }, [activeFloatParent, parent, forkCut, mainDelivered, p.sideHandoffMode, sendMainHandoff]);
+  const detachSide = useCallback((id: string) => {
+    if (!client || !on.detachBranch) return;
+    const item = client.snapshot().find(i => i.id === id);
+    if (item) client.close(item, false);
+    on.detachBranch(id, true);
+  }, [client, on]);
+  const removeSide = useCallback((id: string) => {
+    const owner = parentRef.current;
+    if (!client || !owner) return;
+    for (const key of sideHandoffsRef.current) if (key.startsWith('side:' + id + ':')) on.dequeue?.(owner, key);
+    const item = client.snapshot().find(i => i.id === id);
+    if (item) {
+      dropDraft(item.layout);
+      client.close(item);
+    }
+    dropDraft(id);
+    void on.deleteSession(id);
+  }, [client, on]);
+  const fontSizes = p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`;
+  const stableAgents = useStableList(p.agents);
+  const host = useMemo<SideHost>(() => ({
+    host: p.host,
+    desktop: p.desktop,
+    theme: p.theme,
+    motion: p.appearance.motion,
+    composer: p.appearance.composer,
+    fontSizes,
+    agents: stableAgents,
+    targets,
+    accounts: p.accounts,
+    hidden: p.hidden,
+    personas: p.personas,
+    sideHandoffs,
+    sideHandoffMode: p.sideHandoffMode,
+    steerQueued: p.steerQueued,
+    blobBase: p.blobBase,
+    on: p.on,
+    onOpenMain: openInMain,
+  }), [p.host, p.desktop, p.theme, p.appearance.motion, p.appearance.composer, fontSizes, stableAgents, targets, p.accounts, p.hidden, p.personas, sideHandoffs, p.sideHandoffMode, p.steerQueued, p.blobBase, p.on, openInMain]);
+  const results = useStableList(useMemo(() => active ? receipts(p.turns) : [], [active, p.turns]));
+  const sent = useMemo(() => delivered(results), [results]);
+  const entry = useMemo(() => (active && showListEntry && entries.length
+    ? <ChatList key={parent} entries={entries} agents={targets} show={showSide}
+      rename={on.renameSession} suggest={on.suggestSessionTitle} detach={on.detachBranch ? detachSide : undefined} remove={removeSide} />
+    : null), [active, showListEntry, entries, parent, targets, showSide, on.renameSession, on.suggestSessionTitle, on.detachBranch, detachSide, removeSide]);
+  const extra = useCallback((pick: QuoteAction) => {
+    let excerpt: ReactNode = null;
+    const index = pick.index;
+    if (activeFloatParentRef.current && index !== undefined && index > forkCutRef.current) {
+      const turn = turnsRef.current[index - baseRef.current];
+      if (turn?.role === 'agent' && turn.stop && !['error', 'cancelled'].includes(turn.stop)
+        && (sideHandoffModeRef.current === 'composer' || !mainDeliveredRef.current.has(`${index}:${pick.text}`))) {
+        excerpt = <ShareExcerpt pick={pick} mode={sideHandoffModeRef.current} send={(text, altKey) => sendMainHandoff(index, text, altKey)} />;
+      }
+    }
+    return <>
+      {excerpt}
+      <AgentPicker pick={pick} agents={forkList} onPick={agent => client?.create(parentRef.current!, agent, pick.text)} />
+    </>;
+  }, [client, forkList, sendMainHandoff]);
+  const windows = useMemo(() => (active && client && parent
+    ? <SideWindows key={parent} parent={parent} client={client} host={host} sent={sent} viewHidden={!!p.viewHidden} />
+    : null), [active, client, parent, host, sent, p.viewHidden]);
+  if (!active) return { sessions };
+  return { sessions, sources, entry, extra, windows, floatingIds, create: createSide, floatSession, floatActive, mainTurnStart };
+}
+
+const SideWindowSlot = memo(function SideWindowSlot({ itemKey, layoutKey, client, panes, host, sent, stage }: {
+  itemKey: string;
+  layoutKey: string;
+  client: SideChatClient;
+  panes: SideWindowStore;
+  host: SideHost;
+  sent: Map<string, Set<string>>;
+  stage: RefObject<HTMLDivElement | null>;
+}) {
+  const subscribeItem = useCallback((cb: () => void) => client.subscribeItem(itemKey, cb), [client, itemKey]);
+  const getItem = useCallback(() => client.itemSnapshot(itemKey), [client, itemKey]);
+  const item = useSyncExternalStore(subscribeItem, getItem);
+  const subscribeLayout = useCallback((cb: () => void) => panes.subscribe(layoutKey, cb), [panes, layoutKey]);
+  const getLayout = useCallback(() => panes.get(layoutKey), [panes, layoutKey]);
+  const layout = useSyncExternalStore(subscribeLayout, getLayout);
+  const itemRef = useRef(item);
+  itemRef.current = item;
+  useLayoutEffect(() => () => panes.hide(layoutKey), [panes, layoutKey]);
+  const focus = item?.focus;
+  useLayoutEffect(() => {
+    if (focus !== undefined) panes.open(layoutKey);
+  }, [panes, layoutKey, focus]);
+  const raise = useCallback(() => panes.raise(layoutKey), [panes, layoutKey]);
+  const position = useCallback((p: Point) => panes.position(layoutKey, p), [panes, layoutKey]);
+  const fold = useCallback(() => {
+    if (itemRef.current) client.close(itemRef.current);
+  }, [client]);
+  const view = item?.view;
+  const title = view && view.turns.length + (view.earlier?.turns ?? 0) > offsetOf(view)
+    ? view.title : firstPlainLine((item?.pending?.text ?? view?.queued?.[0]?.text ?? '').slice(0, 160)) ?? '';
+  const place = useMemo<Place>(() => ({
+    title, point: layout.point, level: layout.level, slot: layout.slot, position, fold,
+  }), [title, layout.point, layout.level, layout.slot, position, fold]);
+  if (!item || !item.visible) return null;
+  return <SideWindow client={client} host={host} place={place} item={item} sent={sent} raise={raise} stage={stage} />;
+});
+
+const SideWindows = memo(function SideWindows({ client, parent, host, sent, viewHidden }: {
+  client: SideChatClient;
+  parent: string;
+  host: SideHost;
+  sent: Map<string, Set<string>>;
+  viewHidden: boolean;
+}) {
+  const subscribeKeys = useCallback((cb: () => void) => client.subscribeKeys(parent, cb), [client, parent]);
+  const getKeys = useCallback(() => client.visibleKeys(parent), [client, parent]);
+  const keys = useSyncExternalStore(subscribeKeys, getKeys);
   const stage = useRef<HTMLDivElement>(null);
   const panes = useSideWindows();
   const layouts = useRef(new Map<string, string>());
-  const active = useRef(new Map<string, number>());
-  useLayoutEffect(() => () => {
-    for (const item of client.snapshot()) if (item.parent === parent) client.close(item);
-  }, [client, parent]);
-  useLayoutEffect(() => {
-    const next = new Map(items.map(i => {
-      if (i.id && !layouts.current.has(i.id)) layouts.current.set(i.id, i.layout);
-      return [(i.id && layouts.current.get(i.id)) || i.layout, i.focus];
-    }));
-    for (const key of active.current.keys()) if (!next.has(key)) panes.hide(key);
-    for (const [key, focus] of next) if (active.current.get(key) !== focus) panes.open(key);
-    active.current = next;
-  }, [items]);
-  if (!items.length) return null;
-  return <div ref={stage} className="st-stage" data-side-stage="" data-theme={shell.theme}>
-    {items.map(item => {
-      const { view } = item;
-      const key = (item.id && layouts.current.get(item.id)) || item.layout;
-      const title = view && view.turns.length + (view.earlier?.turns ?? 0) > offsetOf(view) ? view.title : '';
-      const place = panes.place(key, title, () => client.close(item));
-      return <SideWindow key={key} client={client} shell={shell} place={place} item={item} sent={sent}
-        raise={() => panes.raise(key)} stage={stage} />;
+  useEffect(() => {
+    const sync = () => {
+      const pace = host.motion === 'none' ? SIDE_STREAM_COMMIT_OFF_MS : SIDE_STREAM_COMMIT_ON_MS;
+      client.configureStream(pace, viewHidden || document.hidden);
+    };
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      client.configureStream(0, false);
+    };
+  }, [client, host.motion, viewHidden]);
+  useLayoutEffect(() => () => { client.closeParent(parent); }, [client, parent]);
+  if (!keys.length) return null;
+  return <div ref={stage} className="st-stage" data-side-stage="" data-multiple={keys.length > 1 || undefined} data-theme={host.theme}>
+    {keys.map(itemKey => {
+      const item = client.itemSnapshot(itemKey);
+      if (item?.id && !layouts.current.has(item.id)) layouts.current.set(item.id, item.layout);
+      const layoutKey = (item?.id && layouts.current.get(item.id)) || item?.layout || itemKey;
+      return (
+        <SectionBoundary
+          key={layoutKey}
+          name="side-chat"
+          resetKey={itemKey}
+          fallback={(error, reset) => (
+            <div className="st-pane pointer-events-auto" style={paneStyle(panes.get(layoutKey))}>
+              <SectionErrorCard
+                name="side-chat"
+                error={error}
+                onReset={reset}
+                className="m-0 border-0 bg-transparent"
+                extra={
+                  <Button size="sm" onClick={() => { const cur = client.itemSnapshot(itemKey); if (cur) client.close(cur); }}>
+                    {safeT('common.close', 'Close')}
+                  </Button>
+                }
+              />
+            </div>
+          )}
+        >
+          <SideWindowSlot itemKey={itemKey} layoutKey={layoutKey}
+            client={client} panes={panes} host={host} sent={sent} stage={stage} />
+        </SectionBoundary>
+      );
     })}
   </div>;
-}
+});

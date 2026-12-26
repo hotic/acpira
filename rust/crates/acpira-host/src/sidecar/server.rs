@@ -700,6 +700,8 @@ impl Engine {
         crate::session_manager::hosts::FORK_LATEST_FEATURE.into(),
         // `forkSession` accepts `branch: true` to nest the fork under its root session in the list
         crate::session_manager::hosts::FORK_BRANCH_FEATURE.into(),
+        // `detachBranch` detaches a sub-branch or side chat into an independent top-level session
+        crate::session_manager::hosts::DETACH_BRANCH_FEATURE.into(),
       ],
       safe_mode: rt.plugins.loaded().safe_mode,
     }

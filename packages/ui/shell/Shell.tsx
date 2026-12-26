@@ -13,6 +13,7 @@ import { cn } from '../ui/cn';
 import { agentUpdates } from '../ui/UpdateDot';
 import { DockStack } from '../ui/DockStack';
 import { Chip, IconButton } from '../ui/Button';
+import { safeT, SectionBoundary } from '../ui/SectionBoundary';
 import { Header } from '../chat/Header';
 import { SessionList, projectName } from '../chat/SessionList';
 import { isChatFolder } from '../chat/sessionTree';
@@ -24,14 +25,14 @@ import { Composer } from '../chat/Composer';
 import { ConnectingNotice, Notice, WatchStatus } from '../chat/Notice';
 import { Toast } from '../ui/Toast';
 import { writeClipboardLater } from '../ui/useCopied';
-import { sessionLink } from '@acpira/shared/sessionLinks';
+import { sessionLink, type SessionLocator } from '@acpira/shared/sessionLinks';
 import { sessionLinkBase } from '../chat/sessionLinkBase';
 import { Alert, isShortStop } from '../chat/Alert';
 import { Questions } from '../chat/Questions';
 import { questionDraftKey } from '../chat/questionDraft';
 import { PlanBar } from '../chat/PlanBar';
 import { PlanDocumentContext } from '../chat/PlanDocument';
-import { Queue, type QueueHandlers } from '../chat/Queue';
+import { Queue, useQueueHandlers } from '../chat/Queue';
 import { composerControls } from '@acpira/shared/composerControls';
 import { modelBrand, optionBrand, parseFusionName } from '@acpira/shared/models';
 import { agentsForFolder, launchable, pickFolderAgent } from '@acpira/shared/agentOrder';
@@ -152,6 +153,18 @@ const GraphEntry = memo(function GraphEntry({ helpers, graphOpen, openGraph }: {
   );
 });
 
+function openQuickFile(path: string, filePanelRoot?: string, openToolFile?: (path: string) => void) {
+  if (filePanelRoot) {
+    if (/\.plan\.md$/i.test(path)) {
+      void loadFileViewer().then(m => { m.preferMarkdownPreview(); panel.openFile(filePanelRoot, path); });
+    } else {
+      panel.openFile(filePanelRoot, path);
+    }
+  } else if (openToolFile) {
+    openToolFile(path);
+  }
+}
+
 // Chat and optional session column share one webview. Width determines docking in both host surfaces.
 export const Shell = memo(function Shell(p: ShellProps) {
   const { appearance: a, on } = p;
@@ -225,6 +238,14 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // removed, which left the header without the pinned panel toggle's room
   const dockedInspect = inspectNode !== undefined && dockInspector && p.activeSessionId !== undefined;
   useEffect(() => { if (inspect !== undefined && inspectNode === undefined) setInspect(undefined); }, [inspect, inspectNode]);
+  // Consume each deep-link target once so the user can reopen the subagent overlay freely after the jump finishes
+  const dismissedLinkSeq = useRef<number>(undefined);
+  useEffect(() => {
+    const seq = p.linkTarget?.seq;
+    if (seq === undefined || dismissedLinkSeq.current === seq || p.linkTarget?.sessionId !== p.activeSessionId) return;
+    dismissedLinkSeq.current = seq;
+    setInspect(undefined);
+  }, [p.linkTarget, p.activeSessionId]);
   const onInspect = useCallback((id: string) => setInspect({ sessionId: p.activeSessionId, id }), [p.activeSessionId]);
   // Only this request's completion can offer undo: another engine's list change is not a deletion receipt.
   // Refused deletions show the host's error instead. Refused attachments share this stack.
@@ -324,7 +345,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const alertTurn = !isPluginView && !p.running && p.status === 'ready' && lastTurn?.role === 'agent' && isShortStop(lastTurn) && dismissedAlert !== alertKey ? lastTurn : undefined;
   // The agent's open question card sits above the composer while the turn waits on it; a resolved card stays in the message as the record.
   // A child's open card pins the same slot, tagged with the delegation chain it arrived through
-  const rootQuestion = p.running && lastTurn?.role === 'agent' ? lastTurn.blocks.find((b): b is QuestionBlock => b.type === 'question' && !b.outcome) : undefined;
+  const lastBlocks = lastTurn?.role === 'agent' && Array.isArray(lastTurn.blocks) ? lastTurn.blocks : undefined;
+  const rootQuestion = p.running && lastBlocks ? lastBlocks.find((b): b is QuestionBlock => b?.type === 'question' && !b.outcome) : undefined;
   const childQuestion = p.subagents?.find(n => n.question);
   const question = isPluginView ? undefined : (rootQuestion ?? childQuestion?.question);
   const questionOwner = rootQuestion && lastTurn?.role === 'agent' ? (lastTurn.startedAt ?? lastTurnIndex + 1) : childQuestion?.id;
@@ -332,7 +354,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
     ? questionDraftKey(p.activeSessionId, question.id, questionOwner)
     : undefined;
   // The session waits on the user: a question, or a permission request in the last reply (what plugin pieces hear)
-  const waitingOnUser = !!question || (lastTurn?.role === 'agent' && lastTurn.blocks.some(b => b.type === 'permission'));
+  const waitingOnUser = !!question || !!lastBlocks?.some(b => b?.type === 'permission');
   const questionSubtitle = !rootQuestion && childQuestion
     ? t('subagents.provenance', { path: breadcrumb(childQuestion.id, p.subagents ?? []).map(n => subagentTitle(n, t)).join(' › ') })
     : undefined;
@@ -354,7 +376,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
     [p.agents, p.hostAgents, localFor, offersFor],
   );
   const startAgents = useMemo(() => agentsForCwd(p.cwd), [agentsForCwd, p.cwd]);
-  const side = useSideChat(p, handlers, startAgents, canSend && !isPluginView && !p.remoteAuth);
+  const sessionPanelVisible = position !== 'hidden' && canDock && !(desktop && columnHidden);
+  const side = useSideChat(p, handlers, startAgents, canSend && !isPluginView && !p.remoteAuth, !sessionPanelVisible);
   const currentAgent = launchable(p.agents).some(x => x.id === p.agent.id && x.available !== false) ? p.agent.id : undefined;
   const folderAgent = useCallback((dir?: string): AgentId | undefined => (
     pickFolderAgent(p.agents, p.agent.id, dir ?? p.cwd, p.cwd, p.hostAgents, localFor(dir ?? p.cwd), offersFor(dir ?? p.cwd))
@@ -566,10 +589,18 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const gear = useMemo(() => (desktop && p.onOpenSettings
     ? <AppMenu onOpenSettings={p.onOpenSettings} onOpenExternal={on.openExternal} quick={p.quickSettings} agentUpdate={agentUpdate} />
     : undefined), [desktop, p.onOpenSettings, on.openExternal, p.quickSettings, agentUpdate]);
-  const openSession = useCallback((id: string) => { on.selectSession(id); closeDrawer(); }, [on.selectSession, closeDrawer]);
+  const openSession = useCallback((id: string, locator?: SessionLocator) => { on.selectSession(id, locator); closeDrawer(); }, [on.selectSession, closeDrawer]);
   const forkFromList = useMemo(
-    () => (on.forkSession ? (id: string, agent?: AgentId, branch?: boolean) => { on.forkSession!(id, undefined, agent, branch); closeDrawer(); } : undefined),
-    [on.forkSession, closeDrawer],
+    () => (on.forkSession ? (id: string, agent?: AgentId, branch?: boolean) => {
+      if (branch && id === p.activeSessionId && side.create) side.create(agent ?? p.agent.id);
+      else on.forkSession!(id, undefined, agent, branch);
+      closeDrawer();
+    } : undefined),
+    [on.forkSession, p.activeSessionId, p.agent.id, side.create, closeDrawer],
+  );
+  const floatFromList = useMemo(
+    () => (side.floatSession ? (id: string) => { side.floatSession!(id); closeDrawer(); } : undefined),
+    [side.floatSession, closeDrawer],
   );
   const sessionsPanel = (
     <SessionList
@@ -591,6 +622,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
       onArchive={handlers.archiveSession}
       onUnread={on.setSessionUnread}
       onFork={forkFromList}
+      onDetachBranch={on.detachBranch ? id => on.detachBranch!(id) : undefined}
+      onFloatSideChat={floatFromList}
+      floatingSideIds={side.floatingIds}
       onMove={handlers.moveSession}
       onExport={on.exportSession}
       onCopy={handlers.copySession}
@@ -725,10 +759,19 @@ export const Shell = memo(function Shell(p: ShellProps) {
     localSsh: localSshFolder,
     blobUrl,
   }), [p.activeSessionId, subagentStore, on.observeSubagent, on.unobserveSubagent, onPermission, on.diffSource, on.stopCommand, p.canStopCommands, localSshFolder, blobUrl]);
-  const { sharePayload, setSharePayload, shareSelection, turnActions } = useShellSharing(p, held.turns, isPluginView, startAgents, activeInBranch);
+  const { sharePayload, setSharePayload, shareSelection, copySelectionLink, turnActions } = useShellSharing(
+    p, held.turns, isPluginView, startAgents, activeInBranch, copied, side.create, side.mainTurnStart,
+  );
 
   const openGraph = useCallback(() => setGraphOpen(true), []);
-  const toolbarStart = helpers > 0 && <GraphEntry helpers={helpers} graphOpen={graphOpen} openGraph={openGraph} />;
+  const toolbarStart = useMemo(
+    () => (helpers > 0 ? <GraphEntry helpers={helpers} graphOpen={graphOpen} openGraph={openGraph} /> : false),
+    [helpers, graphOpen, openGraph],
+  );
+  const mainToolbarStart = useMemo(
+    () => (side.entry ? <>{side.entry}{toolbarStart}</> : toolbarStart),
+    [side.entry, toolbarStart],
+  );
 
   const noticeAccounts = useMemo(() => p.accounts?.filter(x => x.agent === p.agent.id), [p.accounts, p.agent.id]);
   const onNoticeNewSession = useCallback(() => on.newSession(folderAgent(cwdRef.current)), [on.newSession, folderAgent]);
@@ -741,16 +784,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
     () => (canUnlock && on.unlockCredentials ? () => on.unlockCredentials?.(p.agent.id) : undefined),
     [canUnlock, on.unlockCredentials, p.agent.id],
   );
-  const queueHandlers = useMemo<QueueHandlers | undefined>(() => {
-    const sid = p.activeSessionId;
-    if (!sid || !on.dequeue || !on.editQueued) return undefined;
-    return {
-      remove: id => on.dequeue!(sid, id),
-      sendNow: on.sendQueued && (id => on.sendQueued!(sid, id)),
-      steer: p.steerQueued && p.running && on.steerQueued ? id => on.steerQueued!(sid, id) : undefined,
-      edit: (id, text, kept, drafts) => on.editQueued!(sid, id, text, kept, drafts),
-    };
-  }, [p.activeSessionId, p.steerQueued, p.running, on.dequeue, on.sendQueued, on.steerQueued, on.editQueued]);
+  const queueHandlers = useQueueHandlers(on, p.activeSessionId, !!p.steerQueued && p.running);
 
   return (
     <DesktopContext.Provider value={desktop}>
@@ -905,6 +939,10 @@ export const Shell = memo(function Shell(p: ShellProps) {
               cwd={p.noProject ? undefined : p.cwd}
               onNewIn={desktop ? newHere : undefined}
               pluginView={p.pluginView}
+              onFloatSideChat={side.floatActive}
+              onForkSideChat={side.create}
+              onFloatSession={side.floatSession}
+              floatingSideIds={side.floatingIds}
             />
             </div>
             <div className="relative flex min-h-0 flex-1 flex-col">
@@ -924,7 +962,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                       onClose={() => setChatFind(undefined)}
                     />
                   )}
-                  <QuoteToolbar root={threadContent} session={p.activeSessionId} onShare={shareSelection} extra={side.extra} />
+                  <QuoteToolbar root={threadContent} session={p.activeSessionId} onShare={shareSelection} onCopyLink={!isPluginView && p.activeSessionId ? copySelectionLink : undefined} extra={side.extra} />
                   <PlanDocumentContext.Provider value={planDoc}>
                     <HistoryContext.Provider value={history}>
                     <HistoryComposerContext.Provider value={history?.editing !== undefined ? composerProps : undefined}>
@@ -938,7 +976,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                           <Thread session={p.activeSessionId} fontSizes={p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`} turns={held.turns} running={held.running} wide={wide} replayKey={p.replayKey} catchingUp={p.catchingUp} blobUrl={blobUrl} contentRef={contentRef} commands={p.commands} summons={summons}
                             subagents={p.subagents} onInspect={onInspect} onFailureAction={failureAction}
                             forkedFrom={p.forkedFrom} agents={p.agents} agentId={p.agent.id}
-                            onPermission={onPermission} searchBridge={searchBridge}
+                            onPermission={onPermission} searchBridge={searchBridge} linkTarget={p.linkTarget} viewActive={viewActive && !overlayInspect}
                             earlier={p.earlier} beforePrepend={p.beforePrepend} onLoadEarlier={viewActive && !overlayInspect ? p.onLoadEarlier : undefined} />
                           </SideSourceContext.Provider>
                           </PromptMarksContext.Provider>
@@ -1019,7 +1057,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                           sidekickLive={false} promptHistory={recalledPrompts} toolbarStart={false} />
                       : p.pluginView?.gate ? <PluginViewGate pluginView={p.pluginView} /> : null)
                     : <Composer resetKey={p.activeSessionId} {...composerProps} draftOnly={draftOnly} draftKey={p.activeSessionId} sessionId={p.activeSessionId} main shareSelection={p.shareEditorSelection}
-                        sidekickLive={sidekickLive} promptHistory={recalledPrompts} toolbarStart={side.entry ? <>{side.entry}{toolbarStart}</> : toolbarStart} />}
+                        sidekickLive={sidekickLive} promptHistory={recalledPrompts} toolbarStart={mainToolbarStart} />}
                 </DockStack>
                 {side.windows}
               </div>
@@ -1030,21 +1068,14 @@ export const Shell = memo(function Shell(p: ShellProps) {
                 {/* Outside the thread's providers: file references in the child's rows open like the thread's own */}
                 <OpenToolFileContext.Provider value={openToolFile}>
                 <PromptMarksContext.Provider value={subagentPromptMarks}>
-                <SubagentInspector
-                  mode="overlay"
-                  node={inspectNode}
-                  transcript={inspectTranscript}
-                  onClose={() => setInspect(undefined)}
-                  onCancel={!watching && inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
-                  onPermission={onPermission}
-                  question={watching ? undefined : inspectNode.question}
-                  questionKey={inspectNode.question && questionDraftKey(p.activeSessionId, inspectNode.question.id, inspectNode.id)}
-                  onAnswer={on.answer ? (blockId, answers, skip, images) => on.answer!(p.activeSessionId!, blockId, answers, skip, images) : undefined}
-                  wide={wide}
-                  blobUrl={blobUrl}
-                  diffSource={fetchSubagentDiffSource}
-                  stopCommand={stopSubagentCommand}
-                />
+                <SectionBoundary name="subagent-inspector" resetKey={inspectNode.id} action={{ label: safeT('common.close', 'Close'), onClick: () => setInspect(undefined) }}>
+                  <SubagentInspector mode="overlay" node={inspectNode} transcript={inspectTranscript} onClose={() => setInspect(undefined)}
+                    onCancel={!watching && inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
+                    onPermission={onPermission} question={watching ? undefined : inspectNode.question}
+                    questionKey={inspectNode.question && questionDraftKey(p.activeSessionId, inspectNode.question.id, inspectNode.id)}
+                    onAnswer={on.answer ? (blockId, answers, skip, images) => on.answer!(p.activeSessionId!, blockId, answers, skip, images) : undefined}
+                    wide={wide} blobUrl={blobUrl} diffSource={fetchSubagentDiffSource} stopCommand={stopSubagentCommand} />
+                </SectionBoundary>
                 </PromptMarksContext.Provider>
                 </OpenToolFileContext.Provider>
               </div>
@@ -1060,30 +1091,25 @@ export const Shell = memo(function Shell(p: ShellProps) {
                 onDrag={dragPane} onCommit={setPreferredPane} onReset={resetPane} onCancel={cancelPane} />
               <OpenToolFileContext.Provider value={openToolFile}>
               <PromptMarksContext.Provider value={subagentPromptMarks}>
-              <SubagentInspector
-                mode="docked"
-                node={inspectNode}
-                transcript={inspectTranscript}
-                onClose={() => setInspect(undefined)}
-                onCancel={!watching && inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
-                onPermission={onPermission}
-                wide={wide}
-                blobUrl={blobUrl}
-                diffSource={fetchSubagentDiffSource}
-                stopCommand={stopSubagentCommand}
-              />
+              <SectionBoundary name="subagent-inspector" resetKey={inspectNode?.id} action={{ label: safeT('common.close', 'Close'), onClick: () => setInspect(undefined) }}>
+                <SubagentInspector mode="docked" node={inspectNode} transcript={inspectTranscript} onClose={() => setInspect(undefined)}
+                  onCancel={!watching && inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
+                  onPermission={onPermission} wide={wide} blobUrl={blobUrl} diffSource={fetchSubagentDiffSource} stopCommand={stopSubagentCommand} />
+              </SectionBoundary>
               </PromptMarksContext.Provider>
               </OpenToolFileContext.Provider>
             </aside>
           )}
           {panelEnabled && (
-            <Suspense fallback={null}>
-              {panelRoot && files
-                ? <LazyFilesLayout sessionId={p.activeSessionId!} root={panelRoot} scmFoldersKey={scmFoldersKey} running={p.running} searchFiles={on.searchFiles} openEditor={openInEditor} bounds={filesBounds}
-                    openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} foot={gear} sessionsShown={!columnHidden} onToggleSessions={toggleSessions} context={contextTab} active={viewActive} />
-                : <LazyToolPanelDock sessionId={p.activeSessionId} cwd={panelRoot} scmFoldersKey={scmFoldersKey} running={p.running} narrow={!canDock} sheet={mainColumn}
-                    searchFiles={on.searchFiles} openEditor={openInEditor} openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} context={contextTab} active={viewActive} />}
-            </Suspense>
+            <SectionBoundary name="tool-panel" resetKey={`${files ? 'files' : 'dock'}:${panelRoot ?? ''}`}>
+              <Suspense fallback={null}>
+                {panelRoot && files
+                  ? <LazyFilesLayout sessionId={p.activeSessionId!} root={panelRoot} scmFoldersKey={scmFoldersKey} running={p.running} searchFiles={on.searchFiles} openEditor={openInEditor} bounds={filesBounds}
+                      openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} foot={gear} sessionsShown={!columnHidden} onToggleSessions={toggleSessions} context={contextTab} active={viewActive} />
+                  : <LazyToolPanelDock sessionId={p.activeSessionId} cwd={panelRoot} scmFoldersKey={scmFoldersKey} running={p.running} narrow={!canDock} sheet={mainColumn}
+                      searchFiles={on.searchFiles} openEditor={openInEditor} openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} context={contextTab} active={viewActive} />}
+              </Suspense>
+            </SectionBoundary>
           )}
           {/* Last, so it stays over the drawer of a narrow window. The files layout's left column is the explorer */}
           {desktop && <MemoTitleRow onBack={titleBack} onForward={titleForward} active={viewActive} column={titleColumn} />}
@@ -1094,14 +1120,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
           </Suspense>
         )}
         {filePreview && (
-          <Lightbox
-            src={filePreview.src}
-            name={filePreview.name}
-            mimeType={filePreview.mimeType}
-            path={filePreview.path}
-            openInEditor={openInEditor ? () => openInEditor(filePreview.path) : undefined}
-            onClose={() => setFilePreview(null)}
-          />
+          <Lightbox src={filePreview.src} name={filePreview.name} mimeType={filePreview.mimeType} path={filePreview.path}
+            openInEditor={openInEditor ? () => openInEditor(filePreview.path) : undefined} onClose={() => setFilePreview(null)} />
         )}
         {sharePayload && (
           <Suspense fallback={null}>
@@ -1117,21 +1137,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
           cwd={p.cwd ?? p.workspace} categories={p.categories} chats={p.chats} initial={lastFind.current}
           search={on.findSessions} onSelect={openSession} onClose={draft => { lastFind.current = draft; setFindOpen(false); }} />}
         {quickOpen && (
-          <QuickOpen
-            searchFiles={on.searchFiles}
-            onOpenFile={path => {
-              if (filePanelRoot) {
-                if (/\.plan\.md$/i.test(path)) {
-                  void loadFileViewer().then(m => { m.preferMarkdownPreview(); panel.openFile(filePanelRoot, path); });
-                } else {
-                  panel.openFile(filePanelRoot, path);
-                }
-              } else if (openToolFile) {
-                openToolFile(path);
-              }
-            }}
-            onClose={() => setQuickOpen(false)}
-          />
+          <QuickOpen searchFiles={on.searchFiles} onOpenFile={path => openQuickFile(path, filePanelRoot, openToolFile)} onClose={() => setQuickOpen(false)} />
         )}
       </DiffSourceContext.Provider>
       </CommandStopContext.Provider>

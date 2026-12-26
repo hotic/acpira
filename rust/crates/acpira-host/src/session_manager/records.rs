@@ -134,6 +134,30 @@ impl SessionManager {
     self.patch_record(id, |r| r.archived = archived.then_some(true)).await
   }
 
+  /// Detach `id` from its parent branch tree or side-chat owner so it stands as an independent top-level session
+  pub async fn detach_branch(&self, id: &str) -> Result<()> {
+    if !is_session_id(id) {
+      return Ok(());
+    }
+    self.detach_side_views_of(id);
+    let hold = self.hold_record(id).await?;
+    if let Some(live) = self.live(id) {
+      if live.detach_branch() {
+        return self.save_now(live, hold).await;
+      }
+      return Ok(());
+    }
+    self
+      .patch_record(id, |r| {
+        if let Some(f) = r.forked_from.as_mut() {
+          f.branch_of = None;
+          f.side_chat = false;
+        }
+        r.pinned = None;
+      })
+      .await
+  }
+
   /// File `id` under `category` (or take it out). A category of another project, or one gone meanwhile, is ignored
   pub async fn set_session_category(&self, id: &str, category: Option<String>) -> Result<()> {
     if !is_session_id(id) {

@@ -34,7 +34,7 @@ impl BusPeer for SessionManager {
         return;
       }
       let r = st.remote.entry(session.to_owned()).or_insert_with(|| Remote {
-        epoch: crate::acp::session::next_view_epoch(),
+        epoch: self.mirror_epoch,
         parts: None,
         msg: None,
       });

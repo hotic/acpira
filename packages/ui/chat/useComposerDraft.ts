@@ -64,6 +64,22 @@ export function writeMainComposer(text: string, replace: boolean, session?: stri
   if (applyAttachments) sink?.update(cur => (replace ? [...attachments!] : [...cur, ...attachments!]));
 }
 
+// Append a single attachment draft to a session's composer (live or off-screen) with caller-supplied dedupe,
+// optionally focusing the main composer when switching straight to that session.
+export function appendSessionDraft(session: string, draft: Draft, isSame?: (a: Draft, b: Draft) => boolean, focus = false) {
+  const target = windows.get(session) ?? (sink?.key === session ? sink : undefined);
+  if (target) {
+    target.update(cur => (isSame && cur.some(x => isSame(x, draft)) ? cur : [...cur, draft]));
+    if (focus) target.focus();
+    return;
+  }
+  const prev = DRAFTS.get(session);
+  const existing = prev?.drafts ?? [];
+  const nextDrafts = isSame && existing.some(x => isSame(x, draft)) ? existing : [...existing, draft];
+  DRAFTS.set(session, { ...prev, text: prev?.text ?? '', drafts: nextDrafts });
+  if (focus) focusMainComposer();
+}
+
 // A draft command's text that came back after its composer went (the user switched sessions): parked as that
 // session's draft, so it is there on the way back
 export function parkDraftText(draftKey: string, text: string) {
@@ -158,4 +174,37 @@ export function moveDraft(from: string, to: string) {
   if (!parked || DRAFTS.has(to)) return;
   DRAFTS.set(to, parked);
   DRAFTS.delete(from);
+}
+
+// Short-lived cross-window handoff (pop out / dock back between same-origin desktop WebviewWindows)
+// so unsent text and staged quote chips survive detaching or re-docking a side chat.
+const HANDOFF_PREFIX = 'acpira:side-draft:';
+const HANDOFF_TTL_MS = 60_000;
+
+export function stashDraft(draftKey: string, clear = true) {
+  const parked = DRAFTS.get(draftKey);
+  if (!parked) return;
+  try {
+    localStorage.setItem(HANDOFF_PREFIX + draftKey, JSON.stringify({ ...parked, ts: Date.now() }));
+  } catch { /* storage unavailable or quota exceeded */ }
+  if (clear) DRAFTS.delete(draftKey);
+}
+
+export function restoreStashedDraft(draftKey: string) {
+  if (DRAFTS.has(draftKey)) return;
+  let raw: string | null = null;
+  try {
+    const key = HANDOFF_PREFIX + draftKey;
+    raw = localStorage.getItem(key);
+    if (raw !== null) localStorage.removeItem(key);
+  } catch { return; }
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ComposerDraft> & { ts?: number };
+    if (typeof parsed.ts === 'number' && Date.now() - parsed.ts > HANDOFF_TTL_MS) return;
+    const text = typeof parsed.text === 'string' ? parsed.text : '';
+    const drafts = Array.isArray(parsed.drafts) ? parsed.drafts : [];
+    const command = parsed.command === 'goal' || parsed.command === 'swarm' ? parsed.command : undefined;
+    if (text || drafts.length || command) DRAFTS.set(draftKey, { text, drafts, command });
+  } catch { /* ignore malformed entry */ }
 }

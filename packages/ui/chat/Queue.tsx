@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowUp, ListEnd, Merge, Pencil, Trash2 } from 'lucide-react';
 import type { Draft, QueuedPrompt, SessionControls } from '@acpira/shared/transcript';
+import type { ShellHandlers } from './shellHandlers';
 import { t } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { Row, RowTarget } from '../ui/Row';
@@ -15,6 +16,18 @@ export interface QueueHandlers {
   // Present while the turn runs on an agent that can steer (and the setting is on): the send button steers instead
   steer?: (id: string) => void;
   edit: (id: string, text: string, retainedAttachments: number[], attachments: Draft[]) => void;
+}
+
+export function useQueueHandlers(on: ShellHandlers, sid: string | undefined, steer: boolean) {
+  return useMemo<QueueHandlers | undefined>(() => {
+    if (!sid || !on.dequeue || !on.editQueued) return undefined;
+    return {
+      remove: id => on.dequeue!(sid, id),
+      sendNow: on.sendQueued && (id => on.sendQueued!(sid, id)),
+      steer: steer && on.steerQueued ? id => on.steerQueued!(sid, id) : undefined,
+      edit: (id, text, kept, drafts) => on.editQueued!(sid, id, text, kept, drafts),
+    };
+  }, [sid, steer, on.dequeue, on.sendQueued, on.steerQueued, on.editQueued]);
 }
 
 // Prompts waiting for the running turn, stacked right above the composer the way Cursor shows them: one row each — queue glyph, the attachments

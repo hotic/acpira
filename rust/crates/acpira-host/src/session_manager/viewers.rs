@@ -68,6 +68,15 @@ pub(super) async fn flush_loop(weak: Weak<SessionManager>) {
 
 impl SessionManager {
   pub fn sessions(&self) -> Vec<SessionSummary> {
+    let mut rows = self.raw_sessions();
+    if rows.iter().any(|s| s.branch_of.is_some()) && rows.iter().any(|s| s.pinned == Some(true)) {
+      super::branch_pins::apply(&mut rows, &self.categories());
+    }
+    sort_index(&mut rows);
+    rows
+  }
+
+  pub(super) fn raw_sessions(&self) -> Vec<SessionSummary> {
     let (index, live, unread, elsewhere, deleting, trash, stalled) = {
       let st = self.state.lock();
       // Run by another engine: its entry as that engine announced it (one owner per session, so ids never collide)
@@ -106,9 +115,9 @@ impl SessionManager {
     for s in index {
       let session = match (live.get(&s.id), elsewhere.as_ref().and_then(|entries| entries.get(&s.id))) {
         (Some(l), _) => {
-          let crate::acp::session::view::ListRow { marks: (state, question), wake_at, completed_at, live } = l.list_row_snapshot();
-          // The index entry is written with the record; the live session knows a turn's end first
-          let s = SessionSummary { question: question.then_some(true), wake_at, completed_at, live, ..s };
+          let crate::acp::session::view::ListRow { pinned, archived, category, branch_of, side_chat_of, marks: (state, question), wake_at, completed_at, live } = l.list_row_snapshot();
+          // A live list edit can precede its index flush, including a second toggle on the same family.
+          let s = SessionSummary { pinned, archived, category, branch_of, side_chat_of, question: question.then_some(true), wake_at, completed_at, live, ..s };
           mark(s, state)
         }
         (None, Some(e)) => mark(e.clone(), e.state),
@@ -143,7 +152,6 @@ impl SessionManager {
     }
     let hosted = self.host_summaries(&merged);
     merged.extend(hosted);
-    sort_index(&mut merged);
     merged
   }
 
@@ -259,7 +267,12 @@ impl SessionManager {
   }
 
   pub fn emit(&self, m: HostMsg) {
+    // Side-chat viewers only subscribe to their own session view; skip global broadcasts
+    // (`Sessions`, `Agents`, `Categories`, etc.) so they never clone payloads they discard.
     for v in self.viewers() {
+      if v.state.lock().is_side {
+        continue;
+      }
       v.emit(m.clone());
     }
   }

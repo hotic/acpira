@@ -10,9 +10,13 @@ import type { ShellProps } from './ShellProps';
 
 const EMPTY_CONTROLS: SessionControls = { modes: [], options: [] };
 
+export type ComposerHandlers = Pick<ShellProps['on'], 'send' | 'stop' | 'permission' | 'searchFiles' | 'setMode' | 'setConfig' | 'compact'>;
 type ComposerInputs = Pick<ShellProps,
-  'on' | 'onOpenSettings' | 'pluginView' | 'runDevice' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'turns' | 'earlier' | 'noProject' | 'cwd' | 'theme'
-  | 'controls' | 'hidden' | 'usage' | 'commands' | 'goalActions' | 'compactAt' | 'steerQueued' | 'personas' | 'modelMemory' | 'modelShapes' | 'sidekickShapes'>;
+  'onOpenSettings' | 'pluginView' | 'runDevice' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'turns' | 'earlier' | 'noProject' | 'cwd' | 'theme'
+  | 'controls' | 'hidden' | 'usage' | 'commands' | 'goalActions' | 'compactAt' | 'steerQueued' | 'personas' | 'modelMemory' | 'modelShapes' | 'sidekickShapes'> & {
+    on: ComposerHandlers;
+    floating?: boolean;
+  };
 
 // The main composer's props: a plugin view's routed composer, else the session's own.
 export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: ComposerProps['onNotice']): ComposerProps {
@@ -72,7 +76,7 @@ export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: 
       if (steerNow) on.send(text, attachments, true);
       else on.send(text, attachments);
     }, onSearchFiles: on.searchFiles, onNotice: notice, onStop: on.stop,
-    onSetMode: on.setMode, onSetConfig: on.setConfig, onCompact: on.compact, onOpenReport: () => panel.openContext(), personas: p.personas, modelMemory: p.modelMemory, modelShapes: p.modelShapes, sidekickShapes: p.sidekickShapes,
+    onSetMode: on.setMode, onSetConfig: on.setConfig, onCompact: on.compact, onOpenReport: p.floating ? undefined : () => panel.openContext(), personas: p.personas, modelMemory: p.modelMemory, modelShapes: p.modelShapes, sidekickShapes: p.sidekickShapes,
     onAddModel: p.onOpenSettings
       ? (agentId?: string) => {
         const id = agentId ?? p.agent.id;
@@ -80,5 +84,5 @@ export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: 
       }
       : undefined,
     canAddModel: p.agent.id === BUILTIN_AGENT_ID,
-  }), [isPluginView, pluginComposer, p.running, stoppable, steering, reviseBlock, reviseChoice, p.activeSessionId, on.permission, p.noProject, p.status, p.runDevice?.state, p.theme, turnCount, isCompacting, p.controls, p.hidden, p.agent.id, p.usage, commands, p.compactAt, p.cwd, on.send, on.searchFiles, notice, on.stop, on.setMode, on.setConfig, on.compact, p.personas, p.onOpenSettings, p.modelMemory, p.modelShapes, p.sidekickShapes]);
+  }), [isPluginView, pluginComposer, p.floating, p.running, stoppable, steering, reviseBlock, reviseChoice, p.activeSessionId, on.permission, p.noProject, p.status, p.runDevice?.state, p.theme, turnCount, isCompacting, p.controls, p.hidden, p.agent.id, p.usage, commands, p.compactAt, p.cwd, on.send, on.searchFiles, notice, on.stop, on.setMode, on.setConfig, on.compact, p.personas, p.onOpenSettings, p.modelMemory, p.modelShapes, p.sidekickShapes]);
 }

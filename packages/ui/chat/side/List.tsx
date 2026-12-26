@@ -1,32 +1,31 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { MessagesSquare, Pencil, Trash2 } from 'lucide-react';
-import { RenameInput } from '../SessionRows';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { Archive, MessagesSquare, Pencil } from 'lucide-react';
+import { BranchDetachIcon } from '../BranchDetachIcon';
+import { RenameInput, SessionRowAction } from '../SessionRows';
 import { AgentMark } from '../AgentMark';
-import { Button, Chip, IconButton } from '../../ui/Button';
+import { Chip } from '../../ui/Button';
 import { imeKey } from '../../ui/ime';
 import { Popover } from '../../ui/Popover';
 import { Row } from '../../ui/Row';
-import { t } from '../../i18n';
+import { t, useLocale } from '../../i18n';
 import type { AgentInfo, SessionSummary } from '@acpira/shared/transcript';
-import { AgentPicker } from './Selection';
 
-type Edit = { id: string; kind: 'rename' | 'delete' };
-
-export function ChatList({ entries, show, rename, remove, suggest, agents, create }: {
-  entries: SessionSummary[];
+export const ChatList = memo(function ChatList({ entries, show, rename, detach, remove, suggest, agents }: {
+  entries: Pick<SessionSummary, 'id' | 'title' | 'agent'>[];
   suggest?: (id: string) => Promise<string | undefined>;
-  agents: AgentInfo[];
-  create: (agent: string) => void;
+  agents: Pick<AgentInfo, 'id' | 'name'>[];
   show: (id: string) => void;
   rename: (id: string, name: string) => void;
+  detach?: (id: string) => void;
   remove: (id: string) => void;
 }) {
+  useLocale();
   const [open, setOpen] = useState(false);
-  const [edit, setEdit] = useState<Edit>();
+  const [editing, setEditing] = useState<string>();
   const list = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (edit?.kind !== 'rename') return;
+    if (!editing) return;
     const field = list.current?.querySelector('input');
     if (!field) return;
     // WebKit can select before React writes the suggested title. Select again once the field is editable.
@@ -35,23 +34,23 @@ export function ChatList({ entries, show, rename, remove, suggest, agents, creat
     });
     observer.observe(field, { attributeFilter: ['readonly'] });
     return () => observer.disconnect();
-  }, [edit]);
+  }, [editing]);
   // Keep focus inside the list when a rename ends.
   function finish(index: number) {
-    setEdit(undefined);
+    setEditing(undefined);
     requestAnimationFrame(() => (list.current?.querySelector<HTMLElement>('[data-branch="' + index + '"]') ??
       list.current?.querySelector<HTMLElement>('[data-branch]') ?? trigger.current)?.focus({ preventScroll: true }));
   }
   return <Popover.Root open={open} onOpenChange={(next, detail) => {
-    if (!next && edit && detail.reason === 'escape-key') {
+    if (!next && editing && detail.reason === 'escape-key') {
       detail.cancel();
-      finish(entries.findIndex(e => e.id === edit.id));
+      finish(entries.findIndex(e => e.id === editing));
       return;
     }
     if (!next) {
       // Commit the field on blur before the popup unmounts.
       list.current?.querySelector('input')?.blur();
-      setEdit(undefined);
+      setEditing(undefined);
     }
     setOpen(next);
   }}>
@@ -69,44 +68,41 @@ export function ChatList({ entries, show, rename, remove, suggest, agents, creat
             items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
           }}>
           {entries.map(({ id, title: label, agent }, i) => {
-            const mode = edit?.id === id ? edit.kind : undefined;
-            return <Row key={id} className="st-history-row" data-edit={mode}
-              trailing={mode === 'delete' ? <>
-                <Button size="sm" onClick={() => finish(i)}>{t('common.cancel')}</Button>
-                <Button size="sm" tone="danger" data-action="confirm-delete" onClick={() => {
-                  if (entries.length === 1) setOpen(false);
-                  remove(id);
-                  finish(Math.min(i, entries.length - 2));
-                }}>{t('common.delete')}</Button>
-              </> : mode === 'rename' ? undefined : <>
-                <IconButton size="sm" data-action="rename" title={t('common.rename')} aria-label={t('common.rename') + ' · ' + label} onClick={() => {
-                  setEdit({ id, kind: 'rename' });
-                }}><Pencil /></IconButton>
-                <IconButton size="sm" data-action="delete" title={t('common.delete')} aria-label={t('common.delete') + ' · ' + label}
-                  onClick={() => setEdit({ id, kind: 'delete' })}><Trash2 /></IconButton>
+            const renaming = editing === id;
+            return <Row key={id} className="st-history-row" data-edit={renaming || undefined}
+              trailing={renaming ? undefined : <>
+                <SessionRowAction icon={Pencil} action="rename" title={t('common.rename')} label={t('common.rename') + ' · ' + label}
+                  onClick={() => setEditing(id)} />
+                {detach && (
+                  <SessionRowAction icon={BranchDetachIcon} action="detach" title={t('session.detachBranch')} label={t('session.detachBranch') + ' · ' + label}
+                    onClick={() => { setEditing(undefined); setOpen(false); detach(id); }} />
+                )}
+                <SessionRowAction icon={Archive} action="delete" title={t('common.delete')} label={t('common.delete') + ' · ' + label}
+                  onClick={() => {
+                    if (entries.length === 1) setOpen(false);
+                    else finish(Math.min(i, entries.length - 2));
+                    remove(id);
+                  }} />
               </>}>
-              {mode === 'delete'
-                ? <span className="flex min-w-0 items-center whitespace-nowrap pl-2 text-fg-1" title={label}><span className="truncate">{t('sideChat.delete', { title: label })}</span></span>
-                : <div className="flex min-w-0 flex-1 items-center gap-2 pl-2">
-                  <AgentMark id={agent} name={agents.find(a => a.id === agent)?.name ?? agent} className="size-icon shrink-0 text-fg-1" />
-                  {mode === 'rename' ? <RenameInput initial={label} label={t('sideChat.title')}
-                    onSuggest={suggest ? () => suggest(id) : undefined}
-                    onDone={value => {
-                      const title = value.trim();
-                      if (title && title !== label) rename(id, title);
-                      if (document.activeElement === list.current?.querySelector('input')) finish(i);
-                      else setEdit(current => current?.id === id ? undefined : current);
-                    }} /> :
-                  <button type="button" className="st-open-chat min-w-0 flex-1 truncate text-left text-fg-1 outline-none"
-                    data-branch={i} title={label} onClick={() => { setEdit(undefined); setOpen(false); show(id); }}>
-                    {label}
-                  </button>}
-                </div>}
+              <div className="flex min-w-0 flex-1 items-center gap-2 pl-2">
+                <AgentMark id={agent} name={agents.find(a => a.id === agent)?.name ?? agent} className="size-icon shrink-0 text-fg-1" />
+                {renaming ? <RenameInput initial={label} label={t('sideChat.title')}
+                  onSuggest={suggest ? () => suggest(id) : undefined}
+                  onDone={value => {
+                    const title = value.trim();
+                    if (title && title !== label) rename(id, title);
+                    if (document.activeElement === list.current?.querySelector('input')) finish(i);
+                    else setEditing(current => current === id ? undefined : current);
+                  }} /> :
+                <button type="button" className="st-open-chat min-w-0 flex-1 truncate text-left text-fg-1 outline-none"
+                  data-branch={i} title={label} onClick={() => { setEditing(undefined); setOpen(false); show(id); }}>
+                  {label}
+                </button>}
+              </div>
             </Row>;
           })}
-          <AgentPicker agents={agents} onPick={agent => { setOpen(false); create(agent); }} />
         </div>
       </Popover.Popup>
     </Popover.Positioner></Popover.Portal>
   </Popover.Root>;
-}
+});

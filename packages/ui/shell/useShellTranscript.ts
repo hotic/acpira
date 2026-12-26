@@ -17,17 +17,19 @@ interface TurnExtras {
 const turnExtrasCache = new WeakMap<AgentTurn, TurnExtras>();
 
 function turnExtras(turn: AgentTurn): TurnExtras {
+  const blocks = Array.isArray(turn.blocks) ? turn.blocks : [];
   const cached = turnExtrasCache.get(turn);
-  if (cached && cached.blocks === turn.blocks && cached.length === turn.blocks.length) return cached;
+  if (cached && cached.blocks === blocks && cached.length === blocks.length) return cached;
   const permissions: PermissionBlock[] = [];
   const plans: PlanDocumentBlock[] = [];
   const steers: string[] = [];
-  for (const b of turn.blocks) {
+  for (const b of blocks) {
+    if (!b) continue;
     if (b.type === 'permission') permissions.push(b);
     else if (b.type === 'plan_document') plans.push(b);
-    else if (b.type === 'steer' && b.text.trim()) steers.push(b.text);
+    else if (b.type === 'steer' && typeof b.text === 'string' && b.text.trim()) steers.push(b.text);
   }
-  const entry: TurnExtras = { blocks: turn.blocks, length: turn.blocks.length, permissions, plans, steers };
+  const entry: TurnExtras = { blocks, length: blocks.length, permissions, plans, steers };
   turnExtrasCache.set(turn, entry);
   return entry;
 }
@@ -41,15 +43,16 @@ export function useShellTranscript(p: TranscriptProps) {
   const recalledPrompts = useStableList(useMemo(() => {
     const entries: string[] = [];
     for (const turn of p.turns) {
+      if (!turn) continue;
       if (turn.role === 'user') {
-        if (!turn.auto && !turn.planId && turn.text.trim()) entries.push(turn.text);
-      } else {
+        if (!turn.auto && !turn.planId && typeof turn.text === 'string' && turn.text.trim()) entries.push(turn.text);
+      } else if (turn.role === 'agent') {
         const { steers } = turnExtras(turn);
         for (let i = 0; i < steers.length; i++) entries.push(steers[i]!);
       }
     }
     if (p.queued) {
-      for (const prompt of p.queued) if (prompt.text.trim()) entries.push(prompt.text);
+      for (const prompt of p.queued) if (typeof prompt?.text === 'string' && prompt.text.trim()) entries.push(prompt.text);
     }
     return entries;
   }, [p.turns, p.queued]));
@@ -58,7 +61,7 @@ export function useShellTranscript(p: TranscriptProps) {
   const permissions = useStableList(useMemo(() => {
     const out: PermissionBlock[] = [];
     for (const turn of p.turns) {
-      if (turn.role !== 'agent') continue;
+      if (!turn || turn.role !== 'agent') continue;
       const list = turnExtras(turn).permissions;
       for (let i = 0; i < list.length; i++) out.push(list[i]!);
     }
@@ -67,7 +70,7 @@ export function useShellTranscript(p: TranscriptProps) {
   const plans = useStableList(useMemo(() => {
     const out: PlanDocumentBlock[] = [];
     for (const turn of p.turns) {
-      if (turn.role !== 'agent') continue;
+      if (!turn || turn.role !== 'agent') continue;
       const list = turnExtras(turn).plans;
       for (let i = 0; i < list.length; i++) out.push(list[i]!);
     }

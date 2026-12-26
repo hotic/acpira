@@ -1,6 +1,6 @@
 import { memo, useState, type ReactElement, type ReactNode } from 'react';
-import { Ellipsis, History, Laptop, LockKeyhole, LogIn, PanelLeft, PanelRight, Plus, Server, Settings2, UserRound } from 'lucide-react';
-import type { AccountInfo, AgentInfo, SessionCategories, SessionSummary, SessionView } from '@acpira/shared/transcript';
+import { Ellipsis, History, Laptop, LockKeyhole, LogIn, PanelLeft, PanelRight, PictureInPicture2, Plus, Server, Settings2, UserRound } from 'lucide-react';
+import type { AccountInfo, AgentId, AgentInfo, SessionCategories, SessionSummary, SessionView } from '@acpira/shared/transcript';
 import type { PluginSessionView } from '@acpira/shared/plugins';
 import type { NativeSessionsState } from '@acpira/shared/protocol';
 import type { SessionScope } from '@acpira/shared/settings';
@@ -53,7 +53,7 @@ export interface HeaderProps {
   sessionScope?: SessionScope;
   // The import popover's current listing, handed on to the session list
   nativeSessions?: NativeSessionsState;
-  on: Pick<ShellHandlers, 'selectSession' | 'newSession' | 'renameSession' | 'suggestSessionTitle' | 'deleteSession' | 'pinSession' | 'archiveSession' | 'setSessionUnread' | 'forkSession' | 'moveSession' | 'exportSession' | 'copySession' | 'openInEditor' | 'selectAccount' | 'addAccount' | 'removeAccount' | 'refreshQuota' | 'unlockCredentials' | 'listNativeSessions' | 'importNativeSession' | 'searchSessions' | 'setSessionCategory' | 'categoryOp' | 'markAllRead' | 'takeOverLocal'>;
+  on: Pick<ShellHandlers, 'selectSession' | 'newSession' | 'renameSession' | 'suggestSessionTitle' | 'deleteSession' | 'pinSession' | 'archiveSession' | 'setSessionUnread' | 'forkSession' | 'detachBranch' | 'moveSession' | 'exportSession' | 'copySession' | 'openInEditor' | 'selectAccount' | 'addAccount' | 'removeAccount' | 'refreshQuota' | 'unlockCredentials' | 'listNativeSessions' | 'importNativeSession' | 'searchSessions' | 'setSessionCategory' | 'categoryOp' | 'markAllRead' | 'takeOverLocal'>;
   onToggleDrawer?: () => void;
   drawerOpen?: boolean;
   sessionPanel?: 'hidden' | 'left' | 'right';
@@ -78,6 +78,13 @@ export interface HeaderProps {
   narrow?: boolean;
   // Metadata of a plugin-hosted virtual view (`plugin:<plugin>:<id>`): adds lead / subtitle and hides local session controls
   pluginView?: PluginSessionView;
+  // Active session is a child branch / side chat with a live parent: offers one-click conversion back to a floating side window
+  onFloatSideChat?: () => void;
+  // Open a new side chat over the active session from the header "…" Fork -> Side chat menu
+  onForkSideChat?: (agent: AgentId) => void;
+  // History popover session list: float any branch row or show which children are currently open in floating panes
+  onFloatSession?: (id: string) => void;
+  floatingSideIds?: ReadonlySet<string>;
   // Folder-aware agent resolver handed to the history popover's SessionList so SSH fork menus match Header
   forkAgentsFor?: (cwd: string) => AgentInfo[];
 }
@@ -86,7 +93,7 @@ export interface HeaderProps {
 // A narrow session panel gets a drawer toggle; collapsed navigation uses the history popover.
 // The person icon is the account layer's home (login state, switching, adding) for the current agent only; agents without accounts have no person icon.
 // The plus menu lists the enabled agents in the configured order (acpira.agentOrder / acpira.disabledAgents)
-export const Header = memo(function Header({ title, sessions, activeSession, activeInBranch, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, runDevice, canTakeOverLocal, canFork, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView, forkAgentsFor }: HeaderProps) {
+export const Header = memo(function Header({ title, sessions, activeSession, activeInBranch, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, runDevice, canTakeOverLocal, canFork, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView, onFloatSideChat, onForkSideChat, onFloatSession, floatingSideIds, forkAgentsFor }: HeaderProps) {
   useLocale();
   const desktop = useDesktop();
   const narrowDesk = desktop && !!narrow;
@@ -272,7 +279,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, act
           <Popover.Portal><Popover.Positioner side="bottom" align="end" width="xl"><Popover.Popup initialFocus={interaction => interaction === 'keyboard'}>
             <SessionList sessions={sessions} agents={agents} forkAgentsFor={forkAgentsFor} activeId={activeSessionId} workspace={workspace} scope={sessionScope}
               onSelect={id => { on.selectSession(id); setHistoryOpen(false); }}
-              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onFork={on.forkSession ? (id, a, b) => { on.forkSession!(id, undefined, a, b); setHistoryOpen(false); } : undefined} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession} onTakeOverLocal={on.takeOverLocal}
+              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onFork={on.forkSession ? (id, a, b) => { if (b && id === activeSessionId && onForkSideChat) onForkSideChat(a ?? agent.id); else on.forkSession!(id, undefined, a, b); setHistoryOpen(false); } : undefined} onDetachBranch={on.detachBranch ? id => on.detachBranch!(id) : undefined} onFloatSideChat={onFloatSession ? id => { onFloatSession(id); setHistoryOpen(false); } : undefined} floatingSideIds={floatingSideIds} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession} onTakeOverLocal={on.takeOverLocal}
               activeAgent={agent.id} nativeSessions={nativeSessions} onListNative={on.listNativeSessions} onImportNative={on.importNativeSession}
               onSearch={on.searchSessions}
               categories={categories} onFile={on.setSessionCategory} onCategoryOp={on.categoryOp} onMarkAllRead={on.markAllRead}
@@ -280,6 +287,11 @@ export const Header = memo(function Header({ title, sessions, activeSession, act
           </Popover.Popup></Popover.Positioner></Popover.Portal>
         </Popover.Root>}
         {!pluginView && ((nativeAccounts && !narrowDesk) || (!nativeAccounts && pluginAccounts)) && accountButton}
+        {!pluginView && activeSessionId && onFloatSideChat && (
+          <IconButton data-part="header-float-side" title={t('sideChat.openFloating')} aria-label={t('sideChat.openFloating')} onClick={onFloatSideChat}>
+            <PictureInPicture2 strokeWidth={1.5} />
+          </IconButton>
+        )}
         {/* The active session's "…" menu: omitted for hosted plugin views, which have no local session record */}
         {!pluginView && activeSessionId && (
           <SessionMenu
@@ -291,9 +303,13 @@ export const Header = memo(function Header({ title, sessions, activeSession, act
             onTakeOverLocal={takeOverHere}
             onPin={() => on.pinSession(activeSessionId, !(activeSummary?.pinned))}
             onUnread={on.setSessionUnread ? unread => on.setSessionUnread!(activeSessionId, unread) : undefined}
-            onFork={canFork && on.forkSession ? (a, b) => on.forkSession!(activeSessionId, undefined, a, b) : undefined}
+            onFork={canFork && (on.forkSession || onForkSideChat) ? (a, b) => {
+              if (b && onForkSideChat) onForkSideChat(a ?? activeSummary?.agent ?? agent.id);
+              else on.forkSession?.(activeSessionId, undefined, a, b);
+            } : undefined}
             forkTargets={canFork && on.forkSession ? () => forkTargets(agents, activeSummary?.agent ?? agent.id) : undefined}
             inBranch={activeInBranch ?? hasLiveBranchRoot(activeSummary, sessions, folder => projectOfMeta(categories?.projectMeta, folder))}
+            onDetachBranch={on.detachBranch ? () => on.detachBranch!(activeSessionId) : undefined}
             onArchive={on.archiveSession ? archived => on.archiveSession!(activeSessionId, archived) : undefined}
             onExport={on.exportSession ? format => on.exportSession!(activeSessionId, format) : undefined}
             onCopy={on.copySession ? what => on.copySession!(activeSessionId, what) : undefined}

@@ -19,6 +19,12 @@ export function sessionAccess(view?: Pick<SessionView, 'status' | 'standbyCopy' 
 // every view it may patch against is still here. Fewer would cost a resync round trip and a whole view
 export const VIEW_CACHE_ENTRIES = 12;
 
+// A reply can have grown while the reader was away, even in a session left idle.
+export function mayHaveGrown(kept: SessionView, summary?: SessionSummary): boolean {
+  return kept.running || summary?.state === 'working' || summary?.state === 'waiting'
+    || summary?.state === 'unread' || !!summary?.unread;
+}
+
 // What the page shows plus the last view of each recent session. Switching back to a kept session arrives as a patch
 // against the kept view (only what changed since), not as the whole transcript again: over Remote-SSH a long session's
 // view took seconds to cross, and every switch paid it.
@@ -30,8 +36,11 @@ export const VIEW_CACHE_ENTRIES = 12;
 export class SessionViews {
   // Least recently shown first; the view on screen is in here too
   private views = new Map<string, SessionView>();
-  // The session the user just switched away from optimistically, until the host's reply for the target session lands
-  private leaving: string | undefined;
+  // More than one switch can be in flight. Keep updating those bases without undoing the latest click.
+  private leaving = new Set<string>();
+  // Uncached picks superseded before their whole view landed; unlike `leaving`, ordinary streaming patches on the
+  // current session must not clear these, or a late response for the abandoned pick would hijack the screen.
+  private abandoned = new Set<string>();
   // The kept session put on screen by `select`, until the host's first reply for it lands. That reply carries what
   // happened while the reader was away, which the thread shows in place instead of playing it as live output
   catchingUp: string | undefined;
@@ -41,24 +50,27 @@ export class SessionViews {
   init(active: SessionView | undefined): SessionView | undefined {
     const cur = this.current;
     this.views.clear();
-    this.leaving = undefined;
+    this.deselect();
+    return active ? this.show(adopt(cur, active)) : undefined;
+  }
+
+  deselect(): void {
+    this.leaving.clear();
+    this.abandoned.clear();
     this.catchingUp = undefined;
     this.current = undefined;
-    return active ? this.show(adopt(cur, active)) : undefined;
   }
 
   // Optimistically switch to a kept session on click so the UI updates at once without waiting on the IPC round trip;
   // the host's patch (or whole view) that follows updates it in place, keeping unchanged references.
-  select(id: string, summary?: SessionSummary): SessionView | undefined {
+  select(id: string): SessionView | undefined {
+    this.abandoned.delete(id);
     if (this.current?.id === id) return this.current;
     // A rapid switch back can pick the session whose last in-flight patch we were ignoring. Its next patch is wanted.
-    if (id === this.leaving) this.leaving = undefined;
+    this.leaving.delete(id);
     const kept = this.views.get(id);
-    // A partial reply is a patch base, not a preview: laying out its shorter tail first puts the prompt further down
-    // the screen until the catch-up lands. The list can also report a new turn in a session left idle.
-    if (!kept || kept.running || summary?.state === 'working' || summary?.state === 'waiting'
-      || summary?.state === 'unread' || summary?.unread) return undefined;
-    this.leaving = this.current?.id;
+    if (!kept) return undefined;
+    if (this.current) this.leaving.add(this.current.id);
     this.catchingUp = id;
     this.current = kept;
     return kept;
@@ -66,7 +78,15 @@ export class SessionViews {
 
   // A whole view, taken whatever its rev: the kept copy (on screen after an optimistic `select`, too) must not win on rev
   whole(next: SessionView): SessionView {
-    this.leaving = undefined;
+    if (this.current && this.abandoned.has(next.id)) {
+      this.views.set(next.id, adopt(this.views.get(next.id), next));
+      return this.current;
+    }
+    if (this.current && this.leaving.has(next.id)) {
+      this.views.set(next.id, adopt(this.views.get(next.id), next));
+      return this.current;
+    }
+    this.leaving.clear();
     this.catchingUp = undefined;
     return this.show(adopt(this.current, next));
   }
@@ -74,22 +94,55 @@ export class SessionViews {
   // The view to show, 'stale' for a patch older than the view on screen, or undefined when the page does not hold the view
   // the patch was computed against (the caller asks for the whole view; the kept copy is dropped as unknown)
   patch(p: SessionPatch): SessionView | 'stale' | undefined {
-    if (this.leaving && p.id === this.leaving && this.current?.id !== p.id) {
+    if (this.leaving.has(p.id) || this.abandoned.has(p.id)) {
       const base = this.views.get(p.id);
       const updated = applySessionPatch(base, p);
       if (updated && base) this.views.set(p.id, reusePatch(base, updated, p));
       else this.views.delete(p.id);
       return 'stale';
     }
-    this.leaving = undefined;
-    if (p.id === this.catchingUp) this.catchingUp = undefined;
     const cur = this.current;
     const onScreen = cur?.id === p.id;
     const next = applySessionPatch(onScreen ? cur : this.views.get(p.id), p);
-    if (next) return this.show(onScreen ? reusePatch(cur, next, p) : next);
+    if (next) {
+      this.leaving.clear();
+      this.catchingUp = undefined;
+      return this.show(onScreen ? reusePatch(cur, next, p) : next);
+    }
     if (onScreen && cur.rev != null && cur.rev >= (p.view.rev ?? 0)) return 'stale';
     this.views.delete(p.id);
     return undefined;
+  }
+
+  // A refused pick has no confirming view. Restore the last accepted session, including any late patches.
+  unavailable(id: string): SessionView | undefined {
+    if (this.catchingUp !== id) return this.current;
+    this.views.delete(id);
+    const previous = [...this.leaving].at(-1);
+    this.deselect();
+    this.current = previous ? this.views.get(previous) : undefined;
+    return this.current;
+  }
+
+  // Mark an abandoned in-flight selection so a late whole view caches silently without hijacking the screen,
+  // even if ordinary streaming patches arrive on the current session in between.
+  leave(id: string): void {
+    if (id && id !== this.current?.id) this.abandoned.add(id);
+  }
+
+  // Drop an uncommitted preview pick when a newer click targets an uncached session: keep the abandoned pick in
+  // `leaving` so its in-flight reply updates the cache silently without flashing on screen or clearing `pending`.
+  abandon(shownId: string | undefined): void {
+    if (!this.catchingUp) return;
+    const abandoned = this.current?.id;
+    if (abandoned && abandoned !== shownId) this.leaving.add(abandoned);
+    this.catchingUp = undefined;
+    if (shownId !== undefined) {
+      this.leaving.delete(shownId);
+      this.current = this.views.get(shownId);
+    } else {
+      this.current = undefined;
+    }
   }
 
   // A chunk grows the held view in place, even if the reader switched away while it was in flight.
@@ -110,7 +163,7 @@ export class SessionViews {
     for (const id of ids) {
       if (id === this.current?.id) continue;
       this.views.delete(id);
-      if (id === this.leaving) this.leaving = undefined;
+      this.leaving.delete(id);
     }
   }
 
@@ -158,12 +211,12 @@ export class EarlierRequests {
 
 // The host's whole view in place of what the page holds: unchanged subtrees of the same session keep their references
 // (memoized turns skip re-rendering), with no rev check (see the class comment)
-function adopt(current: SessionView | undefined, next: SessionView): SessionView {
+export function adopt(current: SessionView | undefined, next: SessionView): SessionView {
   return current?.id === next.id ? reuse(current, next) : next;
 }
 
 // applySessionPatch already copied the kept prefixes by reference. Compare only the incoming tails and metadata.
-function reusePatch(base: SessionView, next: SessionView, patch: SessionPatch): SessionView {
+export function reusePatch(base: SessionView, next: SessionView, patch: SessionPatch): SessionView {
   if (base.id !== next.id) return next;
   if (next.rev != null && base.rev != null && next.rev <= base.rev) return base;
   const turns = next.turns;

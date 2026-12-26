@@ -64,7 +64,7 @@ fn turn_target(m: &WebviewMsg) -> Option<Option<&str>> {
 pub(super) fn list_edit_target(m: &WebviewMsg) -> Option<&str> {
   use WebviewMsg as W;
   match m {
-    W::RenameSession { id, .. } | W::PinSession { id, .. } | W::ArchiveSession { id, .. } | W::SetSessionCategory { id, .. } => Some(id),
+    W::RenameSession { id, .. } | W::PinSession { id, .. } | W::ArchiveSession { id, .. } | W::SetSessionCategory { id, .. } | W::DetachBranch { id, .. } => Some(id),
     _ => None,
   }
 }
@@ -208,6 +208,7 @@ impl SessionManager {
         | WebviewMsg::NewSession { .. }
         | WebviewMsg::DeleteSession { .. }
         | WebviewMsg::ForkSession { .. }
+        | WebviewMsg::DetachBranch { select: Some(true), .. }
         | WebviewMsg::TakeOverSession { .. }
     );
     // A stale picker (including an older SSH client) must not start an agent switched off on this machine.
@@ -218,11 +219,16 @@ impl SessionManager {
       let reg = self.registry();
       let name = reg.try_get(id).map_or(id.as_str(), |d| d.name.as_str());
       Err(anyhow!("{name}: {}", t("settings.mcp.disabled")))
-    } else {
-      match self.host_action(v, &m).await {
-        Some(r) => r,
-        None => self.dispatch(v, m).await,
+    } else if let WebviewMsg::PinSession { id, pinned } = m {
+      let ids = super::branch_pins::targets(&self.raw_sessions(), &self.categories(), &id, pinned);
+      let mut result = Ok(());
+      for id in ids {
+        result = self.route_action(v, WebviewMsg::PinSession { id, pinned }).await;
+        if result.is_err() { break; }
       }
+      result
+    } else {
+      self.route_action(v, m).await
     };
     // A viewer that moved off a host session lets its view there go
     if moves {
@@ -235,6 +241,13 @@ impl SessionManager {
         v.emit(HostMsg::DeleteSessionResult { request_id, undo: false, error: Some(text.clone()) });
       }
       (self.deps.toast)("error", &text);
+    }
+  }
+
+  async fn route_action(self: &Arc<Self>, v: &Arc<Viewer>, m: WebviewMsg) -> Result<()> {
+    match self.host_action(v, &m).await {
+      Some(r) => r,
+      None => self.dispatch(v, m).await,
     }
   }
 
@@ -338,9 +351,17 @@ impl SessionManager {
       && !self.state.lock().copies.contains(id)
       && self.bus.connected()
       && (self.mirror_of(id).is_some() || self.leases.held_elsewhere(id))
-      && self.forward(id, &m, &v.sent_from()).await.is_ok()
     {
-      return Ok(());
+      let forwarded = match &m {
+        W::DetachBranch { id, select: Some(true) } => W::DetachBranch { id: id.clone(), select: None },
+        _ => m.clone(),
+      };
+      if self.forward(id, &forwarded, &v.sent_from()).await.is_ok() {
+        if let W::DetachBranch { id, select: Some(true) } = &m {
+          self.select_session_for(v, id).await;
+        }
+        return Ok(());
+      }
     }
     let valid = |id: &str| is_session_id(id);
     if let Some(id) = turn_target(&m) {
@@ -493,6 +514,12 @@ impl SessionManager {
         }
       }
       W::ForkSession { session_id, turn_index, agent, branch } => self.fork_session(v, &session_id, turn_index, agent, branch.unwrap_or(false)).await?,
+      W::DetachBranch { id, select } => {
+        self.detach_branch(&id).await?;
+        if select == Some(true) {
+          self.select_session_for(v, &id).await;
+        }
+      }
       W::ObserveSubagent { session_id, subagent_id } => {
         if let Some(s) = self.live(&session_id) {
           // A restored Claude workflow agent without a process reads its sidechain log once (`workflow_logs.rs`)
@@ -594,6 +621,7 @@ impl SessionManager {
       W::AddAccountKey { agent, key } => self.add_account_key(v, &agent, &key).await?,
       W::RemoveAccount { id, .. } => {
         if let Some(a) = &self.deps.accounts {
+          let agent = a.get(&id).map(|acc| acc.agent);
           let was_plugin = crate::accounts::plugin_accounts::split_id(&id).is_some();
           a.remove(&id).await?;
           // Plugin removals already wake their live sessions via `on_rotated`; saved account removals migrate idle
@@ -608,6 +636,9 @@ impl SessionManager {
                 s.adapter_updated();
               }
             }
+          }
+          if let Some(agent) = agent {
+            self.notify_account_catalog(&agent);
           }
         }
         self.pool.invalidate(None);
@@ -627,15 +658,18 @@ impl SessionManager {
                 // A renewed plan can add models without changing the login. Follow a successful manual
                 // quota read with a fresh ACP probe, respecting the same cooldown and account binding.
                 let account = match session_id.as_deref() {
-                  Some(id) => self.live(id).filter(|s| s.agent == ag1 && s.vendor == Vendor::Antigravity).and_then(|s| s.account_id()),
-                  None if Vendor::of(&ag1) == Vendor::Antigravity => self.default_account(&ag1),
+                  Some(id) => self.live(id).filter(|s| s.agent == ag1 && s.vendor.account_catalog()).and_then(|s| s.account_id()),
+                  None if Vendor::of(&ag1).account_catalog() => self.default_account(&ag1),
                   None => None,
                 };
                 let fetched = || a.get(account.as_deref()?).filter(|a| a.quota_issue.is_none())?.quota.map(|q| q.fetched_at);
                 let before = fetched();
                 a.refresh_quotas_manual(Some(&ag1)).await;
                 if fetched().is_some_and(|at| Some(at) != before) {
-                  self.probe_controls_for(&ag1, account).await;
+                  self.probe_controls_for(&ag1, account.clone()).await;
+                  if account == self.default_account(&ag1) {
+                    self.notify_account_catalog(&ag1);
+                  }
                 }
               } else {
                 a.refresh_quotas(Some(&ag1), false).await;

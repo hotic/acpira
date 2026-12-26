@@ -85,32 +85,28 @@ export interface SessionListProps {
   onArchive?: (id: string, archived: boolean) => void;
   onUnread?: (id: string, unread: boolean) => void;
   onFork?: (id: string, agent?: AgentId, branch?: boolean) => void;
-  // Re-home a session: into this window's workspace (no target: the "move here" action) or, dragged onto another project's
-  // group under "all", into that project (and its category when dropped on one)
+  onDetachBranch?: (id: string) => void;
+  onFloatSideChat?: (id: string) => void;
+  floatingSideIds?: ReadonlySet<string>;
+  // Re-home a session into this window's workspace (no target) or another project / category
   onMove?: (id: string, to?: MoveTarget) => void;
   // Writes the session as Markdown or JSON under exports/ (absent only where the host does not offer it)
   onExport?: (id: string, format: ExportFormat) => void;
   onCopy?: (id: string, what: SessionCopyKind) => void;
-  // Take over a host-run SSH session onto this computer with the same id
   onTakeOverLocal?: (id: string) => void;
-  // Searches the saved conversations too; content hits join the title matches with a snippet under their title
+  // Searches saved conversations too; content hits join title matches with a snippet under their title
   onSearch?: (query: string) => Promise<SessionHit[]>;
   onOpenSearch?: () => void;
-  // User categories (shared by every window through the host). With onFile + onCategoryOp the list shows them, files
-  // sessions by drag or the row menu, and offers "new category"; without them it is the plain pinned + flat list
+  // User categories (shared across windows): with onFile + onCategoryOp the list shows categories and drag-filing
   categories?: SessionCategories;
   onFile?: (id: string, category: string | null) => void;
-  // `file`: with a create, the session to file under the new category in the same step
   onCategoryOp?: (op: CategoryOp, file?: string) => void;
-  // "New session in this category" (desktop offers it on every project's categories; IDE shells only on the window's own)
+  // "New session in this category" (desktop: every project's categories; IDE shells: only the window's own)
   onNewInCategory?: (category: string, cwd?: string) => void;
-  // The docked column's navigation layout (Codex / Claude desktop style): new session and search as rows on top, then
-  // quiet section labels (pinned, projects / sessions) carrying import, the filter and "new category"
+  // The docked column's navigation layout: new session and search rows on top, then quiet section labels
   nav?: boolean;
-  // The nav layout's "new session" row: picks the agent from the same menu as the header's plus
   onNew?: (agent: AgentId) => void;
-  // Desktop: "new session" (the column's row, a project's pen) opens the start page at once, in that project when given;
-  // the agent is picked there
+  // Desktop: "new session" opens the start page at once in that project (the agent is picked there)
   onNewIn?: (cwd?: string) => void;
   // Desktop: the Projects label's folder button, the system folder dialog (the folder picked joins the list's end)
   onAddProject?: () => void;
@@ -178,6 +174,9 @@ function useReused<T>(value: T): T {
   return kept.current;
 }
 
+const resolveRowIndent = (flat: boolean, chat: boolean, pinnedHere: boolean, grouped: boolean, inCategory: boolean): RowIndent | undefined =>
+  (flat || chat || pinnedHere ? undefined : grouped ? (inCategory ? 'nested' : 'project') : (inCategory ? 'category' : undefined));
+
 // A function of a string, computed once per argument: callers asking for the same key get the same object back
 function perKey<T>(compute: (key: string) => T): (key: string) => T {
   const cache = new Map<string, T>();
@@ -200,7 +199,7 @@ function perKey<T>(compute: (key: string) => T): (key: string) => T {
 // (FlipRows). The desktop app (DesktopContext) lists its registered projects in their own order, each open project
 // showing its latest loose sessions (the rest behind one row) followed by its categories.
 // Deletion applies immediately, undo lives on the Toast at the shell's bottom
-export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onFork, onMove, onExport, onCopy, onTakeOverLocal, onSearch, onOpenSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat, forkAgentsFor }: SessionListProps) {
+export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onFork, onDetachBranch, onFloatSideChat, floatingSideIds, onMove, onExport, onCopy, onTakeOverLocal, onSearch, onOpenSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat, forkAgentsFor }: SessionListProps) {
   const locale = useLocale();
   const desktop = useDesktop();
   const localCapable = useMemo(() => new Set(agents.filter(canRunHere).map(a => a.id)), [agents]);
@@ -626,6 +625,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     unread: (s, unread) => { onUnread?.(s.id, unread); patchSearch(s.id, { state: unread ? 'unread' : undefined, unread }); },
     fork: onFork ? (s, agent, branch) => onFork(s.id, agent, branch) : undefined,
     forkTargets: onFork ? s => forkTargets(forkAgentsFor ? forkAgentsFor(s.cwd) : agents, s.agent) : undefined,
+    detachBranch: onDetachBranch ? s => onDetachBranch(s.id) : undefined,
+    floatSide: onFloatSideChat ? s => onFloatSideChat(s.id) : undefined,
     toggleBranchFold,
     move: (s, to) => onMove?.(s.id, to),
     export: (s, format) => onExport?.(s.id, format),
@@ -646,11 +647,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   const renderItem = (s: SessionSummary, inCategory = false, branchChild = false, branchRoot?: BranchRootMeta) => {
     const cwd = projectOf(s.cwd);
     const chat = isChat(s.cwd);
-    const rowIndent: RowIndent | undefined = flat || chat || (s.pinned && !pinnedHere(s))
-      ? undefined
-      : tree.grouped
-        ? (inCategory ? 'nested' : 'project')
-        : (inCategory ? 'category' : undefined);
+    const rowIndent = resolveRowIndent(flat, chat, !!(s.pinned && !pinnedHere(s)), tree.grouped, inCategory);
     const inBranch = branchChild || hasLiveBranchRoot(s, searched, projectOf);
     return (
       // A chat's row sits flush under its section label, like a pinned one, and names no project
@@ -686,6 +683,9 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         suggestible={!!onSuggestTitle}
         markable={!!onUnread}
         forkable={!!onFork}
+        detachable={!!onDetachBranch}
+        floatingSide={!!floatingSideIds?.has(s.id)}
+        floatable={!!onFloatSideChat && branchChild}
         takeOverLocal={!!onTakeOverLocal && !!s.remoteRun && !!parseRemoteFolder(s.cwd) && localCapable.has(s.agent)}
         fileable={filing && !chat}
         projects={projectsBesides(cwd)}
@@ -758,6 +758,10 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     more, closingMore, foldedBranches, freshBranches, toggleBranchFold, liveKeep: LIVE_KEEP, needsAttention, isLive, nameOf, stepMore, renderItem,
   });
 
+  // Pinned families use the same fold and branch cap as loose ones, outside the project's page limit.
+  const pinnedRows = (list: SessionSummary[], indent?: RowIndent) =>
+    (!q && renderFlatForkGroups(forkCutOpts('pinned', list, indent))) || list.map(s => renderItem(s));
+
   // A project's body: its loose sessions (the zone that takes a session out of its category), then its categories.
   // Desktop: the latest few of `list`, the active one when it is older than those, the rest folded behind one row whose
   // page count `key` keeps; a search lists every match, while the view menu's filters keep the cut
@@ -818,7 +822,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
       {(p.pinned.length > 0 || p.loose.length > 0 || strip) && (
         <div data-drop={`loose:${p.cwd}`} data-loose={p.cwd} className={cn('flex flex-col rounded-lg', FRAME)}>
           {[
-            ...p.pinned.map(s => renderItem(s)),
+            ...pinnedRows(p.pinned, tree.grouped ? 'project' : undefined),
             // The pinned rows end at a short faded rule, the IDE list's, instead of a pin glyph on each row's tail
             !flat && <PinDivider key="pin-divider" on={p.pinned.length > 0 && (p.loose.length > 0 || strip || p.categories.length > 0)} />,
             ...cutRows(p.cwd, p.loose, tree.grouped ? 'project' : undefined),
@@ -992,7 +996,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
       const pins = tree.chats.filter(s => s.pinned);
       const loose = tree.chats.filter(s => !s.pinned);
       return [
-        ...pins.map(s => renderItem(s)),
+        ...pinnedRows(pins),
         <PinDivider key="pin-divider" on={pins.length > 0 && loose.length > 0} />,
         ...cutRows(CHATS, loose),
       ];
@@ -1053,7 +1057,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
               {tree.pinned.length > 0 && (
                 <div className="flex flex-col" role="group" aria-label={t('session.group.pinned')}>
                   <SectionLabel first={!summary} open={!folded.includes('pinned')} onToggle={() => flip('pinned')}>{t('session.group.pinned')}</SectionLabel>
-                  <Fold open={!folded.includes('pinned')}>{() => tree.pinned.map(s => renderItem(s))}</Fold>
+                  <Fold open={!folded.includes('pinned')}>{() => pinnedRows(tree.pinned)}</Fold>
                 </div>
               )}
               {sectionNodes.map(({ section: x, projects: list }, i) => {
@@ -1181,7 +1185,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
             {emptyRow}
             {tree.pinned.length > 0 && (
               <div className="flex flex-col pt-1" role="group" aria-label={t('session.group.pinned')}>
-                {tree.pinned.map(s => renderItem(s))}
+                {pinnedRows(tree.pinned)}
               </div>
             )}
             <PinDivider on={tree.pinned.length > 0 && !!rest} />

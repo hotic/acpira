@@ -1,5 +1,5 @@
-import { memo, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
-import { Archive, ArchiveRestore, ChevronRight, FolderInput, GitBranch, LoaderCircle, Pin, PinOff, WandSparkles } from 'lucide-react';
+import { memo, useEffect, useRef, useState, type ComponentType, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
+import { Archive, ArchiveRestore, ChevronRight, FolderInput, GitBranch, LoaderCircle, PictureInPicture2, Pin, PinOff, WandSparkles } from 'lucide-react';
 import type { AgentId, AgentInfo, SessionCategory, SessionSummary } from '@acpira/shared/transcript';
 import type { ExportFormat } from '@acpira/shared/protocol';
 import { foreignBrand } from '@acpira/shared/models';
@@ -43,6 +43,16 @@ export function aggregate(sessions: SessionSummary[], start = 0): Mark | undefin
     }
   }
   return best && { state: best, unread: best === 'background' && backgroundUnread };
+}
+
+export function SessionRowAction({ icon: Icon, label, title = label, onClick, action }: {
+  icon: ComponentType<{ className?: string; strokeWidth?: number }>; label: string; title?: string; onClick: () => void; action?: string;
+}) {
+  return <button type="button" data-action={action} title={title} aria-label={label}
+    onClick={e => { e.stopPropagation(); onClick(); }}
+    className="inline-flex size-lead items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-active hover:text-fg-1 focus-visible:bg-active focus-visible:text-fg-1">
+    <Icon className="size-3" strokeWidth={1.5} />
+  </button>;
 }
 
 // A header's hover actions: they cross-fade in over its resting count / state, in the same cell, and take clicks only then.
@@ -102,8 +112,12 @@ interface ItemProps {
   // Offer the model-generated title wand button inside inline RenameInput
   suggestible?: boolean;
   markable?: boolean;
-  // Offer "Fork" in the row's context menu
+  // Offer "Fork" / "Detach branch" in the row's context menu
   forkable?: boolean;
+  detachable?: boolean;
+  // Child branch row: currently open in a floating side window, or able to open as one from hover actions
+  floatingSide?: boolean;
+  floatable?: boolean;
   // Native drag: the row may be filed by dragging (not pinned); every row still drags into a composer
   drag?: boolean;
   dragging?: boolean;
@@ -126,6 +140,8 @@ export interface RowActions {
   unread: (s: SessionSummary, unread: boolean) => void;
   fork?: (s: SessionSummary, agent?: AgentId, branch?: boolean) => void;
   forkTargets?: (s: SessionSummary) => AgentInfo[];
+  detachBranch?: (s: SessionSummary) => void;
+  floatSide?: (s: SessionSummary) => void;
   toggleBranchFold?: (rootId: string) => void;
   // No target: into this window's workspace ("move here")
   move: (s: SessionSummary, to?: MoveTarget) => void;
@@ -148,7 +164,7 @@ export interface RowActions {
 // (`mark-flip`, motion.css), so a pointer sweeping down the list flips nothing.
 // Memoized: a push re-renders only the rows whose summary (kept by reference while unchanged, App's reuseById) or
 // place-dependent props changed
-export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, branchChild, inBranch, branchCount, branchFolded, branchTime, branchState, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, forkable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
+export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, branchChild, inBranch, branchCount, branchFolded, branchTime, branchState, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, forkable, detachable, floatingSide, floatable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
   // Memo / a cached parent can skip this on a language switch: subscribe so the strings follow the new locale
   useLocale();
   // Unrelated pushes and replies to earlier renames must not replace the latest submitted title.
@@ -164,7 +180,6 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     if (e.target !== e.currentTarget) return;
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); }
   };
-  const act = 'inline-flex size-lead items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-active hover:text-fg-1 focus-visible:bg-active focus-visible:text-fg-1';
   const menu: SessionMenuItemsProps = {
     session: s,
     onTakeOverLocal: takeOverLocal ? () => actions.current.takeOverLocal?.(s) : undefined,
@@ -174,6 +189,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     onFork: forkable ? (agent, branch) => actions.current.fork?.(s, agent, branch) : undefined,
     forkTargets: forkable ? () => actions.current.forkTargets?.(s) ?? [] : undefined,
     inBranch,
+    onDetachBranch: detachable ? () => actions.current.detachBranch?.(s) : undefined,
     onArchive: archivable ? archived => actions.current.archive(s, archived) : undefined,
     onMove: moveHere ? () => actions.current.move(s) : undefined,
     projects,
@@ -190,6 +206,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
   const details = <>
     {project && <span className="max-w-project truncate text-fg-3/70" title={s.cwd}>{project}</span>}
     {model && <span className="max-w-project truncate text-fg-3/70">{model}</span>}
+    {floatingSide && <PictureInPicture2 data-floating-mark className="size-3 shrink-0 text-fg-2" strokeWidth={1.5} aria-hidden />}
     {showCount && branchState
       ? <StateMark {...branchState} />
       : s.state && <StateMark state={s.state} unread={s.unread} wakeAt={s.wakeAt} />}
@@ -362,22 +379,15 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
             <span className="min-w-session-time text-right">{time}</span>
           </span>
           <span className={cn('flex items-center justify-end gap-0.5', REVEAL)}>
-            {moveHere && (
-              <button type="button" title={t('session.move')} aria-label={t('session.move')} onClick={e => { e.stopPropagation(); actions.current.move(s); }} className={act}>
-                <FolderInput className="size-3" strokeWidth={1.5} />
-              </button>
-            )}
-            <button type="button" title={s.pinned ? t('common.unpin') : t('common.pin')} aria-label={s.pinned ? t('common.unpin') : t('common.pin')} onClick={e => { e.stopPropagation(); actions.current.pin(s); }} className={act}>
-              {s.pinned ? <PinOff className="size-3" strokeWidth={1.5} /> : <Pin className="size-3" strokeWidth={1.5} />}
-            </button>
+            {floatable && <SessionRowAction icon={PictureInPicture2} action="float-side" label={t('sideChat.openFloating')} onClick={() => actions.current.floatSide?.(s)} />}
+            {moveHere && <SessionRowAction icon={FolderInput} label={t('session.move')} onClick={() => actions.current.move(s)} />}
+            <SessionRowAction icon={s.pinned ? PinOff : Pin} label={s.pinned ? t('common.unpin') : t('common.pin')}
+              onClick={() => actions.current.pin(s)} />
             {archivable && (() => {
               const label = t(s.archived ? 'session.unarchive' : 'session.archive');
               const key = active ? shortcutHint('archiveSession') : '';
-              return (
-                <button type="button" title={key ? `${label} ${key}` : label} aria-label={label} onClick={e => { e.stopPropagation(); actions.current.archive(s, !s.archived); }} className={act}>
-                  {s.archived ? <ArchiveRestore className="size-3" strokeWidth={1.5} /> : <Archive className="size-3" strokeWidth={1.5} />}
-                </button>
-              );
+              return <SessionRowAction icon={s.archived ? ArchiveRestore : Archive} label={label} title={key ? `${label} ${key}` : label}
+                onClick={() => actions.current.archive(s, !s.archived)} />;
             })()}
           </span>
         </span>

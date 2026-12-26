@@ -49,6 +49,8 @@ pub const HANDOVER_FEATURE: &str = "sessionHandOver";
 pub const FORK_LATEST_FEATURE: &str = "forkLatest";
 /// Feature name advertised by `helloOk` when `forkSession` accepts `branch: true` to nest a sub-branch under its root
 pub const FORK_BRANCH_FEATURE: &str = "forkBranch";
+/// Feature name advertised by `helloOk` when `detachBranch` turns a sub-branch or side chat into an independent session
+pub const DETACH_BRANCH_FEATURE: &str = "detachBranch";
 
 use self::blobs::without_blobs;
 

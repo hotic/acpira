@@ -443,7 +443,7 @@ impl SessionManager {
           Some(a) => Some(a),
           None => self.host_agent(&run, session_id).await,
         };
-        let options = ForkOptions { turn_index: *turn_index, agent: agent.clone(), branch: *branch };
+        let options = ForkOptions { turn_index: *turn_index, agent: agent.clone(), branch: *branch, side_chat: false };
         if let Some(target) = target.as_deref()
           && self.runs_here_on_ssh(target, &run.alias).await
         {
@@ -527,7 +527,13 @@ impl SessionManager {
       None if list_target(m).is_some() && !v.has_list_scope() => self.find_host(&target).await?,
       None => return None,
     };
-    let msg = serde_json::to_value(m).ok()?;
+    if matches!(m, W::DetachBranch { .. }) && !run.has_feature(super::DETACH_BRANCH_FEATURE) {
+      return Some(Err(anyhow!(crate::i18n::tp("host.forkBranchUnsupported", &[("host", &run.alias)]))));
+    }
+    let msg = match m {
+      W::DetachBranch { id, select: Some(true) } => serde_json::to_value(W::DetachBranch { id: id.clone(), select: None }).ok()?,
+      _ => serde_json::to_value(m).ok()?,
+    };
     let delete_request = match m {
       W::DeleteSession { request_id, .. } => request_id.as_ref(),
       _ => None,
@@ -542,8 +548,14 @@ impl SessionManager {
       run.shown.lock().get(&target).map(|s| s.view_id.clone()).unwrap_or_else(|| LIST_VIEW.to_owned())
     };
     Some(if run.send_to_view(&view_id, msg) {
+      if let W::Send { attachments, .. } | W::EditQueued { attachments, .. } = m {
+        self.cache_sent_images(&run, &target, attachments).await;
+      }
       if matches!(m, W::PinSession { pinned: true, .. }) && self.categories().host_filed.contains_key(&target) {
         let _ = self.file_host_session(&target, "", None).await;
+      }
+      if matches!(m, W::DetachBranch { select: Some(true), .. }) {
+        self.select_session_for(v, &target).await;
       }
       Ok(())
     } else {
@@ -585,7 +597,7 @@ impl SessionManager {
     options: ForkOptions,
     target_agent: Option<String>,
   ) -> Result<()> {
-    let ForkOptions { turn_index, agent, branch } = options;
+    let ForkOptions { turn_index, agent, branch, .. } = options;
     let supports_branch = run.has_feature(super::FORK_BRANCH_FEATURE);
     if branch == Some(true) && !supports_branch {
       return Err(anyhow!(crate::i18n::tp("host.forkBranchUnsupported", &[("host", &run.alias)])));
@@ -829,6 +841,7 @@ fn list_target(m: &WebviewMsg) -> Option<String> {
     | W::RestoreSession { id }
     | W::PinSession { id, .. }
     | W::ArchiveSession { id, .. }
+    | W::DetachBranch { id, .. }
     | W::SetSessionUnread { id, .. } => Some(id.clone()),
     _ => None,
   }

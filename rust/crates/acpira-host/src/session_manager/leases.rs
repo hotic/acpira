@@ -360,8 +360,8 @@ impl SessionManager {
   /// Show `record` read-only to the viewers on `id` and poll: the copy follows the record the other engine keeps saving,
   /// and once its lease comes free the session opens here like any other (the viewers re-select it)
   pub(super) fn start_mirror(self: &Arc<Self>, id: &str, record: SessionRecord, note: Option<ViewNote>, elsewhere: bool) {
-    // One epoch for this copy and every copy the poll below makes: their revs grow, so a viewer is patched between them
-    let epoch = crate::acp::session::next_view_epoch();
+    // Share this engine's mirror epoch across poll updates and detach/reattach: revs stay monotonic via `mirror_rev`.
+    let epoch = self.mirror_epoch;
     let standby = self.state.lock().copies.contains(id);
     let text = note.as_ref().map(render_view_note).unwrap_or_default();
     let mirror = if standby {

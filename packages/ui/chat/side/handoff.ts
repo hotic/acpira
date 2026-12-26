@@ -1,0 +1,55 @@
+import type { SideHandoffMode } from '@acpira/shared/settings';
+import type { Draft } from '@acpira/shared/transcript';
+import { macOS } from '../../desktop';
+import { t } from '../../i18n';
+
+export const SIDE_HANDOFF_SOURCE_ID = 'acpira.sideChat';
+
+export function resolveHandoffMode(defaultMode: SideHandoffMode | undefined, altKey: boolean): SideHandoffMode {
+  const base: SideHandoffMode = defaultMode === 'composer' ? 'composer' : 'send';
+  return altKey ? (base === 'send' ? 'composer' : 'send') : base;
+}
+
+export function handoffButtonLabel(mode: SideHandoffMode | undefined, excerpt = false): string {
+  const composer = mode === 'composer';
+  if (excerpt) return t(composer ? 'sideChat.excerptToComposer' : 'sideChat.excerpt');
+  return t(composer ? 'sideChat.sendToComposer' : 'sideChat.send');
+}
+
+export function handoffButtonHint(mode: SideHandoffMode | undefined): string {
+  const composer = mode === 'composer';
+  const mod = macOS ? 'Option' : 'Alt';
+  const primary = t(composer ? 'sideChat.sendToComposer' : 'sideChat.send');
+  const alt = t(composer ? 'sideChat.altHintSend' : 'sideChat.altHintComposer', { mod });
+  return `${primary} (${alt})`;
+}
+
+// Package a side-chat reply or excerpt as a pasted-text attachment chip carrying its source session link,
+// so the parent composer displays a clean previewable block instead of dumping raw prose into the textarea.
+export function buildSideHandoffDraft(opts: {
+  sessionId: string;
+  title?: string;
+  turnIndex: number;
+  text: string;
+}): Draft {
+  const cleanTitle = opts.title?.trim();
+  const name = cleanTitle || t('sideChat.from');
+  return {
+    kind: 'text',
+    name,
+    text: opts.text,
+    context: {
+      sourceId: SIDE_HANDOFF_SOURCE_ID,
+      sourceName: t('sideChat.from'),
+      uri: `acpira://session/${opts.sessionId}#turn=${opts.turnIndex}`,
+    },
+  };
+}
+
+export function sameSideHandoffDraft(a: Draft, b: Draft): boolean {
+  return a.kind === 'text' && b.kind === 'text'
+    && a.context?.sourceId === SIDE_HANDOFF_SOURCE_ID
+    && b.context?.sourceId === SIDE_HANDOFF_SOURCE_ID
+    && a.context?.uri === b.context?.uri
+    && a.text === b.text;
+}

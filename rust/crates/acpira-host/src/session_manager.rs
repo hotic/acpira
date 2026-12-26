@@ -7,6 +7,7 @@
 
 mod accounts;
 mod agents;
+mod branch_pins;
 mod bus_peer;
 mod changes;
 mod dispatch;
@@ -95,6 +96,11 @@ const IDLE_RELEASE: Duration = Duration::from_secs(20 * 60);
 // Background sessions beyond the most recently seen IDLE_KEEP go sooner, once they have sat unseen for IDLE_KEEP_MIN
 const IDLE_KEEP: usize = 4;
 const IDLE_KEEP_MIN: Duration = Duration::from_secs(2 * 60);
+// Closed side chats get a tighter idle budget of their own so they neither displace main sessions from IDLE_KEEP
+// nor keep several resident CLI processes alive for 20 minutes after their floating windows close
+const IDLE_SIDE_RELEASE: Duration = Duration::from_secs(5 * 60);
+const IDLE_SIDE_KEEP: usize = 1;
+const IDLE_SIDE_KEEP_MIN: Duration = Duration::from_secs(60);
 // How often the idle sessions are looked at
 const IDLE_SWEEP: Duration = Duration::from_secs(30);
 
@@ -198,6 +204,8 @@ struct ViewerState {
   // A floating window owns a regular viewer, with its own active id and patch base.
   side_views: HashMap<String, Arc<Viewer>>,
   is_side: bool,
+  /// Set when a floating draft is closed with `discard_empty` before `fork_record` completes.
+  discard_on_detach: bool,
   active_id: Option<String>,
   session_list: Option<acpira_shared::sidecar::SessionListScope>,
   last_sessions: Option<Vec<SessionSummary>>,
@@ -482,9 +490,10 @@ pub struct SessionManager {
   yielding: parking_lot::Mutex<HashSet<String>>,
   // The other engines on this machine: pushes the views of sessions they show, runs the actions they forward
   bus: Bus,
-  // Revs of every read-only view this engine shows (record copies and pushed views alike): one count, so a page never
-  // takes a newer copy for an older one when a session moves between the two
+  // Revs of every read-only view this engine shows (record copies, pushed bus views, and live feeds): one monotonic
+  // counter and one shared epoch so detaching and reattaching a mirror patches the reader's loaded window.
   mirror_rev: std::sync::atomic::AtomicI64,
+  mirror_epoch: u64,
   // In-app agent installs (`acp/agents/installer.rs`), pushed to every webview as `agentInstalls`
   installs: Arc<crate::acp::agents::installer::Installs>,
   // Set once the first probe pass has run, which may be after `init` returned (it follows the login shell)
@@ -611,6 +620,7 @@ impl SessionManager {
         yielding: Default::default(),
         bus,
         mirror_rev: std::sync::atomic::AtomicI64::new(MIRROR_REV_BASE),
+        mirror_epoch: crate::acp::session::next_view_epoch(),
         installs,
         first_probe: tokio::sync::watch::Sender::new(false),
         hosts: Default::default(),

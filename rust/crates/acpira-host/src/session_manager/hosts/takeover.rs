@@ -479,7 +479,7 @@ impl SessionManager {
         Some(idx)
       };
       if let Some(i) = target_idx {
-        let options = ForkOptions { turn_index: Some(i as i64), agent: None, branch: None };
+        let options = ForkOptions { turn_index: Some(i as i64), agent: None, branch: None, side_chat: false };
         self.fork_record(v, source, running, Some(run), options).await?;
         self.prune_host_views();
         return Ok(());

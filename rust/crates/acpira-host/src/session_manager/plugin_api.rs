@@ -34,6 +34,7 @@ pub const ACTIONS: &[&str] = &[
   "archiveSession",
   "setSessionCategory",
   "forkSession",
+  "detachBranch",
   "compact",
   "retry",
   "retryTurn",

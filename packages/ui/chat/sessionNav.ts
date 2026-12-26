@@ -35,9 +35,10 @@ export function orderedSessions({ sessions, categories: categoryState, activeId,
   const at = new Date();
   const shown = sortSessions(listed.filter(s => inScope(s) && passes(s, view, at)), view.order, getLocale());
 
+  const ordered = (list: SessionSummary[]) => flattenForkGroups(groupForkBranches(list, { projectOf }));
   const group = !grouped && view.group === 'project' ? 'none' : view.group;
   if (group !== 'project') {
-    const pinned = shown.filter(s => s.pinned);
+    const pinned = ordered(shown.filter(s => s.pinned));
     const unpinned = group === 'none'
       ? flattenForkGroups(groupForkBranches(shown.filter(s => !s.pinned), { projectOf }))
       : groupSessions(shown.filter(s => !s.pinned), group, view.order, at)
@@ -54,7 +55,7 @@ export function orderedSessions({ sessions, categories: categoryState, activeId,
   });
 
   const projectRows = (p: ProjectNode): SessionSummary[] => [
-    ...p.pinned,
+    ...ordered(p.pinned),
     ...flattenForkGroups(groupForkBranches(p.loose, { projectOf })),
     ...p.categories.flatMap(c => flattenForkGroups(groupForkBranches(c.sessions, { projectOf }))),
   ];
@@ -67,7 +68,7 @@ export function orderedSessions({ sessions, categories: categoryState, activeId,
   const unsectioned = (sections.length ? tree.projects.filter(p => !sectionOf(p.cwd)) : tree.projects).flatMap(projectRows);
   const chatPins = tree.chats.filter(s => s.pinned);
   const chatLoose = flattenForkGroups(groupForkBranches(tree.chats.filter(s => !s.pinned), { projectOf }));
-  return [...tree.pinned, ...sectioned, ...unsectioned, ...chatPins, ...chatLoose];
+  return [...ordered(tree.pinned), ...sectioned, ...unsectioned, ...ordered(chatPins), ...chatLoose];
 }
 
 // Steps forward (+1) or backward (-1) around `list` from `activeId`

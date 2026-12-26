@@ -60,9 +60,14 @@ async fn agents_search_and_read_sessions_through_the_hub_within_their_grant() {
     ids.push(m.active_id().unwrap());
   }
   let (a, b, c) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+  // Add a second turn to session A so turn-anchored links can be tested against a multi-turn session
+  m.handle(json!({ "type": "selectSession", "id": a })).await;
+  m.handle(json!({ "type": "send", "text": "second turn needle" })).await;
+  m.handle(json!({ "type": "selectSession", "id": b })).await;
   // The search reads stored bodies: wait until each one holds its prompt. The compatibility stub appears with the
   // session, before the turn is saved, so its presence proves nothing.
   until(|| ids.iter().all(|id| m.store.body_text(id, true).is_some_and(|b| String::from_utf8_lossy(&b).contains("question"))), 5000).await;
+  until(|| m.store.body_text(&a, true).is_some_and(|b| String::from_utf8_lossy(&b).contains("second turn needle")), 5000).await;
 
   let hub = RelayHub::start(Arc::new(Roster::new(dir.path())), Arc::new(|_: &str| {})).await.unwrap();
   let library: Weak<dyn SessionLibrary> = Arc::downgrade(&m.m) as _;
@@ -85,7 +90,31 @@ async fn agents_search_and_read_sessions_through_the_hub_within_their_grant() {
 
   // Reading: the outline, a page, a search inside the session; a link from another shell resolves too
   let outline = op(&addr, &root, read(&format!("vscode://hotic.acpira/session/{a}"))).await.unwrap().unwrap();
-  assert!(outline.contains(&format!("Link: {}", link(&a))) && outline.contains("Turns: 1") && outline.contains("1. User: zebracorn alpha question"), "{outline}");
+  assert!(outline.contains(&format!("Link: {}", link(&a))) && outline.contains("Turns: 2") && outline.contains("1. User: zebracorn alpha question"), "{outline}");
+  // A link carrying ?turn=2 reads only turn 2 on demand (skipping the outline and turn 1); ?text= adds a focus note
+  let anchored = op(&addr, &root, read(&format!("acpira://session/{a}?turn=2&text=second%20turn"))).await.unwrap().unwrap();
+  assert!(
+    anchored.contains("## Turn 2")
+      && anchored.contains("second turn needle")
+      && anchored.contains("Focused excerpt: \"second turn\"")
+      && anchored.contains("turns 1-1 precede")
+      && !anchored.contains("## Turn 1")
+      && !anchored.contains("zebracorn alpha question"),
+    "{anchored}"
+  );
+  // Forged excerpt text that does not appear in the turn is explicitly marked unverified, and nonexistent turns omit it
+  let forged = op(&addr, &root, read(&format!("acpira://session/{a}?turn=2&text=never%20said%20%22this%22"))).await.unwrap().unwrap();
+  assert!(forged.contains("Link excerpt hint (not found in turn): \"never said \\\"this\\\"\""), "{forged}");
+  let missing = op(&addr, &root, read(&format!("acpira://session/{a}?turn=99&text=bogus"))).await.unwrap().unwrap();
+  assert!(missing.contains("No turns in 99-") && !missing.contains("excerpt") && !missing.contains("precede"), "{missing}");
+  // Explicit from/to override the link's ?turn= so the agent can expand whenever it wants more turns
+  let expanded = op(&addr, &root, HubOp::ReadSession(SessionReadArgs {
+    session: format!("acpira://session/{a}?turn=2"),
+    from: Some(1),
+    to: Some(2),
+    ..Default::default()
+  })).await.unwrap().unwrap();
+  assert!(expanded.contains("## Turn 1") && expanded.contains("## Turn 2"), "{expanded}");
   let page = HubOp::ReadSession(SessionReadArgs { session: a.clone(), from: Some(1), to: Some(1), ..Default::default() });
   assert!(op(&addr, &root, page).await.unwrap().unwrap().contains("## Turn 1"));
   let inside = HubOp::SearchSessions(SessionSearchArgs { query: Some("ALPHA".into()), session: Some(a.clone()), ..Default::default() });

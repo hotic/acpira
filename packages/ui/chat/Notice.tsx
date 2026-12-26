@@ -29,7 +29,7 @@ export interface NoticeProps {
   accountAction?: AccountAction;
   onLogin: (methodId?: string) => void;
   onRetry: () => void;
-  onNewSession: () => void;
+  onNewSession?: () => void;
   onSelectAccount: (id: string) => void;
   onAddAccount: (via: AddAccountVia) => void;
   // AgentInfo.accountKeys: check a pasted API key with the vendor and store it as an account; the engine binds this
@@ -197,7 +197,7 @@ export function Notice({ status, error, errorNote, agent, authMethods, accounts,
   const methodName = (m: AuthMethodInfo) => tOr(`notice.method.${agent.id}:${m.id}`, m.name);
 
   const retry: Way = { key: 'retry', label: t('common.retry'), run: onRetry };
-  const continueNew: Way = { key: 'new', label: t('notice.continueNew'), run: () => onNewSession() };
+  const continueNew: Way | undefined = onNewSession && { key: 'new', label: t('notice.continueNew'), run: () => onNewSession() };
   const runHere: Way[] = onRunHere ? [{ key: 'here', label: t('notice.runHere', { agent: agent.name }), icon: rowIcon(Laptop), run: onRunHere }] : [];
   let primary: Way | undefined;
   // Groups of the other ways, a rule between non-empty groups in the menu
@@ -235,7 +235,7 @@ export function Notice({ status, error, errorNote, agent, authMethods, accounts,
     showRetry = true;
   } else if (status === 'readonly' || status === 'closed') {
     primary = takeOver ? { key: 'takeOver', label: t('notice.takeOver'), run: takeOver } : continueNew;
-    if (takeOver) groups = [[continueNew]];
+    if (takeOver && continueNew) groups = [[continueNew]];
   } else if (takeOver) {
     primary = { key: 'takeOver', label: t('notice.takeOver'), run: takeOver };
     showRetry = true;

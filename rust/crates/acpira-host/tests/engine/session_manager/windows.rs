@@ -1036,3 +1036,90 @@ async fn storage_slim_drops_diff_texts_and_leaves_open_sessions_alone() {
   assert_eq!(back["updatedAt"], "2026-01-01T00:00:00.000Z");
   a.dispose().await;
 }
+
+// Leaving and returning to a bus-mirrored session drops and recreates the mirror/remote entry when no viewers remain.
+// Keeping one stable mirror epoch lets SentViews patch the window the page already filled instead of reopening its tail.
+#[tokio::test(flavor = "multi_thread")]
+async fn returning_to_a_bus_mirrored_session_patches_the_filled_window() {
+  use acpira_shared::session_patch::{Delivery, SentViews};
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let opts = || Opts::with_agents(fake.setting(json!({})), "fake");
+  let a = Mgr::new(dir.path(), opts());
+  let b = Mgr::new(dir.path(), opts());
+  a.init().await;
+  b.init().await;
+  until(|| a.m.bus_connected() && b.m.bus_connected(), 3000).await;
+  a.new_session(None).await;
+  let id = a.active_id().unwrap();
+  for i in 0..3 {
+    a.handle(json!({ "type": "send", "text": format!("say:turn-{i} {}", "x".repeat(120)) })).await;
+  }
+  until(|| listed(dir.path(), &id), 3000).await;
+  b.new_session(None).await;
+  let other = b.active_id().unwrap();
+  b.m.refresh_index().await;
+
+  // Open the mirrored session on B and fill one earlier chunk on a windowed page.
+  b.m.select_session_for(&b.v, &id).await;
+  until(|| b.active().is_some_and(|s| s["id"] == id.as_str() && s["status"] == "ready"), 3000).await;
+  let parts = || match b.m.session_msg(Some(&id)) {
+    Some(acpira_shared::protocol::HostMsg::Session { parts: Some(p), .. }) => p,
+    _ => panic!("missing mirrored session view"),
+  };
+  let mut page = SentViews::default();
+  let budget = 240;
+  let first = parts();
+  assert!(matches!(page.deliver_window(&first, budget), Delivery::Window(_)));
+  let opening = page.window_of(&id).unwrap();
+  page.earlier(&id, budget).expect("page loads earlier history");
+  let filled = page.window_of(&id).unwrap();
+  assert_ne!(filled, opening);
+
+  // Switch away long enough for the mirror poll (MIRROR_POLL = 1 s) to tear down the unwatched mirror & remote state.
+  b.m.select_session_for(&b.v, &other).await;
+  until(|| b.m.session_msg(Some(&id)).is_none(), 3000).await;
+
+  // Return to the mirrored session: the rebuilt mirror/remote keeps the same mirror_epoch, so SentViews patches.
+  b.m.select_session_for(&b.v, &id).await;
+  until(|| b.active().is_some_and(|s| s["id"] == id.as_str() && s["status"] == "ready"), 3000).await;
+  let second = parts();
+  assert_eq!(second.0.epoch, first.0.epoch);
+  assert!(second.0.rev > first.0.rev);
+  assert!(matches!(page.deliver_window(&second, budget), Delivery::Patch(_)), "returning to a mirror must patch");
+  assert_eq!(page.window_of(&id), Some(filled));
+
+  a.dispose().await;
+  b.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_owned_by_one_engine_can_be_detached_and_selected_from_another() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let a = Mgr::new(dir.path(), Opts::fake(&fake));
+  let b = Mgr::new(dir.path(), Opts::fake(&fake));
+  a.init().await;
+  b.init().await;
+  until(|| a.m.bus_connected() && b.m.bus_connected(), 3000).await;
+
+  a.new_session(None).await;
+  let root = a.active_id().unwrap();
+  a.handle(json!({ "type": "send", "text": "root turn" })).await;
+  a.handle(json!({ "type": "forkSession", "sessionId": root, "turnIndex": 1, "branch": true })).await;
+  let child = a.active_id().unwrap();
+  let entry = |m: &Mgr| m.sessions().into_iter().find(|s| s["id"] == child.as_str());
+  until(|| entry(&b).is_some_and(|s| s["branchOf"] == root.as_str()), 3000).await;
+
+  // Engine B detaches the sub-branch owned by Engine A and selects it in the same step.
+  b.handle(json!({ "type": "detachBranch", "id": child, "select": true })).await;
+  assert!(b.toasts().is_empty(), "{:?}", b.toasts());
+  assert_eq!(b.active_id().as_deref(), Some(child.as_str()));
+  until(|| entry(&a).is_some_and(|s| s.get("branchOf").is_none()), 3000).await;
+  until(|| entry(&b).is_some_and(|s| s.get("branchOf").is_none()), 3000).await;
+  let saved = a.store.load(&child).await.unwrap();
+  assert_eq!(saved.forked_from.as_ref().and_then(|f| f.branch_of.as_deref()), None);
+
+  a.dispose().await;
+  b.dispose().await;
+}

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type DependencyList, type RefObject } from 'react';
 import type { DesktopMenu, HostMsg, ShellCommand, UpdateState, WebviewMsg, WindowControl } from '@acpira/shared/protocol';
+import type { Draft } from '@acpira/shared/transcript';
 import { vscodeApi } from './vscodeApi';
 
 // The standalone desktop app (window.__acpira.shell === 'desktop', rust/crates/acpira-desktop/src/page.rs): its own window frame, the project
@@ -97,6 +98,7 @@ export function useShellCommands(run: ((command: ShellCommand) => void) | undefi
 // is maximized (HostMsg windowState: the caption's restore glyph). Kept here like the toasts, so both pages read them
 let desktopMenu: DesktopMenu[] = [];
 let maximized = false;
+let pinned = false;
 const frameListeners = new Set<() => void>();
 const frameChanged = () => { for (const l of frameListeners) l(); };
 
@@ -110,9 +112,15 @@ export function setWindowMaximized(on: boolean) {
   frameChanged();
 }
 
+export function setWindowPinned(on: boolean) {
+  pinned = on;
+  frameChanged();
+}
+
 const subscribeFrame = (l: () => void) => { frameListeners.add(l); return () => { frameListeners.delete(l); }; };
 export const useDesktopMenu = () => useSyncExternalStore(subscribeFrame, () => desktopMenu);
 export const useWindowMaximized = () => useSyncExternalStore(subscribeFrame, () => maximized);
+export const useWindowPinned = () => useSyncExternalStore(subscribeFrame, () => pinned);
 
 export function postMenuCommand(id: string) {
   vscodeApi().postMessage({ type: 'menuCommand', id });
@@ -120,6 +128,100 @@ export function postMenuCommand(id: string) {
 
 export function postWindowControl(op: WindowControl) {
   vscodeApi().postMessage({ type: 'windowControl', op });
+}
+
+export interface SidePopoutRect {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  viewportW?: number;
+  viewportH?: number;
+}
+
+export interface SideChatHandoffEvent {
+  sessionId: string;
+  token: string;
+  phase: 'prepare' | 'reveal' | 'commit' | 'cancel';
+  role: 'popout' | 'dock';
+}
+
+const handoffListeners = new Set<(e: SideChatHandoffEvent) => void>();
+let lastPopoutPrepare: SideChatHandoffEvent | undefined;
+
+export function deliverSideChatHandoff(e: SideChatHandoffEvent) {
+  if (e.role === 'popout') {
+    if (e.phase === 'prepare') lastPopoutPrepare = e;
+    else if (lastPopoutPrepare?.token === e.token) lastPopoutPrepare = undefined;
+  }
+  handoffListeners.forEach(fn => fn(e));
+}
+
+export function pendingPopoutPrepare(): SideChatHandoffEvent | undefined {
+  return lastPopoutPrepare;
+}
+
+export function subscribeSideChatHandoff(fn: (e: SideChatHandoffEvent) => void) {
+  handoffListeners.add(fn);
+  return () => { handoffListeners.delete(fn); };
+}
+
+export function postPopoutSideChat(sessionId: string, parentId: string, rect?: SidePopoutRect, token?: string) {
+  vscodeApi().postMessage({
+    type: 'popoutSideChat',
+    sessionId,
+    parentId,
+    ...(token ? { token } : {}),
+    ...(rect?.x !== undefined ? { x: rect.x } : {}),
+    ...(rect?.y !== undefined ? { y: rect.y } : {}),
+    ...(rect?.width !== undefined ? { width: rect.width } : {}),
+    ...(rect?.height !== undefined ? { height: rect.height } : {}),
+    ...(rect?.viewportW !== undefined ? { viewportW: rect.viewportW } : {}),
+    ...(rect?.viewportH !== undefined ? { viewportH: rect.viewportH } : {}),
+  });
+}
+
+export function postDockSideChat(sessionId: string, parentId: string, token?: string) {
+  vscodeApi().postMessage({ type: 'dockSideChat', sessionId, parentId, ...(token ? { token } : {}) });
+}
+
+export function postDetachSideChat(sessionId: string, parentId: string) {
+  vscodeApi().postMessage({ type: 'detachSideChat', sessionId, parentId });
+}
+
+export function postHandoffSideChat(sessionId: string, parentId: string, attachment?: Draft) {
+  vscodeApi().postMessage({ type: 'handoffSideChat', sessionId, parentId, ...(attachment ? { attachment } : {}) });
+}
+
+export interface SideHandoffReadyOptions extends SidePopoutRect {
+  hidden?: boolean;
+  animate?: boolean;
+}
+
+export function postSideChatHandoffReady(
+  sessionId: string,
+  token: string,
+  role: 'popout' | 'dock' | 'dock-reveal',
+  opts?: SideHandoffReadyOptions,
+) {
+  vscodeApi().postMessage({
+    type: 'sideChatHandoffReady',
+    sessionId,
+    token,
+    role,
+    ...(opts?.x !== undefined ? { x: opts.x } : {}),
+    ...(opts?.y !== undefined ? { y: opts.y } : {}),
+    ...(opts?.width !== undefined ? { width: opts.width } : {}),
+    ...(opts?.height !== undefined ? { height: opts.height } : {}),
+    ...(opts?.viewportW !== undefined ? { viewportW: opts.viewportW } : {}),
+    ...(opts?.viewportH !== undefined ? { viewportH: opts.viewportH } : {}),
+    ...(opts?.hidden !== undefined ? { hidden: opts.hidden } : {}),
+    ...(opts?.animate !== undefined ? { animate: opts.animate } : {}),
+  });
+}
+
+export function postGrowSideChat(height: number) {
+  vscodeApi().postMessage({ type: 'growSideChat', height });
 }
 
 // The room the title row leaves the traffic lights beyond their left edge (desktop.css --lights-w less --lights-x): the

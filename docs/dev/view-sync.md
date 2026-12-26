@@ -10,7 +10,8 @@ How a session view reaches a page: `acpira-shared/src/session_patch.rs` (patches
 - Session and subagent revs (and a patch's `base`) are i64: a mirrored copy's revs start outside the 32-bit range (`MIRROR_REV_BASE`), so a port that reads them as 32-bit fails every mirrored view and the phone's chat never opens.
 - The VS Code shell keeps one `postMessage` in flight per webview (`apps/vscode/src/outbox.ts`): a whole view replaces queued pushes of its session, patches fold together, a refused post makes the shell `resync`. Its slow-post log line is the first thing to check when a remote window lags.
 - A change encodes only the turns and live-turn blocks that differ from the last view (`session_patch.rs` `Reuse`, a copy of the turns compared by value), and the whole view is put together only when a viewer needs it (`ViewJson`). Nothing on the push path may ask for it whole (`raw`, `==` on a `HostMsg::Session`): that costs the transcript on every streamed chunk again.
-- Host and page keep the last view of recently shown sessions (`SentViews`, `SessionViews`), so a switch back is a patch; `init` clears both. A cached running turn, or a row reporting work or unread output, is a patch base only: previewing a partial reply bottom-pins the shorter transcript before the catch-up pins the full one. Diff file texts never reach the page (`DiffSource.omitted`).
+- Host and page keep recent views (`SentViews`, `SessionViews`) so a switch back is a patch. `init` clears both. Diff file texts never reach the page (`DiffSource.omitted`).
+- Desktop and IDE webviews give a running, waiting or unread tail one frame's grace before previewing it. A fast reply gets a single bottom pin. A slow reply catches up quietly in place and must respect scrolling in the preview, even if it brings a new prompt. Native phone lists still use these tails only as patch bases.
 
 ## Windowed views
 

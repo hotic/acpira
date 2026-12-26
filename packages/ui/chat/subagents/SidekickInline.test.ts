@@ -93,6 +93,7 @@ describe('Sidekick inline expansion & multi-node store', () => {
       {
         role: 'agent',
         blocks: [
+          { type: 'thought', text: 'Hidden reasoning body until toggled.', startedAt: 1100 },
           { type: 'image', id: 'img1', uri: 'data:image/png;base64,iVBORw0KGgo=', mimeType: 'image/png' },
           { type: 'steer', id: 'st1', text: 'also check edge cases' },
           { type: 'question', id: 'q1', questions: [{ id: 'fmt', title: 'Format', text: 'JSON?', kind: 'single', options: [{ id: 'yes', label: 'Yes' }] }], outcome: 'answered', answers: { fmt: 'yes' } },
@@ -111,6 +112,8 @@ describe('Sidekick inline expansion & multi-node store', () => {
       createElement(SidekickInlineBody, { node, open: true, id: 'detail-1' })),
     );
 
+    expect(html).toContain('thought-row');
+    expect(html).not.toContain('Hidden reasoning body until toggled.');
     expect(html).toContain('Full round conclusion from sidekick.');
     expect(html).toContain('also check edge cases');
     expect(html).toContain('notes.md');

@@ -3,7 +3,7 @@ import type { AccountInfo, AgentInfo, AuthMethodInfo, ForkOrigin, GoalAction, Qu
 import type { SessionEarlier } from '@acpira/shared/sessionWindow';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import type { ModelMemory, ModelShapes } from '@acpira/shared/modelShapes';
-import type { HiddenMap, SessionScope, SshLocalMap } from '@acpira/shared/settings';
+import type { HiddenMap, SessionScope, SideHandoffMode, SshLocalMap } from '@acpira/shared/settings';
 import type { AccountAction, AgentInstallProgress, NativeSessionsState } from '@acpira/shared/protocol';
 import type { PluginSessionView } from '@acpira/shared/plugins';
 import type { Appearance } from '../appearance';
@@ -14,6 +14,7 @@ import type { ShellHandlers } from '../chat/shellHandlers';
 import type { QuickSettings } from './DesktopFrame';
 import type { ChildTranscript } from './useObservedSubagent';
 import type { SubagentTranscriptStore } from '../chat/subagents/sidekickInlineContext';
+import type { SessionLinkTarget } from '../chat/linkJump';
 
 export type BeforeHistoryPrepend = (chunk: SessionEarlier) => void;
 
@@ -79,6 +80,8 @@ export interface ShellProps {
   shareEditorSelection?: boolean;
   // Settings `steerQueued` on an agent that can steer: a queued row's send button steers it into the running turn
   steerQueued?: boolean;
+  // Settings `sideHandoffMode`: whether side-chat handoff sends directly or stages a text chip in the parent composer
+  sideHandoffMode?: SideHandoffMode;
   // Settings `sshLocalAgents`: explicit per-agent overrides for running on this machine in an SSH host folder
   sshLocalAgents?: SshLocalMap;
   // Settings → Subagents, the enabled ones: offered in the composer's @ list and summon menu
@@ -128,6 +131,8 @@ export interface ShellProps {
   // The staged sample session the interface tour plays over (welcome/SampleShell.tsx): its folder is not real, so the tool
   // panel, which would ask the engine about it, stays away
   sample?: boolean;
+  // Pending deep-link target (turn / excerpt) to scroll and highlight once loaded
+  linkTarget?: SessionLinkTarget;
   // Kept mounted under another full-window view (Settings) so browser tabs and terminals stay alive across settings visits
   viewHidden?: boolean;
   // Metadata of a hosted plugin virtual view (`plugin:<plugin>:<id>`): swaps the composer for a gate or plugin-routed composer

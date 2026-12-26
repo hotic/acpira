@@ -143,13 +143,19 @@ async fn a_cli_agent_in_a_host_folder_runs_in_the_hosts_engine_and_lists_here() 
   wait(&m, "the rename", 15_000, || m.sessions().iter().any(|s| s["id"] == id.as_str() && s["title"] == "On the host")).await;
 
   // A prompt from here runs there; its turns come back through the host's patches, rebuilt into this engine's views
-  m.handle(json!({ "type": "send", "sessionId": id, "text": "hello from here" })).await;
+  let shot = acpira_host::store::transcript_store::blob_name(".jpg", &[0xff, 0xd8, 0xff]);
+  m.handle(json!({ "type": "send", "sessionId": id, "text": "hello from here",
+    "attachments": [{ "kind": "image", "mimeType": "image/png", "name": "shot.png", "data": "/9j/" }]
+  })).await;
+  // The sender already has the pixels, including when the declared MIME type was wrong.
+  assert_eq!(std::fs::read(dir.path().join(&id).join(&shot)).unwrap(), [0xff, 0xd8, 0xff]);
   wait(&m, "the prompt's turns", 30_000, || {
     m.active().is_some_and(|v| v["turns"].as_array().is_some_and(|t| t.len() >= 2) && v["running"] == false)
   })
   .await;
   let view = m.active().unwrap();
   assert!(view["turns"][0].to_string().contains("hello from here"), "{view}");
+  assert_eq!(view["turns"][0]["attachments"][0]["blob"], shot);
   assert_eq!(view["cwd"], folder.as_str());
   assert!(!m.logs().iter().any(|l| l.contains("out of step")), "every patch from the host applied: {:?}", m.logs());
 

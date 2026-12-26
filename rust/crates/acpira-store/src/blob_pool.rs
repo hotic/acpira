@@ -120,6 +120,31 @@ pub fn adopt(pool: &Path, dir: &Path, name: &str, src: &Path) -> io::Result<Path
   Ok(target)
 }
 
+/// Link an existing session blob `src` into `dir/name` without reading its bytes into memory.
+/// Falls back to a file copy where hard links are refused (FAT, some network volumes).
+pub fn copy_link(pool: &Path, src: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
+  let meta = fs::symlink_metadata(src)?;
+  if !meta.is_file() {
+    return Err(io::Error::new(io::ErrorKind::NotFound, "blob source is not a regular file"));
+  }
+  let target = dir.join(name);
+  if is_file_of(&target, meta.len()) {
+    return Ok(target);
+  }
+  let pooled = pool.join(name);
+  let link_from = if same_file::is_same_file(src, &pooled).unwrap_or(false) { pooled.as_path() } else { src };
+  if link_into(link_from, &target).is_ok() {
+    enter(pool, &target, name);
+    return Ok(target);
+  }
+  let tmp = temp_beside(&target);
+  fs::copy(src, &tmp).and_then(|_| fs::rename(&tmp, &target)).inspect_err(|_| {
+    let _ = fs::remove_file(&tmp);
+  })?;
+  enter(pool, &target, name);
+  Ok(target)
+}
+
 /// Upkeep for one blob already in a session folder: enter it in the index, or, when the index holds the same content
 /// as another file, replace this one with a link to it. Returns the bytes that sharing freed
 pub fn share(pool: &Path, file: &Path, name: &str) -> u64 {
@@ -217,5 +242,19 @@ mod tests {
     fs::write(pool.join("y.png"), b"else").unwrap();
     assert_eq!(share(&pool, &b.join("y.png"), "y.png"), 0);
     assert_eq!(fs::read(b.join("y.png")).unwrap(), b"diff");
+  }
+
+  #[test]
+  fn copy_link_shares_inode_and_enters_pool() {
+    let root = tempfile::tempdir().unwrap();
+    let pool = root.path().join(POOL_DIR);
+    let (a, b) = (root.path().join("a"), root.path().join("b"));
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    fs::write(a.join("0123456789abcdef.png"), b"pixels").unwrap();
+    let copied = copy_link(&pool, &a.join("0123456789abcdef.png"), &b, "0123456789abcdef.png").unwrap();
+    assert!(same_file::is_same_file(&copied, a.join("0123456789abcdef.png")).unwrap());
+    assert!(same_file::is_same_file(&copied, pool.join("0123456789abcdef.png")).unwrap());
+    assert_eq!(fs::read(&copied).unwrap(), b"pixels");
   }
 }

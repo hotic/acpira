@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties } from 'react';
 import { FileText, Shrink, TriangleAlert } from 'lucide-react';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import type { AgentBlock, AgentTurn, CompactionBlock, FullDiffSource, TextBlock, ToolCallBlock, Turn, UserTurn } from '@acpira/shared/transcript';
@@ -6,11 +6,12 @@ import { t, useLocale } from '../../i18n';
 import { AgentImage } from '../../markdown/AgentImage';
 import { CommandStopContext, DiffSourceContext } from '../../markdown/fileLinks';
 import { Prose } from '../../markdown/Prose';
+import { LazyPanelContext } from '../../ui/Collapsible';
 import { Disclosure } from '../../ui/Disclosure';
 import { QuietEntranceContext, Row, RowLabel, RowTarget } from '../../ui/Row';
 import { Shimmer } from '../../ui/Shimmer';
 import { TurnAttachments } from '../Attachments';
-import { AutoFoldContext, AutoFoldItem, AutoFoldStore } from '../autoFold';
+import { AutoFoldContext } from '../autoFold';
 import { GoalRow } from '../Goal';
 import { Permission } from '../Permission';
 import { Plan } from '../Plan';
@@ -227,17 +228,16 @@ function InlineCompaction({ block }: { block: CompactionBlock }) {
 }
 
 const InlineAgentBlock = memo(function InlineAgentBlock({
-  block, thoughtId, onPermission, blobUrl,
+  block, onPermission, blobUrl,
 }: {
   block: AgentBlock;
-  thoughtId?: string;
   onPermission?: (blockId: string, optionId: string) => void;
   blobUrl?: (blob: string) => string;
 }) {
   useLocale();
   switch (block.type) {
     case 'thought':
-      return thoughtId ? <AutoFoldItem id={thoughtId}><Thought block={block} /></AutoFoldItem> : <Thought block={block} />;
+      return <Thought block={block} />;
     case 'tool_call':
       return <ToolCall block={block} grouped />;
     case 'text':
@@ -296,7 +296,6 @@ interface ItemDescriptor {
   user?: UserTurn;
   block?: AgentBlock;
   step?: ToolCallBlock;
-  thoughtId?: string;
 }
 
 function isRenderableBlock(block: AgentBlock, hasPermission: boolean): boolean {
@@ -330,13 +329,12 @@ function turnBlockKey(block: AgentBlock, ti: number, bi: number): string {
 }
 
 const InlineItemRow = memo(function InlineItemRow({
-  kind, user, block, step, thoughtId, order, arriving, loadingLabel, resultBlock, onPermission, blobUrl,
+  kind, user, block, step, order, arriving, loadingLabel, resultBlock, onPermission, blobUrl,
 }: {
   kind: ItemDescriptor['kind'];
   user?: UserTurn;
   block?: AgentBlock;
   step?: ToolCallBlock;
-  thoughtId?: string;
   order: number;
   arriving: boolean;
   loadingLabel?: string;
@@ -353,7 +351,7 @@ const InlineItemRow = memo(function InlineItemRow({
       <div className="sidekick-item-content">
         {kind === 'user' && user && <InlineUserItem turn={user} blobUrl={blobUrl} />}
         {kind === 'block' && block && (
-          <InlineAgentBlock block={block} thoughtId={thoughtId} onPermission={onPermission} blobUrl={blobUrl} />
+          <InlineAgentBlock block={block} onPermission={onPermission} blobUrl={blobUrl} />
         )}
         {kind === 'step' && step && <ToolCall block={step} grouped />}
         {kind === 'result' && resultBlock && (
@@ -402,17 +400,7 @@ export function SidekickInlineBody({ node, open, id }: { node: SubagentSummary; 
     frozenRef.current = liveTranscript;
   }
   const transcript = liveTranscript ?? frozenRef.current;
-
-  // Local fold store keeps inner thoughts and tool disclosures independent of the parent turn.
-  const [fold] = useState(() => {
-    const manual = new Map<string, boolean>();
-    const store = new AutoFoldStore((foldId, isOpen) => {
-      manual.set(foldId, isOpen);
-      store.write(new Map(manual));
-      store.notify();
-    });
-    return { store, manual };
-  });
+  const outerLazy = useContext(LazyPanelContext);
 
   // Scope diff lookups and command stops to this sidekick node so shared toolCallIds never collide with the lead.
   const diffSource = useMemo(() => (
@@ -430,9 +418,8 @@ export function SidekickInlineBody({ node, open, id }: { node: SubagentSummary; 
   }, [node.result]);
 
   // Build stable item descriptors referencing immutable turn/block objects so unchanged rows stay memoized.
-  const { items, thoughtIds } = useMemo<{ items: ItemDescriptor[]; thoughtIds: string[] }>(() => {
+  const items = useMemo<ItemDescriptor[]>(() => {
     const out: ItemDescriptor[] = [];
-    const thoughts: string[] = [];
     const turns = transcript?.turns;
     if (turns !== undefined) {
       turns.forEach((turn, ti) => {
@@ -444,13 +431,10 @@ export function SidekickInlineBody({ node, open, id }: { node: SubagentSummary; 
         }
         (turn as AgentTurn).blocks.forEach((block, bi) => {
           if (!isRenderableBlock(block, Boolean(onPermission))) return;
-          const blockKey = turnBlockKey(block, ti, bi);
-          if (block.type === 'thought') thoughts.push(blockKey);
           out.push({
-            key: blockKey,
+            key: turnBlockKey(block, ti, bi),
             kind: 'block',
             block,
-            thoughtId: block.type === 'thought' ? blockKey : undefined,
           });
         });
       });
@@ -461,7 +445,7 @@ export function SidekickInlineBody({ node, open, id }: { node: SubagentSummary; 
       if (running && out.length === 0) {
         out.push({ key: 'loading', kind: 'loading' });
       }
-      return { items: out, thoughtIds: thoughts };
+      return out;
     }
     // Immediate preview while the full transcript loads, or in contexts without a live host.
     for (const step of node.steps ?? []) {
@@ -472,23 +456,8 @@ export function SidekickInlineBody({ node, open, id }: { node: SubagentSummary; 
     } else if (running && out.length === 0) {
       out.push({ key: 'loading', kind: 'loading' });
     }
-    return { items: out, thoughtIds: thoughts };
+    return out;
   }, [transcript?.turns, node.steps, resultBlock, running, onPermission]);
-
-  // Default unseen thoughts to open after mount without mutating the store during render.
-  useLayoutEffect(() => {
-    let changed = false;
-    for (const thoughtId of thoughtIds) {
-      if (!fold.manual.has(thoughtId)) {
-        fold.manual.set(thoughtId, true);
-        changed = true;
-      }
-    }
-    if (changed) {
-      fold.store.write(new Map(fold.manual));
-      fold.store.notify();
-    }
-  }, [thoughtIds, fold]);
 
   // Stay quiet until the first authoritative non-catchingUp transcript snapshot has committed (or immediately when
   // no host observe handler exists), so historical turns in the initial snapshot never animate as newly arrived.
@@ -519,27 +488,29 @@ export function SidekickInlineBody({ node, open, id }: { node: SubagentSummary; 
     <div id={id} className="sidekick-reveal">
       <DiffSourceContext.Provider value={diffSource}>
         <CommandStopContext.Provider value={stopCommand}>
-          <AutoFoldContext.Provider value={fold.store}>
-            <QuietEntranceContext.Provider value={quiet}>
-              <div className="sidekick-detail process-rows">
-                {items.map((item, i) => (
-                  <InlineItemRow
-                    key={item.key}
-                    kind={item.kind}
-                    user={item.user}
-                    block={item.block}
-                    step={item.step}
-                    thoughtId={item.thoughtId}
-                    order={i}
-                    arriving={arriving.has(item.key)}
-                    loadingLabel={item.kind === 'loading' && running ? stateLabel(node, t) : undefined}
-                    resultBlock={item.kind === 'result' ? resultBlock : undefined}
-                    onPermission={onPermission}
-                    blobUrl={blobUrl}
-                  />
-                ))}
-              </div>
-            </QuietEntranceContext.Provider>
+          {/* Isolate inner thought and tool disclosures from the parent turn so they start collapsed. */}
+          <AutoFoldContext.Provider value={undefined}>
+            <LazyPanelContext.Provider value={outerLazy || !running}>
+              <QuietEntranceContext.Provider value={quiet}>
+                <div className="sidekick-detail process-rows">
+                  {items.map((item, i) => (
+                    <InlineItemRow
+                      key={item.key}
+                      kind={item.kind}
+                      user={item.user}
+                      block={item.block}
+                      step={item.step}
+                      order={i}
+                      arriving={arriving.has(item.key)}
+                      loadingLabel={item.kind === 'loading' && running ? stateLabel(node, t) : undefined}
+                      resultBlock={item.kind === 'result' ? resultBlock : undefined}
+                      onPermission={onPermission}
+                      blobUrl={blobUrl}
+                    />
+                  ))}
+                </div>
+              </QuietEntranceContext.Provider>
+            </LazyPanelContext.Provider>
           </AutoFoldContext.Provider>
         </CommandStopContext.Provider>
       </DiffSourceContext.Provider>

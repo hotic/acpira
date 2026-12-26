@@ -32,8 +32,18 @@ impl TranscriptStore {
 
   /// Copy blob `name` of session `from` into session `to` under the same name (one file on disk, `blob_pool`)
   pub async fn copy_blob(&self, from: &str, to: &str, name: &str) -> Result<()> {
-    let bytes = self.read_blob(from, name).await?;
-    self.put_blob(to, name, bytes).await
+    let illegal = || anyhow!(tp("host.blobIllegal", &[("path", &format!("{from}/{name}"))]));
+    if !is_session_id(from) || !is_session_id(to) || !is_blob_name(name) {
+      return Err(illegal());
+    }
+    let src_dir = confined(&self.dir, from).await.ok_or_else(illegal)?;
+    let src = confined(&src_dir, name).await.ok_or_else(illegal)?;
+    fs::create_dir_all(self.dir.join(to)).await?;
+    let dst_dir = confined(&self.dir, to).await.ok_or_else(illegal)?;
+    let (pool, file) = (self.dir.join(blob_pool::POOL_DIR), name.to_owned());
+    tokio::task::spawn_blocking(move || blob_pool::copy_link(&pool, &src, &dst_dir, &file)).await??;
+    self.stub_stale.lock().insert(to.to_owned());
+    Ok(())
   }
 
   /// Store `bytes` as blob `name` of session `id`; the caller vouches that the name fits the content (`save_blob` names

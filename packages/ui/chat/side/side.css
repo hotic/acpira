@@ -6,28 +6,38 @@
   z-index: 11;
   pointer-events: none;
   --gutter: max(var(--scrollbar), calc(var(--page) - var(--scrollbar)));
+  --start-x: var(--gutter);
+  --start-ease: cubic-bezier(.3, .7, .2, 1);
+  --dock-pad: var(--gutter);
   --corner: calc(var(--card-corner) + 1px);
   --muted: var(--fg-2);
   --side-inset: var(--gutter);
 }
-.st-stage .st-pane { pointer-events: auto; }
+[data-composer="flush"] .st-stage[data-side-stage] { --dock-pad: 0px; }
+/* Base UI measures a fixed positioner before switching to absolute. Both passes must use the
+   same origin or focusing search in a right-edge menu scrolls the entire desktop sheet. */
+.st-stage[data-side-stage], .st-stage .st-pane { contain: layout; }
+/* Draft menus are portaled next to the panes so they can extend beyond the short composer. */
+.st-stage[data-side-stage] > * { pointer-events: auto; }
+.st-pane .st-upper {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: clip;
+}
 .st-pane .st-title {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   height: var(--hdr);
   flex: none;
   gap: var(--gap);
   padding-inline: var(--gutter);
+  padding-top: var(--hdr-drop, 0px);
+  background: var(--bg-0);
 }
-.st-timeline {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  overflow-wrap: anywhere;
-  padding: 0 var(--gutter);
-}
-.st-column { padding-bottom: var(--pad); width: 100%; margin-inline: auto; }
 .st-pane {
   position: relative;
   display: flex;
@@ -37,48 +47,26 @@
   container: chat / inline-size;
   overflow: clip;
 }
-.st-stage .st-column { max-width: var(--chat-w); }
 .st-receipt { padding-inline: var(--pad); --row: var(--chat-row); }
-.st-stage .row-trailing { color: var(--muted); }
-.st-messages { display: flex; flex-direction: column; min-width: 0; gap: var(--msg-gap); }
-.st-messages:empty { display: none; }
-/* Align the sent quote chip with the message inset. */
-.st-stage .user-message-card:has(.gap-chip-gap button) { padding-top: calc(var(--pad) - var(--mark-overhang)); }
-.st-reply { display: flex; flex-direction: column; min-width: 0; }
-.st-reply .st-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: calc(var(--spacing) / 2);
-  padding: var(--gap) var(--corner) 0 var(--pad);
-  user-select: none;
-  -webkit-user-select: none;
-}
-.st-actions [data-turn-actions] { margin: 0; padding: 0; opacity: 1; }
+.st-stage .row-trailing, .st-standalone .row-trailing { color: var(--muted); }
 .st-report { overflow-wrap: anywhere; padding-block: calc(var(--gap) / 2); }
 .st-report > button { margin-top: var(--gap); margin-left: calc(var(--spacing) * -1.5); }
 
-.st-stage [data-quote-toolbar] { white-space: nowrap; }
-/* Keep the menu chevron smaller than the action icon. */
-[data-quote-toolbar] [data-action=choose-acp] .st-caret { width: calc(3 * var(--spacing)); height: calc(3 * var(--spacing)); }
+/* Handoff state stays visible even after the pointer leaves the reply. */
+.st-pane [data-turn-actions], .st-standalone [data-turn-actions] { opacity: 1; }
+.st-stage [data-quote-toolbar], .st-standalone [data-quote-toolbar] { white-space: nowrap; }
 .st-history-row {
-  --action-inset: calc((var(--row) - var(--ctl-sm)) / 2);
   position: relative;
   gap: var(--spacing);
-  padding-inline-end: var(--action-inset);
+  padding-inline-end: calc((var(--row) - var(--lead)) / 2);
   border-radius: var(--r-md);
 }
 .st-history-row:is(:hover, [data-edit]),
 [data-action=history]:not(:has(.st-history-row:hover)) .st-history-row:has(:focus-visible) { background: var(--hover); }
-.st-history-row .row-trailing { gap: calc(var(--spacing) / 2); }
-.st-history-row[data-edit=rename] { padding-inline-end: calc((var(--row) - var(--lead)) / 2); }
-.st-history-row[data-edit=delete] .row-trailing { gap: var(--spacing); }
+.st-history-row .row-trailing { gap: calc(var(--spacing) / 2); transition: opacity 150ms; }
 .st-history-row .st-open-chat::after { content: ""; position: absolute; inset: 0; }
-.st-history-row .row-trailing button {
-  position: relative;
-  border-radius: max(2px, calc(var(--r-md) - var(--action-inset)));
-}
-.st-history-row [data-action=delete]:is(:hover, :focus-visible) { color: var(--danger); }
+/* Keep the actions above the full-row open target. */
+.st-history-row .row-trailing button { position: relative; }
 @media (hover: hover) {
   .st-history-row:not(:hover, :has(:focus-visible), [data-edit]) .row-trailing,
   [data-action=history]:has(.st-history-row:hover) .st-history-row:not(:hover, [data-edit]) .row-trailing {
@@ -91,31 +79,45 @@
 }
 .st-pane[data-placement=floating] {
   --natural-w: 506px;
+  --edge-x: calc(2 * var(--side-inset) + var(--offset) * var(--ctl));
+  --edge-y: calc(4.5 * var(--ctl) + var(--offset) * var(--ctl));
   --ww: min(var(--preferred-w, var(--natural-w)), calc(100% - 2 * var(--side-inset)));
+  --ww: round(down, min(var(--preferred-w, var(--natural-w)), calc(100% - 2 * var(--side-inset))), 1px);
+  /* Keep the natural height within the room above --edge-y so expanding upward never clamps top and sinks the dock. */
+  --natural-h: clamp(314px, 55%, min(494px, calc(100% - var(--edge-y) - var(--side-inset))));
   --wh: min(max(314px, var(--preferred-h, var(--natural-h))), calc(100% - 2 * var(--side-inset)));
-  --natural-h: clamp(390px, 55%, 494px);
-  --home-x: calc(100% - var(--ww) - 2 * var(--side-inset) - var(--offset) * var(--ctl));
-  --home-y: calc(100% - var(--wh) - 4.5 * var(--ctl) - var(--offset) * var(--ctl));
+  --wh: round(down, min(max(314px, var(--preferred-h, var(--natural-h))), calc(100% - 2 * var(--side-inset))), 1px);
+  --home-x: calc(100% - var(--ww) - var(--edge-x));
+  --home-y: calc(100% - var(--wh) - var(--edge-y));
   position: absolute;
   width: var(--ww);
   height: var(--wh);
   left: clamp(var(--side-inset), var(--wx, var(--home-x)), 100% - var(--ww) - var(--side-inset));
+  left: round(nearest, clamp(var(--side-inset), var(--wx, var(--home-x)), 100% - var(--ww) - var(--side-inset)), 1px);
   top: clamp(var(--side-inset), var(--wy, var(--home-y)), 100% - var(--wh) - var(--side-inset));
+  top: round(nearest, clamp(var(--side-inset), var(--wy, var(--home-y)), 100% - var(--wh) - var(--side-inset)), 1px);
   background: var(--bg-0);
   border-radius: var(--r-lg);
-  box-shadow: inset 0 0 0 1px var(--conversation-line), var(--shadow);
+  box-shadow: var(--shadow);
+}
+/* Paint the hairline above the header and thread fades without taking space from the column. */
+.st-pane[data-placement=floating]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--conversation-line);
 }
 .st-pane:is([data-slot="1"], [data-slot="3"], [data-slot="5"]) {
   --home-x: calc(100% - 2 * var(--ww) - 3 * var(--side-inset) - var(--offset) * var(--ctl));
 }
-.st-stage[data-theme=dark] .st-pane[data-placement=floating] {
-  background: color-mix(in srgb, var(--bg-0), var(--fg-1) 3%);
-}
-.st-pane[data-placement=floating] .st-title {
-  --hdr: calc(var(--ctl-sm) + 2 * var(--gutter));
-  padding-left: var(--gutter);
-}
-.st-pane .sw-handle h2 { margin: 0; padding-inline-start: 2px; }
+/* Resolve against the shell here, before the floating surface becomes the local base
+   for HistoryMessage, both fade edges and the pane itself. */
+.st-stage[data-theme=dark] { --side-surface: color-mix(in srgb, var(--bg-0), var(--fg-1) 3%); }
+.st-stage[data-theme=dark] .st-pane[data-placement=floating] { --bg-0: var(--side-surface); }
+.st-pane .sw-handle h2 { margin: 0; }
 .sw-edge { position: absolute; z-index: 15; touch-action: none; user-select: none; }
 .sw-edge:is([data-resize=n],[data-resize=s]) { inset-inline: var(--pad); height: var(--corner); }
 .sw-edge:is([data-resize=w],[data-resize=e]) { inset-block: var(--pad); width: var(--corner); }
@@ -124,41 +126,20 @@
 .sw-edge[data-resize^=s] { bottom: 0; }
 .sw-edge[data-resize$=w] { left: 0; }
 .sw-edge[data-resize$=e] { right: 0; }
-/* The first reply expands the draft upward. */
+/* Draft mode shares the exact same pane width, dock padding and bottom baseline as conversation mode,
+   leaving breathing room above the composer so a fresh branch reads as a mini chat window instead of a tight bar;
+   sending unfolds the transcript upward with zero composer movement.
+   Keeping .st-upper and .st-thread-wrap as flex:1 keeps the dock anchored to the bottom when the user resizes a draft taller. */
 .st-pane[data-placement=floating][data-empty] {
-  --draft-min: calc(var(--draft-h, 130px) + var(--ctl-sm) + 2 * var(--gutter));
+  --draft-room: calc(var(--pad-y) * 5);
+  --draft-min: calc(var(--draft-h, 176px) + var(--hdr) + var(--draft-room));
   --wh: min(max(var(--preferred-h, 0px), var(--draft-min)), calc(100% - 2 * var(--side-inset)));
+  --wh: round(down, min(max(var(--preferred-h, 0px), var(--draft-min)), calc(100% - 2 * var(--side-inset))), 1px);
 }
-/* A quoted draft and its close button share the top row. */
-.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) {
-  --draft-min: var(--draft-h, 120px);
-  background: var(--cmp-bg);
-}
-.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) .st-title {
-  display: contents;
-  --chip-inset: calc(var(--pad) - var(--mark-overhang));
-}
-.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) :is(.sw-handle, [data-action=hide]) {
-  position: absolute;
-  z-index: 2;
-  right: var(--chip-inset);
-  top: var(--chip-inset);
-}
-.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) .sw-handle {
-  inset: 0 var(--hdr) auto var(--gutter);
-  height: calc(var(--ctl-sm) + var(--chip-inset));
-}
-.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) .st-dock > .px-dock { padding: 0; }
-.st-pane[data-empty]:not([data-sized]) .composer-field > .gap-chip-gap { padding-right: var(--hdr); }
-.st-pane[data-empty]:not([data-sized]) .composer-field > .gap-chip-gap > * { position: relative; z-index: 3; }
-.st-pane[data-empty]:not([data-sized]):has(.gap-chip-gap) [data-part=composer] {
-  box-shadow: none;
-  background: transparent;
-}
-.st-pane[data-empty] .st-column { padding: 0; }
 .st-pane .st-notice { color: var(--fg-2); padding-inline: calc(var(--gutter) + var(--pad)); }
 
-.st-pane[data-placement=floating][data-dragging] { will-change: left, top; }
+.st-pane[data-placement=floating][data-dragging="move"] { will-change: transform; }
+.st-pane[data-placement=floating][data-dragging="resize"] { will-change: left, top, width, height; }
 .sw-handle {
   display: flex;
   align-items: center;
@@ -176,18 +157,152 @@
 @container stage (width < 1070px) {
   .st-pane[data-slot][data-placement=floating] {
     --natural-w: clamp(414px, 55%, 506px);
-    --home-x: calc(100% - var(--ww) - var(--side-inset) - var(--step) * var(--ctl));
-    --home-y: calc(100% - var(--wh) - 4.5 * var(--ctl) - var(--step) * var(--ctl));
+    --edge-x: calc(var(--side-inset) + var(--step) * var(--ctl));
+    --edge-y: calc(4.5 * var(--ctl) + var(--step) * var(--ctl));
   }
 }
 @container stage (width < 710px) {
   .st-pane[data-slot][data-placement=floating] {
     --natural-w: min(476px, calc(100% - 2 * var(--side-inset)));
-    --natural-h: clamp(360px, 50%, 430px);
-    --home-y: calc(100% - var(--wh) - 5 * var(--ctl) - var(--step) * var(--hdr));
+    --edge-y: calc(5 * var(--ctl) + var(--step) * var(--hdr));
+    --natural-h: clamp(314px, 50%, min(430px, calc(100% - var(--edge-y) - var(--side-inset))));
+  }
+}
+/* Match the editor's column and island cap. The stage still bounds narrow hosts,
+   and a second pane keeps the two-window layout. Explicit resize always wins. */
+.acp-wide .st-stage:not([data-multiple]) .st-pane[data-placement=floating] {
+  --natural-w: calc(var(--chat-w) + 2 * var(--page));
+}
+/* Standalone popped-out desktop OS window for a side chat. */
+.acp-shell[data-side-shell][data-theme="dark"] {
+  --side-surface: color-mix(in srgb, var(--bg-0), var(--fg-1) 3%);
+}
+.acp-shell[data-side-shell][data-theme="dark"] .st-standalone {
+  --bg-0: var(--side-surface);
+}
+.st-standalone {
+  --gutter: max(var(--scrollbar), calc(var(--page) - var(--scrollbar)));
+  --start-x: var(--gutter);
+  --start-ease: cubic-bezier(.3, .7, .2, 1);
+  --muted: var(--fg-2);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  background: var(--bg-0);
+  container: chat / inline-size;
+}
+.st-standalone::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--conversation-line);
+}
+.st-standalone-bar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  height: var(--hdr);
+  margin-top: 0;
+  flex: none;
+  gap: var(--gap);
+  padding-inline: var(--gutter);
+  padding-top: var(--hdr-drop, 0px);
+  background: var(--bg-0);
+}
+.acp-shell[data-os="mac"] .st-standalone-bar {
+  padding-left: calc(var(--gutter) + 1px + 67px);
+}
+.acp-shell[data-os="mac"] .st-standalone-bar [data-handoff-title] {
+  padding-left: 10px;
+}
+.acp-shell[data-caption] .st-standalone-bar {
+  padding-right: calc(var(--gutter) + 3 * var(--caption-w));
+}
+/* Option C in-place pop-out (165 ms) and dock-back (140 ms) chrome & arrow morph. */
+.st-switch-shaft { transition: transform 85ms ease-out; }
+[data-action="popout"]:is(:active, [data-waiting]) .st-switch-shaft { transform: translate(2px, -2px); }
+[data-action="dock"]:is(:active, [data-waiting]) .st-switch-shaft { transform: translate(-2px, 2px); }
+.st-tip-out { transform-origin: 20px 4px; }
+.st-tip-in { transform-origin: 10.5px 13.5px; }
+.st-switch-svg[data-mode="popout"] .st-tip-in { transform: scale(0); }
+.st-switch-svg[data-mode="dock"] .st-tip-out { transform: scale(0); }
+
+.st-standalone[data-handoff="popout-prepare"] .st-standalone-bar [data-action="pin"] {
+  opacity: 0;
+  transform: translateX(-28px);
+}
+.st-standalone[data-handoff="popout-prepare"] .st-standalone-bar [data-action="dock"] {
+  transform: translateX(-28px);
+}
+.st-standalone[data-handoff="popout-prepare"] .st-standalone-bar [data-action="dock"] .st-tip-out {
+  transform: scale(1);
+}
+.st-standalone[data-handoff="popout-prepare"] .st-standalone-bar [data-action="dock"] .st-tip-in {
+  transform: scale(0);
+}
+.acp-shell[data-os="mac"] .st-standalone[data-handoff="popout-prepare"] .st-standalone-bar [data-handoff-title] {
+  transform: translateX(-78px);
+}
+.st-standalone[data-handoff="popout"] .st-standalone-bar :is([data-handoff-title], [data-action="pin"], [data-action="dock"]) {
+  transition: transform 165ms cubic-bezier(0.24, 0.74, 0.21, 1), opacity 165ms cubic-bezier(0.24, 0.74, 0.21, 1);
+}
+.st-standalone[data-handoff="popout"] .st-standalone-bar [data-action="dock"] .st-tip-out {
+  transition: transform 74ms ease-out;
+}
+.st-standalone[data-handoff="popout"] .st-standalone-bar [data-action="dock"] .st-tip-in {
+  transition: transform 74ms ease-out 66ms;
+}
+
+.st-pane[data-handoff] { animation: none; }
+.st-pane[data-handoff="dock-flight"] {
+  opacity: 0;
+  pointer-events: none;
+}
+.st-pane:is([data-handoff="dock-flight"], [data-handoff="dock-prepare"]) .st-title [data-action="hide"] {
+  opacity: 0;
+  transform: translateX(28px);
+}
+.st-pane:is([data-handoff="dock-flight"], [data-handoff="dock-prepare"]) .st-title [data-action="open-main"] {
+  opacity: 0;
+  transform: translateX(14px);
+}
+.st-pane:is([data-handoff="dock-flight"], [data-handoff="dock-prepare"]) .st-title [data-action="popout"] {
+  transform: translateX(28px);
+}
+.st-pane:is([data-handoff="dock-flight"], [data-handoff="dock-prepare"]) .st-title [data-action="popout"] .st-tip-in {
+  transform: scale(1);
+}
+.st-pane:is([data-handoff="dock-flight"], [data-handoff="dock-prepare"]) .st-title [data-action="popout"] .st-tip-out {
+  transform: scale(0);
+}
+.acp-shell[data-os="mac"] .st-pane:is([data-handoff="dock-flight"], [data-handoff="dock-prepare"]) .st-title [data-handoff-title] {
+  transform: translateX(78px);
+}
+.st-pane[data-handoff="dock"] .st-title :is([data-handoff-title], [data-action="open-main"], [data-action="hide"], [data-action="popout"]) {
+  transition: transform 140ms cubic-bezier(0.24, 0.74, 0.21, 1), opacity 140ms cubic-bezier(0.24, 0.74, 0.21, 1);
+}
+.st-pane[data-handoff="dock"] .st-title [data-action="popout"] .st-tip-in {
+  transition: transform 63ms ease-out;
+}
+.st-pane[data-handoff="dock"] .st-title [data-action="popout"] .st-tip-out {
+  transition: transform 63ms ease-out 56ms;
+}
+
+[data-motion="none"] :is(.st-standalone, .st-pane) :is(.st-switch-shaft, [data-handoff-title], [data-action="pin"], [data-action="dock"], [data-action="popout"], [data-action="open-main"], [data-action="detach"], [data-action="hide"], .st-tip-out, .st-tip-in) {
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.st-standalone, .st-pane) :is(.st-switch-shaft, [data-handoff-title], [data-action="pin"], [data-action="dock"], [data-action="popout"], [data-action="open-main"], [data-action="detach"], [data-action="hide"], .st-tip-out, .st-tip-in) {
+    transition: none !important;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .st-pane[data-thread-page=branch] { animation: st-in var(--dur-open) ease-out backwards; }
+  .st-pane[data-thread-page=branch]:not([data-handoff]):not([data-docked]) { animation: st-in var(--dur-open) ease-out backwards; }
 }
 @keyframes st-in { from { opacity: 0; transform: translateY(var(--enter-y)); } }
