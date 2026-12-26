@@ -10,13 +10,15 @@ public struct RemoteAuth: Codable, Hashable, Sendable {
 }
 
 /// What a windowed view leaves out ahead of its first turn (transcript.ts ViewEarlier): `turns` whole turns, and the
-/// first `blocks` blocks of the first turn it does hold (an agent turn)
+/// first `blocks` blocks of the first turn it does hold (an agent turn). Round state keeps turn links session-wide.
 public struct ViewEarlier: Codable, Hashable, Sendable {
   public var turns: Int
   public var blocks: Int
+  public var rounds: Int?
+  public var afterUser: Bool?
 
-  public init(turns: Int, blocks: Int) {
-    self.turns = turns; self.blocks = blocks
+  public init(turns: Int, blocks: Int, rounds: Int? = nil, afterUser: Bool? = nil) {
+    self.turns = turns; self.blocks = blocks; self.rounds = rounds; self.afterUser = afterUser
   }
 }
 

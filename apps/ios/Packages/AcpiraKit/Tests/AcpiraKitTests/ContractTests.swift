@@ -607,6 +607,7 @@ enum ContractSamples {
     .searchSessions(query: "zebracorn", seq: 3),
     .findInSessions(query: "zebra", seq: 4, find: SessionFindOptions()),
     .forkSession(sessionId: "s1", turnIndex: 1, agent: "codex", branch: true),
+    .detachBranch(id: "s1", select: true),
     .selectAccount(sessionId: "s1", id: "acc-1"),
     .refreshQuota(agent: "claude", sessionId: "s1", manual: true),
     .compact(sessionId: "s1"),

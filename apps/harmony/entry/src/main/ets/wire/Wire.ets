@@ -165,6 +165,8 @@ export interface Turn {
 export interface ViewEarlier {
   turns: number;
   blocks: number;
+  rounds?: number;
+  afterUser?: boolean;
 }
 
 // Public account metadata of the engine that owns a host-run session; an empty list is authoritative.

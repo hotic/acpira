@@ -844,7 +844,7 @@ data class ForkOrigin(val sessionId: String, val turnIndex: Int = 0, val agent: 
  * `blocks` blocks of the first turn it does hold (an agent turn)
  */
 @Serializable
-data class ViewEarlier(val turns: Int = 0, val blocks: Int = 0)
+data class ViewEarlier(val turns: Int = 0, val blocks: Int = 0, val rounds: Int? = null, val afterUser: Boolean? = null)
 
 /** Structured dictionary message behind [SessionView.error], rendered in the reader's locale when known. */
 @Serializable
