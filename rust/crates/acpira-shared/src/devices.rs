@@ -79,6 +79,7 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     | W::MoveSession { .. }
     | W::SideChat { .. }
     | W::ForkSession { .. }
+    | W::DetachBranch { .. }
     | W::MarkAllRead => true,
     // Reads scoped to a session or its project, and what the composer needs
     W::SearchSessions { .. }
