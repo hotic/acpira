@@ -4,7 +4,7 @@
 //! comes back
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use acpira_desktop::browser::{answering, normalize_preview_url, origin_of};
@@ -162,6 +162,16 @@ pub struct ChatWindow {
   initialized: AtomicBool,
   /// The page received init since it last loaded: shell messages before that would find no listener and wait instead
   page_ready: AtomicBool,
+  /// The page fell back to RootBoundary and listens directly for desktop recovery snapshots and update progress
+  recovery: AtomicBool,
+  /// Permanently excluded from window restore for its lifetime once an `openEmpty` replacement window attaches
+  superseded: AtomicBool,
+  /// Label of the crashed window this replacement window was opened to supersede
+  supersedes: Mutex<Option<String>>,
+  /// Monotonic page-load generation so async recovery receipts from a previous document are dropped after reload
+  load_gen: AtomicU64,
+  /// Opened explicitly with `Initial::Empty` and has not loaded a session yet (persists `empty: true` on restore)
+  explicit_empty: AtomicBool,
   shell_queue: Mutex<Vec<String>>,
   /// The session the page shows, as last pushed
   shown: Mutex<Option<String>>,
@@ -171,6 +181,14 @@ pub struct ChatWindow {
   tabs: Mutex<HashMap<String, Arc<BrowserRelay>>>,
   /// Maximized as the page's caption last heard (App::window_resized)
   pub maximized: AtomicBool,
+  /// Always-on-top state toggled by standalone side windows
+  pub pinned: AtomicBool,
+  /// Standalone popped-out side-chat window (never saved into main window restore state)
+  pub is_side: bool,
+  /// Set when docking back into the main window so `window_closed` preserves an unprompted draft
+  pub docking: AtomicBool,
+  /// Parent session id when `is_side` is true (used to discard unprompted drafts on close)
+  pub side_parent: Mutex<Option<String>>,
 }
 
 #[expect(clippy::expect_used, reason = "APP_ORIGIN is a constant absolute URL and every host passed is one of the shell's own names")]
@@ -180,6 +198,7 @@ pub fn page_url(host: &str) -> tauri::Url {
 
 impl ChatWindow {
   pub fn new(window: WebviewWindow, initial: Option<Initial>) -> ChatWindow {
+    let explicit_empty = initial == Some(Initial::Empty);
     ChatWindow {
       view_id: uuid::Uuid::new_v4().to_string(),
       label: window.label().to_owned(),
@@ -188,9 +207,44 @@ impl ChatWindow {
       initial,
       initialized: AtomicBool::new(false),
       page_ready: AtomicBool::new(false),
+      recovery: AtomicBool::new(false),
+      superseded: AtomicBool::new(false),
+      supersedes: Mutex::new(None),
+      load_gen: AtomicU64::new(0),
+      explicit_empty: AtomicBool::new(explicit_empty),
       maximized: AtomicBool::new(false),
+      pinned: AtomicBool::new(false),
+      is_side: false,
+      docking: AtomicBool::new(false),
+      side_parent: Mutex::new(None),
       shell_queue: Mutex::new(vec![]),
       shown: Mutex::new(None),
+      listed: Mutex::new(ListedSessions::default()),
+      tabs: Mutex::new(HashMap::new()),
+    }
+  }
+
+  pub fn new_side(window: WebviewWindow, session_id: String, parent_id: String) -> ChatWindow {
+    ChatWindow {
+      view_id: uuid::Uuid::new_v4().to_string(),
+      label: window.label().to_owned(),
+      window,
+      transport: Transport::default(),
+      initial: Some(Initial::Session(session_id.clone())),
+      initialized: AtomicBool::new(false),
+      page_ready: AtomicBool::new(false),
+      recovery: AtomicBool::new(false),
+      superseded: AtomicBool::new(false),
+      supersedes: Mutex::new(None),
+      load_gen: AtomicU64::new(0),
+      explicit_empty: AtomicBool::new(false),
+      maximized: AtomicBool::new(false),
+      pinned: AtomicBool::new(false),
+      is_side: true,
+      docking: AtomicBool::new(false),
+      side_parent: Mutex::new(Some(parent_id)),
+      shell_queue: Mutex::new(vec![]),
+      shown: Mutex::new(Some(session_id)),
       listed: Mutex::new(ListedSessions::default()),
       tabs: Mutex::new(HashMap::new()),
     }
@@ -205,16 +259,56 @@ impl ChatWindow {
     self.page_ready.load(Ordering::SeqCst)
   }
 
+  /// True while the page is showing RootBoundary's crash recovery view
+  pub fn in_recovery(&self) -> bool {
+    self.recovery.load(Ordering::SeqCst)
+  }
+
+  pub fn set_recovery(&self, on: bool) {
+    self.recovery.store(on, Ordering::SeqCst);
+    // Drop queued pre-init messages so recovery windows never accumulate stale updates in shell_queue.
+    if on && !self.ready() {
+      self.shell_queue.lock().clear();
+    }
+  }
+
+  pub fn explicit_empty(&self) -> bool {
+    self.explicit_empty.load(Ordering::SeqCst)
+  }
+
+  /// True once a replacement window superseded this crashed window; one-way for the window's lifetime
+  pub fn superseded(&self) -> bool {
+    self.superseded.load(Ordering::SeqCst)
+  }
+
+  pub fn mark_superseded(&self) {
+    self.superseded.store(true, Ordering::SeqCst);
+  }
+
+  pub fn set_supersedes(&self, label: String) {
+    *self.supersedes.lock() = Some(label);
+  }
+
+  pub fn take_supersedes(&self) -> Option<String> {
+    self.supersedes.lock().take()
+  }
+
+  pub fn load_gen(&self) -> u64 {
+    self.load_gen.load(Ordering::SeqCst)
+  }
+
   /// A navigation of the window's page started: the old document, its shell queue and its browser tabs are gone
   pub fn on_load_started(&self) {
+    self.load_gen.fetch_add(1, Ordering::SeqCst);
     self.page_ready.store(false, Ordering::SeqCst);
+    self.recovery.store(false, Ordering::SeqCst);
     self.transport.detach();
     self.close_tabs();
   }
 
   pub fn load(&self) {
     self.on_load_started();
-    let _ = self.window.navigate(page_url("editor"));
+    let _ = self.window.navigate(page_url(if self.is_side { "side" } else { "editor" }));
   }
 
   /// From the page. viewFocus stays in the shell, like the VS Code bridge, and so do the folder dialog, the updater and
@@ -247,6 +341,14 @@ impl ChatWindow {
           _ => app.restart_to_update(),
         }
       }
+      // RootBoundary recovery handshake and actions: answered directly without waiting for engine init
+      "recovery" => {
+        let v: Value = serde_json::from_str(message.get()).unwrap_or_default();
+        let action = v["action"].as_str().unwrap_or_default();
+        let url = v["url"].as_str().map(str::to_owned);
+        let request_id = v["requestId"].as_str().map(str::to_owned);
+        app.on_recovery(self, action, url, request_id);
+      }
       // The menu and the caption the page draws where the window has no system title bar (Windows). This runs inside
       // WebView2's message callback on the main thread, where run_on_main_thread would run at once, and a window built
       // or closed there hangs the webview: queued from another thread, it runs once the callback has returned
@@ -267,6 +369,95 @@ impl ChatWindow {
         if let Some(x) = serde_json::from_str::<Value>(message.get()).ok().and_then(|v| v["x"].as_f64()) {
           crate::mac::set_lights_x(&self.window, x);
         }
+      }
+      // Detach a side chat into its own native OS window, dock it back, detach to top-level, or jump/stage a handoff into its parent.
+      // Queued off the webview callback thread so WebView2 never re-enters COM while building/closing a window.
+      "popoutSideChat" | "dockSideChat" | "detachSideChat" | "handoffSideChat" => {
+        let v: Value = serde_json::from_str(message.get()).unwrap_or_default();
+        let session_id = v["sessionId"].as_str().unwrap_or_default().to_owned();
+        let parent_id = v["parentId"].as_str().unwrap_or_default().to_owned();
+        if session_id.is_empty() || parent_id.is_empty() {
+          return;
+        }
+        let token = v["token"].as_str().map(str::to_owned);
+        let attachment = v.get("attachment").filter(|a| !a.is_null()).cloned();
+        let rect = crate::app::SideRect {
+          x: v["x"].as_f64(),
+          y: v["y"].as_f64(),
+          width: v["width"].as_f64(),
+          height: v["height"].as_f64(),
+          viewport_w: v["viewportW"].as_f64(),
+          viewport_h: v["viewportH"].as_f64(),
+        };
+        let label = self.label.clone();
+        let window = self.window.clone();
+        let mode = kind.to_owned();
+        std::thread::spawn(move || {
+          let _ = window.run_on_main_thread(move || {
+            let a = crate::app::app();
+            if mode == "popoutSideChat" {
+              a.open_side(&label, session_id, parent_id, token, rect);
+            } else if mode == "detachSideChat" {
+              a.detach_side(&label, session_id, parent_id);
+            } else if mode == "handoffSideChat" {
+              a.handoff_side(parent_id, attachment);
+            } else {
+              a.dock_side(&label, session_id, parent_id, token);
+            }
+          });
+        });
+      }
+      // Destination page finished rendering its first frame (or revealed after native flight) for a side-chat handoff.
+      "sideChatHandoffReady" => {
+        let v: Value = serde_json::from_str(message.get()).unwrap_or_default();
+        let token = v["token"].as_str().unwrap_or_default().to_owned();
+        let session_id = v["sessionId"].as_str().unwrap_or_default().to_owned();
+        let role = v["role"].as_str().unwrap_or_default().to_owned();
+        if token.is_empty() || session_id.is_empty() || role.is_empty() {
+          return;
+        }
+        let rect = match (
+          v["x"].as_f64(),
+          v["y"].as_f64(),
+          v["width"].as_f64(),
+          v["height"].as_f64(),
+          v["viewportW"].as_f64(),
+          v["viewportH"].as_f64(),
+        ) {
+          (Some(x), Some(y), Some(width), Some(height), Some(viewport_w), Some(viewport_h)) => {
+            Some(crate::os::DockTargetRect { x, y, width, height, viewport_w, viewport_h })
+          }
+          _ => None,
+        };
+        let ready = crate::app::HandoffReady {
+          rect,
+          hidden: v["hidden"].as_bool().unwrap_or(false),
+          animate: v["animate"].as_bool().unwrap_or(true),
+        };
+        let label = self.label.clone();
+        let window = self.window.clone();
+        std::thread::spawn(move || {
+          let _ = window.run_on_main_thread(move || {
+            crate::app::app().side_handoff_ready(&label, &session_id, &token, &role, ready);
+          });
+        });
+      }
+      // Grow a popped-out compact draft window upward when its first message arrives.
+      "growSideChat" => {
+        if !self.is_side {
+          return;
+        }
+        let v: Value = serde_json::from_str(message.get()).unwrap_or_default();
+        let Some(height) = v["height"].as_f64().filter(|h| h.is_finite() && *h >= 240.0) else {
+          return;
+        };
+        let label = self.label.clone();
+        let window = self.window.clone();
+        std::thread::spawn(move || {
+          let _ = window.run_on_main_thread(move || {
+            crate::app::app().grow_side(&label, height);
+          });
+        });
       }
       "panelBrowserOpen" | "panelBrowser" | "panelBrowserClose" | "panelHistory" => {
         if let Ok(v) = serde_json::from_str::<Value>(message.get()) {
@@ -450,6 +641,7 @@ impl ShellView for ChatWindow {
     let before = self.session_id();
     if let Some(id) = &m.session {
       *self.shown.lock() = Some(id.clone());
+      self.explicit_empty.store(false, Ordering::SeqCst);
     }
     if m.kind == "noSession" {
       *self.shown.lock() = None;

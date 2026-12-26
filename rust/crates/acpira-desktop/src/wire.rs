@@ -9,11 +9,12 @@ use serde_json::{Map, Value};
 
 pub use acpira_shared::sidecar::SIDECAR_PROTOCOL_VERSION;
 
-/// What a view opens on: a session id, or the most recent session
+/// What a view opens on: a session id, the most recent session, or an explicit empty state
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Initial {
   Session(String),
   MostRecent,
+  Empty,
 }
 
 impl Serialize for Initial {
@@ -24,6 +25,12 @@ impl Serialize for Initial {
         use serde::ser::SerializeMap;
         let mut m = s.serialize_map(Some(1))?;
         m.serialize_entry("mostRecent", &true)?;
+        m.end()
+      }
+      Initial::Empty => {
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(Some(1))?;
+        m.serialize_entry("empty", &true)?;
         m.end()
       }
     }
@@ -410,12 +417,17 @@ mod tests {
       serde_json::from_str::<Value>(&attach.line()).unwrap(),
       json!({ "type": "attachView", "viewId": "V", "host": "editor", "initial": { "mostRecent": true } })
     );
+    let empty_attach = Outgoing::AttachView { view_id: "E".into(), host: "editor".into(), initial: Some(Initial::Empty), blob_base: None };
+    assert_eq!(
+      serde_json::from_str::<Value>(&empty_attach.line()).unwrap(),
+      json!({ "type": "attachView", "viewId": "E", "host": "editor", "initial": { "empty": true } })
+    );
     let msg = Outgoing::WebviewMessage { view_id: "V".into(), message: RawValue::from_string(r#"{"type":"ready"}"#.into()).unwrap() };
     assert_eq!(msg.line(), "{\"type\":\"webviewMessage\",\"viewId\":\"V\",\"message\":{\"type\":\"ready\"}}\n");
     let ok = Outgoing::PlatformResponse { request_id: "r".into(), result: Some(Value::Null), error: None };
     assert_eq!(serde_json::from_str::<Value>(&ok.line()).unwrap(), json!({ "type": "platformResponse", "requestId": "r", "result": null }));
     // What the engine's own parser accepts
-    for m in [attach, msg, ok, Outgoing::Shutdown, Outgoing::PreviewClose { panel_id: "p".into() }] {
+    for m in [attach, empty_attach, msg, ok, Outgoing::Shutdown, Outgoing::PreviewClose { panel_id: "p".into() }] {
       serde_json::from_str::<acpira_shared::sidecar::ShellMsg>(&m.line()).unwrap();
     }
   }

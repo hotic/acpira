@@ -207,6 +207,7 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
 pub enum PageHost {
   Editor,
   Browser,
+  Side,
 }
 
 impl PageHost {
@@ -214,6 +215,7 @@ impl PageHost {
     match self {
       PageHost::Editor => "editor",
       PageHost::Browser => "browser",
+      PageHost::Side => "side",
     }
   }
 }
@@ -275,7 +277,7 @@ pub fn page_html_on(c: &PageConfig, origin: &str, platform: &str) -> String {
     // The browser panel frames the preview proxy, which listens on loopback (the engine runs on this machine)
     PageHost::Browser => csp.push("frame-src http://127.0.0.1:* http://localhost:*".to_owned()),
     // The tool panel's browser tabs are this app's own browser page, framed
-    PageHost::Editor => csp.push(format!("frame-src {src}")),
+    PageHost::Editor | PageHost::Side => csp.push(format!("frame-src {src}")),
   }
   let mut config = json!({
     "host": c.host.as_str(),
@@ -383,7 +385,11 @@ pub fn route(path: &str, query: Option<&str>, webview: &Path, blobs: Option<&Pat
     return file.and_then(|file| media_mime(&file).map(|mime| Route::Media { file, mime })).unwrap_or(Route::NotFound);
   }
   if path == "/index.html" || path == "/" {
-    let host = if param("host").as_deref() == Some("browser") { PageHost::Browser } else { PageHost::Editor };
+    let host = match param("host").as_deref() {
+      Some("browser") => PageHost::Browser,
+      Some("side") => PageHost::Side,
+      _ => PageHost::Editor,
+    };
     let tab = (host == PageHost::Browser)
       .then(|| param("tab"))
       .flatten()
@@ -407,9 +413,9 @@ pub fn route(path: &str, query: Option<&str>, webview: &Path, blobs: Option<&Pat
     plain
   } else if let (Some(rest), Some(root)) = (path.strip_prefix("/blobs/"), blobs) {
     let file = crate::confine::confine(root, rest).filter(|f| f.is_file());
-    // WKWebView needs byte ranges for the MP4 index, including recordings saved as session blobs.
+    // WKWebView needs byte ranges for audio and video playback (seek/duration/MP4 index), including staged session blobs.
     if let Some(file) = file.as_ref()
-      && mime(file).starts_with("video/")
+      && (mime(file).starts_with("video/") || mime(file).starts_with("audio/"))
     {
       return Route::Media { file: file.clone(), mime: mime(file) };
     }
@@ -553,6 +559,7 @@ mod tests {
     std::fs::write(blobs.join("b.png"), "").unwrap();
     std::fs::write(d.path().join("secret"), "").unwrap();
     assert_eq!(route("/index.html", Some("host=editor"), &web, None), Route::Page { host: PageHost::Editor, tab: None });
+    assert_eq!(route("/index.html", Some("host=side"), &web, None), Route::Page { host: PageHost::Side, tab: None });
     assert_eq!(
       route("/index.html", Some("host=browser&tab=a_1"), &web, None),
       Route::Page { host: PageHost::Browser, tab: Some("a_1".into()) }
@@ -567,6 +574,12 @@ mod tests {
     assert!(matches!(route("/blobs/b.png", None, &web, Some(&blobs)), Route::File(_)));
     std::fs::write(blobs.join("clip.mp4"), "").unwrap();
     assert!(matches!(route("/blobs/clip.mp4", None, &web, Some(&blobs)), Route::Media { mime: "video/mp4", .. }));
+    std::fs::write(blobs.join("tone.mp3"), "").unwrap();
+    assert!(matches!(route("/blobs/tone.mp3", None, &web, Some(&blobs)), Route::Media { mime: "audio/mpeg", .. }));
+    std::fs::write(blobs.join("voice.wav"), "").unwrap();
+    assert!(matches!(route("/blobs/voice.wav", None, &web, Some(&blobs)), Route::Media { mime: "audio/wav", .. }));
+    std::fs::write(blobs.join("doc.pdf"), "").unwrap();
+    assert!(matches!(route("/blobs/doc.pdf", None, &web, Some(&blobs)), Route::File(f) if f.ends_with("doc.pdf")));
     assert_eq!(route("/blobs/../clip.mp4", None, &web, Some(&blobs)), Route::NotFound);
     assert_eq!(route("/other", None, &web, Some(&blobs)), Route::NotFound);
     // A packed bundle file answers under its own name, with its own type; a plain file of that name wins

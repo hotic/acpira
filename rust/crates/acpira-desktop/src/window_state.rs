@@ -31,6 +31,9 @@ pub struct WindowEntry {
   /// The session it showed
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub session: Option<String>,
+  /// Explicitly opened without a session (recovery blank window); never falls back to MostRecent on restore
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub empty: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -50,10 +53,12 @@ fn entry_of(raw: &Value) -> Option<WindowEntry> {
     let (x, y, width, height) = (num(b.get("x"))?, num(b.get("y"))?, num(b.get("width"))?, num(b.get("height"))?);
     (width > 0.0 && height > 0.0).then_some(Bounds { x, y, width, height })
   });
+  let session = r.get("session").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
   Some(WindowEntry {
     bounds,
     maximized: r.get("maximized") == Some(&Value::Bool(true)),
-    session: r.get("session").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
+    empty: session.is_none() && r.get("empty") == Some(&Value::Bool(true)),
+    session,
   })
 }
 
@@ -128,6 +133,28 @@ mod tests {
       })
     );
     assert_eq!(parse_windows_state(None), WindowsState::default());
+  }
+
+  #[test]
+  fn preserves_explicit_empty_window_state_separately_from_default_most_recent() {
+    let raw = json!({
+      "windows": [
+        { "empty": true },
+        { "session": "s1", "empty": true },
+        {},
+      ],
+    });
+    let s = parse_windows_state(Some(&raw));
+    assert_eq!(
+      serde_json::to_value(&s).unwrap(),
+      json!({
+        "windows": [
+          { "empty": true },
+          { "session": "s1" },
+          {},
+        ],
+      })
+    );
   }
 
   const MAIN: Bounds = Bounds { x: 0.0, y: 0.0, width: 1440.0, height: 875.0 };

@@ -48,7 +48,15 @@ impl App {
   /// Every page gets the new state; reaching Ready (or leaving it) rebuilds the menu's item, and Ready says so in the
   /// page used last with a restart button. Main thread
   fn update_changed(&self, s: UpdateState) {
-    self.broadcast(json!({ "type": "updateState", "state": s }));
+    let msg = json!({ "type": "updateState", "state": s });
+    // Choose one delivery path per window: recovery windows bypass `shell_queue` and receive live state directly.
+    for w in self.windows() {
+      if w.in_recovery() && !w.ready() {
+        w.post_now(msg.clone());
+      } else {
+        w.post(msg.clone());
+      }
+    }
     let before = std::mem::replace(&mut *self.update_phase.lock(), s.phase);
     if (before == Phase::Ready) != (s.phase == Phase::Ready) {
       self.refresh_menu();

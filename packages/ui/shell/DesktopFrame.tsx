@@ -202,7 +202,7 @@ function useMenuKeys(menus: { items: DesktopMenuEntry[] }[], active = true) {
 // click stay the system's (init.js)
 const CAPTION_GLYPH = { minimize: '\uE921', maximize: '\uE922', restore: '\uE923', close: '\uE8BB' };
 const CAPTION_ICON = { minimize: Minus, maximize: Square, restore: Copy, close: X };
-function WindowCaption() {
+export function WindowCaption() {
   const maximized = useWindowMaximized();
   const button = (op: WindowControl, label: string, glyph: keyof typeof CAPTION_GLYPH) => {
     const Icon = CAPTION_ICON[glyph];

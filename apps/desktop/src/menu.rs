@@ -179,6 +179,22 @@ pub fn window_control(window: &tauri::WebviewWindow, op: &str) {
       }
     }
     "close" => window.close(),
+    "pin" | "unpin" => {
+      let pinned = op == "pin";
+      let res = window.set_always_on_top(pinned);
+      if res.is_ok()
+        && let Some(a) = crate::app::try_app()
+        && let Some(chat) = a.window_by_label(window.label())
+      {
+        chat.pinned.store(pinned, std::sync::atomic::Ordering::SeqCst);
+        chat.post(serde_json::json!({
+          "type": "windowState",
+          "maximized": window.is_maximized().unwrap_or(false),
+          "pinned": pinned,
+        }));
+      }
+      res
+    }
     _ => Ok(()),
   };
 }

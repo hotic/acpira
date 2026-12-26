@@ -81,6 +81,38 @@ pub fn order_back(window: &tauri::WebviewWindow) {
   order(window, true);
 }
 
+/// Keeps a handoff window unrevealed until its page signals first paint; WebView2 stays off-screen until shown.
+pub fn prepare_hidden_handoff(_window: &tauri::WebviewWindow, _host: Option<&tauri::WebviewWindow>) {}
+
+/// Runs `done` on the main thread after WebView2's JS frame handshake.
+pub fn flush_webview_paint(window: &tauri::WebviewWindow, done: impl FnOnce() + Send + 'static) {
+  let _ = window.run_on_main_thread(done);
+}
+
+/// Reveals and focuses a handoff window once ready.
+pub fn reveal_handoff_window(window: &tauri::WebviewWindow) {
+  let _ = window.show();
+  let _ = window.set_focus();
+}
+
+/// Hides a window immediately before closing during dock-back.
+pub fn hide_window_now(window: &tauri::WebviewWindow) {
+  let _ = window.hide();
+}
+
+/// Windows skips top-level OS flight during dock-back and hands off cleanly in place.
+pub fn start_dock_glide(
+  _side: &tauri::WebviewWindow,
+  _main: &tauri::WebviewWindow,
+  _target: crate::os::DockTargetRect,
+  _on_landed: impl FnOnce() + Send + 'static,
+) -> crate::os::DockGlideOutcome {
+  crate::os::DockGlideOutcome::Immediate
+}
+
+/// No-op on Windows where dock-back does not run a native flight timer.
+pub fn cancel_dock_glide(_side: &tauri::WebviewWindow) {}
+
 fn order(window: &tauri::WebviewWindow, back: bool) {
   let Ok(hwnd) = window.hwnd() else { return };
   // A window handle is a plain value; it crosses to the main thread as one

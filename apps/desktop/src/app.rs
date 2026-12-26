@@ -32,6 +32,7 @@ mod platform;
 mod preview;
 mod updates;
 mod windows;
+pub use windows::{HandoffReady, SideRect};
 
 pub use self::links::session_clicked;
 pub use self::platform::{pick_file, pick_folder};
@@ -220,6 +221,8 @@ pub struct App {
   welcome_pending: AtomicBool,
   /// The login shell's environment is in, so a yes starts the engine at once
   env_ready: AtomicBool,
+  /// Active cross-window pop-out / dock-back handoffs, keyed by operation token
+  side_handoffs: Mutex<HashMap<String, windows::PendingSideHandoff>>,
   /// The first-run intro's agent row
   detection: Mutex<Detection>,
 }
@@ -295,6 +298,7 @@ impl App {
       first_run: AtomicBool::new(first_run),
       welcome_pending: AtomicBool::new(welcome_pending),
       env_ready: AtomicBool::new(false),
+      side_handoffs: Mutex::new(HashMap::new()),
       detection: Mutex::new(Detection::Running(vec![])),
     });
     let _ = APP.set(app.clone());
