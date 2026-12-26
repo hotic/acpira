@@ -16,20 +16,20 @@ const STEPS = [
 // Appearance: how the panels render (scheme, motion, diff markers), the tool panel's modules, then the type sizes. Every edit previews in place, this shell included
 export function AppearancePage({ settings, appearance, on }: { settings: SettingsView; appearance: Appearance; on: SettingsHandlers }) {
   const desktop = useDesktop();
+  const motionOff = appearance.motion === 'none';
+  const filesOff = settings.panelFiles === false;
+  const noPanels = filesOff && settings.panelTerminal === false && settings.panelBrowser === false;
   const shown = STEPS.filter(([, axis]) => appearance[axis] !== 'off').map(([kind]) => kind);
+  const noSteps = shown.length === 0;
   return (
     <>
       <Section title={t('settings.group.ui')}>
         {/* The desktop app keeps its column on the left and folds it from the title row instead; what it offers is the
             window's layout, the conversation or the files in the middle */}
         {desktop
-          ? <>
-            {settings.panelFiles !== false && (
-              <Field label={t('settings.desktopLayout')} desc={t('settings.desktopLayout.desc')}>
-                <Select options={DESKTOP_LAYOUTS.map(v => ({ value: v, label: t(`settings.desktopLayout.${v}`) }))} value={settings.desktopLayout} onChange={v => on.setSetting('desktopLayout', v)} label={t('settings.desktopLayout')} />
-              </Field>
-            )}
-          </>
+          ? <Field label={t('settings.desktopLayout')} desc={t('settings.desktopLayout.desc')} disabled={filesOff}>
+              <Select options={DESKTOP_LAYOUTS.map(v => ({ value: v, label: t(`settings.desktopLayout.${v}`) }))} value={settings.desktopLayout} disabled={filesOff} onChange={v => on.setSetting('desktopLayout', v)} label={t('settings.desktopLayout')} />
+            </Field>
           : <Field label={t('settings.sessionListPosition')} desc={t('settings.sessionListPosition.desc')}>
             <Select options={SESSION_LIST_POSITIONS.map(v => ({ value: v, label: t(`settings.sessionListPosition.${v}` as const) }))} value={settings.sessionListPosition} onChange={v => on.setSetting('sessionListPosition', v)} label={t('settings.sessionListPosition')} />
           </Field>}
@@ -40,7 +40,10 @@ export function AppearancePage({ settings, appearance, on }: { settings: Setting
           <Select options={IMAGE_RENDERINGS.map(v => ({ value: v, label: t(`image.rendering.${v}`) }))} value={settings.imageRendering ?? DEFAULT_SETTINGS.imageRendering} onChange={v => on.setSetting('imageRendering', v)} label={t('settings.imageRendering')} />
         </Field>
         <Field label={t('settings.motion')} desc={t('settings.motion.desc')}>
-          <Switch checked={appearance.motion !== 'none'} onChange={v => on.setAppearance('motion', v ? 'on' : 'none')} label={t('settings.motion')} />
+          <Switch checked={!motionOff} onChange={v => on.setAppearance('motion', v ? 'on' : 'none')} label={t('settings.motion')} />
+        </Field>
+        <Field label={t('settings.pauseMotionOnBlur')} desc={t('settings.pauseMotionOnBlur.desc')} disabled={motionOff}>
+          <Switch checked={appearance.pauseMotionOnBlur !== 'off'} disabled={motionOff} onChange={v => on.setAppearance('pauseMotionOnBlur', v ? 'on' : 'off')} label={t('settings.pauseMotionOnBlur')} />
         </Field>
         <Field label={t('settings.projectMarks')} desc={t('settings.projectMarks.desc')}>
           <Switch checked={appearance.projectMarks === 'on'} onChange={v => on.setAppearance('projectMarks', v ? 'on' : 'off')} label={t('settings.projectMarks')} />
@@ -57,17 +60,17 @@ export function AppearancePage({ settings, appearance, on }: { settings: Setting
             summary={shown.length === STEPS.length ? t('settings.steps.all') : shown.length ? t('settings.steps.some', { n: shown.length }) : t('settings.steps.none')}
             onChange={(kind, next) => on.setAppearance(STEPS.find(([k]) => k === kind)![1], next ? 'on' : 'off')} label={t('settings.steps')} />
         </Field>
-        <Field label={t('settings.stepIcons')} desc={t('settings.stepIcons.desc')}>
-          <Switch checked={appearance.stepIcons === 'on'} onChange={v => on.setAppearance('stepIcons', v ? 'on' : 'off')} label={t('settings.stepIcons')} />
+        <Field label={t('settings.stepIcons')} desc={t('settings.stepIcons.desc')} disabled={noSteps}>
+          <Switch checked={appearance.stepIcons === 'on'} disabled={noSteps} onChange={v => on.setAppearance('stepIcons', v ? 'on' : 'off')} label={t('settings.stepIcons')} />
         </Field>
-        <Field label={t('settings.autoExpand')} desc={t('settings.autoExpand.desc')}>
-          <Switch checked={appearance.autoExpand !== 'off'} onChange={v => on.setAppearance('autoExpand', v ? 'on' : 'off')} label={t('settings.autoExpand')} />
+        <Field label={t('settings.autoExpand')} desc={t('settings.autoExpand.desc')} disabled={noSteps}>
+          <Switch checked={appearance.autoExpand !== 'off'} disabled={noSteps} onChange={v => on.setAppearance('autoExpand', v ? 'on' : 'off')} label={t('settings.autoExpand')} />
         </Field>
-        <Field label={t('settings.keepProcess')} desc={t('settings.keepProcess.desc')}>
-          <Switch checked={appearance.keepProcess === 'on'} onChange={v => on.setAppearance('keepProcess', v ? 'on' : 'off')} label={t('settings.keepProcess')} />
+        <Field label={t('settings.keepProcess')} desc={t('settings.keepProcess.desc')} disabled={noSteps}>
+          <Switch checked={appearance.keepProcess === 'on'} disabled={noSteps} onChange={v => on.setAppearance('keepProcess', v ? 'on' : 'off')} label={t('settings.keepProcess')} />
         </Field>
-        <Field label={t('settings.toolInput')} desc={t('settings.toolInput.desc')}>
-          <Switch checked={appearance.toolInput === 'on'} onChange={v => on.setAppearance('toolInput', v ? 'on' : 'off')} label={t('settings.toolInput')} />
+        <Field label={t('settings.toolInput')} desc={t('settings.toolInput.desc')} disabled={noSteps}>
+          <Switch checked={appearance.toolInput === 'on'} disabled={noSteps} onChange={v => on.setAppearance('toolInput', v ? 'on' : 'off')} label={t('settings.toolInput')} />
         </Field>
       </Section>
 
@@ -97,9 +100,9 @@ export function AppearancePage({ settings, appearance, on }: { settings: Setting
         <Field label={t('settings.plugins.browser')} desc={t('settings.plugins.browserDesc')}>
           <Switch checked={settings.panelBrowser !== false} onChange={v => on.setSetting('panelBrowser', v)} label={t('settings.plugins.browser')} />
         </Field>
-        {desktop && (settings.panelFiles !== false || settings.panelTerminal !== false || settings.panelBrowser !== false) && (
-          <Field label={t('settings.panelScope')} desc={t('settings.panelScope.desc')}>
-            <Select options={PANEL_SCOPES.map(v => ({ value: v, label: t(`settings.panelScope.${v}`) }))} value={settings.panelScope ?? 'project'} onChange={v => on.setSetting('panelScope', v)} label={t('settings.panelScope')} />
+        {desktop && (
+          <Field label={t('settings.panelScope')} desc={t('settings.panelScope.desc')} disabled={noPanels}>
+            <Select options={PANEL_SCOPES.map(v => ({ value: v, label: t(`settings.panelScope.${v}`) }))} value={settings.panelScope ?? 'project'} disabled={noPanels} onChange={v => on.setSetting('panelScope', v)} label={t('settings.panelScope')} />
           </Field>
         )}
       </Section>

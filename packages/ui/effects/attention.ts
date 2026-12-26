@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { useWindowFocused } from '../chrome/motion';
+import { usePauseMotionOnBlur, useWindowFocused } from '../chrome/motion';
 
 // Whether anyone is plausibly looking at the page: its window has the focus and there was input within REST_MS. The
 // composer beam turns for as long as it is lit (around a tenth of a core in WebKit's GPU process and as much again in
@@ -55,9 +55,12 @@ function subscribe(fn: () => void) {
 }
 const never = () => () => {};
 
-// `on`: whether the caller has a loop to run at all; the input listeners stay off the window while no caller does
+// `on`: whether the caller has a loop to run at all; the input listeners stay off the window while no caller does.
+// When `pauseMotionOnBlur` is off, stay attended whenever the page is visible (`focused` tracks `!document.hidden`)
+// so unfocused windows keep running their beam and send ring instead of resting after REST_MS without local input.
 export function useAttended(on: boolean): boolean {
   const focused = useWindowFocused();
-  const input = useSyncExternalStore(on ? subscribe : never, () => recent, () => true);
-  return !on || (focused && input);
+  const pauseOnBlur = usePauseMotionOnBlur();
+  const input = useSyncExternalStore(on && pauseOnBlur ? subscribe : never, () => recent, () => true);
+  return !on || (focused && (!pauseOnBlur || input));
 }

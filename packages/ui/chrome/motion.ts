@@ -15,20 +15,30 @@ export function useReducedMotion(): boolean {
   return reduced;
 }
 
-// Shared window-focus store: drives both React hooks (WorkingBeam / plugins / BrowserFrame) and non-React canvas engines
-// (Orb, MetalRing), and mirrors `!focused` onto `html[data-window-blurred]` so CSS pauses ambient loops while unfocused
-// on Windows WebView2
+// Shared animation-focus store: drives both React hooks (WorkingBeam / MetalRing / plugins) and non-React canvas engines
+// (Orb, MetalRing, ImageMosaic), and mirrors `!active` onto `html[data-window-blurred]` so CSS pauses ambient loops while
+// unfocused (default on via Appearance `pauseMotionOnBlur`; when off, only `document.hidden` pauses animations)
 declare global {
   interface Window { __acpiraFocus?: (focused: boolean) => void }
 }
 
-let focusedState = typeof document !== 'undefined' ? document.hasFocus() : true;
+// Tracks real OS/page focus separately so toggling `pauseMotionOnBlur` back on immediately reflects live focus state
+let rawFocusedState = typeof document !== 'undefined' ? !document.hidden && document.hasFocus() : true;
+let pauseOnBlurState = true;
+let focusedState = rawFocusedState;
 let watching = false;
 const focusSubs = new Set<() => void>();
+const pauseSubs = new Set<() => void>();
 
 let hiddenState = typeof document !== 'undefined' ? document.hidden : false;
 let watchingHidden = false;
 const hiddenSubs = new Set<() => void>();
+
+function effectiveFocused(): boolean {
+  const hidden = typeof document !== 'undefined' ? document.hidden : hiddenState;
+  if (hidden) return false;
+  return pauseOnBlurState ? rawFocusedState : true;
+}
 
 function applyFocusAttr(focused: boolean) {
   if (typeof document !== 'undefined') {
@@ -36,11 +46,40 @@ function applyFocusAttr(focused: boolean) {
   }
 }
 
-function setFocusedState(next: boolean) {
+function syncEffectiveFocus() {
+  const next = effectiveFocused();
+  applyFocusAttr(next);
   if (next === focusedState) return;
   focusedState = next;
-  applyFocusAttr(next);
   for (const fn of focusSubs) fn();
+}
+
+function setRawFocusedState(next: boolean) {
+  rawFocusedState = next;
+  syncEffectiveFocus();
+}
+
+export function setPauseMotionOnBlur(pause: boolean): void {
+  if (pause === pauseOnBlurState) {
+    if (watching) applyFocusAttr(effectiveFocused());
+    return;
+  }
+  pauseOnBlurState = pause;
+  syncEffectiveFocus();
+  for (const fn of pauseSubs) fn();
+}
+
+export function isPauseMotionOnBlur(): boolean {
+  return pauseOnBlurState;
+}
+
+export function subscribePauseMotionOnBlur(fn: () => void): () => void {
+  pauseSubs.add(fn);
+  return () => { pauseSubs.delete(fn); };
+}
+
+export function usePauseMotionOnBlur(): boolean {
+  return useSyncExternalStore(subscribePauseMotionOnBlur, isPauseMotionOnBlur, () => true);
 }
 
 function syncHidden() {
@@ -53,16 +92,17 @@ function syncHidden() {
 export function watchWindowFocus(): void {
   if (watching || typeof window === 'undefined' || typeof document === 'undefined') return;
   watching = true;
-  focusedState = !document.hidden && document.hasFocus();
+  rawFocusedState = !document.hidden && document.hasFocus();
+  focusedState = effectiveFocused();
   applyFocusAttr(focusedState);
   // Desktop shell pushes OS window focus directly so losing focus while focus sits inside a cross-origin browser iframe still blurs
-  window.__acpiraFocus = (focused: boolean) => setFocusedState(focused && !document.hidden);
+  window.__acpiraFocus = (focused: boolean) => setRawFocusedState(focused && !document.hidden);
   // Focus moving into one of the page's own frames blurs the window too, while the document keeps it
-  const on = () => setFocusedState(!document.hidden);
-  const off = () => setTimeout(() => setFocusedState(!document.hidden && document.hasFocus()));
+  const on = () => setRawFocusedState(!document.hidden);
+  const off = () => setTimeout(() => setRawFocusedState(!document.hidden && document.hasFocus()));
   const onVis = () => {
     syncHidden();
-    setFocusedState(!document.hidden && document.hasFocus());
+    setRawFocusedState(!document.hidden && document.hasFocus());
   };
   window.addEventListener('focus', on);
   window.addEventListener('blur', off);
@@ -70,7 +110,10 @@ export function watchWindowFocus(): void {
 }
 
 export function isWindowFocused(): boolean {
-  if (!watching && typeof document !== 'undefined') return !document.hidden && document.hasFocus();
+  if (!watching && typeof document !== 'undefined') {
+    if (document.hidden) return false;
+    return pauseOnBlurState ? document.hasFocus() : true;
+  }
   return focusedState;
 }
 
