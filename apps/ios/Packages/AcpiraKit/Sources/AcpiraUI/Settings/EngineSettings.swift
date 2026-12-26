@@ -415,23 +415,27 @@ enum ModelSettings {
     }
   }
 
-  /// What a family spans, its row's second line: its effort levels, Fast, Priority, 1M; a single variant names itself.
+  /// What a family spans, its row's second line: its effort levels, Fast, Ultra Fast, Priority, 1M, Deprecated; a single variant names itself.
   /// When the agent has a native reasoning control (or efforts only differ across free vs Priority defaults), omit baked defaults
   static func summary(_ f: ModelFamily, nativeReasoning: Bool = false) -> String? {
+    let sep = t("common.metaSep")
     if f.variants.count == 1, let v = f.variants.first {
       if v.name == f.name { return nil }
       if v.lead != nil { return ModelCatalog.fusionLabel(v) }
-      if nativeReasoning {
-        let parts = [v.fast ? "Fast" : "", v.priority ? "Priority" : "", v.long ? "1M" : ""].filter { !$0.isEmpty }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
-      }
-      let parts = [v.effort, v.fast ? "Fast" : "", v.priority ? "Priority" : "", v.long ? "1M" : ""].filter { !$0.isEmpty }
-      return parts.isEmpty ? t("composer.standard") : parts.joined(separator: " ")
+      let parts = [
+        nativeReasoning ? "" : v.effort,
+        v.ultraFast ? "Ultra Fast" : (v.fast ? "Fast" : ""),
+        v.priority ? "Priority" : "",
+        v.long ? "1M" : "",
+        v.deprecated ? "Deprecated" : "",
+      ].filter { !$0.isEmpty }
+      return parts.isEmpty ? (nativeReasoning ? nil : t("composer.standard")) : parts.joined(separator: sep)
     }
     let fusion = f.fusion.map { t("composer.fusionSummary", ["leads": $0.leads.count, "sidekicks": $0.sidekicks.count]) }
     let levels = f.fusion == nil && !ModelCatalog.hasEmbeddedEfforts(f) && (nativeReasoning || f.hasPriority) ? [] : f.efforts.filter { !$0.isEmpty }
     let parts = [fusion, levels.isEmpty ? nil : "\(t("settings.providers.model.thinking")) \(levels.joined(separator: " / "))",
-                 f.hasFast ? "Fast" : nil, f.hasPriority ? "Priority" : nil, f.hasLong ? t("settings.providers.model.ctx", ["n": "1M"]) : nil].compactMap { $0 }
-    return parts.isEmpty ? nil : parts.joined(separator: t("common.metaSep"))
+                 f.hasFast ? "Fast" : nil, f.hasUltraFast ? "Ultra Fast" : nil, f.hasPriority ? "Priority" : nil,
+                 f.hasLong ? t("settings.providers.model.ctx", ["n": "1M"]) : nil, f.deprecated ? "Deprecated" : nil].compactMap { $0 }
+    return parts.isEmpty ? nil : parts.joined(separator: sep)
   }
 }
