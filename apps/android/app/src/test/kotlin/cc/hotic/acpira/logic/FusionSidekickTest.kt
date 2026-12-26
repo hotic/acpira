@@ -209,10 +209,39 @@ class FusionSidekickTest {
     assertFalse(ComposerControls.isFast(lead.copy(options = lead.options + SessionOption("custom", "Custom"))))
   }
 
-  @Test fun ultraFastKeepsNameSpeedJoinsModelConfigAndAgentJoinsLeftControls() {
+  @Test fun ultraFastMergesAndSpeedJoinsModelConfigAndAgentJoinsLeftControls() {
     val ultra = ModelCatalog.parse("GPT-6.2 Sol Ultra Fast")
-    assertEquals("GPT-6.2 Sol Ultra Fast", ultra.family)
+    assertEquals("GPT-6.2 Sol", ultra.family)
     assertEquals(false, ultra.fast)
+    assertEquals(true, ultra.ultraFast)
+    val depFast = ModelCatalog.parse("Opus 4.8 Fast Mode [Deprecated]")
+    assertEquals("Opus 4.8", depFast.family)
+    assertTrue(depFast.fast && depFast.deprecated)
+    assertEquals("Nemotron 3 Ultra", ModelCatalog.parse("Nemotron 3 Ultra").family)
+    assertTrue(ModelCatalog.parse("K2.7 Coding Highspeed").fast)
+    assertTrue(ModelCatalog.parse("MiMo V2.5 Pro UltraSpeed").ultraFast)
+    assertTrue(ModelCatalog.parse("claude-opus-5.5-fast").fast)
+
+    val sol = ConfigControl(
+      "model", "Model", "model",
+      options = options("gpt-6.2-sol" to "GPT-6.2 Sol", "gpt-6.2-sol-fast" to "GPT-6.2 Sol Fast Mode", "gpt-6.2-sol-ultrafast" to "GPT-6.2 Sol Ultra Fast"),
+      value = "gpt-6.2-sol-ultrafast",
+    )
+    val solChoices = choices(listOf(sol))
+    assertEquals(listOf("GPT-6.2 Sol"), solChoices.families.map { it.name })
+    assertNull(solChoices.fast)
+    assertEquals(listOf("gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.2-sol-ultrafast"), solChoices.speed?.options?.map { it.id })
+    assertEquals(ComposerControls.SpeedTier.UltraFast, solChoices.speed?.let(ComposerControls::speedTier))
+    assertEquals(true, solChoices.speed?.let(ComposerControls::fastOn))
+
+    val speedFams = ModelCatalog.group(options(
+      "kimi-code/kimi-for-coding" to "K2.7 Coding",
+      "kimi-code/kimi-for-coding-highspeed" to "K2.7 Coding Highspeed",
+      "mimo-v2.5-pro" to "MiMo V2.5 Pro",
+      "mimo-v2.5-pro-ultraspeed" to "MiMo V2.5 Pro UltraSpeed",
+    )) { null }
+    assertEquals(listOf("K2.7 Coding", "MiMo V2.5 Pro"), ModelVisibility.filter(speedFams, "fast").map { it.name })
+    assertEquals(listOf("MiMo V2.5 Pro"), ModelVisibility.filter(speedFams, "ultra fast").map { it.name })
 
     assertEquals(Triple("SWE-2.1", "", true), ModelCatalog.parse("SWE-2.1 Priority").let { Triple(it.family, it.effort, it.priority) })
     assertEquals(Triple("SWE-2", "Medium", true), ModelCatalog.parse("SWE-2 Medium Priority").let { Triple(it.family, it.effort, it.priority) })

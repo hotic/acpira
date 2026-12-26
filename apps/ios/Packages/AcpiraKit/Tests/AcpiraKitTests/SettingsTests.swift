@@ -345,7 +345,7 @@ import Testing
 
 // Session links read the same as in TypeScript and Rust: every case of test/fixtures/session-links.json
 @Suite @MainActor struct SessionLinkTests {
-  struct Case: Decodable { var input: String; var link: String?; var ref: String? }
+  struct Case: Decodable { var input: String; var link: String?; var ref: String?; var locator: SessionLinks.Locator? }
 
   @Test func everySharedCaseAgrees() throws {
     let data = try Data(contentsOf: ContractTests.root.appending(path: "test/fixtures/session-links.json"))
@@ -354,6 +354,12 @@ import Testing
     for c in cases {
       #expect(SessionLinks.id(ofLink: c.input) == c.link, "link \(c.input)")
       #expect(SessionLinks.ref(c.input) == c.ref, "ref \(c.input)")
+      let parsed = SessionLinks.parse(c.input)
+      if let link = c.link {
+        #expect(parsed == SessionLinks.Parsed(id: link, locator: c.locator ?? SessionLinks.Locator()), "locator \(c.input)")
+      } else {
+        #expect(parsed == nil, "nil \(c.input)")
+      }
     }
   }
 }

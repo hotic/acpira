@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { effortLabel, isFastControl, isFastToggle, isReasoningControl, speedTier, speedValue } from '@acpira/shared/composerControls';
 import { isModelControl, shapeFor, type ModelShapes } from '@acpira/shared/modelShapes';
-import { optionBrand } from '@acpira/shared/models';
+import { groupModels, optionBrand } from '@acpira/shared/models';
 import type { SubagentPersona } from '@acpira/shared/subagents';
 import type { ConfigControl } from '@acpira/shared/transcript';
 import { FastIcon, ModelOptions } from '../chat/ModelPicker';
@@ -75,17 +75,24 @@ export function PersonaModel({ persona: p, controls, shapes, onChange }: {
       speed: speed !== undefined && fast ? speedTier({ ...fast, value: speed }) : (keepSpeed ? p.speed : undefined),
     });
   };
+  const pickedFamily = useMemo(
+    () => (picked.id ? groupModels(options, p.agent).find(f => f.variants.some(v => v.id === picked.id)) : undefined),
+    [options, p.agent, picked.id],
+  );
+  const pickedVar = pickedFamily?.variants.find(v => v.id === picked.id);
   const levelOption = reasoning[0]?.options.find(o => o.id === p.effort);
   const level = levelOption && effortLabel(levelOption);
-  const speed = p.speed === 'ultrafast' ? 'Ultra Fast' : p.speed === 'fast' ? 'Fast' : undefined;
-  const summary = [picked.name, level, speed].filter(Boolean).join(' ');
+  const shownSpeed = p.speed ?? (pickedVar?.ultraFast ? 'ultrafast' : pickedVar?.fast ? 'fast' : undefined);
+  const speed = shownSpeed === 'ultrafast' ? 'Ultra Fast' : shownSpeed === 'fast' ? 'Fast' : undefined;
+  const displayName = pickedFamily?.name ?? picked.name;
+  const summary = [displayName, level, speed].filter(Boolean).join(' ');
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger render={<SelectTrigger className="w-full" aria-label={label} title={summary}
-      icon={picked.id && <ModelMark family={picked.name} brand={optionBrand(picked, p.agent)} />}>
+      icon={picked.id && <ModelMark family={displayName} brand={pickedFamily?.brand ?? optionBrand(picked, p.agent)} />}>
       <span className="flex min-w-0 flex-1 items-baseline gap-1">
-        <span className="min-w-0 truncate">{picked.name}</span>
+        <span className="min-w-0 truncate">{displayName}</span>
         {level && <span className="shrink-0 text-fg-3">{level}</span>}
-        {speed && <FastIcon ultra={p.speed === 'ultrafast'} label={speed} className="self-center" />}
+        {speed && <FastIcon ultra={shownSpeed === 'ultrafast'} label={speed} className="self-center" />}
       </span>
     </SelectTrigger>} />
     <Popover.Portal><Popover.Positioner align="end" width="lg"><Popover.Popup palette="menu" aria-label={label}>

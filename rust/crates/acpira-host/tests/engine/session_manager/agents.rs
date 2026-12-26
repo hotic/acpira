@@ -364,7 +364,7 @@ async fn a_binary_that_cannot_exec_is_spawn_failed_and_a_failed_probe_keeps_the_
   assert!(!before.is_empty());
   // Directly against the probe and through the manager both land on spawn_failed
   let def = m.m.registry().get("broken").unwrap().clone();
-  let Err(failure) = probe_agent_controls(&def, bad.to_str().unwrap(), dir.path().to_str().unwrap(), None, Arc::new(|_: &str| {}), None).await else {
+  let Err(failure) = probe_agent_controls(&def, bad.to_str().unwrap(), dir.path().to_str().unwrap(), None, None, Arc::new(|_: &str| {}), None).await else {
     panic!("a binary without its interpreter cannot exec");
   };
   assert_eq!(v(failure.stage), json!("spawn_failed"));

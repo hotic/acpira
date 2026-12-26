@@ -182,13 +182,14 @@ export function chipTags(cur: ModelFamily | undefined, curVar: ModelVariant | un
   // Native reasoning controls (Devin's thought_level, etc.) carry the effort that actually runs: when present, any
   // default level baked into the model or Fusion name ("SWE-2.1 Medium", "Claude Fable 5.2 Medium + …") yields to it
   const nativeLevel = reasoning.some(control => !!reasoningChip(control));
-  if (cur && curVar && (curVar.lead || hasEmbeddedEfforts(cur) || curVar.effort || curVar.fast || curVar.long || curVar.priority)) {
+  if (cur && curVar && (curVar.lead || hasEmbeddedEfforts(cur) || curVar.effort || curVar.fast || curVar.ultraFast || curVar.long || curVar.priority)) {
     if (!nativeLevel) {
       if (curVar.effort) efforts.push(levelTag(curVar.effort));
       // The localized Standard shortens to its first character (S, 标)
       else if (!curVar.lead && hasEmbeddedEfforts(cur)) efforts.push({ label: standard, short: Array.from(standard)[0] ?? '' });
     }
-    if (curVar.fast) speeds.push(fast);
+    if (curVar.ultraFast) speeds.push(ultraFast);
+    else if (curVar.fast) speeds.push(fast);
     if (curVar.priority) rest.push({ label: 'Priority' });
     if (curVar.long) rest.push({ label: '1M' });
   }

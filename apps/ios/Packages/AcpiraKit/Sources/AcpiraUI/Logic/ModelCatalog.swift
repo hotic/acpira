@@ -13,10 +13,14 @@ struct ModelVariant: Hashable, Sendable {
   /// None / Minimal / Low / Medium / High / XHigh / Max / Thinking; "" is the level-less (Standard) variant
   var effort: String
   var fast: Bool
+  /// Ultra Fast speed tier (Droid "GPT-6.2 Sol Ultra Fast", Pi "MiMo V2.5 Pro UltraSpeed")
+  var ultraFast = false
   /// The 1M context variant
   var long: Bool
   /// Paid priority-queue variant (Devin SWE-2 Priority beside Free base)
   var priority = false
+  /// Trailing [Deprecated] / (Deprecated) tag stripped from the name
+  var deprecated = false
   /// Fusion only: the lead family (effort / fast describe it) and the sidekick label ("SWE-2 High")
   var lead: String?
   var sidekick: String?
@@ -37,8 +41,11 @@ struct ModelFamily: Hashable, Sendable {
   /// Effort labels by strength, deduplicated
   var efforts: [String] = []
   var hasFast = false
+  var hasUltraFast = false
   var hasLong = false
   var hasPriority = false
+  /// True when every variant in the family is marked deprecated
+  var deprecated = false
   /// Fusion only: lead families and sidekick labels in first-seen order
   var fusion: (leads: [String], sidekicks: [String])?
 
@@ -69,8 +76,10 @@ enum ModelCatalog {
     var family: String
     var effort: String
     var fast: Bool
+    var ultraFast = false
     var long: Bool
     var priority = false
+    var deprecated = false
     var lead: String?
     var sidekick: String?
   }
@@ -81,8 +90,21 @@ enum ModelCatalog {
     let trimmed = name.trimmingCharacters(in: .whitespaces)
     guard let m = trimmed.firstMatch(of: CatalogPatterns.fusion) else { return nil }
     let lead = parse(String(m.1)), sk = parse(String(m.2))
-    return Parsed(family: fusion, effort: lead.effort, fast: lead.fast || sk.fast, long: lead.long, lead: lead.family,
+    let ultraFast = lead.ultraFast || sk.ultraFast
+    return Parsed(family: fusion, effort: lead.effort, fast: !ultraFast && (lead.fast || sk.fast), ultraFast: ultraFast, long: lead.long, lead: lead.family,
                   sidekick: [sk.family, sk.effort].filter { !$0.isEmpty }.joined(separator: " "))
+  }
+
+  private static func stripHyphenSuffix(_ token: String, suffixes: [String]) -> String? {
+    let lower = token.lowercased()
+    for suffix in suffixes where lower.hasSuffix(suffix) {
+      let end = token.index(token.endIndex, offsetBy: -suffix.count)
+      let head = String(token[..<end])
+      if let ch = head.last, ch.isASCII && (ch.isLetter || ch.isNumber) {
+        return head
+      }
+    }
+    return nil
   }
 
   private static func parseEffortTokens(_ tokens: [String]) -> (rest: [String], effort: String) {
@@ -101,22 +123,33 @@ enum ModelCatalog {
     return (w, effort)
   }
 
-  /// `<family> [effort] [Thinking] [Fast] [1M]`
+  /// `<family> [effort] [Thinking] [Fast | Ultra Fast] [1M] [Priority] [[Deprecated]]`
   static func parse(_ name: String) -> Parsed {
     if let fusion = parseFusion(name) { return fusion }
     var t = name.trimmingCharacters(in: .whitespaces).split(whereSeparator: \.isWhitespace).map(String.init)
-    var fast = false, long = false, priority = false, effort = ""
-    // Fast, 1M and Priority may trail, in any order
+    var fast = false, ultraFast = false, long = false, priority = false, deprecated = false, effort = ""
+    // [Deprecated], Ultra Fast, Fast [Mode], Highspeed, 1M and Priority may trail, in any order
     func stripTrailingFlags() {
-      while t.count > 1 {
+      while !t.isEmpty {
         let last = t[t.count - 1].lowercased()
-        // Keep compound "Ultra Fast" tiers ("GPT-6.2 Sol Ultra Fast") intact as their own family
-        if last == "fast", t[t.count - 2].lowercased() != "ultra" { fast = true; t.removeLast() }
-        // Droid / Factory spells it "Opus 5.5 Fast Mode"
-        else if t.count > 2, last == "mode", t[t.count - 2].lowercased() == "fast" { fast = true; t.removeLast(2) }
-        else if last == "1m" { long = true; t.removeLast() }
-        else if last == "priority" { priority = true; t.removeLast() }
-        else { break }
+        let prev = t.count > 1 ? t[t.count - 2].lowercased() : ""
+        let prev2 = t.count > 2 ? t[t.count - 3].lowercased() : ""
+        if t.count > 1 && (last == "[deprecated]" || last == "(deprecated)") { deprecated = true; t.removeLast() }
+        else if t.count > 3 && last == "mode" && prev == "fast" && prev2 == "ultra" { ultraFast = true; t.removeLast(3) }
+        else if t.count > 2 && last == "mode" && (prev == "ultrafast" || prev == "ultra-fast" || prev == "ultraspeed") { ultraFast = true; t.removeLast(2) }
+        else if t.count > 2 && last == "fast" && prev == "ultra" { ultraFast = true; t.removeLast(2) }
+        else if t.count > 1 && (last == "ultrafast" || last == "ultra-fast" || last == "ultraspeed") { ultraFast = true; t.removeLast() }
+        // Droid / Factory spells it "Opus 5.5 Fast Mode"; Kimi spells it "K2.7 Coding Highspeed"
+        else if t.count > 2 && last == "mode" && prev == "fast" { fast = true; t.removeLast(2) }
+        else if t.count > 2 && last == "speed" && prev == "high" { fast = true; t.removeLast(2) }
+        else if t.count > 1 && (last == "fast" || last == "highspeed" || last == "high-speed") { fast = true; t.removeLast() }
+        else if t.count > 1 && last == "1m" { long = true; t.removeLast() }
+        else if t.count > 1 && last == "priority" { priority = true; t.removeLast() }
+        else if let head = stripHyphenSuffix(t[t.count - 1], suffixes: ["-ultra-fast", "-ultrafast", "-ultraspeed"]) {
+          ultraFast = true; t[t.count - 1] = head
+        } else if let head = stripHyphenSuffix(t[t.count - 1], suffixes: ["-fast", "-high-speed", "-highspeed"]) {
+          fast = true; t[t.count - 1] = head
+        } else { break }
       }
     }
     stripTrailingFlags()
@@ -148,7 +181,7 @@ enum ModelCatalog {
         stripTrailingFlags()
       }
     }
-    return Parsed(family: t.joined(separator: " "), effort: effort, fast: fast, long: long, priority: priority)
+    return Parsed(family: t.joined(separator: " "), effort: effort, fast: !ultraFast && fast, ultraFast: ultraFast, long: long, priority: priority, deprecated: deprecated)
   }
 
   /// `group` for the composer's model chip, which reads the same list on every redraw (a keystroke redraws it): the
@@ -161,15 +194,17 @@ enum ModelCatalog {
   }
   private static var lastGroup: (options: [SessionOption], agent: String?, families: [ModelFamily])?
 
+  private static func speedRank(_ v: ModelVariant) -> Int { v.ultraFast ? 2 : v.fast ? 1 : 0 }
+
   static func group(_ options: [SessionOption], agent: String? = nil) -> [ModelFamily] {
     struct Base: Hashable { var namespace: String?; var family: String }
-    struct Tuple: Hashable { var base: Base; var effort: String; var fast: Bool; var long: Bool; var priority: Bool; var lead: String?; var sidekick: String? }
+    struct Tuple: Hashable { var base: Base; var effort: String; var fast: Bool; var ultraFast: Bool; var long: Bool; var priority: Bool; var lead: String?; var sidekick: String? }
     // With no provider metadata, equal parameter tuples are ambiguous, not interchangeable
     var tuples = Set<Tuple>(), ambiguous = Set<Base>()
     for o in options {
       let p = parse(o.name)
       let base = Base(namespace: o.source?.id ?? o.group?.id, family: p.family)
-      let tuple = Tuple(base: base, effort: p.effort, fast: p.fast, long: p.long, priority: p.priority, lead: p.lead, sidekick: p.sidekick)
+      let tuple = Tuple(base: base, effort: p.effort, fast: p.fast, ultraFast: p.ultraFast, long: p.long, priority: p.priority, lead: p.lead, sidekick: p.sidekick)
       if tuples.contains(tuple) { ambiguous.insert(base) }
       tuples.insert(tuple)
     }
@@ -196,7 +231,7 @@ enum ModelCatalog {
         if let sk = p.sidekick, !fu.sidekicks.contains(sk) { fu.sidekicks.append(sk) }
         f.fusion = fu
       }
-      f.variants.append(ModelVariant(id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long, priority: p.priority, lead: p.lead, sidekick: p.lead != nil ? p.sidekick : nil))
+      f.variants.append(ModelVariant(id: o.id, name: o.name, effort: p.effort, fast: p.fast, ultraFast: p.ultraFast, long: p.long, priority: p.priority, deprecated: p.deprecated, lead: p.lead, sidekick: p.lead != nil ? p.sidekick : nil))
       map[key] = f
     }
     return order.map { key in
@@ -208,14 +243,17 @@ enum ModelCatalog {
       let skRank = { (v: ModelVariant) in fusion?.sidekicks.firstIndex(of: v.sidekick ?? "") ?? 0 }
       f.variants.sort { a, b in
         let keys = [leadRank(a) - leadRank(b), (a.priority ? 1 : 0) - (b.priority ? 1 : 0), rank(a.effort) - rank(b.effort),
-                    skRank(a) - skRank(b), (a.fast ? 1 : 0) - (b.fast ? 1 : 0), (a.long ? 1 : 0) - (b.long ? 1 : 0)]
+                    skRank(a) - skRank(b), speedRank(a) - speedRank(b), (a.long ? 1 : 0) - (b.long ? 1 : 0),
+                    (a.deprecated ? 1 : 0) - (b.deprecated ? 1 : 0)]
         return (keys.first { $0 != 0 } ?? 0) < 0
       }
       var seen = Set<String>()
       f.efforts = f.variants.map(\.effort).filter { seen.insert($0).inserted }.sorted { rank($0) < rank($1) }
       f.hasFast = f.variants.contains(where: \.fast)
+      f.hasUltraFast = f.variants.contains(where: \.ultraFast)
       f.hasLong = f.variants.contains(where: \.long)
       f.hasPriority = f.variants.contains(where: \.priority)
+      f.deprecated = !f.variants.isEmpty && f.variants.allSatisfy(\.deprecated)
       return f
     }
   }
@@ -226,23 +264,33 @@ enum ModelCatalog {
     return data.flatMap { String(data: $0, encoding: .utf8) } ?? parts.map { $0 ?? "" }.joined(separator: "/")
   }
 
-  /// True when the family offers multiple effort choices on the same (fast, long, priority) tier
+  /// True when the family offers multiple effort choices on the same (speed, long, priority) tier
   static func hasEmbeddedEfforts(_ f: ModelFamily) -> Bool {
     guard f.efforts.count > 1 else { return false }
     var byTier: [Int: Set<String>] = [:]
     for v in f.variants {
-      let key = (v.fast ? 4 : 0) | (v.long ? 2 : 0) | (v.priority ? 1 : 0)
+      let key = (v.ultraFast ? 8 : 0) | (v.fast ? 4 : 0) | (v.long ? 2 : 0) | (v.priority ? 1 : 0)
       byTier[key, default: []].insert(v.effort)
       if byTier[key]!.count > 1 { return true }
     }
     return false
   }
 
-  /// Exact effort / Fast / 1M first on the requested priority tier (defaulting to standard / non-priority)
-  static func findVariant(_ f: ModelFamily, effort: String, fast: Bool, long: Bool, priority: Bool = false) -> ModelVariant? {
+  /// Exact effort / speed / 1M first on the requested priority tier (defaulting to standard / non-priority)
+  static func findVariant(_ f: ModelFamily, effort: String, fast: Bool, long: Bool, priority: Bool = false, ultraFast: Bool = false) -> ModelVariant? {
     func search(_ pool: [ModelVariant]) -> ModelVariant? {
-      func hit(_ fa: Bool, _ lo: Bool) -> ModelVariant? { pool.first { $0.effort == effort && $0.fast == fa && $0.long == lo } }
-      return hit(fast, long) ?? hit(fast, false) ?? hit(false, long) ?? hit(false, false) ?? pool.first { $0.effort == effort }
+      func hit(_ fa: Bool, _ uf: Bool, _ lo: Bool) -> ModelVariant? {
+        pool.first { $0.effort == effort && $0.fast == fa && $0.ultraFast == uf && $0.long == lo }
+      }
+      if ultraFast {
+        return hit(false, true, long) ?? hit(false, true, false)
+          ?? hit(true, false, long) ?? hit(true, false, false)
+          ?? hit(false, false, long) ?? hit(false, false, false)
+          ?? pool.first { $0.effort == effort }
+      }
+      return hit(fast, false, long) ?? hit(fast, false, false)
+        ?? hit(false, false, long) ?? hit(false, false, false)
+        ?? pool.first { $0.effort == effort }
     }
     return search(f.variants.filter { $0.priority == priority }) ?? (priority ? search(f.variants) : nil)
   }
@@ -392,8 +440,16 @@ enum ComposerControls {
 
   static func isFast(_ c: ConfigControl) -> Bool { fastKind(c) != nil }
 
+  /// Resolve the selected speed tier for both native speed controls and synthesized embedded speed selects
+  static func speedTier(of c: ConfigControl) -> SpeedTier {
+    if c.type == "boolean" { return c.value == "true" ? .fast : .standard }
+    if let tier = SpeedTier(id: c.value) { return tier }
+    if let option = c.options.first(where: { $0.id == c.value }), let tier = SpeedTier(rawValue: option.name) { return tier }
+    return .standard
+  }
+
   static func fastOn(_ c: ConfigControl) -> Bool {
-    c.type == "boolean" ? c.value == "true" : (SpeedTier(id: c.value) ?? .standard) != .standard
+    speedTier(of: c) != .standard
   }
 
   static func fastValue(_ c: ConfigControl, on: Bool) -> String {
@@ -402,7 +458,7 @@ enum ComposerControls {
   }
 
   static func modelConfigChip(_ c: ConfigControl) -> String? {
-    if isFast(c) { return fastOn(c) ? (SpeedTier(id: c.value) ?? .fast).rawValue : nil }
+    if isFast(c) { return fastOn(c) ? speedTier(of: c).rawValue : nil }
     if c.type == "boolean" { return c.value == "true" ? c.name : nil }
     return c.options.first { $0.id == c.value }?.name
   }
@@ -414,10 +470,11 @@ enum ComposerControls {
   static func chipTags(_ cur: ModelFamily?, _ v: ModelVariant?, reasoning: [ConfigControl], modelConfig: [ConfigControl], standard: String) -> [Tag] {
     var efforts: [Tag] = [], speeds: [Tag] = [], rest: [Tag] = []
     let nativeLevel = reasoning.contains { reasoningChip($0) != nil }
-    if let cur, let v, v.lead != nil || ModelCatalog.hasEmbeddedEfforts(cur) || !v.effort.isEmpty || v.fast || v.long || v.priority {
+    if let cur, let v, v.lead != nil || ModelCatalog.hasEmbeddedEfforts(cur) || !v.effort.isEmpty || v.fast || v.ultraFast || v.long || v.priority {
       let effort = nativeLevel ? "" : !v.effort.isEmpty ? v.effort : (v.lead == nil && ModelCatalog.hasEmbeddedEfforts(cur) ? standard : "")
       if !effort.isEmpty { efforts.append(Tag(label: effort)) }
-      if v.fast { speeds.append(Tag(label: "Fast", fast: true)) }
+      if v.ultraFast { speeds.append(Tag(label: "Ultra Fast", fast: true)) }
+      else if v.fast { speeds.append(Tag(label: "Fast", fast: true)) }
       if v.priority { rest.append(Tag(label: "Priority")) }
       if v.long { rest.append(Tag(label: "1M")) }
     }

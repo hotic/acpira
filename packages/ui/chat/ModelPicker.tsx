@@ -339,7 +339,7 @@ function familyView(f: ModelFamily, { cur, curVar, reasoning = [], modelConfig =
   const recent = memory?.recent.map(id => f.variants.find(v => v.id === id)).find(Boolean);
   const carried = f.fusion
     ? findFusionVariant(f, { lead: curVar?.lead ?? cur?.name ?? '', effort: curVar?.effort ?? '', sidekick: curVar?.sidekick, fast: curVar?.fast ?? false })
-    : curVar && findVariant(f, curVar.effort, curVar.fast, false);
+    : curVar && findVariant(f, curVar.effort, curVar.fast, false, false, !!curVar.ultraFast);
   const variant = recent ?? carried ?? f.variants[0]!;
   const picks = memory?.picks[variant.id];
   const shape = model && shapeFor(shapes, model, variant.id);
@@ -353,7 +353,7 @@ function familyView(f: ModelFamily, { cur, curVar, reasoning = [], modelConfig =
 
 // A 1M suffix alone has no editable row in the menu.
 const viewHasParams = (f: ModelFamily, v: FamilyView) => v.reasoning.length > 0 || v.modelConfig.length > 0
-  || (f.variants.length > 1 && (!!f.fusion || hasEmbeddedEfforts(f) || f.hasFast || f.hasPriority));
+  || (f.variants.length > 1 && (!!f.fusion || hasEmbeddedEfforts(f) || f.hasFast || f.hasUltraFast || f.hasPriority));
 
 // A row's parameters after its name, read as one phrase with it: the level faint on the name's baseline, Fast as its bolt
 function RowParams({ family: f, view }: { family: ModelFamily; view: FamilyView }) {
@@ -483,25 +483,31 @@ function FamilyParams({ family: f, view, hidden, defaultLabel, onSelect, setPara
   const embedded = f.variants.length > 1;
   const nativeToggle = view.modelConfig.find(isFastToggle);
   const nativeSpeed = !nativeToggle ? view.modelConfig.find(isFastControl) : undefined;
-  const fast: FastState | undefined = embedded && f.hasFast
-    ? (f.fusion ? fusionFast(f, v, onSelect) : variantFast(f, v, onSelect, view.reasoning))
-    : nativeToggle && nativeFastState(nativeToggle, hidden?.[nativeToggle.id], value => setParam(nativeToggle.id, value));
+  const embeddedSpeed = embedded && !f.fusion && f.hasUltraFast
+    ? variantSpeedSelect(f, v, onSelect, view.reasoning)
+    : undefined;
+  const fast: FastState | undefined = embeddedSpeed
+    ? undefined
+    : embedded && f.hasFast
+      ? (f.fusion ? fusionFast(f, v, onSelect) : variantFast(f, v, onSelect, view.reasoning))
+      : nativeToggle && nativeFastState(nativeToggle, hidden?.[nativeToggle.id], value => setParam(nativeToggle.id, value));
   const usedNative = fast && !(embedded && f.hasFast) ? nativeToggle : undefined;
-  const speedSelect = !fast ? nativeSpeed : undefined;
+  const speedSelect = !fast && !embeddedSpeed ? nativeSpeed : undefined;
   const priority = embedded && !f.fusion && f.hasPriority ? variantPriority(f, v, onSelect, view.reasoning) : undefined;
   const rest = view.modelConfig.filter(control => control !== usedNative && control !== speedSelect);
-  const pickEffort = (e: string) => { const hit = findVariant(f, e, v.fast, false, !!v.priority); if (hit) onSelect(hit.id); };
+  const pickEffort = (e: string) => { const hit = findVariant(f, e, v.fast, false, !!v.priority, !!v.ultraFast); if (hit) onSelect(hit.id); };
   const { levels, switches } = reasoningRows(view.reasoning, setParam, !view.live, defaultLabel);
   const embeddedEfforts = embedded && !view.reasoning.length && hasEmbeddedEfforts(f);
   if (embedded && f.fusion) {
     levels.unshift(<FusionParams key="fusion" family={f} variant={v} onSelect={onSelect} />);
   } else if (embeddedEfforts && thinkingOnly(f)) {
     switches.unshift(<SwitchRow key="thinking" label="Thinking" checked={v.effort === 'Thinking'}
-      disabled={!findVariant(f, v.effort === 'Thinking' ? '' : 'Thinking', v.fast, false, !!v.priority)} onChange={on => pickEffort(on ? 'Thinking' : '')} />);
+      disabled={!findVariant(f, v.effort === 'Thinking' ? '' : 'Thinking', v.fast, false, !!v.priority, !!v.ultraFast)} onChange={on => pickEffort(on ? 'Thinking' : '')} />);
   } else if (embeddedEfforts) {
     levels.unshift(<LevelList key="embedded" options={f.efforts.map(e => ({ value: e, label: e || t('composer.standard') }))} value={v.effort} onChange={pickEffort} pickModel={!view.live} />);
   }
   if (fast) switches.push(<SwitchRow key="fast" label="Fast" checked={fast.on} disabled={fast.disabled} onChange={fast.set} />);
+  if (embeddedSpeed) switches.push(<SelectRow key="embedded-speed" label="Fast" value={embeddedSpeed.value} options={embeddedSpeed.options} onChange={embeddedSpeed.set} />);
   if (speedSelect) switches.push(<SpeedRow key="speed" control={speedSelect} hidden={hidden?.[speedSelect.id]} onChange={value => setParam(speedSelect.id, value)} />);
   if (priority) switches.push(<SwitchRow key="priority" label="Priority" checked={priority.on} disabled={priority.disabled} onChange={priority.set} />);
   for (const control of rest) {
@@ -669,20 +675,49 @@ function nativeFastState(control: ConfigControl, hidden: string[] | undefined, o
 // The flip is a model switch (Droid's `claude-opus-5-5` / `claude-opus-5-5-fast`), so the native levels shown ride along
 // as `also`: otherwise the engine replays what the other variant last ran with and the effort jumps with the switch
 function variantFast(f: ModelFamily, v: ModelVariant, onSelect: (id: string, also?: Record<string, string>) => void, reasoning: ConfigControl[] = []): FastState {
-  const at = (long: boolean) => f.variants.find(x => x.effort === v.effort && x.fast === !v.fast && x.long === long && !!x.priority === !!v.priority);
+  const at = (long: boolean) => f.variants.find(x => x.effort === v.effort && x.fast === !v.fast && !x.ultraFast && x.long === long && !!x.priority === !!v.priority);
   const hit = at(false) ?? at(v.long);
   const levels = Object.fromEntries(reasoning.flatMap(c => (c.value === undefined ? [] : [[c.id, c.value]])));
   return { on: v.fast, disabled: !hit, set: () => { if (hit) onSelect(hit.id, Object.keys(levels).length ? levels : undefined); } };
 }
 
-// Embedded Priority (Devin's paid Priority tier beside Free SWE-2 models): flip priority while keeping effort / fast /
+// Embedded multi-tier speed (e.g. Droid's GPT-6.2 Sol with Off / Fast / Ultra Fast, or GPT-6 Astra with Off / Ultra Fast):
+// renders the same SelectRow as native multi-tier speed controls and carries native reasoning levels along in `also`
+function variantSpeedSelect(f: ModelFamily, v: ModelVariant, onSelect: (id: string, also?: Record<string, string>) => void, reasoning: ConfigControl[] = []) {
+  type Tier = 'standard' | 'fast' | 'ultrafast';
+  const match = (tier: Tier) => {
+    const at = (long: boolean) => f.variants.find(x =>
+      x.effort === v.effort && x.long === long && !!x.priority === !!v.priority
+      && (tier === 'ultrafast' ? !!x.ultraFast : tier === 'fast' ? x.fast : !x.fast && !x.ultraFast));
+    return at(false) ?? at(v.long);
+  };
+  const tiers: { value: Tier; label: string; present: boolean }[] = [
+    { value: 'standard', label: 'Off', present: f.variants.some(x => !x.fast && !x.ultraFast) },
+    { value: 'fast', label: 'Fast', present: f.hasFast },
+    { value: 'ultrafast', label: 'Ultra Fast', present: f.hasUltraFast },
+  ];
+  const options = tiers.filter(tier => tier.present).map(tier => ({ value: tier.value, label: tier.label, disabled: !match(tier.value) }));
+  if (options.length < 2) return undefined;
+  const levels = Object.fromEntries(reasoning.flatMap(c => (c.value === undefined ? [] : [[c.id, c.value]])));
+  const value: Tier = v.ultraFast ? 'ultrafast' : v.fast ? 'fast' : 'standard';
+  return {
+    value,
+    options,
+    set: (tier: Tier) => {
+      const hit = match(tier);
+      if (hit) onSelect(hit.id, Object.keys(levels).length ? levels : undefined);
+    },
+  };
+}
+
+// Embedded Priority (Devin's paid Priority tier beside Free SWE-2 models): flip priority while keeping effort / speed /
 // context when offered, otherwise land on the target tier's first variant ("SWE-2 High" ↔ "SWE-2 Medium Priority").
 // Native reasoning levels ride along in `also` so the user's effort stays put across the model switch.
 function variantPriority(f: ModelFamily, v: ModelVariant, onSelect: (id: string, also?: Record<string, string>) => void, reasoning: ConfigControl[] = []): FastState {
   const pool = f.variants.filter(x => !!x.priority === !v.priority);
-  const hit = pool.find(x => x.effort === v.effort && x.fast === v.fast && !x.long)
-    ?? pool.find(x => x.effort === v.effort && x.fast === v.fast && x.long === v.long)
-    ?? pool.find(x => x.fast === v.fast && !x.long)
+  const hit = pool.find(x => x.effort === v.effort && x.fast === v.fast && !!x.ultraFast === !!v.ultraFast && !x.long)
+    ?? pool.find(x => x.effort === v.effort && x.fast === v.fast && !!x.ultraFast === !!v.ultraFast && x.long === v.long)
+    ?? pool.find(x => x.fast === v.fast && !!x.ultraFast === !!v.ultraFast && !x.long)
     ?? pool[0];
   const levels = Object.fromEntries(reasoning.flatMap(c => (c.value === undefined ? [] : [[c.id, c.value]])));
   return { on: !!v.priority, disabled: !hit, set: () => { if (hit) onSelect(hit.id, Object.keys(levels).length ? levels : undefined); } };
@@ -886,7 +921,7 @@ function SidekickPanel({ control, effort, fast: fastControl, shapes, onSetConfig
     </div>
     {menu && openedFamily && openedView && menu.row.isConnected && <ParamsMenu anchor={menu.row} onClose={closeMenu}>
       <FamilyParams family={openedFamily} view={openedView}
-        onSelect={id => { onSetConfig(control.id, id); if (searching && openedCli) openOn(openedCli.id); }}
+        onSelect={(id, also) => { onSetConfig(control.id, id, also); if (searching && openedCli) openOn(openedCli.id); }}
         setParam={(id, value) => (openedView.live ? onSetConfig(id, value) : onSetConfig(control.id, openedView.variant.id, { [id]: value }))} />
     </ParamsMenu>}
   </>;

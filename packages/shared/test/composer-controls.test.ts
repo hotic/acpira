@@ -284,17 +284,23 @@ describe('shared composer controls', () => {
   });
 
   it('orders effort before Fast and 1M even when Fast or 1M comes from the model name', () => {
-    // Factory Droid: embedded Fast Mode in the model name beside a native reasoning_effort control
+    // Factory Droid: embedded Fast Mode and Ultra Fast in the model name beside a native reasoning_effort control
     const [droid] = groupModels([
-      { id: 'opus-5-5', name: 'Opus 5.5' },
-      { id: 'opus-5-5-fast', name: 'Opus 5.5 Fast Mode' },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+      { id: 'gpt-6.2-sol-fast', name: 'GPT-6.2 Sol Fast Mode' },
+      { id: 'gpt-6.2-sol-ultrafast', name: 'GPT-6.2 Sol Ultra Fast' },
     ]);
-    const fastVar = droid?.variants.find(v => v.id === 'opus-5-5-fast');
+    const fastVar = droid?.variants.find(v => v.id === 'gpt-6.2-sol-fast');
+    const ultraVar = droid?.variants.find(v => v.id === 'gpt-6.2-sol-ultrafast');
     const medium: ConfigControl = { id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', value: 'medium',
       options: ['low', 'medium', 'high'].map(id => ({ id, name: id[0]!.toUpperCase() + id.slice(1) })) };
     expect(chipTags(droid, fastVar, [medium], [], 'Standard')).toEqual([
       { label: 'Medium', short: 'M', ultra: false },
       { label: 'Fast', short: '', fast: true },
+    ]);
+    expect(chipTags(droid, ultraVar, [medium], [], 'Standard')).toEqual([
+      { label: 'Medium', short: 'M', ultra: false },
+      { label: 'Ultra Fast', short: '', fast: true, ultraFast: true },
     ]);
 
     // Fusion with embedded Fast + native thought_level still reads effort before Fast

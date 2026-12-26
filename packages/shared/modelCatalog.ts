@@ -1,4 +1,4 @@
-import type { ModelFamily } from './models';
+import { familyLegacyKeys, type ModelFamily } from './models';
 
 export const MODEL_PREVIEW_LIMIT = 10;
 
@@ -14,7 +14,7 @@ function release(family: ModelFamily) {
   return { series: JSON.stringify([family.sourceKind, family.source, series]), version: match[0].split(/[.-]/).map(Number) };
 }
 
-// Promote each series' newest release before older releases; preserve ACP order for unrelated series.
+// Promote each series' newest active release before older releases, keeping deprecated families last.
 export function prioritizeModels(families: ModelFamily[]): ModelFamily[] {
   const series = new Map<string, { family: ModelFamily; version: number[] }[]>();
   for (const family of families) {
@@ -24,22 +24,36 @@ export function prioritizeModels(families: ModelFamily[]): ModelFamily[] {
     series.set(parsed.series, bucket);
   }
   for (const bucket of series.values()) bucket.sort((left, right) => {
+    if (!!left.family.deprecated !== !!right.family.deprecated) return left.family.deprecated ? 1 : -1;
     for (let index = 0; index < Math.max(left.version.length, right.version.length); index++) {
       const difference = (right.version[index] ?? 0) - (left.version[index] ?? 0);
       if (difference) return difference;
     }
     return 0;
   });
+  const latest = [...series.values()].map(bucket => bucket[0]!.family);
+  const older = [...series.values()].flatMap(bucket => bucket.slice(1).map(item => item.family));
   return [
-    ...[...series.values()].map(bucket => bucket[0]!.family),
-    ...[...series.values()].flatMap(bucket => bucket.slice(1).map(item => item.family)),
+    ...latest.filter(f => !f.deprecated),
+    ...older.filter(f => !f.deprecated),
+    ...latest.filter(f => !!f.deprecated),
+    ...older.filter(f => !!f.deprecated),
   ];
 }
 
 export function filterModels(families: ModelFamily[], query: string): ModelFamily[] {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   return families.filter(family => {
-    const text = [family.name, family.source, ...family.variants.flatMap(variant => [variant.id, variant.name])].join(' ').toLowerCase();
+    const text = [
+      family.name,
+      family.source,
+      family.hasFast && 'fast',
+      family.hasUltraFast && 'ultra fast',
+      family.hasPriority && 'priority',
+      family.hasLong && '1m',
+      family.deprecated && 'deprecated',
+      ...family.variants.flatMap(variant => [variant.id, variant.name]),
+    ].filter(Boolean).join(' ').toLowerCase();
     return terms.every(term => text.includes(term));
   });
 }
@@ -48,7 +62,7 @@ export function filterModels(families: ModelFamily[], query: string): ModelFamil
 export function setModelsVisible(families: ModelFamily[], hidden: string[], visible: boolean): string[] {
   const next = new Set(hidden);
   for (const family of families) {
-    next.delete(family.name);
+    for (const key of familyLegacyKeys(family)) next.delete(key);
     if (visible) next.delete(family.key); else next.add(family.key);
   }
   return [...next];

@@ -262,7 +262,7 @@ impl Catalog {
     if let Some(m) = self.get(&key) {
       return Some(m);
     }
-    for suffix in ["-fast", "-1m", "-thinking"] {
+    for suffix in ["-ultra-fast", "-ultrafast", "-ultraspeed", "-fast", "-high-speed", "-highspeed", "-1m", "-thinking"] {
       if let Some(base) = key.strip_suffix(suffix)
         && let Some(m) = self.get(base)
       {

@@ -133,13 +133,20 @@ struct ModelChoices {
     self.cur = cur
     self.curVar = curVar
     self.modelId = model?.id
-    self.speed = split.modelConfig.first { ComposerControls.fastKind($0) == .tiers }
+    let embeddedSpeed = if let cur, let curVar, let id = model?.id {
+      Self.variantSpeedControl(family: cur, variant: curVar, controlId: id)
+    } else {
+      nil as ConfigControl?
+    }
+    self.speed = embeddedSpeed ?? split.modelConfig.first { ComposerControls.fastKind($0) == .tiers }
     self.priority = if let cur, let curVar, let id = model?.id {
       Self.variantPriority(family: cur, variant: curVar, controlId: id, onSetConfig: onSetConfig)
     } else {
       nil
     }
-    let nativeFast = split.modelConfig.first { ComposerControls.fastKind($0) == .toggle }.map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
+    let nativeFast = embeddedSpeed == nil
+      ? split.modelConfig.first { ComposerControls.fastKind($0) == .toggle }.map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
+      : nil
     self.nativeFast = nativeFast
     self.effort = Self.effort(split: split, cur: cur, curVar: curVar, modelId: model?.id, nativeFast: nativeFast, onSetConfig: onSetConfig)
     self.mode = controls.modes.first { $0.id == controls.modeId } ?? controls.modes.first
@@ -150,8 +157,15 @@ struct ModelChoices {
     self.agent = split.agent.first { $0.options.count > 1 }
     let sidekick = Self.sidekick(split, hidden: hidden)
     let skCur = sidekick.flatMap { ComposerControls.findSidekickFamily($0.select.options, value: $0.select.value) }
-    self.sidekickSpeed = split.sidekickFast.first { ComposerControls.fastKind($0) == .tiers }
-    let nativeSkFast = split.sidekickFast.first { ComposerControls.fastKind($0) == .toggle }.map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
+    let embeddedSkSpeed = if let skSelect = sidekick?.select, let skCur {
+      Self.variantSpeedControl(family: skCur.family, variant: skCur.variant, controlId: skSelect.id)
+    } else {
+      nil as ConfigControl?
+    }
+    self.sidekickSpeed = embeddedSkSpeed ?? split.sidekickFast.first { ComposerControls.fastKind($0) == .tiers }
+    let nativeSkFast = embeddedSkSpeed == nil
+      ? split.sidekickFast.first { ComposerControls.fastKind($0) == .toggle }.map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
+      : nil
     let skEffort = Self.sidekickEffort(select: sidekick?.select, cur: skCur?.family, curVar: skCur?.variant,
                                        nativeEffort: sidekick?.effort, nativeFast: nativeSkFast, onSetConfig: onSetConfig)
     self.sidekick = sidekick?.select
@@ -208,19 +222,40 @@ struct ModelChoices {
 
   private static func variantFast(family f: ModelFamily, variant v: ModelVariant, controlId: String,
                                   onSetConfig: @escaping (String, String) -> Void) -> FastState? {
-    guard f.fusion == nil, f.hasFast else { return nil }
-    func at(_ long: Bool) -> ModelVariant? { f.variants.first { $0.effort == v.effort && $0.fast == !v.fast && $0.long == long && $0.priority == v.priority } }
+    guard f.fusion == nil, f.hasFast, !f.hasUltraFast else { return nil }
+    func at(_ long: Bool) -> ModelVariant? {
+      f.variants.first { $0.effort == v.effort && $0.fast == !v.fast && !$0.ultraFast && $0.long == long && $0.priority == v.priority }
+    }
     let hit = at(false) ?? at(v.long)
     return FastState(on: v.fast, disabled: hit == nil) { _ in if let hit { onSetConfig(controlId, hit.id) } }
+  }
+
+  /// Synthesize a multi-tier speed select for embedded Ultra Fast families (e.g. Droid's GPT-6.2 Sol Off / Fast / Ultra Fast)
+  private static func variantSpeedControl(family f: ModelFamily, variant v: ModelVariant, controlId: String) -> ConfigControl? {
+    guard f.fusion == nil, f.hasUltraFast, f.variants.count > 1 else { return nil }
+    func pick(fast: Bool, ultra: Bool) -> ModelVariant? {
+      func at(_ long: Bool) -> ModelVariant? {
+        f.variants.first { $0.effort == v.effort && $0.fast == fast && $0.ultraFast == ultra && $0.long == long && $0.priority == v.priority }
+      }
+      return at(false) ?? at(v.long)
+    }
+    let candidates: [(ModelVariant?, ComposerControls.SpeedTier)] = [
+      (pick(fast: false, ultra: false), .standard),
+      (pick(fast: true, ultra: false), .fast),
+      (pick(fast: false, ultra: true), .ultrafast),
+    ]
+    let options = candidates.compactMap { hit, tier in hit.map { SessionOption(id: $0.id, name: tier.rawValue) } }
+    guard options.count >= 2 else { return nil }
+    return ConfigControl(id: controlId, name: "Fast", category: "model_config", options: options, value: v.id)
   }
 
   private static func variantPriority(family f: ModelFamily, variant v: ModelVariant, controlId: String,
                                       onSetConfig: @escaping (String, String) -> Void) -> FastState? {
     guard f.fusion == nil, f.hasPriority else { return nil }
     let pool = f.variants.filter { $0.priority == !v.priority }
-    let hit = pool.first { $0.effort == v.effort && $0.fast == v.fast && !$0.long }
-      ?? pool.first { $0.effort == v.effort && $0.fast == v.fast && $0.long == v.long }
-      ?? pool.first { $0.fast == v.fast && !$0.long }
+    let hit = pool.first { $0.effort == v.effort && $0.fast == v.fast && $0.ultraFast == v.ultraFast && !$0.long }
+      ?? pool.first { $0.effort == v.effort && $0.fast == v.fast && $0.ultraFast == v.ultraFast && $0.long == v.long }
+      ?? pool.first { $0.fast == v.fast && $0.ultraFast == v.ultraFast && !$0.long }
       ?? pool.first
     return FastState(on: v.priority, disabled: hit == nil) { _ in if let hit { onSetConfig(controlId, hit.id) } }
   }
@@ -248,12 +283,12 @@ struct ModelChoices {
     let resolvedFast = fusionFast ?? variantFast ?? nativeFast
     if let f = cur, let v = curVar, let modelId, f.fusion == nil, ModelCatalog.variantScale(f) || ModelCatalog.thinkingOnly(f) {
       let pick = { (e: String) in
-        if let hit = ModelCatalog.findVariant(f, effort: e, fast: v.fast, long: false) { onSetConfig(modelId, hit.id) }
+        if let hit = ModelCatalog.findVariant(f, effort: e, fast: v.fast, long: false, priority: v.priority, ultraFast: v.ultraFast) { onSetConfig(modelId, hit.id) }
       }
       // A Standard / Thinking pair is a switch, not two levels
       if ModelCatalog.thinkingOnly(f) {
         let on = v.effort == "Thinking"
-        let thinking = FastState(on: on, disabled: ModelCatalog.findVariant(f, effort: on ? "" : "Thinking", fast: v.fast, long: false) == nil) {
+        let thinking = FastState(on: on, disabled: ModelCatalog.findVariant(f, effort: on ? "" : "Thinking", fast: v.fast, long: false, priority: v.priority, ultraFast: v.ultraFast) == nil) {
           pick($0 ? "Thinking" : "")
         }
         return ([], v.effort, pick, resolvedFast, thinking)
@@ -287,11 +322,11 @@ struct ModelChoices {
     let resolvedFast = variantFast ?? nativeFast
     if f.fusion == nil, ModelCatalog.variantScale(f) || ModelCatalog.thinkingOnly(f) {
       let pick = { (e: String) in
-        if let hit = ModelCatalog.findVariant(f, effort: e, fast: v.fast, long: false) { onSetConfig(select.id, hit.id) }
+        if let hit = ModelCatalog.findVariant(f, effort: e, fast: v.fast, long: false, priority: v.priority, ultraFast: v.ultraFast) { onSetConfig(select.id, hit.id) }
       }
       if ModelCatalog.thinkingOnly(f) {
         let on = v.effort == "Thinking"
-        let thinking = FastState(on: on, disabled: ModelCatalog.findVariant(f, effort: on ? "" : "Thinking", fast: v.fast, long: false) == nil) {
+        let thinking = FastState(on: on, disabled: ModelCatalog.findVariant(f, effort: on ? "" : "Thinking", fast: v.fast, long: false, priority: v.priority, ultraFast: v.ultraFast) == nil) {
           pick($0 ? "Thinking" : "")
         }
         return ([], v.effort, pick, resolvedFast, thinking)
@@ -318,7 +353,7 @@ struct ModelChoices {
     guard let modelId else { return }
     let next = f.fusion != nil
       ? ModelCatalog.findFusionVariant(f, lead: curVar?.lead ?? cur?.name ?? "", effort: curVar?.effort ?? "", sidekick: curVar?.sidekick, fast: curVar?.fast ?? false)
-      : curVar.flatMap { ModelCatalog.findVariant(f, effort: $0.effort, fast: $0.fast, long: false) }
+      : curVar.flatMap { ModelCatalog.findVariant(f, effort: $0.effort, fast: $0.fast, long: false, ultraFast: $0.ultraFast) }
     if let id = (next ?? f.variants.first)?.id { onSetConfig(modelId, id) }
   }
 }

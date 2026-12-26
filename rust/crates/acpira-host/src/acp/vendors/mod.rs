@@ -300,6 +300,12 @@ impl Vendor {
     matches!(self, Vendor::Devin | Vendor::Kimi)
   }
 
+  /// The `session/new` model select comes from the signed-in account's server catalog (Antigravity Free vs paid tiers,
+  /// Devin Free vs Pro / Max), so another account's session must not overwrite or stand in for the default account's list.
+  pub fn account_catalog(self) -> bool {
+    matches!(self, Vendor::Antigravity | Vendor::Devin)
+  }
+
   /// Whether accumulated prose output from a background `/compact` indicates completion for this vendor.
   pub fn compaction_prose_done(self, text: &str) -> bool {
     use std::sync::LazyLock;

@@ -586,7 +586,7 @@ export struct Composer {
             Lucide({ name: 'slidersHorizontal', tint: $r('app.color.fg1'), extent: Cmp.barIcon })
           }
           if (this.choices().fastOn) {
-            FastGlyph({ on: true, extent: Cmp.chevron, ultra: this.choices().speed?.value === 'ultrafast' })
+            FastGlyph({ on: true, extent: Cmp.chevron, ultra: this.choices().ultraFastOn })
               .translate({ x: Metrics.s1, y: -Metrics.s1 })
           }
         }

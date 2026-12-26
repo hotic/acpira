@@ -61,7 +61,10 @@ extension ModelCatalog {
   static func setAllVisible(_ families: [ModelFamily], hidden: [String], visible: Bool) -> [String] {
     var next = hidden
     for f in families {
-      next.removeAll { $0 == f.name || $0 == f.key }
+      var drop = Set(legacyKeys(f))
+      drop.insert(f.key)
+      for v in f.variants { drop.formUnion(nameLegacyKeys(f, v.name)) }
+      next.removeAll { drop.contains($0) }
       if !visible { next.append(f.key) }
     }
     return next
@@ -71,12 +74,19 @@ extension ModelCatalog {
     let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     guard !terms.isEmpty else { return families }
     return families.filter { f in
-      let text = ([f.name, f.source ?? ""] + f.variants.flatMap { [$0.id, $0.name] }).joined(separator: " ").lowercased()
+      let tags = [
+        f.hasFast ? "fast" : "",
+        f.hasUltraFast ? "ultra fast" : "",
+        f.hasPriority ? "priority" : "",
+        f.hasLong ? "1m" : "",
+        f.deprecated ? "deprecated" : "",
+      ]
+      let text = ([f.name, f.source ?? ""] + tags + f.variants.flatMap { [$0.id, $0.name] }).joined(separator: " ").lowercased()
       return terms.allSatisfy(text.contains)
     }
   }
 
-  /// Each series' newest release first, then the older ones; unrelated series keep the agent's order
+  /// Each series' newest active release first, then older ones, with deprecated families last
   static func prioritize(_ families: [ModelFamily]) -> [ModelFamily] {
     var order: [String] = []
     var buckets: [String: [(family: ModelFamily, version: [Int], at: Int)]] = [:]
@@ -87,6 +97,7 @@ extension ModelCatalog {
     }
     let sorted = order.map { series in
       buckets[series]!.sorted { l, r in
+        if l.family.deprecated != r.family.deprecated { return !l.family.deprecated }
         for i in 0..<max(l.version.count, r.version.count) {
           let d = (r.version[safe: i] ?? 0) - (l.version[safe: i] ?? 0)
           if d != 0 { return d < 0 }
@@ -94,7 +105,10 @@ extension ModelCatalog {
         return l.at < r.at
       }
     }
-    return sorted.compactMap(\.first?.family) + sorted.flatMap { $0.dropFirst().map(\.family) }
+    let latest = sorted.compactMap(\.first?.family)
+    let older = sorted.flatMap { $0.dropFirst().map(\.family) }
+    return latest.filter { !$0.deprecated } + older.filter { !$0.deprecated }
+      + latest.filter(\.deprecated) + older.filter(\.deprecated)
   }
 
   /// A family's series (its name with the version cut out, per source) and version; a date or a size suffix is no

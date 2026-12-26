@@ -62,7 +62,10 @@ object ModelVisibility {
   fun setAllVisible(families: List<ModelFamily>, hidden: List<String>, visible: Boolean): List<String> {
     val next = hidden.toMutableList()
     for (f in families) {
-      next.removeAll { it == f.name || it == f.key }
+      val drop = HashSet<String>(legacyKeys(f))
+      drop.add(f.key)
+      for (v in f.variants) drop.addAll(nameLegacyKeys(f, v.name))
+      next.removeAll { it in drop }
       if (!visible) next.add(f.key)
     }
     return next
@@ -72,12 +75,19 @@ object ModelVisibility {
     val terms = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (terms.isEmpty()) return families
     return families.filter { f ->
-      val text = (listOf(f.name, f.source.orEmpty()) + f.variants.flatMap { listOf(it.id, it.name) }).joinToString(" ").lowercase()
+      val tags = listOfNotNull(
+        if (f.hasFast) "fast" else null,
+        if (f.hasUltraFast) "ultra fast" else null,
+        if (f.hasPriority) "priority" else null,
+        if (f.hasLong) "1m" else null,
+        if (f.deprecated) "deprecated" else null,
+      )
+      val text = (listOf(f.name, f.source.orEmpty()) + tags + f.variants.flatMap { listOf(it.id, it.name) }).joinToString(" ").lowercase()
       terms.all { text.contains(it) }
     }
   }
 
-  /** Each series' newest release first, then the older ones; unrelated series keep the agent's order */
+  /** Each series' newest active release first, then older ones, with deprecated families last */
   fun prioritize(families: List<ModelFamily>): List<ModelFamily> {
     data class Entry(val family: ModelFamily, val version: List<Int>, val at: Int)
     val order = mutableListOf<String>()
@@ -89,11 +99,15 @@ object ModelVisibility {
     }
     val sorted = order.map { series ->
       buckets.getValue(series).sortedWith { l, r ->
+        if (l.family.deprecated != r.family.deprecated) return@sortedWith if (l.family.deprecated) 1 else -1
         val n = maxOf(l.version.size, r.version.size)
         (0 until n).map { (r.version.getOrNull(it) ?: 0) - (l.version.getOrNull(it) ?: 0) }.firstOrNull { it != 0 } ?: (l.at - r.at)
       }
     }
-    return sorted.mapNotNull { it.firstOrNull()?.family } + sorted.flatMap { s -> s.drop(1).map { it.family } }
+    val latest = sorted.mapNotNull { it.firstOrNull()?.family }
+    val older = sorted.flatMap { s -> s.drop(1).map { it.family } }
+    return latest.filter { !it.deprecated } + older.filter { !it.deprecated } +
+      latest.filter { it.deprecated } + older.filter { it.deprecated }
   }
 
   private val versionRe = Regex("\\d+(?:[.-]\\d+)*")
@@ -157,19 +171,22 @@ object ModelSettings {
     }
   }
 
-  /** What a family spans, its row's second line: its effort levels, Fast, Priority, 1M; a single variant names itself.
+  /** What a family spans, its row's second line: its effort levels, Fast, Ultra Fast, Priority, 1M, Deprecated; a single variant names itself.
    *  When the agent has a native reasoning control (or efforts only differ across free vs Priority defaults), omit baked defaults */
   fun summary(f: ModelFamily, nativeReasoning: Boolean = false): String? {
+    val sep = t("common.metaSep")
     if (f.variants.size == 1) {
       val v = f.variants.first()
       if (v.name == f.name) return null
       if (v.lead != null) return ModelCatalog.fusionLabel(v)
-      if (nativeReasoning) {
-        val parts = listOf(if (v.fast) "Fast" else "", if (v.priority) "Priority" else "", if (v.long) "1M" else "").filter { it.isNotEmpty() }
-        return if (parts.isEmpty()) null else parts.joinToString(" ")
-      }
-      val parts = listOf(v.effort, if (v.fast) "Fast" else "", if (v.priority) "Priority" else "", if (v.long) "1M" else "").filter { it.isNotEmpty() }
-      return if (parts.isEmpty()) t("composer.standard") else parts.joinToString(" ")
+      val parts = listOf(
+        if (nativeReasoning) "" else v.effort,
+        if (v.ultraFast) "Ultra Fast" else if (v.fast) "Fast" else "",
+        if (v.priority) "Priority" else "",
+        if (v.long) "1M" else "",
+        if (v.deprecated) "Deprecated" else "",
+      ).filter { it.isNotEmpty() }
+      return if (parts.isEmpty()) (if (nativeReasoning) null else t("composer.standard")) else parts.joinToString(sep)
     }
     val fusion = f.fusion?.let { t("composer.fusionSummary", "leads" to it.leads.size, "sidekicks" to it.sidekicks.size) }
     val levels = if (f.fusion == null && !ModelCatalog.hasEmbeddedEfforts(f) && (nativeReasoning || f.hasPriority)) emptyList() else f.efforts.filter { it.isNotEmpty() }
@@ -177,9 +194,11 @@ object ModelSettings {
       fusion,
       if (levels.isEmpty()) null else "${t("settings.providers.model.thinking")} ${levels.joinToString(" / ")}",
       if (f.hasFast) "Fast" else null,
+      if (f.hasUltraFast) "Ultra Fast" else null,
       if (f.hasPriority) "Priority" else null,
       if (f.hasLong) t("settings.providers.model.ctx", "n" to "1M") else null,
+      if (f.deprecated) "Deprecated" else null,
     )
-    return if (parts.isEmpty()) null else parts.joinToString(t("common.metaSep"))
+    return if (parts.isEmpty()) null else parts.joinToString(sep)
   }
 }

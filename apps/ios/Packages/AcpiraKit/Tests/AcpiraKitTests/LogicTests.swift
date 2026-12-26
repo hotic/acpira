@@ -476,7 +476,12 @@ private let fusionOptions: [SessionOption] = [
     #expect(ModelCatalog.parse("SWE-1.7 Lightning Medium") == parsed("SWE-1.7 Lightning", "Medium"))
     #expect(ModelCatalog.parse("SWE-1.6 Fast") == parsed("SWE-1.6", fast: true))
     #expect(ModelCatalog.parse("Opus 5.5 Fast Mode") == parsed("Opus 5.5", fast: true))
-    #expect(ModelCatalog.parse("GPT-6.2 Sol Ultra Fast") == parsed("GPT-6.2 Sol Ultra Fast"))
+    #expect(ModelCatalog.parse("Opus 4.8 Fast Mode [Deprecated]") == ModelCatalog.Parsed(family: "Opus 4.8", effort: "", fast: true, long: false, deprecated: true))
+    #expect(ModelCatalog.parse("GPT-6.2 Sol Ultra Fast") == ModelCatalog.Parsed(family: "GPT-6.2 Sol", effort: "", fast: false, ultraFast: true, long: false))
+    #expect(ModelCatalog.parse("K2.7 Coding Highspeed") == parsed("K2.7 Coding", fast: true))
+    #expect(ModelCatalog.parse("MiMo V2.5 Pro UltraSpeed") == ModelCatalog.Parsed(family: "MiMo V2.5 Pro", effort: "", fast: false, ultraFast: true, long: false))
+    #expect(ModelCatalog.parse("claude-opus-5.5-fast") == parsed("claude-opus-5.5", fast: true))
+    #expect(ModelCatalog.parse("Nemotron 3 Ultra") == parsed("Nemotron 3 Ultra"))
     #expect(ModelCatalog.parse("SWE-2.1 Priority") == parsed("SWE-2.1", priority: true))
     #expect(ModelCatalog.parse("SWE-2 Medium Priority") == parsed("SWE-2", "Medium", priority: true))
     #expect(ModelCatalog.parse("SWE-2 Flash Medium Priority") == parsed("SWE-2 Flash", "Medium", priority: true))
@@ -506,6 +511,33 @@ private let fusionOptions: [SessionOption] = [
     #expect(choices.sidekickCur?.name == "Opus 5.5" && choices.sidekickFast?.on == true)
     choices.sidekickFast?.set(false)
     #expect(sent.map { "\($0.0)=\($0.1)" } == ["model=opus-5-5-fast", "host_sidekick=droid/opus-5-5"])
+
+    // Embedded Ultra Fast exposes the multi-tier speed picker on both lead and sidekick
+    let sol = ConfigControl(
+      id: "model", name: "Model", category: "model", type: "select",
+      options: [
+        SessionOption(id: "gpt-6.2-sol", name: "GPT-6.2 Sol"),
+        SessionOption(id: "gpt-6.2-sol-fast", name: "GPT-6.2 Sol Fast Mode"),
+        SessionOption(id: "gpt-6.2-sol-ultrafast", name: "GPT-6.2 Sol Ultra Fast"),
+      ],
+      value: "gpt-6.2-sol-ultrafast"
+    )
+    let solChoices = ModelChoices(controls: SessionControls(modes: [], options: [sol])) { _, _ in }
+    #expect(solChoices.families.map(\.name) == ["GPT-6.2 Sol"])
+    #expect(solChoices.fast == nil)
+    #expect(solChoices.speed?.options.map(\.id) == ["gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.2-sol-ultrafast"])
+    #expect(solChoices.speed.map(ComposerControls.speedTier(of:)) == .ultrafast)
+    #expect(solChoices.speed.map(ComposerControls.fastOn) == true)
+
+    // Searching by normalized speed tag finds Highspeed / UltraSpeed families too
+    let speedFams = ModelCatalog.group([
+      SessionOption(id: "kimi-code/kimi-for-coding", name: "K2.7 Coding"),
+      SessionOption(id: "kimi-code/kimi-for-coding-highspeed", name: "K2.7 Coding Highspeed"),
+      SessionOption(id: "mimo-v2.5-pro", name: "MiMo V2.5 Pro"),
+      SessionOption(id: "mimo-v2.5-pro-ultraspeed", name: "MiMo V2.5 Pro UltraSpeed"),
+    ])
+    #expect(ModelCatalog.filter(speedFams, query: "fast").map(\.name) == ["K2.7 Coding", "MiMo V2.5 Pro"])
+    #expect(ModelCatalog.filter(speedFams, query: "ultra fast").map(\.name) == ["MiMo V2.5 Pro"])
   }
 
   @Test func groupsByFamilyInFirstSeenOrder() {
@@ -908,7 +940,7 @@ struct DetentTests {
 
 // Shell.tsx switchedAway / Turns.tsx joined 'rows': summoned agents' wake continues the reply above as one answer
 @MainActor @Suite struct WakeSpacingTests {
-  @Test func theWakeHugsTheReplyAboveAndTheReplyItWakes() {
+  @Test func theWakeHugsTheReplyAboveAndSeparatesLeadingProcessHeads() {
     var wake = UserTurn(text: "(Acpira) done\n\n## GPT (codex)\n\n**OK**")
     wake.auto = true
     wake.autoReason = "subagents"
@@ -922,7 +954,25 @@ struct DetentTests {
     #expect(!actions)
     #expect(items[1].bottom == 0)
     #expect(items[2].top == Metrics.gap)
-    #expect(items[3].top == 0)
+    #expect(items[3].top == Metrics.gapHalf)
+
+    // Settled reply with a folded process head keeps the half-gap (`chat.css` `[data-subagent-reports]`)
+    view.running = false
+    view.turns[3] = .agent(AgentTurn(
+      blocks: [.toolCall(ToolCallBlock(id: "t1", kind: .read, verb: "Read", status: .completed)),
+               .text(TextBlock(markdown: "all done"))],
+      stop: .end_turn))
+    #expect(threadItems(view, wholeTurns: [])[3].top == Metrics.gapHalf)
+
+    // Settled or opening prose without a leading fold head keeps a full row gap
+    view.turns[3] = .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "plain reply"))], stop: .end_turn))
+    #expect(threadItems(view, wholeTurns: [])[3].top == Metrics.gap)
+    view.turns[3] = .agent(AgentTurn(
+      blocks: [.text(TextBlock(markdown: "opening note")),
+               .toolCall(ToolCallBlock(id: "t1", kind: .read, verb: "Read", status: .completed)),
+               .text(TextBlock(markdown: "all done"))],
+      stop: .end_turn))
+    #expect(threadItems(view, wholeTurns: [])[3].top == Metrics.gap)
   }
 
   // Shell.tsx afterActions: the engine's own /compact row stands right under the reply's action row

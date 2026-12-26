@@ -15,10 +15,14 @@ export interface ModelVariant {
   // Reasoning effort label: None / Minimal / Low / Medium / High / XHigh / Max / Thinking; '' means this dimension is absent (Standard)
   effort: string;
   fast: boolean;
+  // Ultra Fast speed tier (e.g. Droid's "GPT-6.2 Sol Ultra Fast", Pi's "MiMo V2.5 Pro UltraSpeed")
+  ultraFast?: boolean;
   // 1M context variant
   long: boolean;
   // Paid priority-queue variant (Devin SWE-2 Priority beside Free base)
   priority?: boolean;
+  // Trailing [Deprecated] / (Deprecated) tag stripped from the display name
+  deprecated?: boolean;
   // Fusion only: the lead model family (effort / fast above describe the lead) and the sidekick label ("SWE-2 High")
   lead?: string;
   sidekick?: string;
@@ -38,8 +42,11 @@ export interface ModelFamily {
   // Effort labels sorted by strength (deduplicated)
   efforts: string[];
   hasFast: boolean;
+  hasUltraFast: boolean;
   hasLong: boolean;
   hasPriority: boolean;
+  // True when every variant in the family is marked deprecated
+  deprecated?: boolean;
   // Fusion only: lead families and sidekick labels in first-seen order
   fusion?: { leads: string[]; sidekicks: string[] };
 }
@@ -54,7 +61,12 @@ export function parseFusionName(name: string): (Omit<ModelVariant, 'id' | 'name'
   const m = FUSION_NAME.exec(name.trim());
   if (!m) return;
   const lead = parseModelName(m[1]!), sk = parseModelName(m[2]!);
-  return { family: FUSION, effort: lead.effort, fast: lead.fast || sk.fast, long: lead.long, lead: lead.family, sidekick: [sk.family, sk.effort].filter(Boolean).join(' ') };
+  const ultraFast = !!(lead.ultraFast || sk.ultraFast);
+  return {
+    family: FUSION, effort: lead.effort, fast: !ultraFast && (lead.fast || sk.fast), long: lead.long,
+    ...(ultraFast ? { ultraFast: true } : {}),
+    lead: lead.family, sidekick: [sk.family, sk.effort].filter(Boolean).join(' '),
+  };
 }
 
 // Effort word → unified label (both X-High and XHigh spellings occur)
@@ -78,21 +90,39 @@ function parseEffortTokens(tokens: string[]): { rest: string[]; effort: string }
   return { rest: w, effort };
 }
 
+// Hyphenated speed suffixes on raw model ids ("claude-opus-5.5-fast", "gpt-6.2-sol-ultrafast", "kimi-k3.1-pro-highspeed")
+const HYPHEN_ULTRA_FAST = /^(.*[a-z0-9])-(?:ultra-fast|ultrafast|ultraspeed)$/i;
+const HYPHEN_FAST = /^(.*[a-z0-9])-(?:fast|high-speed|highspeed)$/i;
+
 export function parseModelName(name: string): Omit<ModelVariant, 'id' | 'name'> & { family: string } {
   const fusion = parseFusionName(name);
   if (fusion) return fusion;
   const t = name.trim().split(/\s+/);
-  let fast = false, long = false, priority = false, effort = '';
-  // Strip suffixes first: Fast / 1M / Priority may appear at the tail, in any order
+  let fast = false, ultraFast = false, long = false, priority = false, deprecated = false, effort = '';
+  // Strip suffixes first: [Deprecated] / Ultra Fast / Fast [Mode] / Highspeed / 1M / Priority may appear at the tail
   const stripTrailingFlags = () => {
     for (;;) {
       const last = t[t.length - 1]?.toLowerCase();
-      if (t.length > 1 && last === 'fast' && t[t.length - 2]!.toLowerCase() !== 'ultra') { fast = true; t.pop(); }
-      // Droid spells it "Opus 5.5 Fast Mode"; keep compound "Ultra Fast" tiers ("GPT-6.2 Sol Ultra Fast") intact as their own family
-      else if (t.length > 2 && last === 'mode' && t[t.length - 2]!.toLowerCase() === 'fast') { fast = true; t.splice(-2); }
+      const prev = t.length > 1 ? t[t.length - 2]!.toLowerCase() : '';
+      const prev2 = t.length > 2 ? t[t.length - 3]!.toLowerCase() : '';
+      if (t.length > 1 && (last === '[deprecated]' || last === '(deprecated)')) { deprecated = true; t.pop(); }
+      else if (t.length > 3 && last === 'mode' && prev === 'fast' && prev2 === 'ultra') { ultraFast = true; t.splice(-3); }
+      else if (t.length > 2 && last === 'mode' && (prev === 'ultrafast' || prev === 'ultra-fast' || prev === 'ultraspeed')) { ultraFast = true; t.splice(-2); }
+      else if (t.length > 2 && last === 'fast' && prev === 'ultra') { ultraFast = true; t.splice(-2); }
+      else if (t.length > 1 && (last === 'ultrafast' || last === 'ultra-fast' || last === 'ultraspeed')) { ultraFast = true; t.pop(); }
+      // Droid spells it "Opus 5.5 Fast Mode"; Kimi spells it "K2.7 Coding Highspeed"
+      else if (t.length > 2 && last === 'mode' && prev === 'fast') { fast = true; t.splice(-2); }
+      else if (t.length > 2 && last === 'speed' && prev === 'high') { fast = true; t.splice(-2); }
+      else if (t.length > 1 && (last === 'fast' || last === 'highspeed' || last === 'high-speed')) { fast = true; t.pop(); }
       else if (t.length > 1 && last === '1m') { long = true; t.pop(); }
       else if (t.length > 1 && last === 'priority') { priority = true; t.pop(); }
-      else break;
+      else if (t.length > 0 && HYPHEN_ULTRA_FAST.test(t[t.length - 1]!)) {
+        ultraFast = true;
+        t[t.length - 1] = HYPHEN_ULTRA_FAST.exec(t[t.length - 1]!)![1]!;
+      } else if (t.length > 0 && HYPHEN_FAST.test(t[t.length - 1]!)) {
+        fast = true;
+        t[t.length - 1] = HYPHEN_FAST.exec(t[t.length - 1]!)![1]!;
+      } else break;
     }
   };
   stripTrailingFlags();
@@ -127,8 +157,15 @@ export function parseModelName(name: string): Omit<ModelVariant, 'id' | 'name'> 
       stripTrailingFlags();
     }
   }
-  return { family: t.join(' '), effort, fast, long, ...(priority ? { priority: true } : {}) };
+  return {
+    family: t.join(' '), effort, fast: ultraFast ? false : fast, long,
+    ...(ultraFast ? { ultraFast: true } : {}),
+    ...(priority ? { priority: true } : {}),
+    ...(deprecated ? { deprecated: true } : {}),
+  };
 }
+
+const speedRank = (v: Pick<ModelVariant, 'fast' | 'ultraFast'>) => (v.ultraFast ? 2 : v.fast ? 1 : 0);
 
 export function groupModels(options: SessionOption[], agent?: string): ModelFamily[] {
   const map = new Map<string, ModelFamily>();
@@ -138,7 +175,7 @@ export function groupModels(options: SessionOption[], agent?: string): ModelFami
   for (const o of options) {
     const p = parseModelName(o.name);
     const base = JSON.stringify([o.source?.id ?? o.group?.id, p.family]);
-    const tuple = JSON.stringify([base, p.effort, p.fast, p.long, !!p.priority, p.lead, p.sidekick]);
+    const tuple = JSON.stringify([base, p.effort, p.fast, !!p.ultraFast, p.long, !!p.priority, p.lead, p.sidekick]);
     if (tuples.has(tuple)) ambiguous.add(base);
     tuples.add(tuple);
   }
@@ -149,7 +186,7 @@ export function groupModels(options: SessionOption[], agent?: string): ModelFami
     const source = o.source?.name ?? o.group?.name ?? (separate ? o.id : undefined);
     const key = separate ? JSON.stringify([namespace ?? null, p.family, o.id]) : namespace ? JSON.stringify([namespace, p.family]) : p.family;
     let f = map.get(key);
-    if (!f) { f = { key, name: p.family, description: o.description, source, sourceKind: o.source?.kind, variants: [], efforts: [], hasFast: false, hasLong: false, hasPriority: false }; map.set(key, f); }
+    if (!f) { f = { key, name: p.family, description: o.description, source, sourceKind: o.source?.kind, variants: [], efforts: [], hasFast: false, hasUltraFast: false, hasLong: false, hasPriority: false }; map.set(key, f); }
     // Fusion ids start with the lead's vendor ("fusion-claude-…"); the pair is Devin's own routing, like Adaptive
     f.brand ??= p.lead ? 'devin' : optionBrand(o);
     if (f.description !== o.description) f.description = undefined;
@@ -158,18 +195,26 @@ export function groupModels(options: SessionOption[], agent?: string): ModelFami
       if (!f.fusion.leads.includes(p.lead)) f.fusion.leads.push(p.lead);
       if (p.sidekick && !f.fusion.sidekicks.includes(p.sidekick)) f.fusion.sidekicks.push(p.sidekick);
     }
-    f.variants.push({ id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long, ...(p.priority ? { priority: true } : {}), ...(p.lead ? { lead: p.lead, sidekick: p.sidekick } : {}) });
+    f.variants.push({
+      id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long,
+      ...(p.ultraFast ? { ultraFast: true } : {}),
+      ...(p.priority ? { priority: true } : {}),
+      ...(p.deprecated ? { deprecated: true } : {}),
+      ...(p.lead ? { lead: p.lead, sidekick: p.sidekick } : {}),
+    });
   }
   const rank = (e: string) => { const i = EFFORT_ORDER.indexOf(e); return i < 0 ? EFFORT_ORDER.length : i; };
   for (const f of map.values()) {
     const leadRank = (v: ModelVariant) => f.fusion?.leads.indexOf(v.lead ?? '') ?? 0;
     const skRank = (v: ModelVariant) => f.fusion?.sidekicks.indexOf(v.sidekick ?? '') ?? 0;
-    // Standard (non-priority) variants sort ahead of paid Priority variants so the free default stays variants[0]
-    f.variants.sort((a, b) => leadRank(a) - leadRank(b) || Number(!!a.priority) - Number(!!b.priority) || rank(a.effort) - rank(b.effort) || skRank(a) - skRank(b) || Number(a.fast) - Number(b.fast) || Number(a.long) - Number(b.long));
+    // Standard (non-priority, standard speed) variants sort ahead of paid Priority and faster tiers so the base default stays variants[0]
+    f.variants.sort((a, b) => leadRank(a) - leadRank(b) || Number(!!a.priority) - Number(!!b.priority) || rank(a.effort) - rank(b.effort) || skRank(a) - skRank(b) || speedRank(a) - speedRank(b) || Number(a.long) - Number(b.long) || Number(!!a.deprecated) - Number(!!b.deprecated));
     f.efforts = [...new Set(f.variants.map(v => v.effort))].sort((a, b) => rank(a) - rank(b));
     f.hasFast = f.variants.some(v => v.fast);
+    f.hasUltraFast = f.variants.some(v => !!v.ultraFast);
     f.hasLong = f.variants.some(v => v.long);
     f.hasPriority = f.variants.some(v => !!v.priority);
+    if (f.variants.length > 0 && f.variants.every(v => !!v.deprecated)) f.deprecated = true;
     if (agent && f.variants.some(v => v.id)) f.brand ??= agentBrand(agent);
   }
   return [...map.values()];
@@ -220,6 +265,11 @@ const nameLegacyKeys = (f: ModelFamily, name: string): string[] => {
 
 const legacyKeys = (f: ModelFamily): string[] => nameLegacyKeys(f, f.name);
 
+export const familyLegacyKeys = (f: ModelFamily): string[] => [
+  ...legacyKeys(f),
+  ...f.variants.flatMap(v => nameLegacyKeys(f, v.name)),
+];
+
 const allVariantsHidden = (f: ModelFamily, hidden: string[]): boolean =>
   f.variants.length > 0 && f.variants.every(v => nameLegacyKeys(f, v.name).some(k => hidden.includes(k)));
 
@@ -232,8 +282,7 @@ export function setFamilyVisible(options: SessionOption[], hidden: string[], key
   const next = new Set(hidden);
   for (const f of families) {
     const wasHidden = familyHidden(f, hidden);
-    for (const k of legacyKeys(f)) if (hidden.includes(k)) next.delete(k);
-    for (const v of f.variants) for (const k of nameLegacyKeys(f, v.name)) next.delete(k);
+    for (const k of familyLegacyKeys(f)) next.delete(k);
     if (wasHidden) next.add(f.key);
   }
   if (show) next.delete(key); else next.add(key);
@@ -248,14 +297,14 @@ export function visibleOptions(options: SessionOption[], hidden: string[] | unde
   return kept.length ? kept : options;
 }
 
-// True when the family offers multiple effort variants on the same (fast, long, priority) tier — distinct from Devin
+// True when the family offers multiple effort variants on the same (speed, long, priority) tier — distinct from Devin
 // emitting a free base ("SWE-2 High") beside a paid Priority variant ("SWE-2 Medium Priority"), where each tier has
 // only one baked default effort and real effort comes from the native thought_level control.
 export function hasEmbeddedEfforts(f: ModelFamily): boolean {
   if (f.efforts.length <= 1) return false;
   const byTier = new Map<string, Set<string>>();
   for (const v of f.variants) {
-    const k = `${Number(v.fast)}${Number(v.long)}${Number(!!v.priority)}`;
+    const k = `${speedRank(v)}:${Number(v.long)}${Number(!!v.priority)}`;
     let set = byTier.get(k);
     if (!set) { set = new Set(); byTier.set(k, set); }
     set.add(v.effort);
@@ -265,12 +314,22 @@ export function hasEmbeddedEfforts(f: ModelFamily): boolean {
 }
 
 // Find a variant on the requested priority tier (defaulting to standard / non-priority so switching families never
-// accidentally jumps onto a paid Priority variant): exact match first; drop 1M → Fast → both, else any variant at that effort
-export function findVariant(f: ModelFamily, effort: string, fast: boolean, long: boolean, priority = false): ModelVariant | undefined {
+// accidentally jumps onto a paid Priority variant): exact speed match first (clamping Ultra Fast → Fast → Standard,
+// never upgrading Fast → Ultra Fast), dropping 1M before speed, else any variant at that effort
+export function findVariant(f: ModelFamily, effort: string, fast: boolean, long: boolean, priority = false, ultraFast = false): ModelVariant | undefined {
   const pool = f.variants.filter(v => !!v.priority === priority);
   const search = (list: ModelVariant[]) => {
-    const hit = (fa: boolean, lo: boolean) => list.find(v => v.effort === effort && v.fast === fa && v.long === lo);
-    return hit(fast, long) ?? hit(fast, false) ?? hit(false, long) ?? hit(false, false) ?? list.find(v => v.effort === effort);
+    const hit = (fa: boolean, uf: boolean, lo: boolean) =>
+      list.find(v => v.effort === effort && v.fast === fa && !!v.ultraFast === uf && v.long === lo);
+    if (ultraFast) {
+      return hit(false, true, long) ?? hit(false, true, false)
+        ?? hit(true, false, long) ?? hit(true, false, false)
+        ?? hit(false, false, long) ?? hit(false, false, false)
+        ?? list.find(v => v.effort === effort);
+    }
+    return hit(fast, false, long) ?? hit(fast, false, false)
+      ?? hit(false, false, long) ?? hit(false, false, false)
+      ?? list.find(v => v.effort === effort);
   };
   return search(pool) ?? (priority ? search(f.variants) : undefined);
 }
@@ -281,7 +340,7 @@ export function findVariant(f: ModelFamily, effort: string, fast: boolean, long:
 export function variantLabel(v: ModelVariant, f: ModelFamily, labels?: { standard: string }): string {
   if (v.lead) return fusionLabel(v);
   const standard = labels?.standard ?? 'Standard';
-  const parts = [v.effort || (hasEmbeddedEfforts(f) ? standard : ''), v.fast && 'Fast', v.priority && 'Priority', v.long && '1M'].filter(Boolean);
+  const parts = [v.effort || (hasEmbeddedEfforts(f) ? standard : ''), v.ultraFast ? 'Ultra Fast' : v.fast && 'Fast', v.priority && 'Priority', v.long && '1M'].filter(Boolean);
   return parts.join(' ') || standard;
 }
 

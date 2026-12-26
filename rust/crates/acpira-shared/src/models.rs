@@ -17,8 +17,10 @@ pub struct ParsedModel {
   pub family: String,
   pub effort: String,
   pub fast: bool,
+  pub ultra_fast: bool,
   pub long: bool,
   pub priority: bool,
+  pub deprecated: bool,
   pub lead: Option<String>,
   pub sidekick: Option<String>,
 }
@@ -28,12 +30,15 @@ pub fn parse_fusion_name(name: &str) -> Option<ParsedModel> {
   let lead = parse_model_name(&m[1]);
   let sk = parse_model_name(&m[2]);
   let sidekick = [sk.family.as_str(), sk.effort.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" ");
+  let ultra_fast = lead.ultra_fast || sk.ultra_fast;
   Some(ParsedModel {
     family: FUSION.into(),
     effort: lead.effort,
-    fast: lead.fast || sk.fast,
+    fast: !ultra_fast && (lead.fast || sk.fast),
+    ultra_fast,
     long: lead.long,
     priority: false,
+    deprecated: false,
     lead: Some(lead.family),
     sidekick: Some(sidekick),
   })
@@ -88,23 +93,71 @@ fn parse_effort_tokens<'a>(tokens: &[&'a str]) -> (Vec<&'a str>, String) {
   (w, effort)
 }
 
-fn strip_trailing_flags(t: &mut Vec<&str>, fast: &mut bool, long: &mut bool, priority: &mut bool) {
+#[derive(Default)]
+struct TrailingFlags {
+  fast: bool,
+  ultra_fast: bool,
+  long: bool,
+  priority: bool,
+  deprecated: bool,
+}
+
+fn strip_hyphen_suffix<'a>(token: &'a str, suffixes: &[&str]) -> Option<&'a str> {
+  let lower = token.to_ascii_lowercase();
+  for suffix in suffixes {
+    if lower.ends_with(suffix)
+      && let Some(head) = token.get(..token.len().saturating_sub(suffix.len()))
+      && head.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+    {
+      return Some(head);
+    }
+  }
+  None
+}
+
+fn strip_trailing_flags(t: &mut Vec<&str>, flags: &mut TrailingFlags) {
   loop {
     let last = t.last().map(|s| s.to_lowercase()).unwrap_or_default();
-    if t.len() > 1 && last == "fast" && !t[t.len() - 2].eq_ignore_ascii_case("ultra") {
-      // Keep compound names like Droid's "GPT-6.2 Sol Ultra Fast" intact rather than mutating them into "... Ultra" + Fast
-      *fast = true;
+    let prev = if t.len() > 1 { t[t.len() - 2].to_lowercase() } else { String::new() };
+    let prev2 = if t.len() > 2 { t[t.len() - 3].to_lowercase() } else { String::new() };
+    if t.len() > 1 && matches!(last.as_str(), "[deprecated]" | "(deprecated)") {
+      flags.deprecated = true;
       t.pop();
-    } else if t.len() > 2 && last == "mode" && t[t.len() - 2].eq_ignore_ascii_case("fast") {
-      // Droid spells it "Opus 5.5 Fast Mode"
-      *fast = true;
+    } else if t.len() > 3 && last == "mode" && prev == "fast" && prev2 == "ultra" {
+      flags.ultra_fast = true;
+      t.truncate(t.len() - 3);
+    } else if t.len() > 2
+      && ((last == "mode" && matches!(prev.as_str(), "ultrafast" | "ultra-fast" | "ultraspeed"))
+        || (last == "fast" && prev == "ultra"))
+    {
+      flags.ultra_fast = true;
       t.truncate(t.len() - 2);
+    } else if t.len() > 1 && matches!(last.as_str(), "ultrafast" | "ultra-fast" | "ultraspeed") {
+      flags.ultra_fast = true;
+      t.pop();
+    } else if t.len() > 2 && ((last == "mode" && prev == "fast") || (last == "speed" && prev == "high")) {
+      // Droid spells it "Opus 5.5 Fast Mode", Kimi/other adapters use "High Speed"
+      flags.fast = true;
+      t.truncate(t.len() - 2);
+    } else if t.len() > 1 && matches!(last.as_str(), "fast" | "highspeed" | "high-speed") {
+      flags.fast = true;
+      t.pop();
     } else if t.len() > 1 && last == "1m" {
-      *long = true;
+      flags.long = true;
       t.pop();
     } else if t.len() > 1 && last == "priority" {
-      *priority = true;
+      flags.priority = true;
       t.pop();
+    } else if let Some(head) = t.last().and_then(|s| strip_hyphen_suffix(s, &["-ultra-fast", "-ultrafast", "-ultraspeed"])) {
+      flags.ultra_fast = true;
+      if let Some(slot) = t.last_mut() {
+        *slot = head;
+      }
+    } else if let Some(head) = t.last().and_then(|s| strip_hyphen_suffix(s, &["-fast", "-high-speed", "-highspeed"])) {
+      flags.fast = true;
+      if let Some(slot) = t.last_mut() {
+        *slot = head;
+      }
     } else {
       break;
     }
@@ -119,8 +172,9 @@ pub fn parse_model_name(name: &str) -> ParsedModel {
   if t.is_empty() {
     t.push("");
   }
-  let (mut fast, mut long, mut priority, mut effort) = (false, false, false, String::new());
-  strip_trailing_flags(&mut t, &mut fast, &mut long, &mut priority);
+  let mut flags = TrailingFlags::default();
+  let mut effort = String::new();
+  strip_trailing_flags(&mut t, &mut flags);
   if t.len() > 1 && t.last().is_some_and(|s| s.ends_with(')')) {
     let mut open = None;
     for i in (1..t.len()).rev() {
@@ -143,7 +197,7 @@ pub fn parse_model_name(name: &str) -> ParsedModel {
         if !parsed_effort.is_empty() && rest.is_empty() {
           effort = parsed_effort;
           t.truncate(idx);
-          strip_trailing_flags(&mut t, &mut fast, &mut long, &mut priority);
+          strip_trailing_flags(&mut t, &mut flags);
         }
       }
     }
@@ -154,10 +208,20 @@ pub fn parse_model_name(name: &str) -> ParsedModel {
       effort = parsed_effort;
       t.truncate(1);
       t.extend(rest);
-      strip_trailing_flags(&mut t, &mut fast, &mut long, &mut priority);
+      strip_trailing_flags(&mut t, &mut flags);
     }
   }
-  ParsedModel { family: t.join(" "), effort, fast, long, priority, lead: None, sidekick: None }
+  ParsedModel {
+    family: t.join(" "),
+    effort,
+    fast: !flags.ultra_fast && flags.fast,
+    ultra_fast: flags.ultra_fast,
+    long: flags.long,
+    priority: flags.priority,
+    deprecated: flags.deprecated,
+    lead: None,
+    sidekick: None,
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -166,8 +230,10 @@ pub struct ModelVariant {
   pub name: String,
   pub effort: String,
   pub fast: bool,
+  pub ultra_fast: bool,
   pub long: bool,
   pub priority: bool,
+  pub deprecated: bool,
   pub lead: Option<String>,
   pub sidekick: Option<String>,
 }
@@ -184,6 +250,10 @@ fn rank(e: &str) -> usize {
   EFFORT_ORDER.iter().position(|x| *x == e).unwrap_or(EFFORT_ORDER.len())
 }
 
+fn speed_rank(v: &ModelVariant) -> u8 {
+  if v.ultra_fast { 2 } else if v.fast { 1 } else { 0 }
+}
+
 /// Families keyed exactly like the TS groupModels (the key is what hiddenOptions stores); only the fields the host reads
 pub fn group_models(options: &[SessionOption]) -> Vec<ModelFamily> {
   let ns = |o: &SessionOption| o.source.as_ref().map(|s| s.id.clone()).or_else(|| o.group.as_ref().map(|g| g.id.clone()));
@@ -192,7 +262,7 @@ pub fn group_models(options: &[SessionOption]) -> Vec<ModelFamily> {
   for o in options {
     let p = parse_model_name(&o.name);
     let base = json!([ns(o), p.family]).to_string();
-    let tuple = json!([base, p.effort, p.fast, p.long, p.priority, p.lead, p.sidekick]).to_string();
+    let tuple = json!([base, p.effort, p.fast, p.ultra_fast, p.long, p.priority, p.lead, p.sidekick]).to_string();
     if !tuples.insert(tuple) {
       ambiguous.insert(base);
     }
@@ -237,8 +307,10 @@ pub fn group_models(options: &[SessionOption]) -> Vec<ModelFamily> {
       name: o.name.clone(),
       effort: p.effort,
       fast: p.fast,
+      ultra_fast: p.ultra_fast,
       long: p.long,
       priority: p.priority,
+      deprecated: p.deprecated,
       lead: p.lead.clone(),
       sidekick: p.lead.as_ref().and(p.sidekick),
     });
@@ -260,8 +332,9 @@ pub fn group_models(options: &[SessionOption]) -> Vec<ModelFamily> {
           .then(a.priority.cmp(&b.priority))
           .then(rank(&a.effort).cmp(&rank(&b.effort)))
           .then(idx(fu.map(|x| &x.1), &a.sidekick).cmp(&idx(fu.map(|x| &x.1), &b.sidekick)))
-          .then(a.fast.cmp(&b.fast))
+          .then(speed_rank(a).cmp(&speed_rank(b)))
           .then(a.long.cmp(&b.long))
+          .then(a.deprecated.cmp(&b.deprecated))
       });
       Some(f)
     })
@@ -291,7 +364,7 @@ pub fn family_hidden(f: &ModelFamily, hidden: &[String]) -> bool {
   let has = |k: &str| hidden.iter().any(|h| h == k);
   has(&f.key)
     || name_legacy_keys(f, &f.name).iter().any(|k| has(k))
-    || (f.variants.len() > 1 && f.variants.iter().all(|v| name_legacy_keys(f, &v.name).iter().any(|k| has(k))))
+    || (!f.variants.is_empty() && f.variants.iter().all(|v| name_legacy_keys(f, &v.name).iter().any(|k| has(k))))
 }
 
 /// Drop the options whose family is hidden; the current value always stays reachable, and a list that would hide
@@ -367,10 +440,31 @@ mod tests {
     assert_eq!(parse_model_name("[OAuth] GPT-5.1-Codex-Max (Extra High)"), ParsedModel { family: "[OAuth] GPT-5.1-Codex-Max".into(), effort: "XHigh".into(), ..Default::default() });
     assert_eq!(parse_model_name("Claude Haiku 4.5 (latest)"), ParsedModel { family: "Claude Haiku 4.5 (latest)".into(), ..Default::default() });
     assert_eq!(parse_model_name("GPT-6.2 Sol Fast Mode"), ParsedModel { family: "GPT-6.2 Sol".into(), fast: true, ..Default::default() });
-    assert_eq!(parse_model_name("GPT-6.2 Sol Ultra Fast"), ParsedModel { family: "GPT-6.2 Sol Ultra Fast".into(), ..Default::default() });
+    assert_eq!(parse_model_name("GPT-6.2 Sol Ultra Fast"), ParsedModel { family: "GPT-6.2 Sol".into(), ultra_fast: true, ..Default::default() });
+    assert_eq!(parse_model_name("Opus 4.8 Fast Mode [Deprecated]"), ParsedModel { family: "Opus 4.8".into(), fast: true, deprecated: true, ..Default::default() });
+    assert_eq!(parse_model_name("Inkling [Deprecated]"), ParsedModel { family: "Inkling".into(), deprecated: true, ..Default::default() });
+    assert_eq!(parse_model_name("Nemotron 3 Ultra"), ParsedModel { family: "Nemotron 3 Ultra".into(), ..Default::default() });
+    assert_eq!(parse_model_name("K2.7 Coding Highspeed"), ParsedModel { family: "K2.7 Coding".into(), fast: true, ..Default::default() });
+    assert_eq!(parse_model_name("MiMo V2.5 Pro UltraSpeed"), ParsedModel { family: "MiMo V2.5 Pro".into(), ultra_fast: true, ..Default::default() });
+    assert_eq!(parse_model_name("claude-opus-5.5-fast"), ParsedModel { family: "claude-opus-5.5".into(), fast: true, ..Default::default() });
+    assert_eq!(parse_model_name("gpt-6.2-sol-ultrafast"), ParsedModel { family: "gpt-6.2-sol".into(), ultra_fast: true, ..Default::default() });
     assert_eq!(parse_model_name("SWE-2.1 Priority"), ParsedModel { family: "SWE-2.1".into(), priority: true, ..Default::default() });
     assert_eq!(parse_model_name("SWE-2 Medium Priority"), ParsedModel { family: "SWE-2".into(), effort: "Medium".into(), priority: true, ..Default::default() });
     assert_eq!(parse_model_name("SWE-2 Flash Medium Priority"), ParsedModel { family: "SWE-2 Flash".into(), effort: "Medium".into(), priority: true, ..Default::default() });
+    let grouped = group_models(&[
+      opt("gpt-6.2-sol", "GPT-6.2 Sol"),
+      opt("gpt-6.2-sol-fast", "GPT-6.2 Sol Fast Mode"),
+      opt("gpt-6.2-sol-ultrafast", "GPT-6.2 Sol Ultra Fast"),
+      opt("claude-opus-4-8", "Opus 4.8"),
+      opt("claude-opus-4-8-fast", "Opus 4.8 Fast Mode [Deprecated]"),
+      opt("inkling", "Inkling [Deprecated]"),
+    ]);
+    assert_eq!(grouped.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["GPT-6.2 Sol", "Opus 4.8", "Inkling"]);
+    assert_eq!(grouped[0].variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.2-sol-ultrafast"]);
+    assert_eq!(grouped[1].variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["claude-opus-4-8", "claude-opus-4-8-fast"]);
+    // Single-variant legacy hidden key ("Inkling [Deprecated]") matches the normalized family
+    assert!(family_hidden(&grouped[2], &["Inkling [Deprecated]".to_owned()]));
+    assert!(family_hidden(&grouped[2], &["Inkling".to_owned()]));
     let f = parse_fusion_name("Fusion (GPT-6 Astra High Thinking Fast + GPT-5.6 Luna High Thinking Fast)").unwrap();
     assert_eq!(f.lead.as_deref(), Some("GPT-6 Astra"));
     assert_eq!(f.sidekick.as_deref(), Some("GPT-5.6 Luna High"));

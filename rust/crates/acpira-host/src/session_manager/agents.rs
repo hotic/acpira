@@ -425,6 +425,24 @@ impl SessionManager {
     });
   }
 
+  /// Push an account-catalog agent's updated model list to open pages and host-sidekick menus after its default
+  /// account changed or a manual quota check refreshed its catalog.
+  pub(super) fn notify_account_catalog(&self, agent: &str) {
+    if !Vendor::of(self.registry().protocol_id(agent)).account_catalog() {
+      return;
+    }
+    let Some(me) = self.me.upgrade() else { return };
+    let agent = agent.to_owned();
+    tokio::spawn(async move {
+      me.emit(me.page_controls(&agent, false, None).await);
+      for s in me.live_sessions() {
+        if s.agent != SELF_AGENT_ID {
+          s.refresh_host_sidekick().await;
+        }
+      }
+    });
+  }
+
   /// The built-in agent's configOptions as a new session of it gets them. They follow from its settings
   /// (`providers.json`), so they are worked out from the file rather than remembered from a session or probe that read
   /// an older one: a model added or switched off shows everywhere at once
@@ -491,15 +509,38 @@ impl SessionManager {
 
   /// This agent's sessions newest-first, ignoring pins (`sort_index` puts pinned sessions first for the list UI).
   fn recent_agent_sessions(&self, agent: &str) -> Vec<String> {
+    self.recent_sessions_matching(agent, None)
+  }
+
+  /// Sessions eligible to supply `agent`'s default model catalog: for per-account catalog CLIs (Antigravity, Devin),
+  /// another account's stored session (e.g. a 2-model Devin Free chat) must not stand in for the default account.
+  fn recent_catalog_sessions(&self, agent: &str) -> Vec<String> {
+    let filter = Vendor::of(self.registry().protocol_id(agent)).account_catalog().then(|| self.default_account(agent));
+    self.recent_sessions_matching(agent, filter)
+  }
+
+  fn recent_sessions_matching(&self, agent: &str, account: Option<Option<String>>) -> Vec<String> {
     let st = self.state.lock();
     let mut entries: Vec<(&str, &str)> = st
       .index
       .iter()
-      .filter(|s| s.agent == agent)
+      .filter(|s| s.agent == agent && account.as_ref().is_none_or(|want| s.account_id == *want))
       .map(|s| (s.id.as_str(), s.updated_at.as_str()))
       .collect();
     entries.sort_by(|a, b| b.1.cmp(a.1));
     entries.into_iter().map(|(id, _)| id.to_owned()).collect()
+  }
+
+  /// Probed controls matching the agent's current default account (when its catalog is account-scoped).
+  fn current_probed_controls(&self, agent: &str) -> Option<SessionControls> {
+    let scoped = Vendor::of(self.registry().protocol_id(agent)).account_catalog();
+    let default_acc = scoped.then(|| self.default_account(agent)).flatten();
+    let st = self.state.lock();
+    let p = st.probed.get(agent)?;
+    if scoped && p.account_id != default_acc {
+      return None;
+    }
+    Some(p.controls.clone())
   }
 
   /// Record a ready session's freshly-fetched controls as the latest observation for its agent, superseding any older
@@ -509,19 +550,19 @@ impl SessionManager {
     if s.agent == SELF_AGENT_ID {
       return;
     }
-    let (mut controls, runtime) = {
+    let (mut controls, runtime, account_id) = {
       let c = s.core.lock();
       if c.status != SessionStatus::Ready || c.picks.controls_missing {
         return;
       }
       // A chat on a non-default account must not overwrite the settings / new-session catalog of the default one.
-      if s.vendor == Vendor::Antigravity && c.account_id != self.default_account(&s.agent) {
+      if s.vendor.account_catalog() && c.account_id != self.default_account(&s.agent) {
         return;
       }
       let Some(runtime) = c.proc.as_ref().map(|p| crate::acp::transcript::normalize::runtime_info_of(&p.init)) else {
         return;
       };
-      (c.state.controls.clone(), runtime)
+      (c.state.controls.clone(), runtime, c.account_id.clone())
     };
     let options = &mut controls.options;
     options.retain(|o| !crate::acp::session::host_sidekick::ours(o));
@@ -536,7 +577,7 @@ impl SessionManager {
     if had_model && !crate::acp::session::controls::has_model_control(options) {
       return;
     }
-    st.probed.insert(s.agent.clone(), crate::acp::probe::probe_controls::ProbeResult { controls, runtime });
+    st.probed.insert(s.agent.clone(), crate::acp::probe::probe_controls::ProbeResult { controls, runtime, account_id });
   }
 
   /// The configOptions an agent offered most recently. Prefer a session that actually carries a model select over a
@@ -565,8 +606,10 @@ impl SessionManager {
         }
         continue;
       }
-      let mut options = self.state.lock().probed.get(&a.id).map(|p| p.controls.options.clone()).unwrap_or_default();
-      for s in index.iter().filter(|s| s.agent == a.id).take(RECORDS) {
+      let mut options = self.current_probed_controls(&a.id).map(|c| c.options).unwrap_or_default();
+      let scoped = Vendor::of(self.registry().protocol_id(&a.id)).account_catalog();
+      let default_acc = scoped.then(|| self.default_account(&a.id)).flatten();
+      for s in index.iter().filter(|s| s.agent == a.id && (!scoped || s.account_id == default_acc)).take(RECORDS) {
         if crate::acp::session::controls::has_model_control(&options) {
           break;
         }
@@ -638,12 +681,12 @@ impl SessionManager {
   pub(super) async fn known_start_controls(&self, agent: &str, settings: Option<&TurnSettings>) -> SessionControls {
     if agent == SELF_AGENT_ID { return self.builtin_controls(settings, None); }
     let mut out = SessionControls::default();
-    let probed = self.state.lock().probed.get(agent).map(|p| p.controls.clone());
+    let probed = self.current_probed_controls(agent);
     if let Some(c) = probed {
       out = c;
     } else {
       let mut without_model = 0;
-      for id in self.recent_agent_sessions(agent) {
+      for id in self.recent_catalog_sessions(agent) {
         let c = match self.live(&id) {
           Some(l) => l.agent_controls(),
           None => self.deps.store.load_controls(&id).await.unwrap_or_default(),
@@ -712,6 +755,11 @@ impl SessionManager {
       return self.known_controls(agent).await;
     };
     let agy = Vendor::of(def.protocol_id()) == Vendor::Antigravity;
+    if let (Some(a), Some(m)) = (&acc, &self.deps.accounts)
+      && m.unavailable(agent, a).is_some()
+    {
+      return self.known_controls(agent).await;
+    }
     let env = match (&acc, &self.deps.accounts) {
       (Some(a), Some(m)) => m.spawn_env_for(agent, a).await,
       _ => None,
@@ -720,9 +768,11 @@ impl SessionManager {
     if agy && acc.is_some() && env.is_none() {
       return self.known_controls(agent).await;
     }
+    let hooks = self.deps.accounts.clone().map(crate::accounts::account_manager::AccountHooks);
+    let auth = hooks.as_ref().zip(acc.as_deref()).map(|(h, a)| (h as &dyn crate::accounts::SessionAccountHooks, a));
     // A project shell without any project probes in the home directory, like a shell without a workspace always did
     let cwd = crate::workspace::process_folder(self.folder_for(None, None).unwrap_or_else(|| (self.deps.cwd)()));
-    match probe_agent_controls(&def, &bin, &cwd, env.as_ref(), self.deps.log.clone(), None).await {
+    match probe_agent_controls(&def, &bin, &cwd, env.as_ref(), auth, self.deps.log.clone(), None).await {
       Ok((mut controls, runtime)) => {
         if def.ignore_modes || crate::acp::session::controls::modes_mirror_reasoning(&controls) {
           controls.modes.clear();
@@ -731,7 +781,7 @@ impl SessionManager {
         } else if let Some(levels) = &def.access {
           crate::acp::session::access::split(levels, &mut controls, &mut Default::default());
         }
-        let r = crate::acp::probe::probe_controls::ProbeResult { controls, runtime };
+        let r = crate::acp::probe::probe_controls::ProbeResult { controls, runtime, account_id: acc.clone() };
         if agy {
           let Some(model) = r.controls.options.iter().find(|c| is_model_control(c) && !c.options.is_empty()) else {
             self.log(&format!("probe {agent}: session/new returned no model options; keeping known controls"));
@@ -739,10 +789,10 @@ impl SessionManager {
             return self.known_controls(agent).await;
           };
           self.refresh_older_catalogs(agent, acc.as_deref(), model);
-          // A chat's account need not be the one used by settings and new sessions.
-          if acc != self.default_account(agent) {
-            return r.controls.options;
-          }
+        }
+        // A chat's account need not be the one used by settings and new sessions.
+        if acc != self.default_account(agent) {
+          return r.controls.options;
         }
         let options = r.controls.options.clone();
         {
@@ -832,7 +882,7 @@ mod tests {
     let m = test_manager(dir.path());
     let controls = serde_json::from_value(json!({"modes":[{"id":"build","name":"Build"},{"id":"plan","name":"Plan"}],
       "modeId":"build","modeConfigId":"workflow"})).unwrap();
-    m.state.lock().probed.insert("opencode".into(), crate::acp::probe::probe_controls::ProbeResult { controls, runtime: Default::default() });
+    m.state.lock().probed.insert("opencode".into(), crate::acp::probe::probe_controls::ProbeResult { controls, runtime: Default::default(), account_id: None });
     for (pick, expected) in [(None, "build"), (Some("plan"), "plan"), (Some("gone"), "build")] {
       m.state.lock().prefs.last_settings.entry("opencode".into()).or_default().mode_id = pick.map(str::to_owned);
       let HostMsg::Controls { mode_state: Some(state), .. } = m.page_controls("opencode", false, None).await else { panic!("missing mode state") };
@@ -854,7 +904,7 @@ mod tests {
     ])).unwrap();
     {
       let mut st = m.state.lock();
-      st.probed.insert("fake".into(), crate::acp::probe::probe_controls::ProbeResult { controls: SessionControls { options, ..Default::default() }, runtime: Default::default() });
+      st.probed.insert("fake".into(), crate::acp::probe::probe_controls::ProbeResult { controls: SessionControls { options, ..Default::default() }, runtime: Default::default(), account_id: None });
       st.prefs.model_shapes = Some(serde_json::from_value(json!({"fake":{"b":[
         {"id":"effort","name":"Effort","category":"thought_level","value":"low","options":[{"id":"low","name":"Low"},{"id":"high","name":"High"}]}
       ]}})).unwrap());
@@ -873,7 +923,7 @@ mod tests {
       "id": "approval", "name": "Approval", "category": "_permission_mode", "value": "ask",
       "options": [{ "id": "ask", "name": "Ask" }, { "id": "full", "name": "Full access" }]
     }])).unwrap();
-    m.state.lock().probed.insert("antigravity".into(), crate::acp::probe::probe_controls::ProbeResult { controls: SessionControls { options, ..Default::default() }, runtime: Default::default() });
+    m.state.lock().probed.insert("antigravity".into(), crate::acp::probe::probe_controls::ProbeResult { controls: SessionControls { options, ..Default::default() }, runtime: Default::default(), account_id: None });
     for (pick, expected) in [(None, "ask"), (Some("full"), "full"), (Some("ask"), "ask"), (Some("retired"), "ask")] {
       if let Some(value) = pick {
         m.state.lock().prefs.last_settings.entry("antigravity".into()).or_default().config.insert("approval".into(), value.into());

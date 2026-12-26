@@ -14,8 +14,10 @@ export interface ModelVariant {
   /** None / Minimal / Low / Medium / High / XHigh / Max / Thinking; "" is the level-less (Standard) variant */
   effort: string;
   fast: boolean;
+  ultraFast: boolean;
   long: boolean;
   priority: boolean;
+  deprecated: boolean;
   /** Fusion only: the lead family (effort / fast describe it) and the sidekick label ("SWE-2 High") */
   lead?: string;
   sidekick?: string;
@@ -38,8 +40,10 @@ export interface ModelFamily {
   /** Effort labels by strength, deduplicated */
   efforts: string[];
   hasFast: boolean;
+  hasUltraFast: boolean;
   hasLong: boolean;
   hasPriority: boolean;
+  deprecated: boolean;
   fusion?: FusionSides;
 }
 
@@ -47,8 +51,10 @@ interface Parsed {
   family: string;
   effort: string;
   fast: boolean;
+  ultraFast: boolean;
   long: boolean;
   priority: boolean;
+  deprecated: boolean;
   lead?: string;
   sidekick?: string;
 }
@@ -86,11 +92,17 @@ const LEVELS: Map<string, string> = new Map<string, string>([
 ]);
 const EFFORT_ORDER: string[] = ['', 'Thinking', 'None', 'Minimal', 'Low', 'Medium', 'High', 'XHigh', 'Max'];
 const FUSION = /^Fusion\s*\((.+?)\s+\+\s+(.+)\)$/i;
+const HYPHEN_ULTRA_FAST = /^(.*[a-z0-9])-(?:ultra-fast|ultrafast|ultraspeed)$/i;
+const HYPHEN_FAST = /^(.*[a-z0-9])-(?:fast|high-speed|highspeed)$/i;
 
 export class ModelCatalog {
   static rank(effort: string): number {
     const at = EFFORT_ORDER.indexOf(effort);
     return at >= 0 ? at : EFFORT_ORDER.length;
+  }
+
+  private static speedRank(v: ModelVariant): number {
+    return v.ultraFast ? 2 : v.fast ? 1 : 0;
   }
 
   /**
@@ -104,8 +116,10 @@ export class ModelCatalog {
     }
     const lead = ModelCatalog.parse(m[1]);
     const sk = ModelCatalog.parse(m[2]);
+    const ultraFast = lead.ultraFast || sk.ultraFast;
     const parsed: Parsed = {
-      family: 'Fusion', effort: lead.effort, fast: lead.fast || sk.fast, long: lead.long, priority: false, lead: lead.family,
+      family: 'Fusion', effort: lead.effort, fast: !ultraFast && (lead.fast || sk.fast), ultraFast: ultraFast,
+      long: lead.long, priority: false, deprecated: false, lead: lead.family,
       sidekick: [sk.family, sk.effort].filter((s: string) => s.length > 0).join(' ')
     };
     return parsed;
@@ -139,7 +153,7 @@ export class ModelCatalog {
     return out;
   }
 
-  /** `<family> [effort] [Thinking] [Fast] [1M]`, the effort also in parentheses */
+  /** `<family> [effort] [Thinking] [Fast | Ultra Fast] [1M] [Priority] [[Deprecated]]`, the effort also in parentheses */
   static parse(name: string): Parsed {
     const fusion = ModelCatalog.parseFusion(name);
     if (fusion !== undefined) {
@@ -147,30 +161,68 @@ export class ModelCatalog {
     }
     let tk: string[] = name.trim().split(/\s+/).filter((s: string) => s.length > 0);
     let fast = false;
+    let ultraFast = false;
     let long = false;
     let priority = false;
+    let deprecated = false;
     let effort = '';
-    // Fast, 1M and Priority may trail, in any order
+    // [Deprecated], Ultra Fast, Fast [Mode], Highspeed, 1M and Priority may trail, in any order
     const stripFlags = () => {
-      while (tk.length > 1) {
+      while (tk.length > 0) {
         const last = tk[tk.length - 1].toLowerCase();
-        // Keep compound "Ultra Fast" tiers ("GPT-6.2 Sol Ultra Fast") intact as their own family
-        if (last === 'fast' && tk[tk.length - 2].toLowerCase() !== 'ultra') {
-          fast = true;
+        const prev = tk.length > 1 ? tk[tk.length - 2].toLowerCase() : '';
+        const prev2 = tk.length > 2 ? tk[tk.length - 3].toLowerCase() : '';
+        if (tk.length > 1 && (last === '[deprecated]' || last === '(deprecated)')) {
+          deprecated = true;
           tk.pop();
-        } else if (tk.length > 2 && last === 'mode' && tk[tk.length - 2].toLowerCase() === 'fast') {
+        } else if (tk.length > 3 && last === 'mode' && prev === 'fast' && prev2 === 'ultra') {
+          ultraFast = true;
+          tk.pop();
+          tk.pop();
+          tk.pop();
+        } else if (tk.length > 2 && last === 'mode' && (prev === 'ultrafast' || prev === 'ultra-fast' || prev === 'ultraspeed')) {
+          ultraFast = true;
+          tk.pop();
+          tk.pop();
+        } else if (tk.length > 2 && last === 'fast' && prev === 'ultra') {
+          ultraFast = true;
+          tk.pop();
+          tk.pop();
+        } else if (tk.length > 1 && (last === 'ultrafast' || last === 'ultra-fast' || last === 'ultraspeed')) {
+          ultraFast = true;
+          tk.pop();
+        } else if (tk.length > 2 && last === 'mode' && prev === 'fast') {
           // Droid / Factory spells it "Opus 5.5 Fast Mode"
           fast = true;
           tk.pop();
           tk.pop();
-        } else if (last === '1m') {
+        } else if (tk.length > 2 && last === 'speed' && prev === 'high') {
+          fast = true;
+          tk.pop();
+          tk.pop();
+        } else if (tk.length > 1 && (last === 'fast' || last === 'highspeed' || last === 'high-speed')) {
+          fast = true;
+          tk.pop();
+        } else if (tk.length > 1 && last === '1m') {
           long = true;
           tk.pop();
-        } else if (last === 'priority') {
+        } else if (tk.length > 1 && last === 'priority') {
           priority = true;
           tk.pop();
         } else {
-          break;
+          const uh = tk[tk.length - 1].match(HYPHEN_ULTRA_FAST);
+          if (uh !== null) {
+            ultraFast = true;
+            tk[tk.length - 1] = uh[1];
+          } else {
+            const fh = tk[tk.length - 1].match(HYPHEN_FAST);
+            if (fh !== null) {
+              fast = true;
+              tk[tk.length - 1] = fh[1];
+            } else {
+              break;
+            }
+          }
         }
       }
     };
@@ -206,7 +258,10 @@ export class ModelCatalog {
         stripFlags();
       }
     }
-    const out: Parsed = { family: tk.join(' '), effort: effort, fast: fast, long: long, priority: priority };
+    const out: Parsed = {
+      family: tk.join(' '), effort: effort, fast: !ultraFast && fast, ultraFast: ultraFast,
+      long: long, priority: priority, deprecated: deprecated
+    };
     return out;
   }
 
@@ -231,7 +286,7 @@ export class ModelCatalog {
     return families;
   }
 
-  /** Options grouped into families in first-seen order, variants sorted by lead, effort, sidekick, Fast, 1M */
+  /** Options grouped into families in first-seen order, variants sorted by lead, effort, sidekick, speed, 1M */
   static group(options: SessionOption[], agent?: string): ModelFamily[] {
     // With no provider metadata, equal parameter tuples are ambiguous, not interchangeable
     const tuples: Set<string> = new Set<string>();
@@ -240,7 +295,7 @@ export class ModelCatalog {
     options.forEach((o: SessionOption, i: number) => {
       const p = parsed[i];
       const base = JSON.stringify([o.source?.id ?? o.group?.id ?? null, p.family]);
-      const tuple = JSON.stringify([base, p.effort, p.fast, p.long, p.priority, p.lead ?? null, p.sidekick ?? null]);
+      const tuple = JSON.stringify([base, p.effort, p.fast, p.ultraFast, p.long, p.priority, p.lead ?? null, p.sidekick ?? null]);
       if (tuples.has(tuple)) {
         ambiguous.add(base);
       }
@@ -259,8 +314,8 @@ export class ModelCatalog {
       if (f === undefined) {
         order.push(key);
         const made: ModelFamily = {
-          key: key, name: p.family, source: source, sourceKind: o.source?.kind, variants: [], efforts: [], hasFast: false,
-          hasLong: false, hasPriority: false
+          key: key, name: p.family, source: source, sourceKind: o.source?.kind, variants: [], efforts: [],
+          hasFast: false, hasUltraFast: false, hasLong: false, hasPriority: false, deprecated: false
         };
         f = made;
         map.set(key, made);
@@ -280,7 +335,8 @@ export class ModelCatalog {
         f.fusion = fu;
       }
       const v: ModelVariant = {
-        id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long, priority: p.priority, lead: p.lead,
+        id: o.id, name: o.name, effort: p.effort, fast: p.fast, ultraFast: p.ultraFast, long: p.long,
+        priority: p.priority, deprecated: p.deprecated, lead: p.lead,
         sidekick: p.lead !== undefined ? p.sidekick : undefined
       };
       f.variants.push(v);
@@ -293,7 +349,8 @@ export class ModelCatalog {
       f.variants.sort((a: ModelVariant, b: ModelVariant): number => {
         const keys: number[] = [leadRank(a) - leadRank(b), (a.priority ? 1 : 0) - (b.priority ? 1 : 0),
           ModelCatalog.rank(a.effort) - ModelCatalog.rank(b.effort),
-          skRank(a) - skRank(b), (a.fast ? 1 : 0) - (b.fast ? 1 : 0), (a.long ? 1 : 0) - (b.long ? 1 : 0)];
+          skRank(a) - skRank(b), ModelCatalog.speedRank(a) - ModelCatalog.speedRank(b), (a.long ? 1 : 0) - (b.long ? 1 : 0),
+          (a.deprecated ? 1 : 0) - (b.deprecated ? 1 : 0)];
         return keys.find((k: number) => k !== 0) ?? 0;
       });
       const seen: Set<string> = new Set<string>();
@@ -305,21 +362,23 @@ export class ModelCatalog {
         return true;
       }).sort((a: string, b: string) => ModelCatalog.rank(a) - ModelCatalog.rank(b));
       f.hasFast = f.variants.some((v: ModelVariant) => v.fast);
+      f.hasUltraFast = f.variants.some((v: ModelVariant) => v.ultraFast);
       f.hasLong = f.variants.some((v: ModelVariant) => v.long);
       if (f.brand === undefined && agent !== undefined) f.brand = AGENT_BRANDS.get(agent);
       f.hasPriority = f.variants.some((v: ModelVariant) => v.priority);
+      f.deprecated = f.variants.length > 0 && f.variants.every((v: ModelVariant) => v.deprecated);
       return f;
     });
   }
 
-  /** True when the family offers multiple effort choices on the same (fast, long, priority) tier */
+  /** True when the family offers multiple effort choices on the same (speed, long, priority) tier */
   static hasEmbeddedEfforts(f: ModelFamily): boolean {
     if (f.efforts.length <= 1) {
       return false;
     }
     const byTier: Map<number, Set<string>> = new Map<number, Set<string>>();
     for (const v of f.variants) {
-      const key = (v.fast ? 4 : 0) | (v.long ? 2 : 0) | (v.priority ? 1 : 0);
+      const key = (v.ultraFast ? 8 : 0) | (v.fast ? 4 : 0) | (v.long ? 2 : 0) | (v.priority ? 1 : 0);
       let set = byTier.get(key);
       if (set === undefined) {
         set = new Set<string>();
@@ -333,13 +392,20 @@ export class ModelCatalog {
     return false;
   }
 
-  /** Exact effort / Fast / 1M first on the requested priority tier (defaulting to standard / non-priority) */
-  static findVariant(f: ModelFamily, effort: string, fast: boolean, long: boolean, priority = false): ModelVariant | undefined {
+  /** Exact effort / speed / 1M first on the requested priority tier (defaulting to standard / non-priority) */
+  static findVariant(f: ModelFamily, effort: string, fast: boolean, long: boolean, priority = false, ultraFast = false): ModelVariant | undefined {
     const search = (pool: ModelVariant[]): ModelVariant | undefined => {
-      const hit = (fa: boolean, lo: boolean): ModelVariant | undefined =>
-        pool.find((v: ModelVariant) => v.effort === effort && v.fast === fa && v.long === lo);
-      return hit(fast, long) ?? hit(fast, false) ?? hit(false, long) ?? hit(false, false) ??
-        pool.find((v: ModelVariant) => v.effort === effort);
+      const hit = (fa: boolean, uf: boolean, lo: boolean): ModelVariant | undefined =>
+        pool.find((v: ModelVariant) => v.effort === effort && v.fast === fa && v.ultraFast === uf && v.long === lo);
+      if (ultraFast) {
+        return hit(false, true, long) ?? hit(false, true, false)
+          ?? hit(true, false, long) ?? hit(true, false, false)
+          ?? hit(false, false, long) ?? hit(false, false, false)
+          ?? pool.find((v: ModelVariant) => v.effort === effort);
+      }
+      return hit(fast, false, long) ?? hit(fast, false, false)
+        ?? hit(false, false, long) ?? hit(false, false, false)
+        ?? pool.find((v: ModelVariant) => v.effort === effort);
     };
     return search(f.variants.filter((v: ModelVariant) => v.priority === priority)) ?? (priority ? search(f.variants) : undefined);
   }
@@ -551,8 +617,8 @@ export class ComposerControls {
     return families.map((f: ModelFamily) => {
       const copy: ModelFamily = {
         key: `${cliId}\0${f.key}`, name: f.name, brand: f.brand, source: f.source,
-        sourceKind: f.sourceKind, variants: f.variants, efforts: f.efforts, hasFast: f.hasFast, hasLong: f.hasLong,
-        hasPriority: f.hasPriority, fusion: f.fusion
+        sourceKind: f.sourceKind, variants: f.variants, efforts: f.efforts, hasFast: f.hasFast,
+        hasUltraFast: f.hasUltraFast, hasLong: f.hasLong, hasPriority: f.hasPriority, deprecated: f.deprecated, fusion: f.fusion
       };
       return copy;
     });
@@ -724,8 +790,26 @@ export class ComposerControls {
     return tiers.length === 2 && !tiers.includes(SpeedTier.UltraFast) ? FastControlKind.Toggle : FastControlKind.Tiers;
   }
 
+  static speedTierOf(c: ConfigControl): SpeedTier {
+    if (c.type === 'boolean') {
+      return c.value === 'true' ? SpeedTier.Fast : SpeedTier.Standard;
+    }
+    const direct = ComposerControls.speedTier(c.value);
+    if (direct !== undefined) {
+      return direct;
+    }
+    const name = c.options.find((o: SessionOption) => o.id === c.value)?.name;
+    if (name === SpeedTier.UltraFast) {
+      return SpeedTier.UltraFast;
+    }
+    if (name === SpeedTier.Fast) {
+      return SpeedTier.Fast;
+    }
+    return SpeedTier.Standard;
+  }
+
   static fastOn(c: ConfigControl): boolean {
-    return c.type === 'boolean' ? c.value === 'true' : (ComposerControls.speedTier(c.value) ?? SpeedTier.Standard) !== SpeedTier.Standard;
+    return ComposerControls.speedTierOf(c) !== SpeedTier.Standard;
   }
 
   static fastValue(c: ConfigControl, on: boolean): string {

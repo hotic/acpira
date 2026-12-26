@@ -22,6 +22,8 @@ data class ModelVariant(
   val fast: Boolean,
   val long: Boolean,
   val priority: Boolean = false,
+  val ultraFast: Boolean = false,
+  val deprecated: Boolean = false,
   val lead: String? = null,
   val sidekick: String? = null,
 )
@@ -40,6 +42,8 @@ data class ModelFamily(
   val hasFast: Boolean,
   val hasLong: Boolean = false,
   val hasPriority: Boolean = false,
+  val hasUltraFast: Boolean = false,
+  val deprecated: Boolean = false,
   /** The provider the family comes from, when the options name one */
   val source: String? = null,
   /** `official` / `custom`, from the agent adapter's source metadata */
@@ -64,9 +68,14 @@ object ModelCatalog {
     val fast: Boolean,
     val long: Boolean,
     val priority: Boolean = false,
+    val ultraFast: Boolean = false,
+    val deprecated: Boolean = false,
     val lead: String? = null,
     val sidekick: String? = null,
   )
+
+  private val hyphenUltraFast = Regex("""^(.*[a-z0-9])-(?:ultra-fast|ultrafast|ultraspeed)$""", RegexOption.IGNORE_CASE)
+  private val hyphenFast = Regex("""^(.*[a-z0-9])-(?:fast|high-speed|highspeed)$""", RegexOption.IGNORE_CASE)
 
   /**
    * "Fusion (GPT-6 Astra High Thinking Fast + GPT-5.6 Luna High Thinking Fast)": lead GPT-6 Astra at High, sidekick
@@ -76,8 +85,9 @@ object ModelCatalog {
     val m = fusionName.find(name.trim()) ?: return null
     val lead = parse(m.groupValues[1])
     val sk = parse(m.groupValues[2])
+    val ultraFast = lead.ultraFast || sk.ultraFast
     return Parsed(
-      fusion, lead.effort, lead.fast || sk.fast, lead.long, lead = lead.family,
+      fusion, lead.effort, !ultraFast && (lead.fast || sk.fast), lead.long, ultraFast = ultraFast, lead = lead.family,
       sidekick = listOf(sk.family, sk.effort).filter { it.isNotEmpty() }.joinToString(" "),
     )
   }
@@ -99,28 +109,57 @@ object ModelCatalog {
     return w to effort
   }
 
-  /** `<family> [effort] [Thinking] [Fast] [1M]`, the effort also in parentheses */
+  /** `<family> [effort] [Thinking] [Fast | Ultra Fast] [1M] [Priority] [[Deprecated]]`, the effort also in parentheses */
   fun parse(name: String): Parsed {
     parseFusion(name)?.let { return it }
     val t = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
     var fast = false
+    var ultraFast = false
     var long = false
     var priority = false
+    var deprecated = false
     var effort = ""
-    // Fast, 1M and Priority may trail, in any order
+    // [Deprecated], Ultra Fast, Fast [Mode], Highspeed, 1M and Priority may trail, in any order
     fun stripTrailingFlags() {
-      while (t.size > 1) {
+      while (t.isNotEmpty()) {
         val last = t.last().lowercase()
+        val prev = if (t.size > 1) t[t.size - 2].lowercase() else ""
+        val prev2 = if (t.size > 2) t[t.size - 3].lowercase() else ""
         when {
-          // Keep compound "Ultra Fast" tiers ("GPT-6.2 Sol Ultra Fast") intact as their own family
-          last == "fast" && t[t.size - 2].lowercase() != "ultra" -> { fast = true; t.removeAt(t.lastIndex) }
-          // Droid / Factory spells it "Opus 5.5 Fast Mode"
-          t.size > 2 && last == "mode" && t[t.size - 2].lowercase() == "fast" -> {
-            fast = true; t.removeAt(t.lastIndex); t.removeAt(t.lastIndex)
+          t.size > 1 && (last == "[deprecated]" || last == "(deprecated)") -> { deprecated = true; t.removeAt(t.lastIndex) }
+          t.size > 3 && last == "mode" && prev == "fast" && prev2 == "ultra" -> {
+            ultraFast = true; repeat(3) { t.removeAt(t.lastIndex) }
           }
-          last == "1m" -> { long = true; t.removeAt(t.lastIndex) }
-          last == "priority" -> { priority = true; t.removeAt(t.lastIndex) }
-          else -> return
+          t.size > 2 && last == "mode" && prev in setOf("ultrafast", "ultra-fast", "ultraspeed") -> {
+            ultraFast = true; repeat(2) { t.removeAt(t.lastIndex) }
+          }
+          t.size > 2 && last == "fast" && prev == "ultra" -> {
+            ultraFast = true; repeat(2) { t.removeAt(t.lastIndex) }
+          }
+          t.size > 1 && last in setOf("ultrafast", "ultra-fast", "ultraspeed") -> {
+            ultraFast = true; t.removeAt(t.lastIndex)
+          }
+          // Droid / Factory spells it "Opus 5.5 Fast Mode"; Kimi spells it "K2.7 Coding Highspeed"
+          t.size > 2 && last == "mode" && prev == "fast" -> {
+            fast = true; repeat(2) { t.removeAt(t.lastIndex) }
+          }
+          t.size > 2 && last == "speed" && prev == "high" -> {
+            fast = true; repeat(2) { t.removeAt(t.lastIndex) }
+          }
+          t.size > 1 && last in setOf("fast", "highspeed", "high-speed") -> {
+            fast = true; t.removeAt(t.lastIndex)
+          }
+          t.size > 1 && last == "1m" -> { long = true; t.removeAt(t.lastIndex) }
+          t.size > 1 && last == "priority" -> { priority = true; t.removeAt(t.lastIndex) }
+          else -> {
+            val uh = hyphenUltraFast.matchEntire(t.last())
+            val fh = if (uh == null) hyphenFast.matchEntire(t.last()) else null
+            when {
+              uh != null -> { ultraFast = true; t[t.lastIndex] = uh.groupValues[1] }
+              fh != null -> { fast = true; t[t.lastIndex] = fh.groupValues[1] }
+              else -> return
+            }
+          }
         }
       }
     }
@@ -151,13 +190,19 @@ object ModelCatalog {
         stripTrailingFlags()
       }
     }
-    return Parsed(t.joinToString(" "), effort, fast, long, priority)
+    return Parsed(t.joinToString(" "), effort, !ultraFast && fast, long, priority, ultraFast, deprecated)
   }
 
-  /** Options grouped into families in first-seen order, variants sorted by effort, Fast, 1M */
+  private fun speedRank(v: ModelVariant) = when {
+    v.ultraFast -> 2
+    v.fast -> 1
+    else -> 0
+  }
+
+  /** Options grouped into families in first-seen order, variants sorted by effort, speed, 1M */
   fun group(options: List<SessionOption>, brandOf: (SessionOption) -> String?): List<ModelFamily> {
     data class Tuple(
-      val ns: String?, val family: String, val effort: String, val fast: Boolean, val long: Boolean, val priority: Boolean, val lead: String?, val sidekick: String?,
+      val ns: String?, val family: String, val effort: String, val fast: Boolean, val ultraFast: Boolean, val long: Boolean, val priority: Boolean, val lead: String?, val sidekick: String?,
     )
     // With no provider metadata, equal parameter tuples are ambiguous, not interchangeable
     val tuples = HashSet<Tuple>()
@@ -165,7 +210,7 @@ object ModelCatalog {
     for (o in options) {
       val p = parse(o.name)
       val ns = o.source?.id ?: o.group?.id
-      val tuple = Tuple(ns, p.family, p.effort, p.fast, p.long, p.priority, p.lead, p.sidekick)
+      val tuple = Tuple(ns, p.family, p.effort, p.fast, p.ultraFast, p.long, p.priority, p.lead, p.sidekick)
       if (!tuples.add(tuple)) ambiguous.add(ns to p.family)
     }
     val order = mutableListOf<String>()
@@ -195,15 +240,15 @@ object ModelCatalog {
         val ss = sidekicks.getOrPut(key) { mutableListOf() }
         p.sidekick?.let { if (it !in ss) ss.add(it) }
       }
-      variants.getValue(key).add(ModelVariant(o.id, o.name, p.effort, p.fast, p.long, p.priority, p.lead, if (p.lead != null) p.sidekick else null))
+      variants.getValue(key).add(ModelVariant(o.id, o.name, p.effort, p.fast, p.long, p.priority, p.ultraFast, p.deprecated, p.lead, if (p.lead != null) p.sidekick else null))
     }
     return order.map { key ->
       val fusion = leads[key]?.let { Fusion(it, sidekicks[key].orEmpty()) }
-      // Pairs sort by lead, standard before paid Priority, effort, sidekick, then Fast and 1M
+      // Pairs sort by lead, standard before paid Priority, effort, sidekick, then speed, 1M and deprecated
       val leadRank = { v: ModelVariant -> fusion?.leads?.indexOf(v.lead.orEmpty())?.coerceAtLeast(0) ?: 0 }
       val skRank = { v: ModelVariant -> fusion?.sidekicks?.indexOf(v.sidekick.orEmpty())?.coerceAtLeast(0) ?: 0 }
       val vs = variants.getValue(key).sortedWith(
-        compareBy<ModelVariant> { leadRank(it) }.thenBy { it.priority }.thenBy { rank(it.effort) }.thenBy { skRank(it) }.thenBy { it.fast }.thenBy { it.long },
+        compareBy<ModelVariant> { leadRank(it) }.thenBy { it.priority }.thenBy { rank(it.effort) }.thenBy { skRank(it) }.thenBy { speedRank(it) }.thenBy { it.long }.thenBy { it.deprecated },
       )
       ModelFamily(
         key = key,
@@ -214,6 +259,8 @@ object ModelCatalog {
         hasFast = vs.any { it.fast },
         hasLong = vs.any { it.long },
         hasPriority = vs.any { it.priority },
+        hasUltraFast = vs.any { it.ultraFast },
+        deprecated = vs.isNotEmpty() && vs.all { it.deprecated },
         source = sources[key]?.first,
         sourceKind = sources[key]?.second,
         fusion = fusion,
@@ -224,12 +271,12 @@ object ModelCatalog {
   /** `JSON.stringify` of a short array of strings and nulls, as models.ts builds a family's key */
   fun jsonKey(parts: List<String?>): String = JsonArray(parts.map { it?.let(::JsonPrimitive) ?: JsonNull }).toString()
 
-  /** True when the family offers multiple effort choices on the same (fast, long, priority) tier */
+  /** True when the family offers multiple effort choices on the same (speed, long, priority) tier */
   fun hasEmbeddedEfforts(f: ModelFamily): Boolean {
     if (f.efforts.size <= 1) return false
     val byTier = HashMap<Int, MutableSet<String>>()
     for (v in f.variants) {
-      val key = (if (v.fast) 4 else 0) or (if (v.long) 2 else 0) or (if (v.priority) 1 else 0)
+      val key = (if (v.ultraFast) 8 else 0) or (if (v.fast) 4 else 0) or (if (v.long) 2 else 0) or (if (v.priority) 1 else 0)
       val set = byTier.getOrPut(key) { HashSet() }
       set.add(v.effort)
       if (set.size > 1) return true
@@ -237,11 +284,19 @@ object ModelCatalog {
     return false
   }
 
-  /** Exact effort / Fast / 1M first on the requested priority tier (defaulting to standard / non-priority) */
-  fun findVariant(f: ModelFamily, effort: String, fast: Boolean, long: Boolean, priority: Boolean = false): ModelVariant? {
+  /** Exact effort / speed / 1M first on the requested priority tier (defaulting to standard / non-priority) */
+  fun findVariant(f: ModelFamily, effort: String, fast: Boolean, long: Boolean, priority: Boolean = false, ultraFast: Boolean = false): ModelVariant? {
     fun search(pool: List<ModelVariant>): ModelVariant? {
-      fun hit(fa: Boolean, lo: Boolean) = pool.firstOrNull { it.effort == effort && it.fast == fa && it.long == lo }
-      return hit(fast, long) ?: hit(fast, false) ?: hit(false, long) ?: hit(false, false) ?: pool.firstOrNull { it.effort == effort }
+      fun hit(fa: Boolean, uf: Boolean, lo: Boolean) = pool.firstOrNull { it.effort == effort && it.fast == fa && it.ultraFast == uf && it.long == lo }
+      if (ultraFast) {
+        return hit(false, true, long) ?: hit(false, true, false)
+          ?: hit(true, false, long) ?: hit(true, false, false)
+          ?: hit(false, false, long) ?: hit(false, false, false)
+          ?: pool.firstOrNull { it.effort == effort }
+      }
+      return hit(fast, false, long) ?: hit(fast, false, false)
+        ?: hit(false, false, long) ?: hit(false, false, false)
+        ?: pool.firstOrNull { it.effort == effort }
     }
     return search(f.variants.filter { it.priority == priority }) ?: if (priority) search(f.variants) else null
   }
@@ -459,9 +514,16 @@ object ComposerControls {
     return if (tiers.size == 2 && SpeedTier.UltraFast !in tiers) FastControlKind.Toggle else FastControlKind.Tiers
   }
 
+  fun speedTier(c: ConfigControl): SpeedTier {
+    if (c.type == "boolean") return if (c.value == "true") SpeedTier.Fast else SpeedTier.Standard
+    speedTier(c.value)?.let { return it }
+    val name = c.options.firstOrNull { it.id == c.value }?.name
+    return SpeedTier.entries.firstOrNull { it.label == name } ?: SpeedTier.Standard
+  }
+
   fun isFast(c: ConfigControl) = fastKind(c) != null
 
-  fun fastOn(c: ConfigControl) = if (c.type == "boolean") c.value == "true" else (speedTier(c.value) ?: SpeedTier.Standard) != SpeedTier.Standard
+  fun fastOn(c: ConfigControl) = speedTier(c) != SpeedTier.Standard
 
   fun fastValue(c: ConfigControl, on: Boolean): String {
     if (c.type == "boolean") return on.toString()
@@ -555,9 +617,10 @@ class ModelChoices(
     cur = families.firstOrNull { f -> f.variants.any { it.id == model?.value } }
     curVar = cur?.variants?.firstOrNull { it.id == model?.value }
     modelId = model?.id
-    speed = split.modelConfig.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Tiers }
+    val embeddedSpeed = if (cur != null && curVar != null && modelId != null) variantSpeedControl(cur, curVar, modelId) else null
+    speed = embeddedSpeed ?: split.modelConfig.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Tiers }
     priority = if (cur != null && curVar != null && modelId != null) variantPriority(cur, curVar, modelId) else null
-    nativeFast = split.modelConfig.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Toggle }?.let { nativeToggle(it) }
+    nativeFast = if (embeddedSpeed == null) split.modelConfig.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Toggle }?.let { nativeToggle(it) } else null
     effort = effortOf(split, standard)
     mode = controls.modes.firstOrNull { it.id == controls.modeId } ?: controls.modes.firstOrNull()
     // Beside a permission control the modes have no bean: the working ones are picked from the `/` list (Composer.tsx)
@@ -570,8 +633,9 @@ class ModelChoices(
     sidekickCur = skPicked?.family
     sidekickCurVar = skPicked?.variant
     sidekickEffort = split.sidekickEffort.firstOrNull()
-    sidekickSpeed = split.sidekickFast.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Tiers }
-    val nativeSkFast = split.sidekickFast.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Toggle }?.let { nativeToggle(it) }
+    val embeddedSkSpeed = if (sidekick != null && sidekickCur != null && sidekickCurVar != null) variantSpeedControl(sidekickCur, sidekickCurVar, sidekick.id) else null
+    sidekickSpeed = embeddedSkSpeed ?: split.sidekickFast.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Tiers }
+    val nativeSkFast = if (embeddedSkSpeed == null) split.sidekickFast.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Toggle }?.let { nativeToggle(it) } else null
     sidekickEffortScale = sidekickEffortOf(sidekick, sidekickCur, sidekickCurVar, sidekickEffort, nativeSkFast, standard)
     sidekickFast = (sidekickEffortScale?.fast ?: nativeSkFast)?.takeUnless { it.disabled && !it.on }
   }
@@ -584,18 +648,34 @@ class ModelChoices(
   }
 
   private fun variantFast(f: ModelFamily, v: ModelVariant, controlId: String): Toggle? {
-    if (f.fusion != null || !f.hasFast) return null
-    fun at(long: Boolean) = f.variants.firstOrNull { it.effort == v.effort && it.fast == !v.fast && it.long == long && it.priority == v.priority }
+    if (f.fusion != null || !f.hasFast || f.hasUltraFast) return null
+    fun at(long: Boolean) = f.variants.firstOrNull { it.effort == v.effort && it.fast == !v.fast && !it.ultraFast && it.long == long && it.priority == v.priority }
     val hit = at(false) ?: at(v.long)
     return Toggle(v.fast, hit == null) { hit?.let { onSetConfig(controlId, it.id) } }
+  }
+
+  /** Synthesize a multi-tier speed select for embedded Ultra Fast families (Droid GPT-6.2 Sol Off / Fast / Ultra Fast) */
+  private fun variantSpeedControl(f: ModelFamily, v: ModelVariant, controlId: String): ConfigControl? {
+    if (f.fusion != null || !f.hasUltraFast || f.variants.size <= 1) return null
+    fun pick(fast: Boolean, ultra: Boolean): ModelVariant? {
+      fun at(long: Boolean) = f.variants.firstOrNull { it.effort == v.effort && it.fast == fast && it.ultraFast == ultra && it.long == long && it.priority == v.priority }
+      return at(false) ?: at(v.long)
+    }
+    val options = listOfNotNull(
+      pick(false, false)?.let { SessionOption(it.id, ComposerControls.SpeedTier.Standard.label) },
+      pick(true, false)?.let { SessionOption(it.id, ComposerControls.SpeedTier.Fast.label) },
+      pick(false, true)?.let { SessionOption(it.id, ComposerControls.SpeedTier.UltraFast.label) },
+    )
+    if (options.size < 2) return null
+    return ConfigControl(controlId, "Fast", "model_config", options = options, value = v.id)
   }
 
   private fun variantPriority(f: ModelFamily, v: ModelVariant, controlId: String): Toggle? {
     if (f.fusion != null || !f.hasPriority) return null
     val pool = f.variants.filter { it.priority == !v.priority }
-    val hit = pool.firstOrNull { it.effort == v.effort && it.fast == v.fast && !it.long }
-      ?: pool.firstOrNull { it.effort == v.effort && it.fast == v.fast && it.long == v.long }
-      ?: pool.firstOrNull { it.fast == v.fast && !it.long }
+    val hit = pool.firstOrNull { it.effort == v.effort && it.fast == v.fast && it.ultraFast == v.ultraFast && !it.long }
+      ?: pool.firstOrNull { it.effort == v.effort && it.fast == v.fast && it.ultraFast == v.ultraFast && it.long == v.long }
+      ?: pool.firstOrNull { it.fast == v.fast && it.ultraFast == v.ultraFast && !it.long }
       ?: pool.firstOrNull()
     return Toggle(v.priority, hit == null) { hit?.let { onSetConfig(controlId, it.id) } }
   }
@@ -621,10 +701,10 @@ class ModelChoices(
     }
     val resolvedFast = fusionFast ?: embeddedFast ?: nativeFast
     if (f != null && v != null && id != null && f.fusion == null && (ModelCatalog.variantScale(f) || ModelCatalog.thinkingOnly(f))) {
-      val pick = { e: String -> ModelCatalog.findVariant(f, e, v.fast, false)?.let { onSetConfig(id, it.id) }; Unit }
+      val pick = { e: String -> ModelCatalog.findVariant(f, e, v.fast, false, v.priority, v.ultraFast)?.let { onSetConfig(id, it.id) }; Unit }
       if (ModelCatalog.thinkingOnly(f)) {
         val on = v.effort == "Thinking"
-        val thinking = Toggle(on, ModelCatalog.findVariant(f, if (on) "" else "Thinking", v.fast, false) == null) {
+        val thinking = Toggle(on, ModelCatalog.findVariant(f, if (on) "" else "Thinking", v.fast, false, v.priority, v.ultraFast) == null) {
           pick(if (it) "Thinking" else "")
         }
         return Effort(emptyList(), v.effort, pick, resolvedFast, thinking)
@@ -651,10 +731,10 @@ class ModelChoices(
     val embeddedFast = variantFast(f, v, select.id)
     val resolvedFast = embeddedFast ?: nativeFast
     if (f.fusion == null && (ModelCatalog.variantScale(f) || ModelCatalog.thinkingOnly(f))) {
-      val pick = { e: String -> ModelCatalog.findVariant(f, e, v.fast, false)?.let { onSetConfig(select.id, it.id) }; Unit }
+      val pick = { e: String -> ModelCatalog.findVariant(f, e, v.fast, false, v.priority, v.ultraFast)?.let { onSetConfig(select.id, it.id) }; Unit }
       if (ModelCatalog.thinkingOnly(f)) {
         val on = v.effort == "Thinking"
-        val thinking = Toggle(on, ModelCatalog.findVariant(f, if (on) "" else "Thinking", v.fast, false) == null) {
+        val thinking = Toggle(on, ModelCatalog.findVariant(f, if (on) "" else "Thinking", v.fast, false, v.priority, v.ultraFast) == null) {
           pick(if (it) "Thinking" else "")
         }
         return Effort(emptyList(), v.effort, pick, resolvedFast, thinking)
@@ -704,7 +784,7 @@ class ModelChoices(
     val v = curVar
     val next = if (f.fusion != null) {
       ModelCatalog.findFusionVariant(f, v?.lead ?: cur?.name.orEmpty(), v?.effort.orEmpty(), v?.sidekick, v?.fast ?: false)
-    } else v?.let { ModelCatalog.findVariant(f, it.effort, it.fast, false) }
+    } else v?.let { ModelCatalog.findVariant(f, it.effort, it.fast, false, ultraFast = it.ultraFast) }
     (next ?: f.variants.firstOrNull())?.let { onSetConfig(id, it.id) }
   }
 

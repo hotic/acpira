@@ -1,4 +1,4 @@
-//! agy 1.6.1 puts the conversation UUID twice near the start of the system instruction.
+//! agy (>= 1.6.1) puts the conversation UUID twice near the start of the system instruction.
 //! Keep each branch's actual runtime at its first user message for the life of that prefix.
 //! This edits a copy of the model input only. Paths, tool execution and permissions stay with agy.
 

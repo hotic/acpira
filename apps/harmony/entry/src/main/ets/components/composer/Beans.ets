@@ -93,7 +93,7 @@ export interface ModelActions {
 }
 
 function speedBean(speed: ConfigControl, key: string, act: ModelActions, fold: () => void): Bean {
-  const tier = ComposerControls.speedTier(speed.value);
+  const tier = ComposerControls.speedTierOf(speed);
   const rows = speed.options.map((o: SessionOption) =>
     choice(o.id, ComposerControls.speedTier(o.id) ?? o.name, o.id === speed.value, undefined, () => {
       act.setConfig(speed.id, o.id);

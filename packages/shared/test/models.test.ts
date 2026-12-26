@@ -65,9 +65,19 @@ describe('model name parsing', () => {
     // Lightning is not an effort word, it's another family (Devin groups it the same way)
     expect(parseModelName('SWE-1.7 Lightning Medium')).toEqual({ family: 'SWE-1.7 Lightning', effort: 'Medium', fast: false, long: false });
     expect(parseModelName('SWE-1.6 Fast')).toEqual({ family: 'SWE-1.6', effort: '', fast: true, long: false });
-    // Droid: Fast spelled as a two-word suffix; compound "Ultra Fast" stays its own family instead of "... Ultra" + Fast
+    // Droid: Fast Mode, Ultra Fast, and [Deprecated] fold into the base family while "Nemotron 3 Ultra" stays intact
     expect(parseModelName('Opus 5.5 Fast Mode')).toEqual({ family: 'Opus 5.5', effort: '', fast: true, long: false });
-    expect(parseModelName('GPT-6.2 Sol Ultra Fast')).toEqual({ family: 'GPT-6.2 Sol Ultra Fast', effort: '', fast: false, long: false });
+    expect(parseModelName('Opus 4.8 Fast Mode [Deprecated]')).toEqual({ family: 'Opus 4.8', effort: '', fast: true, long: false, deprecated: true });
+    expect(parseModelName('GPT-6.2 Sol Ultra Fast')).toEqual({ family: 'GPT-6.2 Sol', effort: '', fast: false, ultraFast: true, long: false });
+    expect(parseModelName('GPT-6.2 Sol Ultra Fast Mode [Deprecated]')).toEqual({ family: 'GPT-6.2 Sol', effort: '', fast: false, ultraFast: true, long: false, deprecated: true });
+    expect(parseModelName('Nemotron 3 Ultra')).toEqual({ family: 'Nemotron 3 Ultra', effort: '', fast: false, long: false });
+    expect(parseModelName('Inkling [Deprecated]')).toEqual({ family: 'Inkling', effort: '', fast: false, long: false, deprecated: true });
+    // Kimi Highspeed, Pi UltraSpeed and hyphenated raw ids (Hermes) fold into speed tiers
+    expect(parseModelName('K2.7 Coding Highspeed')).toEqual({ family: 'K2.7 Coding', effort: '', fast: true, long: false });
+    expect(parseModelName('MiMo V2.5 Pro UltraSpeed')).toEqual({ family: 'MiMo V2.5 Pro', effort: '', fast: false, ultraFast: true, long: false });
+    expect(parseModelName('claude-opus-5.5-fast')).toEqual({ family: 'claude-opus-5.5', effort: '', fast: true, long: false });
+    expect(parseModelName('gpt-6.2-sol-ultrafast')).toEqual({ family: 'gpt-6.2-sol', effort: '', fast: false, ultraFast: true, long: false });
+    expect(parseModelName('kimi-k3.1-pro-highspeed')).toEqual({ family: 'kimi-k3.1-pro', effort: '', fast: true, long: false });
     // Trailing Priority tier folds into the base family as a priority flag (Devin SWE-2 Priority beside Free base)
     expect(parseModelName('SWE-2.1 Priority')).toEqual({ family: 'SWE-2.1', effort: '', fast: false, long: false, priority: true });
     expect(parseModelName('SWE-2 Medium Priority')).toEqual({ family: 'SWE-2', effort: 'Medium', fast: false, long: false, priority: true });
@@ -191,6 +201,41 @@ describe('model name parsing', () => {
     // Hiding only the old separate Priority entry does not hide the merged free family
     expect(familyHidden(swe21!, ['SWE-2.1 Priority'])).toBe(false);
     expect(familyHidden(swe2!, ['SWE-2'])).toBe(true);
+  });
+
+  it('merges Droid Ultra Fast and [Deprecated] Fast Mode into their base families with speed fallback', () => {
+    const droid = [
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+      { id: 'gpt-6.2-sol-fast', name: 'GPT-6.2 Sol Fast Mode' },
+      { id: 'gpt-6.2-sol-ultrafast', name: 'GPT-6.2 Sol Ultra Fast' },
+      { id: 'gpt-6-astra', name: 'GPT-6 Astra' },
+      { id: 'gpt-6-astra-ultrafast', name: 'GPT-6 Astra Ultra Fast' },
+      { id: 'claude-opus-4-8', name: 'Opus 4.8' },
+      { id: 'claude-opus-4-8-fast', name: 'Opus 4.8 Fast Mode [Deprecated]' },
+      { id: 'inkling', name: 'Inkling [Deprecated]' },
+    ];
+    const [sol, astra, opus48, inkling] = groupModels(droid);
+    expect([sol?.name, astra?.name, opus48?.name, inkling?.name]).toEqual(['GPT-6.2 Sol', 'GPT-6 Astra', 'Opus 4.8', 'Inkling']);
+    expect(sol).toMatchObject({ hasFast: true, hasUltraFast: true });
+    expect(sol?.deprecated).toBeUndefined();
+    expect(sol?.variants.map(v => v.id)).toEqual(['gpt-6.2-sol', 'gpt-6.2-sol-fast', 'gpt-6.2-sol-ultrafast']);
+    expect(astra).toMatchObject({ hasFast: false, hasUltraFast: true });
+    expect(opus48).toMatchObject({ hasFast: true, hasUltraFast: false });
+    expect(opus48?.deprecated).toBeUndefined();
+    expect(opus48?.variants.map(v => v.id)).toEqual(['claude-opus-4-8', 'claude-opus-4-8-fast']);
+    expect(inkling?.deprecated).toBe(true);
+    // Speed carry-over clamps Ultra Fast → Fast → Standard and never upgrades Fast → Ultra Fast
+    expect(findVariant(sol!, '', false, false, false, true)?.id).toBe('gpt-6.2-sol-ultrafast');
+    expect(findVariant(opus48!, '', false, false, false, true)?.id).toBe('claude-opus-4-8-fast');
+    expect(findVariant(astra!, '', true, false, false, false)?.id).toBe('gpt-6-astra');
+    expect(findVariant(astra!, '', false, false, false, true)?.id).toBe('gpt-6-astra-ultrafast');
+    expect(variantLabel(sol!.variants[2]!, sol!)).toBe('Ultra Fast');
+    // Existing hidden entries under the old unmerged [Deprecated] / Ultra Fast names stay compatible
+    expect(familyHidden(inkling!, ['Inkling [Deprecated]'])).toBe(true);
+    expect(familyHidden(inkling!, ['Inkling'])).toBe(true);
+    expect(familyHidden(sol!, ['GPT-6.2 Sol Ultra Fast'])).toBe(false);
+    expect(familyHidden(opus48!, ['Opus 4.8 Fast Mode [Deprecated]'])).toBe(false);
+    expect(setFamilyVisible(droid, ['GPT-6.2 Sol', 'GPT-6.2 Sol Ultra Fast', 'Inkling [Deprecated]'], 'GPT-6.2 Sol', true)).toEqual(['Inkling']);
   });
 });
 
