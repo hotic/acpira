@@ -45,6 +45,8 @@ pub struct SettingsDeps {
   pub roster: Arc<crate::relay::roster::Roster>,
   /// The built-in agent's model sources (providers.json + their keys)
   pub providers: Arc<crate::providers::ProviderStore>,
+  /// Migrate `secrets.json` when `secretsStore` changes (`file` / `keyring` / `auto`); fails before persisting the setting
+  pub set_secrets_store: Arc<dyn Fn(String) -> BoxFuture<Result<()>> + Send + Sync>,
 }
 
 pub type SettingsListener = Arc<dyn Fn(&SettingsView, Locale) + Send + Sync>;
@@ -99,15 +101,18 @@ impl SettingsCenter {
       font_smoothing: read("fontSmoothing").as_bool().unwrap_or(false),
       share_editor_selection: read("shareEditorSelection").as_bool().unwrap_or(true),
       steer_queued: read("steerQueued").as_bool().unwrap_or(false),
+      side_handoff_mode: str_of("sideHandoffMode"),
       notify_sound: read("notifySound").as_bool().unwrap_or(true),
       notify_system: read("notifySystem").as_bool().unwrap_or(false),
       plan_auto_approve: list("planAutoApprove"),
+      antigravity_fork_cache: read("antigravityForkCache").as_bool().unwrap_or(false),
       ssh_local_agents: serde_json::from_value(read("sshLocalAgents")).unwrap_or_default(),
       subagents: self.deps.roster.list(),
       subagent_groups: self.deps.roster.groups(),
       agent_cpu_cap: read("agentCpuCap").as_i64().unwrap_or(acpira_shared::settings::AGENT_CPU_CAP.2),
       agent_priority: str_of("agentPriority"),
       proxy: str_of("proxy"),
+      secrets_store: str_of("secretsStore"),
       open_files_with: str_of("openFilesWith"),
       desktop_layout: str_of("desktopLayout"),
       panel_scope: str_of("panelScope"),
@@ -132,6 +137,15 @@ impl SettingsCenter {
   pub async fn set(&self, key: &str, value: &Value) -> Result<()> {
     if key == "subagents" {
       self.deps.roster.save(value).await?;
+    } else if key == "secretsStore" {
+      let sanitized = sanitize_setting(key, value);
+      let mode = sanitized.as_str().unwrap_or(acpira_shared::settings::DEFAULT_SECRETS_STORE).to_owned();
+      if let Err(e) = (self.deps.set_secrets_store)(mode).await {
+        // Re-emit the unchanged setting so the UI picker snaps back cleanly
+        self.emit();
+        return Err(e);
+      }
+      (self.deps.write)(key.to_owned(), sanitized).await?;
     } else {
       (self.deps.write)(key.to_owned(), sanitize_setting(key, value)).await?;
     }

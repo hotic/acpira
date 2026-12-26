@@ -12,6 +12,7 @@ build = "../../build_source_units.rs"
 mock = []
 
 [dependencies]
+acpira-host-base.workspace = true
 acpira-rpc.workspace = true
 acpira-shared.workspace = true
 anyhow.workspace = true

@@ -60,6 +60,8 @@ pub struct HostRuntime {
   pub remote_access: Arc<crate::devices::RemoteAccess>,
   /// The plugins' agents the registry was last built with (`registry_of`)
   plugin_agents: parking_lot::Mutex<serde_json::Map<String, Value>>,
+  /// Shared secret vault (`secrets.json`), updated when `secretsStore` changes
+  vault: Arc<FileVault>,
 }
 
 impl HostRuntime {
@@ -71,8 +73,13 @@ impl HostRuntime {
     let p = platform.clone();
     let log: LogFn = Arc::new(move |line: &str| p.log(line));
     let vault = Arc::new(FileVault::new(root.join("secrets.json"), log.clone()));
+    let initial_vault_mode = platform
+      .read_setting("secretsStore")
+      .and_then(|v| v.as_str().map(acpira_host_base::vault::SecretsStoreMode::parse))
+      .unwrap_or_default();
+    vault.set_mode(initial_vault_mode);
     let providers = Arc::new(crate::providers::ProviderStore::new(&root, vault.clone()));
-    let account_store = Arc::new(AccountStore::new(root.join("accounts.json"), vault, log.clone()));
+    let account_store = Arc::new(AccountStore::new(root.join("accounts.json"), vault.clone(), log.clone()));
     account_store.load().await?;
 
     let agent_config = Arc::new(AgentConfig::new(&root));
@@ -370,6 +377,13 @@ impl HostRuntime {
       }),
       roster,
       providers,
+      set_secrets_store: {
+        let v = vault.clone();
+        Arc::new(move |mode| {
+          let v = v.clone();
+          Box::pin(async move { v.migrate_mode(acpira_host_base::vault::SecretsStoreMode::parse(&mode)).await })
+        })
+      },
     }));
 
     let runtime = Arc::new(HostRuntime {
@@ -381,6 +395,7 @@ impl HostRuntime {
       agent_config,
       self_agent,
       plugin_agents: parking_lot::Mutex::new(plugin_agents),
+      vault,
       config_watch: Default::default(),
       bridges: Default::default(),
       terminals: crate::terminal::TerminalHub::new(),
@@ -496,6 +511,7 @@ impl HostRuntime {
     set_wire_locale(Arc::new(move |wire| settings.upgrade().map(|s| s.locale_for(Some(wire)))));
     runtime.apply_cpu_cap();
     crate::net_proxy::set_setting(&runtime.settings.view().proxy);
+    crate::acp::agents::agy_endpoint::set_setting(runtime.settings.view().antigravity_fork_cache);
     // Whether npm's global prefix is writable decides the copyable install line of the npm agents (installer.rs)
     let rt = runtime.clone();
     tokio::spawn(async move {
@@ -629,6 +645,14 @@ impl HostRuntime {
     if affects(Some("proxy")) {
       // Agents started from now on take the new route; running ones keep the environment they were spawned with
       crate::net_proxy::set_setting(&self.settings.view().proxy);
+      self.manager.invalidate_warm_pool();
+    }
+    if affects(Some("secretsStore")) {
+      self.vault.set_mode(acpira_host_base::vault::SecretsStoreMode::parse(&self.settings.view().secrets_store));
+    }
+    if affects(Some("antigravityForkCache")) {
+      // Running sessions keep the endpoint they were spawned with; drop warm processes so new sessions follow the switch.
+      crate::acp::agents::agy_endpoint::set_setting(self.settings.view().antigravity_fork_cache);
       self.manager.invalidate_warm_pool();
     }
     if affects(Some("disabledAgents")) {

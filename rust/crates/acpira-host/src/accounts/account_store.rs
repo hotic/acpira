@@ -1,15 +1,22 @@
-//! Secret vault and account metadata (mirror of apps/vscode/src/accounts/AccountStore.ts). secrets.json is a mode-600 JSON
-//! string table, not an encrypted store; both files are shared by every host and edited read → change → write under
-//! their file lock
+//! Secret vault and account metadata (mirror of apps/vscode/src/accounts/AccountStore.ts). `secrets.json` is either a
+//! mode-600 plaintext JSON table (`file`, the default) or an AES-256-GCM `$acpiraVault` envelope whose 256-bit master
+//! key lives in the OS keyring (`keyring` / `auto`); both files are shared by every host and edited read → change →
+//! write under their file lock
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::fs;
 
+use acpira_host_base::keyring::{KeyringStore, OsKeyring};
+use acpira_host_base::vault::{
+  KeyCache, MigrationPlan, SecretsStoreMode, VAULT_ENVELOPE_KEY, VaultReadOutcome, cleanup_master_key, decode_vault_bytes, encode_vault_bytes,
+  plan_migration,
+};
 use acpira_shared::transcript::{AccountInfo, AccountQuota, AgentId};
 
 use crate::store::file_lock::{with_file_lock, write_atomic};
@@ -27,60 +34,103 @@ pub fn account_secret_key(id: &str) -> String {
 pub const META_AUTH: &str = "auth";
 pub const AUTH_API_KEY: &str = "apiKey";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VaultIssue {
+  Corrupt(String),
+  Locked(String),
+}
+
 /// Persistent vault at secrets.json: every change re-reads the file under its lock, so a secret another host stored
 /// meanwhile survives. A corrupt file is never overwritten in place: reads report it and the next store quarantines
-/// it beside the file (`secrets.json.corrupt-<stamp>`) before writing a clean table
+/// it beside the file (`secrets.json.corrupt-<stamp>`) before writing a clean table. An encrypted vault whose OS
+/// keyring is locked or unavailable is never quarantined or overwritten
 pub struct FileVault {
   file: PathBuf,
   log: LogFn,
-  corrupt: parking_lot::Mutex<Option<String>>,
-}
-
-enum VaultRead {
-  Ok(Map<String, Value>),
-  Corrupt(String),
-  Io(std::io::Error),
+  mode: parking_lot::Mutex<SecretsStoreMode>,
+  keyring: Arc<dyn KeyringStore>,
+  key_cache: Arc<KeyCache>,
+  issue: parking_lot::Mutex<Option<VaultIssue>>,
 }
 
 impl FileVault {
   pub fn new(file: PathBuf, log: LogFn) -> Self {
-    FileVault { file, log, corrupt: parking_lot::Mutex::new(None) }
+    FileVault {
+      file,
+      log,
+      mode: parking_lot::Mutex::new(SecretsStoreMode::File),
+      keyring: OsKeyring::shared(),
+      key_cache: Arc::new(KeyCache::new()),
+      issue: parking_lot::Mutex::new(None),
+    }
   }
 
-  /// Why secrets.json could not be read on the last access, if it is corrupt
+  /// Override the OS keyring backend (for tests).
+  pub fn with_keyring(mut self, keyring: Arc<dyn KeyringStore>) -> Self {
+    self.keyring = keyring;
+    self
+  }
+
+  pub fn mode(&self) -> SecretsStoreMode {
+    *self.mode.lock()
+  }
+
+  /// Update the in-memory storage mode (startup load or when another engine changed `settings.json`).
+  pub fn set_mode(&self, mode: SecretsStoreMode) {
+    *self.mode.lock() = mode;
+  }
+
+  /// Why secrets.json could not be read on the last access, if it is corrupt or its keyring master key is locked
   pub fn error(&self) -> Option<String> {
-    let why = self.corrupt.lock().clone()?;
-    Some(format!("{} cannot be read ({why}); saving a new key will archive the corrupt file and recreate it", self.file.display()))
+    match self.issue.lock().clone()? {
+      VaultIssue::Corrupt(why) => {
+        Some(format!("{} cannot be read ({why}); saving a new key will archive the corrupt file and recreate it", self.file.display()))
+      }
+      VaultIssue::Locked(why) => Some(format!("{} cannot be unlocked ({why})", self.file.display())),
+    }
   }
 
-  // An absent file reads as an empty table; a corrupt file records why and returns Corrupt
-  async fn read(&self) -> VaultRead {
+  // An absent file reads as Missing; an encrypted envelope decrypts via the OS keyring on a blocking worker
+  async fn read(&self) -> VaultReadOutcome {
     let raw = match fs::read(&self.file).await {
       Ok(raw) => raw,
       Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-        *self.corrupt.lock() = None;
-        return VaultRead::Ok(Map::new());
+        *self.issue.lock() = None;
+        return VaultReadOutcome::Missing;
       }
-      Err(e) => return VaultRead::Io(e),
+      Err(e) => return VaultReadOutcome::Io(e),
     };
-    match serde_json::from_slice::<Value>(&raw) {
-      Ok(Value::Object(m)) => {
-        *self.corrupt.lock() = None;
-        VaultRead::Ok(m.into_iter().filter(|(_, v)| v.is_string()).collect())
+    let looks_encrypted = raw.windows(VAULT_ENVELOPE_KEY.len()).any(|w| w == VAULT_ENVELOPE_KEY.as_bytes());
+    let outcome = if looks_encrypted {
+      let (kr, cache) = (self.keyring.clone(), self.key_cache.clone());
+      match tokio::task::spawn_blocking(move || decode_vault_bytes(&raw, kr.as_ref(), &cache)).await {
+        Ok(o) => o,
+        Err(e) => VaultReadOutcome::Locked(e.to_string()),
       }
-      other => {
-        let why = match other {
-          Err(e) => e.to_string(),
-          Ok(_) => "not an object".into(),
-        };
-        let mut corrupt = self.corrupt.lock();
-        if corrupt.is_none() {
+    } else {
+      decode_vault_bytes(&raw, self.keyring.as_ref(), &self.key_cache)
+    };
+    match &outcome {
+      VaultReadOutcome::Plain(_) | VaultReadOutcome::Encrypted { .. } | VaultReadOutcome::Missing => {
+        *self.issue.lock() = None;
+      }
+      VaultReadOutcome::Corrupt(why) => {
+        let mut slot = self.issue.lock();
+        if !matches!(slot.as_ref(), Some(VaultIssue::Corrupt(_))) {
           (self.log)(&format!("secrets.json unreadable ({why})"));
         }
-        *corrupt = Some(why.clone());
-        VaultRead::Corrupt(why)
+        *slot = Some(VaultIssue::Corrupt(why.clone()));
       }
+      VaultReadOutcome::Locked(why) => {
+        let mut slot = self.issue.lock();
+        if !matches!(slot.as_ref(), Some(VaultIssue::Locked(_))) {
+          (self.log)(&format!("secrets.json locked ({why})"));
+        }
+        *slot = Some(VaultIssue::Locked(why.clone()));
+      }
+      VaultReadOutcome::Io(_) => {}
     }
+    outcome
   }
 
   async fn quarantine_corrupt(&self, why: &str) -> Result<PathBuf> {
@@ -94,17 +144,62 @@ impl FileVault {
       target = PathBuf::from(name);
     }
     fs::rename(&self.file, &target).await?;
-    *self.corrupt.lock() = None;
+    *self.issue.lock() = None;
     (self.log)(&format!("secrets.json unreadable ({why}); moved corrupt file to {} and starting fresh", target.display()));
     Ok(target)
+  }
+
+  async fn write_bytes(&self, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = self.file.parent() {
+      fs::create_dir_all(dir).await?;
+    }
+    write_atomic(&self.file, bytes, Some(0o600)).await?;
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      let _ = fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o600)).await;
+    }
+    Ok(())
+  }
+
+  /// Switch storage mode and migrate `secrets.json` in place under its file lock. Fails before changing mode when
+  /// switching to `Keyring` in an unavailable/locked session or when an existing encrypted vault cannot be unlocked.
+  pub async fn migrate_mode(&self, target: SecretsStoreMode) -> Result<()> {
+    with_file_lock(&self.file, || async {
+      let raw = match fs::read(&self.file).await {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+      };
+      let (file, kr, cache) = (self.file.clone(), self.keyring.clone(), self.key_cache.clone());
+      let plan = tokio::task::spawn_blocking(move || plan_migration(&file, raw.as_deref(), target, kr.as_ref(), &cache)).await??;
+      let delete_key_id = match plan {
+        MigrationPlan::NoFileChange { delete_key_id } => delete_key_id,
+        MigrationPlan::Rewrite { bytes, delete_key_id } => {
+          self.write_bytes(&bytes).await?;
+          delete_key_id
+        }
+      };
+      *self.mode.lock() = target;
+      *self.issue.lock() = None;
+      if let Some(kid) = delete_key_id {
+        let (kr, cache) = (self.keyring.clone(), self.key_cache.clone());
+        let _ = tokio::task::spawn_blocking(move || cleanup_master_key(&kid, kr.as_ref(), &cache)).await;
+      }
+      Ok(())
+    })
+    .await
   }
 
   pub async fn get(&self, key: &str) -> Result<Option<String>> {
     with_file_lock(&self.file, || async {
       match self.read().await {
-        VaultRead::Ok(m) => Ok(m.get(key).and_then(Value::as_str).map(str::to_owned)),
-        VaultRead::Corrupt(_) => Ok(None),
-        VaultRead::Io(e) => Err(e.into()),
+        VaultReadOutcome::Plain(m) | VaultReadOutcome::Encrypted { data: m, .. } => {
+          Ok(m.get(key).and_then(Value::as_str).map(str::to_owned))
+        }
+        VaultReadOutcome::Missing | VaultReadOutcome::Corrupt(_) => Ok(None),
+        VaultReadOutcome::Locked(why) => Err(anyhow!("{} cannot be unlocked ({why})", self.file.display())),
+        VaultReadOutcome::Io(e) => Err(e.into()),
       }
     })
     .await
@@ -128,25 +223,27 @@ impl FileVault {
 
   async fn mutate(&self, recover_corrupt: bool, f: impl FnOnce(&mut Map<String, Value>)) -> Result<()> {
     with_file_lock(&self.file, || async {
-      let mut data = match self.read().await {
-        VaultRead::Ok(data) => data,
-        VaultRead::Corrupt(why) if recover_corrupt => {
+      let (mut data, existing_key_id) = match self.read().await {
+        VaultReadOutcome::Missing => (Map::new(), None),
+        VaultReadOutcome::Plain(data) => (data, None),
+        VaultReadOutcome::Encrypted { data, key_id } => (data, Some(key_id)),
+        VaultReadOutcome::Corrupt(why) if recover_corrupt => {
           self.quarantine_corrupt(&why).await?;
-          Map::new()
+          (Map::new(), None)
         }
-        VaultRead::Corrupt(_) => return Ok(()),
-        VaultRead::Io(e) => return Err(e.into()),
+        VaultReadOutcome::Corrupt(_) => return Ok(()),
+        VaultReadOutcome::Locked(why) => return Err(anyhow!("{} cannot be unlocked ({why})", self.file.display())),
+        VaultReadOutcome::Io(e) => return Err(e.into()),
       };
       f(&mut data);
-      if let Some(dir) = self.file.parent() {
-        fs::create_dir_all(dir).await?;
-      }
-      write_atomic(&self.file, serde_json::to_string_pretty(&data)?.as_bytes(), Some(0o600)).await?;
-      #[cfg(unix)]
-      {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o600)).await;
-      }
+      let mode = self.mode();
+      let bytes = if mode == SecretsStoreMode::File {
+        serde_json::to_vec_pretty(&data)?
+      } else {
+        let (file, kr, cache) = (self.file.clone(), self.keyring.clone(), self.key_cache.clone());
+        tokio::task::spawn_blocking(move || encode_vault_bytes(&data, &file, mode, existing_key_id.as_deref(), kr.as_ref(), &cache)).await??
+      };
+      self.write_bytes(&bytes).await?;
       Ok(())
     })
     .await
@@ -503,5 +600,46 @@ mod tests {
       .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("secrets.json.corrupt-")))
       .expect("corrupt vault archived");
     assert_eq!(std::fs::read_to_string(backup).unwrap(), "{oops");
+  }
+
+  #[tokio::test]
+  async fn file_vault_migrates_between_file_and_keyring_and_refuses_to_clobber_locked_vault() {
+    use acpira_host_base::keyring::{KeyringError, MemoryKeyring};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("secrets.json");
+    let kr = Arc::new(MemoryKeyring::new());
+    let log: LogFn = Arc::new(|_| {});
+    let vault = FileVault::new(file.clone(), log.clone()).with_keyring(kr.clone());
+
+    vault.store("acpira.provider.a", "sk-plain").await.unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("sk-plain"));
+
+    // Migrate to keyring: file is now encrypted and readable by a fresh vault sharing the same keyring
+    vault.migrate_mode(SecretsStoreMode::Keyring).await.unwrap();
+    assert_eq!(vault.mode(), SecretsStoreMode::Keyring);
+    let raw = std::fs::read_to_string(&file).unwrap();
+    assert!(!raw.contains("sk-plain"));
+    assert!(raw.contains(VAULT_ENVELOPE_KEY));
+    let other = FileVault::new(file.clone(), log.clone()).with_keyring(kr.clone());
+    assert_eq!(other.get("acpira.provider.a").await.unwrap().as_deref(), Some("sk-plain"));
+
+    // While locked: reads and writes fail, error is reported, and the encrypted file is NEVER quarantined
+    kr.set_fault(Some(KeyringError::Locked));
+    let locked_vault = FileVault::new(file.clone(), log.clone()).with_keyring(kr.clone());
+    locked_vault.set_mode(SecretsStoreMode::Keyring);
+    assert!(locked_vault.get("acpira.provider.a").await.is_err());
+    assert!(locked_vault.error().as_deref().is_some_and(|e| e.contains("unlocked")));
+    assert!(locked_vault.store("acpira.provider.b", "sk-new").await.is_err());
+    assert!(locked_vault.migrate_mode(SecretsStoreMode::File).await.is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), raw);
+    assert!(!std::fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().contains(".corrupt-")));
+
+    // Unlock and migrate back to file: plaintext restored and keyring key cleaned up
+    kr.set_fault(None);
+    locked_vault.migrate_mode(SecretsStoreMode::File).await.unwrap();
+    assert_eq!(locked_vault.mode(), SecretsStoreMode::File);
+    assert_eq!(locked_vault.error(), None);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("sk-plain"));
   }
 }

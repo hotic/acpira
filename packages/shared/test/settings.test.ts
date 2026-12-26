@@ -38,6 +38,15 @@ describe('sanitizeSetting (appearance)', () => {
     expect(isSharedSetting('agentPriority')).toBe(true);
   });
 
+  it('secretsStore accepts file / keyring / auto, defaults to file, and is shared', () => {
+    expect(DEFAULT_SETTINGS.secretsStore).toBe('file');
+    expect(sanitizeSetting('secretsStore', 'file')).toBe('file');
+    expect(sanitizeSetting('secretsStore', 'keyring')).toBe('keyring');
+    expect(sanitizeSetting('secretsStore', 'auto')).toBe('auto');
+    for (const bad of ['plain', 'Keyring', null, 1]) expect(sanitizeSetting('secretsStore', bad)).toBe('file');
+    expect(isSharedSetting('secretsStore')).toBe(true);
+  });
+
   // Mirrors acpira_shared::settings::proxy_setting: the engine and the page must agree on what a value means
   it('the proxy is auto, off or a normalized proxy URL; anything else reads as auto', () => {
     expect(DEFAULT_SETTINGS.proxy).toBe('auto');
@@ -107,5 +116,20 @@ describe('sanitizeSetting (appearance)', () => {
     expect(sanitizeSetting('sshLocalAgents', { ' claude ': false, acpira: true, bad: 'yes', '': true })).toEqual({ claude: false, acpira: true });
     expect(sanitizeSetting('sshLocalAgents', ['claude', 'antigravity'])).toEqual({});
     expect(sanitizeSetting('sshLocalAgents', ['acpira', 'antigravity'])).toEqual({ acpira: true });
+  });
+
+  it('antigravityForkCache is a shared boolean setting, false by default', () => {
+    expect(DEFAULT_SETTINGS.antigravityForkCache).toBe(false);
+    expect(sanitizeSetting('antigravityForkCache', true)).toBe(true);
+    expect(sanitizeSetting('antigravityForkCache', 'yes')).toBe(false);
+    expect(isSharedSetting('antigravityForkCache')).toBe(true);
+  });
+
+  it('sideHandoffMode accepts send / composer, defaults to send, and is shared', () => {
+    expect(DEFAULT_SETTINGS.sideHandoffMode).toBe('send');
+    expect(sanitizeSetting('sideHandoffMode', 'composer')).toBe('composer');
+    expect(sanitizeSetting('sideHandoffMode', 'send')).toBe('send');
+    for (const bad of ['draft', 'Composer', null, true]) expect(sanitizeSetting('sideHandoffMode', bad)).toBe('send');
+    expect(isSharedSetting('sideHandoffMode')).toBe(true);
   });
 });

@@ -70,6 +70,8 @@ export class FileVault implements SecretVault {
     try {
       const parsed = JSON.parse(raw) as unknown;
       if (!isPlainObject(parsed)) throw new Error('not an object');
+      // Never overwrite an encrypted vault written by the Rust engine during legacy VS Code migration
+      if ('$acpiraVault' in parsed) throw new Error('encrypted vault');
       this.data = new Map(Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === 'string'));
       this.frozen = false;
     } catch (e) {

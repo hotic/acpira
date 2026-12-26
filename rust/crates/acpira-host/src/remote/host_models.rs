@@ -91,7 +91,7 @@ pub async fn carried_of(store: &ProviderStore) -> Result<Carried, String> {
   let providers: Vec<Provider> = store.read().await?.providers.into_iter().filter(travels).collect();
   let mut keys = BTreeMap::new();
   for p in &providers {
-    if let Some(k) = store.vault().get(&provider_secret_key(&p.id)).await.ok().flatten().filter(|k| !k.is_empty()) {
+    if let Some(k) = store.vault().get(&provider_secret_key(&p.id)).await.map_err(|e| e.to_string())?.filter(|k| !k.is_empty()) {
       keys.insert(p.id.clone(), k);
     }
   }
@@ -112,7 +112,7 @@ pub async fn client_set_of(store: &ProviderStore) -> Result<ClientSet, String> {
     .collect();
   let mut keys = BTreeMap::new();
   for key in wanted {
-    if let Some(k) = store.vault().get(&key).await.ok().flatten().filter(|k| !k.is_empty()) {
+    if let Some(k) = store.vault().get(&key).await.map_err(|e| e.to_string())?.filter(|k| !k.is_empty()) {
       keys.insert(key, k);
     }
   }

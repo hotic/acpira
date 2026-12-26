@@ -26,6 +26,10 @@ pub const AGENT_PRIORITIES: [&str; 2] = ["belowNormal", "normal"];
 pub const DEFAULT_AGENT_PRIORITY: &str = "belowNormal";
 /// The `proxy` setting's default: the local 127.0.0.1:7890 proxy while it listens, the inherited environment otherwise
 pub const DEFAULT_PROXY: &str = "auto";
+/// How `secrets.json` is stored at rest: plain `0600` JSON (`file`), encrypted with an OS keyring master key (`keyring`),
+/// or encrypted when available with a plaintext fallback for headless / SSH sessions (`auto`)
+pub const SECRETS_STORE_MODES: [&str; 3] = ["file", "keyring", "auto"];
+pub const DEFAULT_SECRETS_STORE: &str = "file";
 /// How the desktop app opens file links and plan documents: the system's default application or an editor's command line
 pub const FILE_OPENERS: [&str; 7] = ["system", "code", "cursor", "windsurf", "zed", "subl", "idea"];
 pub const DEFAULT_FILE_OPENER: &str = "system";
@@ -38,8 +42,11 @@ pub const DEFAULT_PANEL_SCOPE: &str = "project";
 /// How enlarged raster pictures scale: smoothed, or nearest-neighbour for pixel art
 pub const IMAGE_RENDERINGS: [&str; 2] = ["linear", "nearest"];
 pub const DEFAULT_IMAGE_RENDERING: &str = "linear";
+/// How the side-chat handoff button delivers a reply or excerpt back to its parent session
+pub const SIDE_HANDOFF_MODES: [&str; 2] = ["send", "composer"];
+pub const DEFAULT_SIDE_HANDOFF_MODE: &str = "send";
 
-pub const SETTING_KEYS: [&str; 34] = [
+pub const SETTING_KEYS: [&str; 37] = [
   "language",
   "defaultAgent",
   "agentOrder",
@@ -59,14 +66,17 @@ pub const SETTING_KEYS: [&str; 34] = [
   "fontSmoothing",
   "shareEditorSelection",
   "steerQueued",
+  "sideHandoffMode",
   "notifySound",
   "notifySystem",
   "planAutoApprove",
+  "antigravityForkCache",
   "sshLocalAgents",
   "subagents",
   "agentCpuCap",
   "agentPriority",
   "proxy",
+  "secretsStore",
   "openFilesWith",
   "desktopLayout",
   "panelScope",
@@ -105,6 +115,9 @@ pub struct SettingsView {
   pub share_editor_selection: bool,
   /// A queued prompt's send button steers it into the running turn on agents that support `_session/steering`
   pub steer_queued: bool,
+  /// Default action when handing off a side-chat reply or excerpt back to the parent session (`SIDE_HANDOFF_MODES`)
+  #[serde(default = "default_side_handoff_mode")]
+  pub side_handoff_mode: String,
   /// A chime when a session needs the user or finishes while they are not looking (on by default)
   #[serde(default = "default_notify_sound")]
   pub notify_sound: bool,
@@ -114,6 +127,9 @@ pub struct SettingsView {
   /// Agents whose plan mode answers tool permission requests itself (plan approvals still ask)
   #[serde(default)]
   pub plan_auto_approve: Vec<AgentId>,
+  /// Local loopback forwarding of agy's Cloud Code requests so Gemini native forks can reuse prompt prefixes (off by default)
+  #[serde(default)]
+  pub antigravity_fork_cache: bool,
   /// Explicit per-agent overrides for running an agent on this machine in an SSH host folder (`true` = here, `false` =
   /// host; absent = automatic: on for installed external ACPs whose definition supports local run, off for the built-in
   /// agent and uninstalled CLIs). Empty by default
@@ -134,6 +150,9 @@ pub struct SettingsView {
   /// Network route of agents, installers and downloads: `auto`, `off` or a proxy URL (`proxy_setting`)
   #[serde(default = "default_proxy")]
   pub proxy: String,
+  /// How `secrets.json` is stored at rest (`SECRETS_STORE_MODES`)
+  #[serde(default = "default_secrets_store")]
+  pub secrets_store: String,
   /// Desktop app: the system's default application or an editor for file links and plans (`FILE_OPENERS`)
   #[serde(default = "default_file_opener")]
   pub open_files_with: String,
@@ -192,6 +211,10 @@ fn default_proxy() -> String {
   DEFAULT_PROXY.into()
 }
 
+fn default_secrets_store() -> String {
+  DEFAULT_SECRETS_STORE.into()
+}
+
 fn default_file_opener() -> String {
   DEFAULT_FILE_OPENER.into()
 }
@@ -206,6 +229,10 @@ fn default_panel_scope() -> String {
 
 fn default_image_rendering() -> String {
   DEFAULT_IMAGE_RENDERING.into()
+}
+
+fn default_side_handoff_mode() -> String {
+  DEFAULT_SIDE_HANDOFF_MODE.into()
 }
 
 fn default_panel_files() -> bool {
@@ -297,9 +324,10 @@ pub fn sanitize_setting(key: &str, value: &Value) -> Value {
     "language" => Value::from(one_of(value, &LANGUAGE_TAGS, "auto")),
     "defaultAgent" => Value::from(value.as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("acpira")),
     "autoCompact" | "panelFiles" | "panelTerminal" | "panelBrowser" => Value::from(value.as_bool().unwrap_or(true)),
-    "autoTitle" | "fontSmoothing" => Value::from(value.as_bool().unwrap_or(false)),
+    "autoTitle" | "fontSmoothing" | "antigravityForkCache" => Value::from(value.as_bool().unwrap_or(false)),
     "shareEditorSelection" => Value::from(value.as_bool().unwrap_or(true)),
     "steerQueued" => Value::from(value.as_bool().unwrap_or(false)),
+    "sideHandoffMode" => Value::from(one_of(value, &SIDE_HANDOFF_MODES, DEFAULT_SIDE_HANDOFF_MODE)),
     "notifySound" => Value::from(value.as_bool().unwrap_or(true)),
     "notifySystem" => Value::from(value.as_bool().unwrap_or(false)),
     "compactAtTokens" => {
@@ -311,6 +339,7 @@ pub fn sanitize_setting(key: &str, value: &Value) -> Value {
     "agentCpuCap" => Value::from(clamp_size(value, AGENT_CPU_CAP)),
     "agentPriority" => Value::from(one_of(value, &AGENT_PRIORITIES, DEFAULT_AGENT_PRIORITY)),
     "proxy" => Value::from(proxy_setting(value)),
+    "secretsStore" => Value::from(one_of(value, &SECRETS_STORE_MODES, DEFAULT_SECRETS_STORE)),
     "theme" => Value::from(one_of(value, &["auto", "light", "dark"], "auto")),
     "diffMarkers" => Value::from(one_of(value, &["color", "signs"], "color")),
     "imageRendering" => Value::from(one_of(value, &IMAGE_RENDERINGS, DEFAULT_IMAGE_RENDERING)),
@@ -515,6 +544,18 @@ mod tests {
   }
 
   #[test]
+  fn secrets_store_is_file_keyring_or_auto_and_shared() {
+    assert_eq!(sanitize_setting("secretsStore", &Value::from("file")), Value::from("file"));
+    assert_eq!(sanitize_setting("secretsStore", &Value::from("keyring")), Value::from("keyring"));
+    assert_eq!(sanitize_setting("secretsStore", &Value::from("auto")), Value::from("auto"));
+    for bad in [Value::from("plain"), Value::from("Keyring"), Value::Null, Value::from(1)] {
+      assert_eq!(sanitize_setting("secretsStore", &bad), Value::from("file"), "{bad}");
+    }
+    assert!(is_setting_key("secretsStore"));
+    assert!(is_shared_setting("secretsStore"));
+  }
+
+  #[test]
   fn the_proxy_setting_is_auto_off_or_a_normalized_url() {
     let p = |v: Value| sanitize_setting("proxy", &v);
     assert_eq!(p(Value::Null), Value::from("auto"));
@@ -571,5 +612,26 @@ mod tests {
     // Legacy opt-in arrays: installed external ACPs default on now, so only an explicit built-in opt-in carries over
     assert_eq!(sanitize_setting("sshLocalAgents", &json!(["claude", "antigravity"])), json!({}));
     assert_eq!(sanitize_setting("sshLocalAgents", &json!(["acpira", "antigravity"])), json!({ "acpira": true }));
+  }
+
+  #[test]
+  fn antigravity_fork_cache_is_a_shared_boolean_defaulting_to_false() {
+    assert_eq!(sanitize_setting("antigravityForkCache", &Value::Null), Value::from(false));
+    assert_eq!(sanitize_setting("antigravityForkCache", &Value::from("yes")), Value::from(false));
+    assert_eq!(sanitize_setting("antigravityForkCache", &Value::from(true)), Value::from(true));
+    assert!(is_setting_key("antigravityForkCache"));
+    assert!(is_shared_setting("antigravityForkCache"));
+  }
+
+  #[test]
+  fn side_handoff_mode_is_send_or_composer_and_shared() {
+    assert_eq!(sanitize_setting("sideHandoffMode", &Value::Null), Value::from("send"));
+    assert_eq!(sanitize_setting("sideHandoffMode", &Value::from("composer")), Value::from("composer"));
+    assert_eq!(sanitize_setting("sideHandoffMode", &Value::from("send")), Value::from("send"));
+    for bad in [Value::from("draft"), Value::from("Composer"), Value::from(true)] {
+      assert_eq!(sanitize_setting("sideHandoffMode", &bad), Value::from("send"), "{bad}");
+    }
+    assert!(is_setting_key("sideHandoffMode"));
+    assert!(is_shared_setting("sideHandoffMode"));
   }
 }

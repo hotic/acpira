@@ -1,6 +1,8 @@
-//! Codex (ChatGPT subscription) accounts. codex-acp's engine reads its login from `$CODEX_HOME/auth.json` and refreshes
-//! the tokens in place (refresh tokens rotate, so a login is never copied: two holders would invalidate each other). A
-//! saved account is therefore a private CODEX_HOME under ~/.acpira/accounts/codex/ holding only its own auth.json; every
+//! Codex (ChatGPT subscription) accounts. codex-acp's engine reads its login from `$CODEX_HOME/auth.json` (default
+//! `file` mode) or the OS keyring (`Codex Auth` / `cli|<sha256(canonical_codex_home)[..16]>` when
+//! `cli_auth_credentials_store` is `keyring` or `auto` in `config.toml`) and refreshes tokens in place (refresh tokens
+//! rotate, so a login is never copied: two holders would invalidate each other). A saved account is therefore a private
+//! CODEX_HOME under ~/.acpira/accounts/codex/ holding only its own auth.json (or its own hashed keyring slot); every
 //! other entry is a symlink into the regular Codex home, so threads, config and skills stay one store and a switched
 //! session resumes its own thread. The imported local login keeps using the regular home. Quota comes from the ChatGPT
 //! usage endpoint the Codex CLI reads (`GET chatgpt.com/backend-api/wham/usage`, verified 2026-09-26 on a Pro plan),
@@ -8,17 +10,21 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
+use acpira_host_base::keyring::{KeyringError, KeyringStore, OsKeyring};
 use acpira_shared::num::Num;
 use acpira_shared::transcript::{AccountQuota, QuotaWindow};
 
 use super::account_store::{AccountCredential, AccountDraft};
 use super::cli_home::{LOCAL_LOGIN, account_home, create_private_dir, home_meta, json_file, jwt_claims, link_shared, plan_label, poll_until, remove_home};
 use super::devin::BinaryFn;
+use super::keychain;
 use super::provider::{AccountProvider, LoginFlow, QuotaRead};
 use crate::acp::transport::rpc::BoxFuture;
 use crate::i18n::tp;
@@ -26,12 +32,24 @@ use crate::store::data_dir::home_dir;
 use crate::util::{iso_of_ms, now_iso, random_uuid};
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+/// OS keyring service name used by `openai/codex` (`codex-rs/login/src/auth/storage.rs`)
+const KEYRING_SERVICE: &str = "Codex Auth";
 /// The login files an account home keeps for itself
 const OWN: [&str; 1] = ["auth.json"];
+
+/// Value of `cli_auth_credentials_store` in `$CODEX_HOME/config.toml`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexCredentialsStore {
+  File,
+  Keyring,
+  Auto,
+  Ephemeral,
+}
 
 pub struct CodexAccountProvider {
   homes: PathBuf,
   binary: BinaryFn,
+  keyring: Arc<dyn KeyringStore>,
 }
 
 /// The regular Codex home: CODEX_HOME when set, otherwise ~/.codex
@@ -39,6 +57,75 @@ pub fn default_home() -> PathBuf {
   match std::env::var("CODEX_HOME") {
     Ok(v) if !v.is_empty() => PathBuf::from(v),
     _ => home_dir().join(".codex"),
+  }
+}
+
+/// Keyring account key matching `openai/codex` (`compute_store_key` in `codex-rs/login/src/auth/storage.rs`):
+/// `cli|<first 16 lowercase hex chars of sha256(canonical(codex_home))>`
+pub fn compute_store_key(codex_home: &Path) -> String {
+  let canonical = std::fs::canonicalize(codex_home).unwrap_or_else(|_| codex_home.to_path_buf());
+  store_key_for_raw_path(&canonical)
+}
+
+fn store_key_for_raw_path(path: &Path) -> String {
+  use std::fmt::Write;
+  let digest = Sha256::digest(path.to_string_lossy().as_bytes());
+  let mut hex = String::with_capacity(16);
+  for b in digest.iter().take(8) {
+    let _ = write!(&mut hex, "{b:02x}");
+  }
+  format!("cli|{hex}")
+}
+
+fn configured_store(home: &Path) -> CodexCredentialsStore {
+  let Ok(text) = std::fs::read_to_string(home.join("config.toml")) else {
+    return CodexCredentialsStore::File;
+  };
+  let Ok(val) = toml::from_str::<toml::Value>(&text) else {
+    return CodexCredentialsStore::File;
+  };
+  match val.get("cli_auth_credentials_store").and_then(toml::Value::as_str).map(str::trim) {
+    Some("keyring") => CodexCredentialsStore::Keyring,
+    Some("auto") => CodexCredentialsStore::Auto,
+    Some("ephemeral") => CodexCredentialsStore::Ephemeral,
+    _ => CodexCredentialsStore::File,
+  }
+}
+
+async fn read_keyring_auth(home: &Path, keyring: &Arc<dyn KeyringStore>) -> Option<Value> {
+  let home = home.to_path_buf();
+  let kr = keyring.clone();
+  let raw = tokio::task::spawn_blocking(move || {
+    let primary = compute_store_key(&home);
+    match kr.get_external_keyring(KEYRING_SERVICE, &primary) {
+      Ok(s) => Some(s),
+      Err(KeyringError::NotFound) => {
+        // Fallback when `home` was hashed without canonicalization (e.g. symlink or Windows non-verbatim path)
+        let alt = store_key_for_raw_path(&home);
+        (alt != primary).then(|| kr.get_external_keyring(KEYRING_SERVICE, &alt).ok()).flatten()
+      }
+      Err(_) => None,
+    }
+  })
+  .await
+  .ok()??;
+  serde_json::from_str::<Value>(&raw).ok()
+}
+
+/// Read Codex auth JSON for `home`, honoring `cli_auth_credentials_store` in `config.toml` (`file`, `keyring`, `auto`,
+/// `ephemeral`).
+async fn read_auth(home: &Path, keyring: &Arc<dyn KeyringStore>) -> Option<Value> {
+  match configured_store(home) {
+    CodexCredentialsStore::Ephemeral => None,
+    CodexCredentialsStore::Keyring => read_keyring_auth(home, keyring).await,
+    CodexCredentialsStore::Auto => match read_keyring_auth(home, keyring).await {
+      Some(v) => Some(v),
+      None => json_file(&home.join("auth.json")).await,
+    },
+    CodexCredentialsStore::File => match json_file(&home.join("auth.json")).await {
+      Some(v) => Some(v),
+      None => read_keyring_auth(home, keyring).await,
+    },
   }
 }
 
@@ -54,14 +141,20 @@ pub fn identity(auth: &Value) -> Option<(String, Option<String>)> {
   Some((email, plan))
 }
 
-async fn draft_of(home: &Path, secret: String, meta: Option<BTreeMap<String, String>>) -> Option<AccountDraft> {
-  let (label, detail) = identity(&json_file(&home.join("auth.json")).await?)?;
+async fn draft_of(home: &Path, secret: String, meta: Option<BTreeMap<String, String>>, keyring: &Arc<dyn KeyringStore>) -> Option<AccountDraft> {
+  let (label, detail) = identity(&read_auth(home, keyring).await?)?;
   Some(AccountDraft { label, detail, secret, meta })
 }
 
 impl CodexAccountProvider {
   pub fn new(homes: PathBuf, binary: BinaryFn) -> Self {
-    CodexAccountProvider { homes, binary }
+    CodexAccountProvider { homes, binary, keyring: OsKeyring::shared() }
+  }
+
+  /// Override the OS keyring backend (for tests).
+  pub fn with_keyring(mut self, keyring: Arc<dyn KeyringStore>) -> Self {
+    self.keyring = keyring;
+    self
   }
 }
 
@@ -71,7 +164,8 @@ impl AccountProvider for CodexAccountProvider {
   }
 
   fn import_local(&self) -> BoxFuture<Option<AccountDraft>> {
-    Box::pin(async move { draft_of(&default_home(), LOCAL_LOGIN.into(), None).await })
+    let keyring = self.keyring.clone();
+    Box::pin(async move { draft_of(&default_home(), LOCAL_LOGIN.into(), None, &keyring).await })
   }
 
   fn auto_import(&self) -> bool {
@@ -80,12 +174,12 @@ impl AccountProvider for CodexAccountProvider {
 
   /// `codex-acp cli login` (the bundled Codex CLI) with CODEX_HOME pointing at a fresh account home
   fn login(&self) -> BoxFuture<Result<LoginFlow>> {
-    let (homes, binary) = (self.homes.clone(), self.binary.clone());
+    let (homes, binary, keyring) = (self.homes.clone(), self.binary.clone(), self.keyring.clone());
     Box::pin(async move {
       let bin = binary().await.ok_or_else(|| anyhow!(tp("host.notFound", &[("command", "codex-acp"), ("agent", "Codex")])))?;
       let home = homes.join(random_uuid());
       create_private_dir(&home).await?;
-      // The login reads the shared config.toml too (forced login method, custom issuer)
+      // The login reads the shared config.toml too (forced login method, custom issuer, credential store mode)
       link_shared(&home, &default_home(), &OWN);
       let env: BTreeMap<String, Option<String>> = [("CODEX_HOME".into(), Some(home.to_string_lossy().into_owned()))].into();
       Ok(LoginFlow {
@@ -95,7 +189,7 @@ impl AccountProvider for CodexAccountProvider {
         collect: Box::new(move |cancel| {
           Box::pin(async move {
             let secret = home.to_string_lossy().into_owned();
-            let draft = poll_until(&cancel, || draft_of(&home, secret.clone(), Some(home_meta(&home)))).await;
+            let draft = poll_until(&cancel, || draft_of(&home, secret.clone(), Some(home_meta(&home)), &keyring)).await;
             if draft.is_none() {
               remove_home(&homes, &home).await;
             }
@@ -114,9 +208,10 @@ impl AccountProvider for CodexAccountProvider {
   }
 
   fn quota(&self, cred: AccountCredential) -> Option<BoxFuture<Result<QuotaRead>>> {
+    let keyring = self.keyring.clone();
     Some(Box::pin(async move {
       let home = account_home(&cred).unwrap_or_else(default_home);
-      let auth = json_file(&home.join("auth.json")).await.ok_or_else(|| anyhow!("no auth.json"))?;
+      let auth = read_auth(&home, &keyring).await.ok_or_else(|| anyhow!("no Codex credentials"))?;
       let tokens = auth.get("tokens").ok_or_else(|| anyhow!("not a ChatGPT login"))?;
       let token = tokens.get("access_token").and_then(Value::as_str).ok_or_else(|| anyhow!("no access token"))?;
       let mut headers = vec![("Authorization".to_owned(), format!("Bearer {token}")), ("User-Agent".to_owned(), "acpira".to_owned())];
@@ -131,7 +226,37 @@ impl AccountProvider for CodexAccountProvider {
   fn forget(&self, cred: AccountCredential) -> Option<BoxFuture<()>> {
     let homes = self.homes.clone();
     let home = account_home(&cred)?;
-    Some(Box::pin(async move { remove_home(&homes, &home).await }))
+    let keyring = self.keyring.clone();
+    Some(Box::pin(async move {
+      // Compute canonical store key before removing the directory so symlinks resolve identically to Codex
+      let primary = compute_store_key(&home);
+      let alt = store_key_for_raw_path(&home);
+      let _ = tokio::task::spawn_blocking(move || {
+        let _ = keyring.delete_external_keyring(KEYRING_SERVICE, &primary);
+        if alt != primary {
+          let _ = keyring.delete_external_keyring(KEYRING_SERVICE, &alt);
+        }
+      })
+      .await;
+      remove_home(&homes, &home).await;
+    }))
+  }
+
+  /// Report macOS keychain lock only when Codex is configured to use the OS keyring (`keyring` or `auto`).
+  fn credentials_locked(&self) -> Option<BoxFuture<bool>> {
+    if !cfg!(target_os = "macos") {
+      return None;
+    }
+    let uses_keyring = matches!(configured_store(&default_home()), CodexCredentialsStore::Keyring | CodexCredentialsStore::Auto);
+    uses_keyring.then(|| Box::pin(keychain::default_keychain_locked()) as BoxFuture<bool>)
+  }
+
+  fn unlock_command(&self) -> Option<(String, Vec<String>)> {
+    if !cfg!(target_os = "macos") {
+      return None;
+    }
+    let uses_keyring = matches!(configured_store(&default_home()), CodexCredentialsStore::Keyring | CodexCredentialsStore::Auto);
+    uses_keyring.then(keychain::unlock_command)
   }
 }
 
@@ -201,5 +326,57 @@ mod tests {
     let auth = json!({ "tokens": { "id_token": format!("h.{claims}.s") } });
     assert_eq!(identity(&auth), Some(("s@x.io".into(), Some("ChatGPT Plus".into()))));
     assert_eq!(identity(&json!({ "OPENAI_API_KEY": "sk" })), None);
+  }
+
+  #[tokio::test]
+  async fn reads_and_forgets_codex_keyring_credentials_per_home() {
+    use acpira_host_base::keyring::MemoryKeyring;
+
+    let dir = tempfile::tempdir().unwrap();
+    let homes = dir.path().join("homes");
+    let home = homes.join("acct-1");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let jwt = |email: &str, plan: &str| {
+      let payload = json!({ "email": email, "https://api.openai.com/auth": { "chatgpt_plan_type": plan } }).to_string();
+      format!("h.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload))
+    };
+
+    let kr = Arc::new(MemoryKeyring::new());
+    let key = compute_store_key(&home);
+    assert!(key.starts_with("cli|") && key.len() == 20);
+    kr.insert(KEYRING_SERVICE, &key, &json!({ "tokens": { "id_token": jwt("ring@x.io", "pro"), "access_token": "tok-ring" } }).to_string());
+    // Stale file sits alongside keyring entry
+    std::fs::write(home.join("auth.json"), json!({ "tokens": { "id_token": jwt("file@x.io", "plus"), "access_token": "tok-file" } }).to_string()).unwrap();
+
+    // `keyring` mode reads keyring only, ignoring stale auth.json
+    std::fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"keyring\"\n").unwrap();
+    let kr_dyn: Arc<dyn KeyringStore> = kr.clone();
+    let d = draft_of(&home, home.to_string_lossy().into_owned(), Some(home_meta(&home)), &kr_dyn).await.unwrap();
+    assert_eq!((d.label.as_str(), d.detail.as_deref()), ("ring@x.io", Some("ChatGPT Pro")));
+
+    // `auto` prefers keyring and falls back to auth.json when keyring entry is absent
+    std::fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"auto\"\n").unwrap();
+    assert_eq!(draft_of(&home, "s".into(), None, &kr_dyn).await.unwrap().label, "ring@x.io");
+    kr.delete(KEYRING_SERVICE, &key).unwrap();
+    assert_eq!(draft_of(&home, "s".into(), None, &kr_dyn).await.unwrap().label, "file@x.io");
+
+    // `file` mode prefers auth.json and falls back to keyring when auth.json is absent
+    std::fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"file\"\n").unwrap();
+    kr.insert(KEYRING_SERVICE, &key, &json!({ "tokens": { "id_token": jwt("ring@x.io", "pro"), "access_token": "tok-ring" } }).to_string());
+    assert_eq!(draft_of(&home, "s".into(), None, &kr_dyn).await.unwrap().label, "file@x.io");
+    std::fs::remove_file(home.join("auth.json")).unwrap();
+    assert_eq!(draft_of(&home, "s".into(), None, &kr_dyn).await.unwrap().label, "ring@x.io");
+
+    // `ephemeral` returns None even when keyring has an entry
+    std::fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"ephemeral\"\n").unwrap();
+    assert!(draft_of(&home, "s".into(), None, &kr_dyn).await.is_none());
+
+    // `forget` deletes BOTH the hashed keyring entry and the private home dir
+    let provider = CodexAccountProvider::new(homes.clone(), Arc::new(|| Box::pin(async { None }))).with_keyring(kr.clone());
+    let cred = AccountCredential { secret: home.to_string_lossy().into_owned(), meta: Some(home_meta(&home)) };
+    provider.forget(cred).unwrap().await;
+    assert!(!home.exists());
+    assert!(!kr.contains(KEYRING_SERVICE, &key));
   }
 }

@@ -7,6 +7,7 @@ name = "acpira-agent"
 version = "2.2.5"
 dependencies = [
  "acpira-agent",
+ "acpira-host-base",
  "acpira-rpc",
  "acpira-shared",
  "anyhow",
@@ -145,8 +146,11 @@ version = "2.2.5"
 dependencies = [
  "acpira-shared",
  "anyhow",
+ "base64 0.22.1",
  "libc",
  "parking_lot",
+ "ring",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

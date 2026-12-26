@@ -28,6 +28,11 @@ export const DIFF_MARKERS: DiffMarkers[] = ['color', 'signs'];
 export type ImageRendering = 'linear' | 'nearest';
 export const IMAGE_RENDERINGS: ImageRendering[] = ['linear', 'nearest'];
 
+// How the side-chat handoff action delivers a reply or excerpt back to its parent session:
+// `send` submits immediately (queuing or steering if busy); `composer` attaches it as a text chip in the parent composer.
+export type SideHandoffMode = 'send' | 'composer';
+export const SIDE_HANDOFF_MODES: SideHandoffMode[] = ['send', 'composer'];
+
 // How the desktop app opens file links and plan documents (acpira.openFilesWith): the system's default application, or an
 // editor's command line at the line. IDE shells open files in themselves and never read it
 export type FileOpener = 'system' | 'code' | 'cursor' | 'windsurf' | 'zed' | 'subl' | 'idea';
@@ -59,6 +64,12 @@ export const AGENT_CPU_CAP = { min: 10, max: 100, default: 80 } as const;
 // Scheduling of new agent process trees: `belowNormal` yields to the foreground, `normal` inherits the host's priority
 export type AgentPriority = 'belowNormal' | 'normal';
 export const AGENT_PRIORITIES: AgentPriority[] = ['belowNormal', 'normal'];
+
+// How `secrets.json` is stored at rest: plain `0600` JSON (`file`), AES-256-GCM encrypted with an OS keyring master
+// key (`keyring`, failing if unavailable), or `auto` (encrypted when the OS keyring is available, plain file otherwise)
+export type SecretsStoreMode = 'file' | 'keyring' | 'auto';
+export const SECRETS_STORE_MODES: SecretsStoreMode[] = ['file', 'keyring', 'auto'];
+export const DEFAULT_SECRETS_STORE: SecretsStoreMode = 'file';
 
 // Network route of agents (their model requests), installers and the engine's downloads: `auto` uses a local proxy on
 // 127.0.0.1:7890 while one listens there and the inherited environment otherwise, `off` adds nothing, anything else is a proxy URL
@@ -120,11 +131,15 @@ export interface SettingsView {
   shareEditorSelection: boolean;
   // A queued prompt's send button steers it into the running turn on agents that support `_session/steering`
   steerQueued: boolean;
+  // Default action when handing off a side-chat reply or excerpt back to the parent session (SIDE_HANDOFF_MODES)
+  sideHandoffMode: SideHandoffMode;
   // A chime / a system notification when a session needs the user or finishes while they are not looking (the chime on by default, the notification off)
   notifySound: boolean;
   notifySystem: boolean;
   // Agents whose Plan mode approves tool requests without a card (plan approvals and adapter safety asks still ask)
   planAutoApprove: AgentId[];
+  // Local loopback forwarding of agy's Cloud Code requests so Gemini native forks can reuse prompt prefixes (off by default)
+  antigravityForkCache: boolean;
   // Explicit per-agent overrides for running an agent on this machine in an SSH host folder (`true` = here, `false` =
   // host; absent = automatic: on for installed external ACPs whose definition supports local run, off for the built-in
   // agent and uninstalled CLIs). Empty by default
@@ -139,6 +154,8 @@ export interface SettingsView {
   agentPriority: AgentPriority;
   // `auto`, `off` or a proxy URL (DEFAULT_PROXY)
   proxy: string;
+  // How `secrets.json` is stored at rest (`file`, `keyring`, or `auto`)
+  secretsStore: SecretsStoreMode;
   // Desktop app: the system's default application or an editor for file links and plans (FILE_OPENERS)
   openFilesWith: FileOpener;
   // Desktop app: the window's layout (DESKTOP_LAYOUTS)
@@ -154,8 +171,8 @@ export interface SettingsView {
 }
 
 // Keys the webview may write back; the host maps them onto acpira.<key> at user scope
-export type SettingKey = 'language' | 'defaultAgent' | 'agentOrder' | 'disabledAgents' | 'sessionScope' | 'sessionListPosition' | 'autoTitle' | 'autoCompact' | 'compactAtTokens' | 'hiddenOptions' | 'accountSwitch' | 'theme' | 'uiFontSize' | 'codeFontSize' | 'diffMarkers' | 'imageRendering' | 'fontSmoothing' | 'shareEditorSelection' | 'steerQueued' | 'notifySound' | 'notifySystem' | 'planAutoApprove' | 'sshLocalAgents' | 'subagents' | 'agentCpuCap' | 'agentPriority' | 'proxy' | 'openFilesWith' | 'desktopLayout' | 'panelScope' | 'panelFiles' | 'panelTerminal' | 'panelBrowser' | 'keybindings';
-export const SETTING_KEYS: SettingKey[] = ['language', 'defaultAgent', 'agentOrder', 'disabledAgents', 'sessionScope', 'sessionListPosition', 'autoTitle', 'autoCompact', 'compactAtTokens', 'hiddenOptions', 'accountSwitch', 'theme', 'uiFontSize', 'codeFontSize', 'diffMarkers', 'imageRendering', 'fontSmoothing', 'shareEditorSelection', 'steerQueued', 'notifySound', 'notifySystem', 'planAutoApprove', 'sshLocalAgents', 'subagents', 'agentCpuCap', 'agentPriority', 'proxy', 'openFilesWith', 'desktopLayout', 'panelScope', 'panelFiles', 'panelTerminal', 'panelBrowser', 'keybindings'];
+export type SettingKey = 'language' | 'defaultAgent' | 'agentOrder' | 'disabledAgents' | 'sessionScope' | 'sessionListPosition' | 'autoTitle' | 'autoCompact' | 'compactAtTokens' | 'hiddenOptions' | 'accountSwitch' | 'theme' | 'uiFontSize' | 'codeFontSize' | 'diffMarkers' | 'imageRendering' | 'fontSmoothing' | 'shareEditorSelection' | 'steerQueued' | 'sideHandoffMode' | 'notifySound' | 'notifySystem' | 'planAutoApprove' | 'antigravityForkCache' | 'sshLocalAgents' | 'subagents' | 'agentCpuCap' | 'agentPriority' | 'proxy' | 'secretsStore' | 'openFilesWith' | 'desktopLayout' | 'panelScope' | 'panelFiles' | 'panelTerminal' | 'panelBrowser' | 'keybindings';
+export const SETTING_KEYS: SettingKey[] = ['language', 'defaultAgent', 'agentOrder', 'disabledAgents', 'sessionScope', 'sessionListPosition', 'autoTitle', 'autoCompact', 'compactAtTokens', 'hiddenOptions', 'accountSwitch', 'theme', 'uiFontSize', 'codeFontSize', 'diffMarkers', 'imageRendering', 'fontSmoothing', 'shareEditorSelection', 'steerQueued', 'sideHandoffMode', 'notifySound', 'notifySystem', 'planAutoApprove', 'antigravityForkCache', 'sshLocalAgents', 'subagents', 'agentCpuCap', 'agentPriority', 'proxy', 'secretsStore', 'openFilesWith', 'desktopLayout', 'panelScope', 'panelFiles', 'panelTerminal', 'panelBrowser', 'keybindings'];
 
 // The settings each shell keeps in its own store, since they follow the window's shape: the session list's side and scope
 // (the desktop app always lists every project on the left) and sharing the editor selection (IDE shells only). Every
@@ -199,9 +216,11 @@ export const DEFAULT_SETTINGS: SettingsView = {
   fontSmoothing: false,
   shareEditorSelection: true,
   steerQueued: false,
+  sideHandoffMode: 'send',
   notifySound: true,
   notifySystem: false,
   planAutoApprove: [],
+  antigravityForkCache: false,
   // Installed external ACPs default to running here on SSH hosts; the built-in agent defaults to the host
   sshLocalAgents: {},
   subagents: [],
@@ -209,6 +228,7 @@ export const DEFAULT_SETTINGS: SettingsView = {
   agentCpuCap: AGENT_CPU_CAP.default,
   agentPriority: 'belowNormal',
   proxy: DEFAULT_PROXY,
+  secretsStore: DEFAULT_SECRETS_STORE,
   openFilesWith: 'system',
   desktopLayout: 'chat',
   panelScope: 'project',
@@ -233,6 +253,7 @@ export function sanitizeSetting<K extends SettingKey>(key: K, value: unknown): S
     case 'steerQueued':
     case 'notifySound':
     case 'notifySystem':
+    case 'antigravityForkCache':
     case 'panelFiles':
     case 'panelTerminal':
     case 'panelBrowser':
@@ -249,6 +270,8 @@ export function sanitizeSetting<K extends SettingKey>(key: K, value: unknown): S
       return clampSize(value, AGENT_CPU_CAP) as SettingsView[K];
     case 'agentPriority':
       return (oneOf(value, AGENT_PRIORITIES) ?? fallback) as SettingsView[K];
+    case 'secretsStore':
+      return (oneOf(value, SECRETS_STORE_MODES) ?? fallback) as SettingsView[K];
     case 'theme':
       return (oneOf(value, THEMES) ?? fallback) as SettingsView[K];
     case 'diffMarkers':
@@ -259,6 +282,8 @@ export function sanitizeSetting<K extends SettingKey>(key: K, value: unknown): S
       return (oneOf(value, SESSION_SCOPES) ?? fallback) as SettingsView[K];
     case 'sessionListPosition':
       return (oneOf(value, SESSION_LIST_POSITIONS) ?? fallback) as SettingsView[K];
+    case 'sideHandoffMode':
+      return (oneOf(value, SIDE_HANDOFF_MODES) ?? fallback) as SettingsView[K];
     case 'hiddenOptions': {
       if (!isHiddenMap(value)) return fallback as SettingsView[K];
       // Built-in model visibility belongs to providers.json; a legacy hidden list must not hide enabled models again.

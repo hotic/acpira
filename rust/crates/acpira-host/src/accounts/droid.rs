@@ -19,9 +19,11 @@
 //!
 //! An account can also be a static Factory API key (`fk-…`, issued in the Factory console), which droid takes from
 //! FACTORY_API_KEY in place of any stored login, so it needs no keychain and nothing ever refreshes it. It is checked the
-//! way droid checks that variable (`/api/cli/whoami`, read off droid 1.14.0, whose schema carries `userId`, `orgId`,
-//! `region` / `inferenceRegion`, `principalKind` and no email), lives in the vault, and is told apart by
-//! `META_AUTH = AUTH_API_KEY` in the credential's meta
+//! way droid checks that variable (`/api/cli/whoami` with `X-Factory-Whoami-Extended: true` for routing region, checked
+//! live against droid 1.42.0, which carries `userId`, `orgId`, `inferenceRegion`, `principalKind` and no email), lives in
+//! the vault, and is told apart by `META_AUTH = AUTH_API_KEY` in the credential's meta. The key's name and owner email
+//! come from `/api/v0/organization/api-keys` (matched by its trailing fingerprint) and `/api/v0/organization/users`
+//! (matched by `userId`) when the key's org role allows those reads, falling back to the key's last four characters.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -59,9 +61,11 @@ const API_EU: &str = "https://api.eu.factory.ai";
 const WHOAMI_PATH: &str = "/api/cli/whoami";
 const LIMITS_PATH: &str = "/api/billing/limits";
 const SETTINGS_PATH: &str = "/api/organization/managed-settings";
+const API_KEYS_PATH: &str = "/api/v0/organization/api-keys";
+const ORG_USERS_PATH: &str = "/api/v0/organization/users";
 /// Key calls name themselves the way droid's own do (`X-Factory-Client`, `X-Client-Version` = droid's version); the
 /// gateway has long sent the same pair with fk- keys. The version is the droid build these calls were read off
-const CLIENT_VERSION: &str = "1.14.0";
+const CLIENT_VERSION: &str = "1.42.0";
 /// The region a key's whoami named, kept in the account's meta so quota reads go to the same host
 const META_REGION: &str = "region";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -290,15 +294,20 @@ impl AccountProvider for DroidAccountProvider {
         return Err(anyhow!(tp("host.keyShape", &[("vendor", "Factory"), ("prefix", KEY_PREFIX)])));
       }
       let headers = key_headers(&key);
-      let whoami = crate::http::get_json(format!("{API}{WHOAMI_PATH}"), headers.clone(), HTTP_TIMEOUT).await.map_err(key_check_error)?;
+      // Without X-Factory-Whoami-Extended: true, /api/cli/whoami omits region/inferenceRegion (checked live 2026-12-27)
+      let mut whoami_headers = headers.clone();
+      whoami_headers.push(("X-Factory-Whoami-Extended".to_owned(), "true".to_owned()));
+      let whoami = crate::http::get_json(format!("{API}{WHOAMI_PATH}"), whoami_headers, HTTP_TIMEOUT).await.map_err(key_check_error)?;
       let eu = region_eu(Some(&whoami));
       let base = if eu { API_EU } else { API };
-      let (limits, settings) = tokio::join!(
+      let (limits, settings, api_keys, users) = tokio::join!(
         crate::http::get_json(format!("{base}{LIMITS_PATH}"), headers.clone(), HTTP_TIMEOUT),
-        crate::http::get_json(format!("{base}{SETTINGS_PATH}"), headers, HTTP_TIMEOUT)
+        crate::http::get_json(format!("{base}{SETTINGS_PATH}"), headers.clone(), HTTP_TIMEOUT),
+        crate::http::get_json(format!("{base}{API_KEYS_PATH}"), headers.clone(), HTTP_TIMEOUT),
+        crate::http::get_json(format!("{base}{ORG_USERS_PATH}"), headers, HTTP_TIMEOUT)
       );
       limits.map_err(key_check_error)?;
-      let label = key_label(&whoami, &key);
+      let label = key_label(&whoami, api_keys.ok().as_ref(), users.ok().as_ref(), &key);
       // The plan is decoration, as in a quota read: a failed settings read leaves the detail empty
       let detail = settings.ok().as_ref().and_then(plan_of);
       // One home per identity: a key re-pasted for the same account (a rotated key) lands in the home it had
@@ -431,14 +440,55 @@ fn key_check_error(e: anyhow::Error) -> anyhow::Error {
 }
 
 
-/// The account's name: the email when whoami gives one, else the key's last four characters (droid 1.14.0's whoami
-/// schema has no email; Factory itself shows keys by such a suffix)
-fn key_label(whoami: &Value, key: &str) -> String {
+/// The account's name: the console name of the matching active API key (via `/api/v0/organization/api-keys`, whose
+/// `fingerprint` is the key's trailing 8 characters), else the owner's email (from whoami or `/api/v0/organization/users`
+/// by `userId`), else the key's last four characters when the key's org role cannot list either endpoint
+fn key_label(whoami: &Value, api_keys: Option<&Value>, users: Option<&Value>, key: &str) -> String {
+  if let Some(name) = matched_key_name(api_keys, whoami, key) {
+    return name;
+  }
   if let Some(email) = whoami.get("email").and_then(Value::as_str).map(str::trim).filter(|e| !e.is_empty()) {
     return email.to_owned();
   }
+  if let Some(email) = matched_user_email(users, whoami) {
+    return email;
+  }
   let tail: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
   format!("API Key …{tail}")
+}
+
+fn matched_key_name(api_keys: Option<&Value>, whoami: &Value, key: &str) -> Option<String> {
+  let list = api_keys?.get("apiKeys")?.as_array()?;
+  let uid = whoami.get("userId").and_then(Value::as_str);
+  let matches = |entry: &&Value| {
+    if entry.get("isRevoked").and_then(Value::as_bool) == Some(true) {
+      return false;
+    }
+    entry
+      .get("fingerprint")
+      .and_then(Value::as_str)
+      .filter(|fp| fp.len() >= 4)
+      .is_some_and(|fp| key.ends_with(fp))
+  };
+  let name_of = |entry: &Value| entry.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned);
+  // Prefer the entry owned by `userId` when present, then any matching active key
+  list
+    .iter()
+    .find(|entry| matches(entry) && uid.is_some_and(|id| entry.get("userId").and_then(Value::as_str) == Some(id)))
+    .or_else(|| list.iter().find(matches))
+    .and_then(name_of)
+}
+
+fn matched_user_email(users: Option<&Value>, whoami: &Value) -> Option<String> {
+  let uid = whoami.get("userId").and_then(Value::as_str).filter(|id| !id.is_empty())?;
+  let list = users?.get("users")?.as_array()?;
+  list
+    .iter()
+    .find(|u| u.get("id").and_then(Value::as_str) == Some(uid))
+    .and_then(|u| u.get("email").and_then(Value::as_str))
+    .map(str::trim)
+    .filter(|e| !e.is_empty())
+    .map(str::to_owned)
 }
 
 /// A key account's quota: the key itself on billing/limits, nothing to refresh and no WorkOS step. A 401 / 403 stays an
@@ -476,9 +526,21 @@ fn region_eu(whoami: Option<&Value>) -> bool {
   ["region", "inferenceRegion"].iter().find_map(|k| whoami.and_then(|w| w.get(*k)).and_then(Value::as_str)) == Some("eu")
 }
 
-/// `factoryTier` → "Factory Max"; "pro_plus" → "Factory Pro Plus"
+/// `factoryTier` → display plan name. Factory's org enum (droid 1.42.0) names the individual Pro plan `team` /
+/// `team_annual`, Plus `pro_plus`, and the multi-seat Teams plan `teams` (plural)
 pub fn factory_plan(tier: &str) -> Option<String> {
-  let words: Vec<String> = tier
+  let normalized = tier.trim().to_ascii_lowercase();
+  if normalized.is_empty() {
+    return None;
+  }
+  let mapped = match normalized.as_str() {
+    "team" | "team_annual" => return Some("Factory Pro".to_owned()),
+    "pro_plus" => return Some("Factory Plus".to_owned()),
+    "payg" => return Some("Factory PAYG".to_owned()),
+    "payg_enterprise" => return Some("Factory Enterprise".to_owned()),
+    _ => normalized,
+  };
+  let words: Vec<String> = mapped
     .split(['_', '-', ' '])
     .filter(|w| !w.is_empty())
     .map(|w| {
@@ -557,9 +619,20 @@ mod tests {
 
   #[test]
   fn plans_and_regions() {
+    assert_eq!(factory_plan("free").as_deref(), Some("Factory Free"));
+    assert_eq!(factory_plan("team").as_deref(), Some("Factory Pro"));
+    assert_eq!(factory_plan("team_annual").as_deref(), Some("Factory Pro"));
+    assert_eq!(factory_plan("TEAM").as_deref(), Some("Factory Pro"));
+    assert_eq!(factory_plan("pro_plus").as_deref(), Some("Factory Plus"));
     assert_eq!(factory_plan("max").as_deref(), Some("Factory Max"));
-    assert_eq!(factory_plan("pro_plus").as_deref(), Some("Factory Pro Plus"));
-    assert_eq!(factory_plan(""), None);
+    assert_eq!(factory_plan("ultra").as_deref(), Some("Factory Ultra"));
+    assert_eq!(factory_plan("teams").as_deref(), Some("Factory Teams"));
+    assert_eq!(factory_plan("business").as_deref(), Some("Factory Business"));
+    assert_eq!(factory_plan("business_plus").as_deref(), Some("Factory Business Plus"));
+    assert_eq!(factory_plan("payg").as_deref(), Some("Factory PAYG"));
+    assert_eq!(factory_plan("payg_enterprise").as_deref(), Some("Factory Enterprise"));
+    assert_eq!(factory_plan("enterprise").as_deref(), Some("Factory Enterprise"));
+    assert_eq!(factory_plan("").as_deref(), None);
     assert_eq!(api_base(&json!({ "whoami": { "inferenceRegion": "global" } })), API);
     assert_eq!(api_base(&json!({ "whoami": { "region": "eu" } })), API_EU);
     assert_eq!(api_base(&json!({})), API);
@@ -622,8 +695,18 @@ mod tests {
     assert!(e.to_string().contains("paste it again"), "{e}");
     assert_eq!(quota_failure(&e, None, 0).issue, AccountQuotaIssue::Expired);
     assert_eq!(quota_failure(&key_rejection(http(500)), None, 0).issue, AccountQuotaIssue::Unavailable);
-    assert_eq!(key_label(&json!({ "email": "a@b.io", "userId": "u" }), "fk-xyz9876"), "a@b.io");
-    assert_eq!(key_label(&json!({ "userId": "u", "orgId": "o" }), "fk-xyz9876"), "API Key …9876");
+    assert_eq!(key_label(&json!({ "email": "a@b.io", "userId": "u" }), None, None, "fk-xyz9876"), "a@b.io");
+    assert_eq!(key_label(&json!({ "userId": "u", "orgId": "o" }), None, None, "fk-xyz9876"), "API Key …9876");
+    let keys = json!({
+      "apiKeys": [
+        { "name": "revoked", "fingerprint": "ABCD1234", "isRevoked": true, "userId": "u1" },
+        { "name": "work-key", "fingerprint": "ABCD1234", "isRevoked": false, "userId": "u1" }
+      ]
+    });
+    let users = json!({ "users": [{ "id": "u1", "email": "dev@example.com" }] });
+    assert_eq!(key_label(&json!({ "userId": "u1" }), Some(&keys), Some(&users), "fk-prefix-ABCD1234"), "work-key");
+    assert_eq!(key_label(&json!({ "userId": "u1" }), None, Some(&users), "fk-prefix-ABCD1234"), "dev@example.com");
+    assert_eq!(key_label(&json!({ "userId": "other" }), Some(&keys), Some(&users), "fk-other-1234"), "API Key …1234");
   }
 
   #[test]

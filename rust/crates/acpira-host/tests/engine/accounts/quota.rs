@@ -150,3 +150,64 @@ async fn quota_is_fetched_as_soon_as_an_account_is_stored() {
   assert!(a.quota.is_none());
   until(|| s.accounts.get(&a.id).and_then(|x| x.quota).is_some_and(|q| v(q)["windows"][0]["remaining"] == 0.9), 5000).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devin_probe_authenticates_and_isolates_catalogs_across_accounts() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let auth_cwd = dir.path().join("needs-auth");
+  std::fs::create_dir_all(&auth_cwd).unwrap();
+  let store = Arc::new(store_in(dir.path()));
+  store.load().await.unwrap();
+  let free = store.add("devin", draft("free@example.com", Some("Devin Free"), "good-key-free", None)).await.unwrap();
+  let pro = store.add("devin", draft("pro@example.com", Some("Devin Pro"), "good-key-pro", None)).await.unwrap();
+  store.touch(&free.id).await.unwrap();
+
+  let make_accounts = || {
+    let provider = FakeProvider::new_for("devin");
+    let accounts = AccountManager::new(store.clone(), vec![provider.clone()], log(), Arc::new(|_, _, _, _| {}), Arc::new(|_, _| {}));
+    (provider, accounts)
+  };
+  let (_p1, a1) = make_accounts();
+  a1.reload().await;
+
+  let mut base_agents = fake.setting_as("devin", json!({}));
+  base_agents["other"] = fake.setting_as("other", json!({}))["other"].clone();
+  let mut opts1 = Opts::with_agents(base_agents, "devin").cwd(auth_cwd.to_str().unwrap());
+  opts1.accounts = Some(a1);
+  let sessions_dir = dir.path().join("sessions");
+  let m1 = Mgr::new(&sessions_dir, opts1);
+  m1.init().await;
+
+  // Persist a session on the Free account with the small base catalog (m1, m2).
+  m1.new_session(Some("devin")).await;
+  m1.handle(json!({ "type": "send", "text": "hi" })).await;
+  let models_of = |cs: Vec<acpira_shared::transcript::ConfigControl>| -> Vec<String> {
+    cs.into_iter().find(|c| c.id == "model").map(|c| c.options.into_iter().map(|o| o.id).collect()).unwrap_or_default()
+  };
+  assert_eq!(models_of(m1.m.known_controls("devin").await), ["m1", "m2"]);
+
+  // Switch away from the Devin session, then select the Pro account: Free's 2-model catalog must not leak into Pro.
+  m1.new_session(Some("other")).await;
+  m1.handle(json!({ "type": "selectAccount", "id": pro.id })).await;
+  assert!(m1.m.known_controls("devin").await.is_empty(), "Free catalog must not stand in for Pro before Pro runs");
+  m1.dispose().await;
+
+  // Cold engine restart: Pro still has no stored session on disk, so Free's persisted record must stay isolated,
+  // and `probe_controls("devin")` must authenticate via RPC (`_meta.api_key`, with `spawn_env == None`) to fetch Pro's catalog.
+  let (p2, a2) = make_accounts();
+  a2.reload().await;
+  let pro_agents = fake.setting_as("devin", json!({ "env": { "FAKE_MODELS": "opus-5.6" } }));
+  let mut opts2 = Opts::with_agents(pro_agents, "devin").cwd(auth_cwd.to_str().unwrap());
+  opts2.accounts = Some(a2);
+  let m2 = Mgr::new(&sessions_dir, opts2);
+  m2.init().await;
+  assert!(m2.m.known_controls("devin").await.is_empty(), "persisted Free session must not leak after restart");
+
+  let probed = m2.m.probe_controls("devin").await;
+  assert!(p2.authentications.load(Ordering::SeqCst) >= 1, "probe_controls must call AccountProvider::authenticate");
+  expect_match(m2.m.agent_health("devin").unwrap(), json!({ "stage": "ready", "source": "probe" }));
+  assert_eq!(models_of(probed), ["m1", "m2", "opus-5.6"]);
+  assert_eq!(models_of(m2.m.known_controls("devin").await), ["m1", "m2", "opus-5.6"]);
+  m2.dispose().await;
+}

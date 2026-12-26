@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use acpira_host_base::keyring::{KeyringStore, OsKeyring};
+use acpira_host_base::vault::{KeyCache, VaultReadOutcome, read_vault_sync};
 use acpira_shared::model_catalog::Catalog;
 use acpira_shared::providers::{
   KEY_ENV_FIELD, PROVIDERS_FILE, Provider, ProviderModel, ProvidersFile, client_settings_dir, plugin_providers_path, provider_secret_key, web_secret_key,
@@ -126,14 +128,21 @@ fn merge_plugin_sources(config: &mut Config, path: &Path, own_keys: Option<&Hash
   }
 }
 
-/// This agent's keys in a vault file (`secrets.json` is the host's string table): provider and search keys only
-fn read_keys(path: &Path) -> HashMap<String, String> {
-  let Ok(text) = std::fs::read_to_string(path) else { return HashMap::new() };
-  let Ok(serde_json::Value::Object(m)) = serde_json::from_str::<serde_json::Value>(&text) else { return HashMap::new() };
-  m.into_iter()
-    .filter(|(k, _)| k.starts_with(acpira_shared::providers::PROVIDER_SECRET_PREFIX) || k.starts_with(acpira_shared::providers::WEB_SECRET_PREFIX))
-    .filter_map(|(k, v)| v.as_str().map(|v| (k, v.to_owned())))
-    .collect()
+/// This agent's keys in a vault file (`secrets.json`, plaintext or OS-keyring encrypted): provider and search keys only.
+/// Returns a lock error when an encrypted vault cannot be unlocked right now so turns surface a clear diagnostic.
+fn read_keys(path: &Path, keyring: &dyn KeyringStore, cache: &KeyCache) -> (HashMap<String, String>, Option<String>) {
+  match read_vault_sync(path, keyring, cache) {
+    VaultReadOutcome::Plain(m) | VaultReadOutcome::Encrypted { data: m, .. } => {
+      let keys = m
+        .into_iter()
+        .filter(|(k, _)| k.starts_with(acpira_shared::providers::PROVIDER_SECRET_PREFIX) || k.starts_with(acpira_shared::providers::WEB_SECRET_PREFIX))
+        .filter_map(|(k, v)| v.as_str().map(|v| (k, v.to_owned())))
+        .collect();
+      (keys, None)
+    }
+    VaultReadOutcome::Locked(why) => (HashMap::new(), Some(format!("{} cannot be unlocked ({why})", path.display()))),
+    VaultReadOutcome::Missing | VaultReadOutcome::Corrupt(_) | VaultReadOutcome::Io(_) => (HashMap::new(), None),
+  }
 }
 
 type Stamp = Option<(SystemTime, u64)>;
@@ -143,6 +152,8 @@ pub struct ConfigCache {
   /// The machine whose settings this reads, and their folder (`client_settings_dir`): while it holds a settings file it
   /// stands in for the data root's own files. The plugins' sources stay the data root's: they belong to this engine
   client: Option<(String, PathBuf)>,
+  keyring: Arc<dyn KeyringStore>,
+  key_cache: Arc<KeyCache>,
   state: parking_lot::Mutex<([Stamp; 5], Arc<Config>)>,
 }
 
@@ -153,14 +164,32 @@ fn stamp(path: &Path) -> Stamp {
 
 impl ConfigCache {
   pub fn new(home: PathBuf) -> Self {
-    ConfigCache { home, client: None, state: parking_lot::Mutex::new((Default::default(), Arc::new(Config::default()))) }
+    ConfigCache {
+      home,
+      client: None,
+      keyring: OsKeyring::shared(),
+      key_cache: Arc::new(KeyCache::new()),
+      state: parking_lot::Mutex::new((Default::default(), Arc::new(Config::default()))),
+    }
   }
 
   /// The settings `machine` brought for the sessions it drives here over SSH, else the data root's own while it has
   /// brought none (its setting off there, or nothing arrived yet). None for an id that names no folder
   pub fn of_client(home: PathBuf, machine: &str) -> Option<Self> {
     let dir = client_settings_dir(&home, machine)?;
-    Some(ConfigCache { home, client: Some((machine.to_owned(), dir)), state: parking_lot::Mutex::new((Default::default(), Arc::new(Config::default()))) })
+    Some(ConfigCache {
+      home,
+      client: Some((machine.to_owned(), dir)),
+      keyring: OsKeyring::shared(),
+      key_cache: Arc::new(KeyCache::new()),
+      state: parking_lot::Mutex::new((Default::default(), Arc::new(Config::default()))),
+    })
+  }
+
+  /// Override the OS keyring backend (for tests).
+  pub fn with_keyring(mut self, keyring: Arc<dyn KeyringStore>) -> Self {
+    self.keyring = keyring;
+    self
   }
 
   /// The machine whose settings this reads
@@ -199,11 +228,17 @@ impl ConfigCache {
       Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
       Err(e) => config.error = Some(format!("{}: {e}", providers_path.display())),
     }
-    config.secrets = read_keys(&secrets_path);
-    let own_keys = (base != self.home.as_path()).then(|| read_keys(&self.home.join(SECRETS_FILE)));
+    let (secrets, secrets_err) = read_keys(&secrets_path, self.keyring.as_ref(), &self.key_cache);
+    config.secrets = secrets;
+    if config.error.is_none() {
+      config.error = secrets_err;
+    }
+    let own_keys = (base != self.home.as_path()).then(|| read_keys(&self.home.join(SECRETS_FILE), self.keyring.as_ref(), &self.key_cache).0);
     merge_plugin_sources(&mut config, &plugins_path, own_keys.as_ref());
+    // Do not freeze a locked-vault error under unchanged file stamps: unlocking the keyring later must retry decryption
+    let store_stamps = if config.error.is_some() { Default::default() } else { stamps };
     let config = Arc::new(config);
-    *st = (stamps, config.clone());
+    *st = (store_stamps, config.clone());
     config
   }
 }
@@ -310,5 +345,38 @@ mod tests {
 
     std::fs::remove_dir_all(&set).unwrap();
     assert_eq!(cache.get().default_pick().as_deref(), Some("own/m"), "gone again: the data root's own");
+  }
+
+  #[test]
+  fn decrypts_encrypted_secrets_and_recovers_after_keyring_unlock() {
+    use acpira_host_base::keyring::{KeyringError, MemoryKeyring};
+    use acpira_host_base::vault::{SecretsStoreMode, encode_vault_bytes};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let kr = Arc::new(MemoryKeyring::new());
+    let mut table = serde_json::Map::new();
+    table.insert("acpira.provider.ds".into(), serde_json::Value::from("sk-enc"));
+    table.insert("acpira.web.jina".into(), serde_json::Value::from("j-enc"));
+    let enc = encode_vault_bytes(&table, &home.join(SECRETS_FILE), SecretsStoreMode::Keyring, None, kr.as_ref(), &KeyCache::new()).unwrap();
+    std::fs::write(home.join(SECRETS_FILE), &enc).unwrap();
+    std::fs::write(
+      home.join(PROVIDERS_FILE),
+      json!({ "version": 1, "webSearch": "jina", "providers": [{ "id": "ds", "baseUrl": "http://x", "models": [{ "id": "m" }] }] }).to_string(),
+    )
+    .unwrap();
+
+    // Locked keyring reports an error and does not poison the stamp cache once unlocked
+    kr.set_fault(Some(KeyringError::Locked));
+    let cache = ConfigCache::new(home.to_owned()).with_keyring(kr.clone());
+    let locked = cache.get();
+    assert!(locked.api_key("ds").is_none());
+    assert!(locked.error.as_deref().is_some_and(|e| e.contains("unlocked")));
+
+    kr.set_fault(None);
+    let unlocked = cache.get();
+    assert!(unlocked.error.is_none());
+    assert_eq!(unlocked.api_key("ds"), Some("sk-enc"));
+    assert_eq!(unlocked.web_search().jina_key.as_deref(), Some("j-enc"));
   }
 }
