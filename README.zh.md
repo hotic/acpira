@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/hotic/acpira/main/media/readme/app-icon.png" alt="" width="120" height="120">
+  <img src="https://raw.githubusercontent.com/hotic/acpira/main/media/readme/app-icon.png" alt="" width="120">
 </p>
 <h1 align="center">Acpira</h1>
 <p align="center"><strong>原生的编程 Agent 工作台。</strong></p>
@@ -166,7 +166,7 @@ Acpira 通过 [ACP](https://agentclientprotocol.com) 连接 Agent CLI，把模�
 - [OpenCode](https://opencode.ai)：`opencode`（`opencode acp`）
 - [DSH](https://deepseekdocs.com/en/docs/guides/acp-automation-server)：`dsh`（`npm install -g @deepseek-ai/dsh`）
 - [Pi](https://github.com/svkozak/pi-acp)：`pi` 与 `pi-acp`（`npm install -g @earendil-works/pi-coding-agent pi-acp`）
-- [Antigravity](https://antigravity.google/docs/ide/extensions) 通过 `agy acp` 运行。使用 `agy` 1.6.1 和默认 Google 端点时，Acpira 为每个进程在本机转发 Cloud Code 请求，让 Gemini 原生分叉有机会复用提示词前缀。实际命中取决于 Google 和共享历史。在 Agent 环境变量中设置 `ACPIRA_AGY_FORK_CACHE=0` 并重启该 Agent 即可关闭转发。
+- [Antigravity](https://antigravity.google/docs/ide/extensions)：`agy`（`agy acp`）
 - [Droid](https://factory.ai/product/cli)：`droid`（`droid exec --output-format acp`），Factory 桌面版里自带的那份也能找到
 - [Hermes Agent](https://hermes-agent.nousresearch.com)：`hermes`（`hermes acp`）
 - [Oh My Pi](https://github.com/can1357/oh-my-pi)：`omp`（`omp acp`）
@@ -257,15 +257,6 @@ Acpira 可为 Devin、Codex、Claude 保存多份登录，并在创建会话时�
 每个 Agent 有独立的设置页：安装与登录状态、适配器版本、模型显隐，以及该 Agent 从自身配置中加载的 MCP 服务、Skills、规则与配置文件（只读查看）。在设置导航中可以拖动排序或停用 Agent。外观页可调整主题、字号、密度与动效。
 
 常规设置中还有通知、网络代理与 CPU 上限。会话需要处理，或在你没盯着时完成，通知可以播放提示音或弹出系统通知，两者默认关闭。CPU 上限仅在 Windows 上生效，会让 Agent 以低优先级运行。
-
-## 路线图
-
-- 统一模型配置入口，自动同步到不同 Agent；内置 Agent 的模型来源是第一步。
-- 从 Git 仓库、URL 安装 Skills 到共享集合。
-- 在共享提示词之上为单个 Agent 追加专属指令。
-- 手机端上架 App Store、Google Play 和华为应用市场。
-
-具体方向见[路线图](docs/roadmap.md#简体中文)。
 
 ## 开发
 
