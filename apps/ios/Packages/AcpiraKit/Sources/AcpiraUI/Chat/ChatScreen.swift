@@ -195,6 +195,7 @@ struct ChatScreen: View {
       actions.subagents = nil
       actions.changes = nil
       actions.fork = nil
+      actions.detachBranch = nil
       actions.terminal = nil
       actions.delete = nil
       actions.move = nil
@@ -216,11 +217,16 @@ struct ChatScreen: View {
     } else {
       actions.takeOverLocal = nil
     }
+    let summary = model.summary(id)
+    let inBranch = hasLiveBranchRoot(summary, in: model.summaries, projectOf: model.projectOf)
+    if !model.supportsDetachBranch || (!inBranch && summary?.sideChatOf == nil) {
+      actions.detachBranch = nil
+    }
     let canFork = (session.earlier != nil && model.supportsForkLatest) || lastForkableTurn(in: session) != nil
     if canFork {
       actions.forkAgents = forkTargets(model.agents, current: session.agent)
       actions.supportsForkBranch = model.supportsForkBranch
-      actions.inBranch = hasLiveBranchRoot(model.summary(id), in: model.summaries, projectOf: model.projectOf)
+      actions.inBranch = inBranch
     } else {
       actions.fork = nil
     }
@@ -259,6 +265,7 @@ struct ChatScreen: View {
       },
       rename: { if model.views[id] != nil { renaming = true } },
       fork: { model.fork(id, agent: $0, branch: $1) },
+      detachBranch: { model.detachBranch(id) },
       export: { model.export(id, format: $0) },
       terminal: { if let cwd = model.views[id]?.cwd { model.openTerminal(cwd) } },
       subagents: { model.push(.subagents(session: id)) },
@@ -339,6 +346,8 @@ struct HeaderActions {
   var supportsForkBranch = true
   /// True when the session is already a sub-branch: fork picks an agent directly to create a peer under the same root
   var inBranch = false
+  /// Detach a sub-branch or side chat into an independent top-level session; nil when not nested
+  var detachBranch: (() -> Void)?
   var export: (ExportFormat) -> Void = { _ in }
   /// JSON export is offered: it is built from the view the phone holds, which a list row's session may not have, and
   /// which holds only the tail of a long session until the thread loaded the rest (`SessionView.earlier`)
@@ -427,6 +436,7 @@ struct Thread: View {
   let session: SessionView
   /// `-open`: folds pre-opened in the last exchange, as in the full-length render
   @Environment(\.preOpen) private var preOpen
+  @Environment(\.processPrefs) private var processPrefs
   @Environment(\.motionEnabled) private var motion
   @Environment(AppModel.self) private var model: AppModel?
   @State private var gate = QuietGate()
@@ -453,7 +463,7 @@ struct Thread: View {
     .background {
       TranscriptCollection(items: threadItems(session, preOpen: preOpen,
                                               loadingEarlier: model?.loadingEarlier[session.id] != nil,
-                                              wholeTurns: whole, liveSplits: splits),
+                                              wholeTurns: whole, liveSplits: splits, hidden: processPrefs.hidden),
                            control: control,
                            liveSplits: splits,
                            motion: motion, earlier: session.earlier,
@@ -619,13 +629,14 @@ struct ThreadContent: View {
   var liveStream: Bool?
   /// Folds opened in the last exchange before any tap (renders and previews)
   var preOpen: Set<PreOpen> = []
+  @Environment(\.processPrefs) private var processPrefs
   @Environment(AppModel.self) private var model: AppModel?
   @State private var gate = QuietGate()
 
   var body: some View {
     let stream = liveStream ?? (model?.liveSessions.contains(session.id) == true)
     let quiet = gate.isQuiet(session: session, catchingUp: catchingUp, liveStream: stream)
-    let items = threadItems(session, preOpen: preOpen)
+    let items = threadItems(session, preOpen: preOpen, hidden: processPrefs.hidden)
     let lastExchange = exchanges(session.turns).last?.id
     Group {
       if lazy {

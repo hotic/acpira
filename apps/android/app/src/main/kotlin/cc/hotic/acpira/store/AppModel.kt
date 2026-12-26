@@ -169,18 +169,14 @@ class AppModel(
   /** Usage across every session as the engine last sent it (Settings → Usage), null until asked */
   var usageView by mutableStateOf<UsageView?>(null)
     private set
-  /**
-   * The rename dialog's wand for a session, null where the engine does not answer `suggestSessionTitle` (the demo
-   * always does)
-   */
+  /** The rename dialog's wand for a session; null where the engine does not answer `suggestSessionTitle` */
   fun titleWand(id: String): (suspend () -> SuggestedTitle)? =
     if (!live || "suggestTitle" in engineFeatures) ({ lists.suggestTitle(id) }) else null
-  /** The engine lets this device read usage statistics (demo always supports it) */
+  // Engine capability flags from helloOk.features (all enabled in offline demo mode)
   val supportsUsage: Boolean get() = !live || "usage" in engineFeatures
-  /** The engine accepts `forkSession` without `turnIndex` and forks from the last forkable reply */
   val supportsForkLatest: Boolean get() = !live || "forkLatest" in engineFeatures
-  /** The engine accepts `branch: true` on `forkSession` to nest a sub-branch under its root */
   val supportsForkBranch: Boolean get() = !live || "forkBranch" in engineFeatures
+  val supportsDetachBranch: Boolean get() = !live || "detachBranch" in engineFeatures
   /** Whether a session row's menu can offer Fork (any session on a current engine / demo, else cached view with a forkable turn) */
   fun canForkSession(id: String): Boolean = supportsForkLatest || views[id]?.let(::lastForkableTurn) != null
 

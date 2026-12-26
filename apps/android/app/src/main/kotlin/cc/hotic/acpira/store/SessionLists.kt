@@ -592,6 +592,13 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
     toast(t("session.archived", "title" to titleOf(id)), ToastAction(t("common.undo")) { setArchived(id, false) })
   }
 
+  /** Detach a sub-branch or side chat from its parent tree so it stands as an independent top-level session */
+  fun detachBranch(id: String) {
+    if (!model.post(WebviewMsg.DetachBranch(id))) {
+      model.summaries = model.summaries.map { if (it.id == id) it.copy(branchOf = null, sideChatOf = null, pinned = null) else it }
+    }
+  }
+
   /** The menu's "mark as unread / read" */
   fun setUnread(id: String, unread: Boolean) {
     if (model.post(WebviewMsg.SetSessionUnread(id, unread))) return

@@ -139,16 +139,11 @@ struct SessionListScreen: View {
     // The folders the rows' menus move a session to, cached on AppModel
     let projects = model.projects
     let onNew = { show(.new(agent: nil, cwd: projects.first ?? "")) }
-    let groupEntries: [String: [ProjectListEntry]] = (!byProject && !searching && !archivedOnly)
-      ? Dictionary(uniqueKeysWithValues: groups.map { g in
-          let items: [ProjectListEntry] = g.id == "pinned"
-            ? g.sessions.map { .session($0, branch: nil) }
-            : flatBranchEntries(g.sessions, branchExtra: moreShown, activeId: activeId, sending: sending, foldedBranches: foldedBranches, projectOf: model.projectOf)
-          return (g.id, items)
-        })
+    let groupEntries: [String: [ProjectListEntry]] = (!searching && !archivedOnly)
+      ? Dictionary(uniqueKeysWithValues: groups.map { ($0.id, branchEntries($0.sessions)) })
       : [:]
     let animatedIds: [String] = if byProject, let buckets {
-      visibleProjectRowIds(groups: groups, listedProjects: listedProjects, buckets: buckets)
+      visibleProjectRowIds(groups: groups, groupEntries: groupEntries, listedProjects: listedProjects, buckets: buckets)
     } else if !groupEntries.isEmpty {
       groups.flatMap { groupEntries[$0.id] ?? [] }.map(\.id)
     } else {
@@ -294,13 +289,17 @@ struct SessionListScreen: View {
     }
   }
 
+  private func branchEntries(_ sessions: [SessionSummary]) -> [ProjectListEntry] {
+    flatBranchEntries(sessions, branchExtra: moreShown, activeId: activeId, sending: model.sending,
+                      foldedBranches: foldedBranches, projectOf: model.projectOf)
+  }
+
   /// Single-pass bucketing for the by-project view: open projects keep their sorted slices, folded projects keep only
   /// their urgent state mark, and chats gather into their own slice
   private struct ProjectBuckets {
-    var pinsByCwd: [String: [SessionSummary]] = [:]
+    var pinsByCwd: [String: [ProjectListEntry]] = [:]
     var pages: [String: ProjectPage] = [:]
     var closedMarks: [String: ProjectMark] = [:]
-    var chatPins: [SessionSummary] = []
     var hasChats = false
   }
 
@@ -315,13 +314,14 @@ struct SessionListScreen: View {
     let openProjects = model.openProjects
     let trackChats = model.chatRoot != nil
     var closedBuilders: [String: ProjectMarkBuilder] = [:]
+    var pins: [String: [SessionSummary]] = [:]
     var pageable: [String: [SessionSummary]] = [:]
     for s in ordered {
       let raw = s.cwd
       if trackChats && model.isChat(raw) {
         out.hasChats = true
         if s.pinned == true {
-          if pinsInProject { out.chatPins.append(s) }
+          if pinsInProject { pins[Self.chatsKey, default: []].append(s) }
         } else {
           pageable[Self.chatsKey, default: []].append(s)
         }
@@ -330,7 +330,7 @@ struct SessionListScreen: View {
       let cwd = model.projectOf(raw)
       if openProjects.contains(cwd) {
         if s.pinned == true {
-          if pinsInProject { out.pinsByCwd[cwd, default: []].append(s) }
+          if pinsInProject { pins[cwd, default: []].append(s) }
         } else {
           pageable[cwd, default: []].append(s)
         }
@@ -338,6 +338,7 @@ struct SessionListScreen: View {
         closedBuilders[cwd, default: ProjectMarkBuilder()].add(s, sending: sending)
       }
     }
+    out.pinsByCwd = pins.mapValues(branchEntries)
     for (cwd, builder) in closedBuilders {
       if let mark = builder.mark { out.closedMarks[cwd] = mark }
     }
@@ -352,15 +353,15 @@ struct SessionListScreen: View {
   }
 
   /// Only the rendered rows' ids drive list animations in by-project mode, avoiding allocating/diffing thousands of hidden ids
-  private func visibleProjectRowIds(groups: [SessionGroup], listedProjects: [String], buckets: ProjectBuckets) -> [String] {
+  private func visibleProjectRowIds(groups: [SessionGroup], groupEntries: [String: [ProjectListEntry]], listedProjects: [String], buckets: ProjectBuckets) -> [String] {
     var ids: [String] = []
-    for g in groups { ids.append(contentsOf: g.sessions.lazy.map(\.id)) }
+    for g in groups { ids.append(contentsOf: (groupEntries[g.id] ?? []).lazy.map(\.id)) }
     for cwd in listedProjects where model.openProjects.contains(cwd) {
       if let pins = buckets.pinsByCwd[cwd] { ids.append(contentsOf: pins.lazy.map(\.id)) }
       if let page = buckets.pages[cwd] { ids.append(contentsOf: page.entries.lazy.map(\.id)) }
     }
     if model.chatRoot != nil {
-      ids.append(contentsOf: buckets.chatPins.lazy.map(\.id))
+      ids.append(contentsOf: (buckets.pinsByCwd[Self.chatsKey] ?? []).lazy.map(\.id))
       if let page = buckets.pages[Self.chatsKey] { ids.append(contentsOf: page.entries.lazy.map(\.id)) }
     }
     return ids
@@ -466,17 +467,7 @@ struct SessionListScreen: View {
       }
       .modifier(zone(true))
       .dropMarks(hot: over == .project(cwd), insert: insert == .top || lastRow == nil && !paged ? insert : nil)
-      if open {
-        // Inside its project a row is one line, the mark naming the agent; no caption says when, so every row keeps
-        // its time
-        ForEach(pins, id: \.id) { s in
-          row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, nested: true, projects: projects)
-            .modifier(zone(false))
-            .dropMarks(hot: false, insert: s.id == lastRow ? tail : nil)
-        }
-        if !pins.isEmpty && (!entries.isEmpty || paged) { PinRule() }
-      }
-      ForEach(entries) { entry in
+      ForEach(pins + entries) { entry in
         switch entry {
         case .session(let s, let branch, let root):
           row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, nested: true, branchLine: branch, branchRoot: root, projects: projects)
@@ -491,6 +482,7 @@ struct SessionListScreen: View {
           .modifier(zone(false))
           .dropMarks(hot: false, insert: entry.id == lastRow ? tail : nil)
         }
+        if entry.id == pins.last?.id && (!entries.isEmpty || paged) { PinRule() }
       }
       if let more = page?.more {
         MoreRow(summary: more, nameOf: { model.agent($0).name }) {
@@ -509,16 +501,12 @@ struct SessionListScreen: View {
   @ViewBuilder
   private func chatGroup(buckets: ProjectBuckets, projects: [String]) -> some View {
     if model.chatRoot != nil {
-      let pins = buckets.chatPins
+      let pins = buckets.pinsByCwd[Self.chatsKey] ?? []
       let page = buckets.pages[Self.chatsKey]
       let entries = page?.entries ?? []
       Group {
         Caption(text: t("session.group.chats"))
-        ForEach(pins, id: \.id) { s in
-          row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, projects: projects)
-        }
-        if !pins.isEmpty && !entries.isEmpty { PinRule() }
-        ForEach(entries) { entry in
+        ForEach(pins + entries) { entry in
           switch entry {
           case .session(let s, let branch, let root):
             row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, branchLine: branch, branchRoot: root, projects: projects)
@@ -529,6 +517,7 @@ struct SessionListScreen: View {
               withAnimation(Motion.ease) { moreShown[bKey] = more.count == 0 ? nil : (moreShown[bKey] ?? 0) + Self.morePage }
             }
           }
+          if entry.id == pins.last?.id && !entries.isEmpty { PinRule() }
         }
         if let more = page?.more {
           MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false) {
@@ -583,6 +572,8 @@ struct SessionListScreen: View {
         ? RunLocation.resolve(cwd: s.cwd, remoteRun: true, agent: s.agent, agents: model.agents,
                               computer: connectedComputer(pairing: pairing, id: model.computer))
         : nil
+      let inBranch = branchLine != nil || hasLiveBranchRoot(s, in: model.summaries, projectOf: model.projectOf)
+      let canDetach = model.supportsDetachBranch && (inBranch || s.sideChatOf != nil)
       NativeSessionMenu(pinned: s.pinned == true, unread: isUnread(s), archived: s.archived == true, actions: HeaderActions(
         takeOverLocal: location?.canTakeOverLocal == true ? { model.takeOverLocal(s.id) } : nil,
         takeOverLocalLabel: location?.takeOverLabel,
@@ -594,7 +585,8 @@ struct SessionListScreen: View {
         fork: canFork ? { agent, branch in model.fork(s.id, agent: agent, branch: branch) { show(.chat($0)) } } : nil,
         forkAgents: canFork ? forkTargets(model.agents, current: s.agent) : [],
         supportsForkBranch: model.supportsForkBranch,
-        inBranch: branchLine != nil || hasLiveBranchRoot(s, in: model.summaries, projectOf: model.projectOf),
+        inBranch: inBranch,
+        detachBranch: canDetach ? { withAnimation(Motion.ease) { model.detachBranch(s.id) } } : nil,
         export: { model.export(s.id, format: $0) },
         exportJSON: model.holdsWholeView(s.id),
         copy: { kind in Task { await model.copy(s.id, kind) } },

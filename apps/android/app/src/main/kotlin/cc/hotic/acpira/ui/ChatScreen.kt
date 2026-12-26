@@ -128,7 +128,9 @@ import cc.hotic.acpira.logic.countsLabel
 import cc.hotic.acpira.logic.isSidekick
 import cc.hotic.acpira.logic.linkOnly
 import cc.hotic.acpira.logic.nodesByTurn
+import cc.hotic.acpira.logic.WakeLead
 import cc.hotic.acpira.logic.shownReports
+import cc.hotic.acpira.logic.wakeLead
 import cc.hotic.acpira.logic.showsTurnActions
 import cc.hotic.acpira.ui.prose.LocalThreadCwd
 import cc.hotic.acpira.ui.prose.LocalThreadTaps
@@ -674,11 +676,20 @@ fun ChatScreen(model: AppModel, id: String) {
             item(key = at, contentType = "agent") {
               val last = index == turns.size - 1
               val turnRunning = running && last && !turn.hasEnded
-              val rowFirst = turnRunning || turn.blocks.any { it !is TextBlock }
+              val cut = if (index == 0) start?.blocks ?: 0 else 0
+              val turnNodes = nodes[at].orEmpty()
+              val hidden = LocalProcessPrefs.current.hidden
               val pull = when {
                 afterActions -> Metrics.msgGap
                 woke == null -> 0.dp
-                rowFirst && shownReports(woke.text).isNotEmpty() -> Metrics.msgGap
+                shownReports(woke.text).isNotEmpty() -> {
+                  val gap = when (wakeLead(turn, turnNodes, turnRunning, hidden, partial = cut > 0)) {
+                    WakeLead.ProcessHead -> Metrics.gapHalf
+                    WakeLead.Prose -> Metrics.gap
+                    WakeLead.Row -> 0.dp
+                  }
+                  Metrics.msgGap - gap
+                }
                 else -> Metrics.msgGap - Metrics.gap
               }
               Box(Modifier.pullUp(pull)) {
@@ -693,9 +704,9 @@ fun ChatScreen(model: AppModel, id: String) {
                   settings = settings,
                   controls = held.controls,
                   actions = turnActions,
-                  subagents = nodes[at].orEmpty(),
+                  subagents = turnNodes,
                   last = last,
-                  cut = if (index == 0) start?.blocks ?: 0 else 0,
+                  cut = cut,
                   actionRow = !wokenNext,
                 )
               }

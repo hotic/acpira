@@ -92,7 +92,8 @@ extension SessionMenuEntry {
       var attrs: UIMenuElement.Attributes = []
       if destructive { attrs.insert(.destructive) }
       if disabled { attrs.insert(.disabled) }
-      return UIAction(title: title, subtitle: subtitle, image: UIImage(systemName: symbol),
+      let scale = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.scale }.first ?? 2
+      return UIAction(title: title, subtitle: subtitle, image: MenuSymbols.uiImage(symbol, scale: scale),
                       attributes: attrs) { _ in perform() }
     case let .choice(title, symbol, selected, perform):
       return UIAction(title: title, image: UIImage(systemName: symbol),

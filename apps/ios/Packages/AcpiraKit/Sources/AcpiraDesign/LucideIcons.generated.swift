@@ -53,6 +53,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case circlePause
   case clipboardPaste
   case clock
+  case clock3
   case cloudDownload
   case code
   case codeXml
@@ -63,6 +64,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case copySlash
   case cornerDownLeft
   case cornerDownRight
+  case cornerUpLeft
   case crosshair
   case crown
   case diamond
@@ -287,6 +289,7 @@ extension LucideIcon {
     case .circlePause: [.circle(cx: 12, cy: 12, r: 10), .line(x1: 10, y1: 15, x2: 10, y2: 9), .line(x1: 14, y1: 15, x2: 14, y2: 9)]
     case .clipboardPaste: [.path("M11 14h10"), .path("M16 4h2a2 2 0 0 1 2 2v1.344"), .path("m17 18 4-4-4-4"), .path("M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113"), .rect(x: 8, y: 2, width: 8, height: 4, rx: 1)]
     case .clock: [.circle(cx: 12, cy: 12, r: 10), .path("M12 6v6l4 2")]
+    case .clock3: [.circle(cx: 12, cy: 12, r: 10), .path("M12 6v6h4")]
     case .cloudDownload: [.path("M12 13v8l-4-4"), .path("m12 21 4-4"), .path("M4.393 15.269A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.436 8.284")]
     case .code: [.path("m16 18 6-6-6-6"), .path("m8 6-6 6 6 6")]
     case .codeXml: [.path("m18 16 4-4-4-4"), .path("m6 8-4 4 4 4"), .path("m14.5 4-5 16")]
@@ -297,6 +300,7 @@ extension LucideIcon {
     case .copySlash: [.line(x1: 12, y1: 18, x2: 18, y2: 12), .rect(x: 8, y: 8, width: 14, height: 14, rx: 2), .path("M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2")]
     case .cornerDownLeft: [.path("M20 4v7a4 4 0 0 1-4 4H4"), .path("m9 10-5 5 5 5")]
     case .cornerDownRight: [.path("m15 10 5 5-5 5"), .path("M4 4v7a4 4 0 0 0 4 4h12")]
+    case .cornerUpLeft: [.path("M20 20v-7a4 4 0 0 0-4-4H4"), .path("M9 14 4 9l5-5")]
     case .crosshair: [.circle(cx: 12, cy: 12, r: 10), .line(x1: 22, y1: 12, x2: 18, y2: 12), .line(x1: 6, y1: 12, x2: 2, y2: 12), .line(x1: 12, y1: 6, x2: 12, y2: 2), .line(x1: 12, y1: 22, x2: 12, y2: 18)]
     case .crown: [.path("M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"), .path("M5 21h14")]
     case .diamond: [.path("M2.7 10.3a2.41 2.41 0 0 0 0 3.41l7.59 7.59a2.41 2.41 0 0 0 3.41 0l7.59-7.59a2.41 2.41 0 0 0 0-3.41l-7.59-7.59a2.41 2.41 0 0 0-3.41 0Z")]

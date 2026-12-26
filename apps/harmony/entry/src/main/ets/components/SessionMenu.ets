@@ -83,6 +83,10 @@ export struct SessionMenu {
     return hasLiveBranchRoot(this.summary(), this.model.summaries, (cwd: string) => this.model.lists.projectOf(cwd));
   }
 
+  canDetach(): boolean {
+    return this.model.chat.supportsDetachBranch() && (this.inBranch() || this.summary()?.sideChatOf !== undefined);
+  }
+
   pickForkKind(): boolean {
     return this.model.chat.supportsForkBranch() && !this.inBranch();
   }
@@ -220,6 +224,12 @@ export struct SessionMenu {
           }
         })
       }
+    }
+    if (this.canDetach()) {
+      MenuRow({
+        text: t('session.detachBranch'), icon: 'branchDetach', tag: 'menu.detachBranch',
+        onTap: () => this.pick(() => this.model.lists.detachBranch(this.sessionId))
+      })
     }
     MenuRow({ text: t('session.copy'), icon: 'chevronRight', tag: 'menu.copy', onTap: () => { this.level = COPY; } })
     MenuRow({ text: t('session.moveToProject'), icon: 'chevronRight', tag: 'menu.move', onTap: () => { this.level = MOVE; } })

@@ -762,6 +762,18 @@ final class AppModel {
   /// The engine accepts `branch: true` on `forkSession` to nest a sub-branch under its root (helloOk.features).
   var supportsForkBranch: Bool { !live || engineFeatures.contains("forkBranch") }
 
+  /// The engine handles `detachBranch` to turn a sub-branch or side chat into an independent session (helloOk.features).
+  var supportsDetachBranch: Bool { !live || engineFeatures.contains("detachBranch") }
+
+  /// Detach a sub-branch or side chat from its parent tree so it stands as an independent top-level session.
+  func detachBranch(_ id: String) {
+    if !post(.detachBranch(id: id)), let at = summaries.firstIndex(where: { $0.id == id }) {
+      summaries[at].branchOf = nil
+      summaries[at].sideChatOf = nil
+      summaries[at].pinned = nil
+    }
+  }
+
   /// Whether a session row's menu can offer Fork: any session on a current engine (or demo), or one whose cached view
   /// already has a forkable reply on an older engine
   func canForkSession(_ id: String) -> Bool {

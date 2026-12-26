@@ -110,6 +110,7 @@ fun SessionMenu(
     val forkAgents = model.forkTargets(sessionAgent)
     val supportsForkBranch = model.supportsForkBranch
     val inBranch = hasLiveBranchRoot(summary, model.summaries, lists::projectOf)
+    val canDetach = model.supportsDetachBranch && (inBranch || summary?.sideChatOf != null)
     val pickForkKind = supportsForkBranch && !inBranch
     val directForkBranch = supportsForkBranch && inBranch
     val canFork = forkAgents.isNotEmpty() && if (chat != null) {
@@ -157,6 +158,14 @@ fun SessionMenu(
               )
             }
           }
+        }
+        if (canDetach) {
+          AppMenuItem(
+            t("session.detachBranch"),
+            onClick = { pick { lists.detachBranch(id) } },
+            icon = { MenuGlyph("branchDetach") },
+            modifier = Modifier.testTag("menu.detachBranch"),
+          )
         }
         AppMenuItem(t("session.copy"), onClick = { level = COPY }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.copy"))
         AppMenuItem(t("session.moveToProject"), onClick = { level = MOVE }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.move"))

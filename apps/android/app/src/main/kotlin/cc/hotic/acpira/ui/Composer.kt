@@ -453,11 +453,11 @@ private fun ModelGlyph(goo: Goo, choices: ModelChoices, agentMark: String, agent
     val cur = choices.cur
     if (cur != null) VendorMark(cur.brand, cur.name, Palette.fg1, size = Metrics.barIcon, fit = true)
     else VendorMark(agentMark, agentName, Palette.fg1, size = Metrics.barIcon, fit = true)
-    if (choices.fast?.on == true || choices.speed?.let(ComposerControls::fastOn) == true) {
+    if (choices.fast?.on == true || choices.speed?.let(ComposerControls::fastOn) == true || choices.curVar?.ultraFast == true) {
       Box(Modifier.align(Alignment.TopEnd).layout { m, c ->
         val p = m.measure(c)
         layout(p.width, p.height) { p.place(Metrics.s1.roundToPx(), -Metrics.s1.roundToPx()) }
-      }) { FastGlyph(true, Metrics.chevron, ultra = choices.speed?.value == "ultrafast") }
+      }) { FastGlyph(true, Metrics.chevron, ultra = choices.speed?.let(ComposerControls::speedTier) == ComposerControls.SpeedTier.UltraFast || choices.curVar?.ultraFast == true) }
     }
   }
 }
@@ -476,7 +476,7 @@ internal fun FastGlyph(on: Boolean, size: Dp, ultra: Boolean = false) {
 }
 
 internal fun speedBean(speed: ConfigControl, key: String, onSetConfig: (String, String) -> Unit, fold: () -> Unit): Bean {
-  val tier = ComposerControls.speedTier(speed.value)
+  val tier = ComposerControls.speedTier(speed)
   val caption = if (tier == ComposerControls.SpeedTier.UltraFast) tier.label else "Fast"
   return Bean(key, "Fast", caption, glyph = { FastGlyph(ComposerControls.fastOn(speed), Metrics.barIcon, ultra = tier == ComposerControls.SpeedTier.UltraFast) },
     rows = speed.options.size, panel = {

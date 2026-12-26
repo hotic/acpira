@@ -48,6 +48,7 @@ import UIKit
   #endif
 
   static func image(_ name: String) -> Image {
+    if name == "branch.detach" { return customStrokeImage(name, elements: branchDetachElements) }
     #if canImport(UIKit)
     if let hit = cache[name] { return Image(uiImage: hit) }
     if let ui = UIImage(systemName: name) {
@@ -56,9 +57,64 @@ import UIKit
     }
     return Image(systemName: name)
     #else
-    Image(systemName: name)
+    return Image(systemName: name)
     #endif
   }
+
+  #if canImport(UIKit)
+  static func uiImage(_ name: String, scale: CGFloat) -> UIImage? {
+    if name == "branch.detach" { return customStrokeUIImage(name, elements: branchDetachElements, scale: scale) }
+    if let hit = cache[name] { return hit }
+    if let ui = UIImage(systemName: name) {
+      cache[name] = ui
+      return ui
+    }
+    return nil
+  }
+  #endif
+
+  private static let branchDetachElements: [IconElement] = [
+    .path("M6 3v12"),
+    .circle(cx: 6, cy: 18, r: 3),
+    .path("M10.5 12A7.5 7.5 0 0 1 17 6h3.5"),
+    .path("M17.5 3 20.5 6l-3 3"),
+  ]
+
+  private static var customImages: [String: Image] = [:]
+
+  private static func customStrokeView(_ elements: [IconElement]) -> some View {
+    Canvas { ctx, size in
+      let s = min(size.width, size.height) / 24
+      var p = Path()
+      for el in elements { p.addPath(el.path) }
+      ctx.stroke(p.applying(CGAffineTransform(scaleX: s, y: s)),
+                 with: .color(.primary),
+                 style: StrokeStyle(lineWidth: 1.75 * s, lineCap: .round, lineJoin: .round))
+    }
+    .frame(width: Metrics.iconCtl, height: Metrics.iconCtl)
+  }
+
+  private static func customStrokeImage(_ key: String, elements: [IconElement]) -> Image {
+    if let hit = customImages[key] { return hit }
+    let renderer = ImageRenderer(content: customStrokeView(elements))
+    renderer.scale = 3
+    guard let cg = renderer.cgImage else { return Image(systemName: "arrow.triangle.branch") }
+    let img = Image(decorative: cg, scale: 3).renderingMode(.template)
+    customImages[key] = img
+    return img
+  }
+
+  #if canImport(UIKit)
+  private static func customStrokeUIImage(_ key: String, elements: [IconElement], scale: CGFloat) -> UIImage? {
+    let cacheKey = "\(key):\(scale)"
+    if let hit = cache[cacheKey] { return hit }
+    let renderer = ImageRenderer(content: customStrokeView(elements))
+    renderer.scale = scale
+    guard let ui = renderer.uiImage?.withRenderingMode(.alwaysTemplate) else { return UIImage(systemName: "arrow.triangle.branch") }
+    cache[cacheKey] = ui
+    return ui
+  }
+  #endif
 }
 
 /// Menu label backed by `MenuSymbols` so `Menu` / `.contextMenu` items bypass repeated `CUICatalog` asset lookups
@@ -145,6 +201,9 @@ struct NativeSessionMenu: View {
                               disabled: only.available == false) { fork(only.id, directBranch) })
         }
       }
+    }
+    if let detach = actions.detachBranch {
+      edit.append(.action(t("session.detachBranch"), "branch.detach", perform: detach))
     }
     edit.append(.menu(t("session.copy"), "doc.on.doc") {
       var copy: [SessionMenuEntry] = [

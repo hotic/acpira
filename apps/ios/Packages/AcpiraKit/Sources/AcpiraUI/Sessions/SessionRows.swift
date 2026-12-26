@@ -267,8 +267,8 @@ struct SessionRow<Items: View>: View {
   @Environment(\.sendingSessions) private var sending
 
   var body: some View {
-    let minH = branchLine != nil ? Metrics.row : (place == nil && snippet == nil ? Metrics.sheetRow : Metrics.sessionRow)
-    let rowLeading = (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead + Metrics.gap : 0)
+    let minH = place == nil && snippet == nil ? Metrics.sheetRow : Metrics.sessionRow
+    let rowLeading = (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead : 0)
     Group {
       if let root = branchRoot {
         let toggle = { onToggleBranch(session.id) }
@@ -284,9 +284,17 @@ struct SessionRow<Items: View>: View {
               .frame(minHeight: minH)
               .overlay(alignment: .bottomLeading) {
                 if !root.folded {
+                  let stem = max(0, (minH - Metrics.rowMark) / 2 - Metrics.s1)
                   // Draw inside the parent: a lazy child cannot reliably paint across a swipe boundary.
                   Rectangle().fill(Palette.lineStrong)
-                    .frame(width: Metrics.s0_5, height: (minH - Metrics.rowMark) / 2)
+                    .frame(width: Metrics.s0_5, height: stem)
+                    .mask {
+                      VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                          .frame(height: min(stem, Metrics.s1))
+                        Color.black
+                      }
+                    }
                     .padding(.leading, leading + (Metrics.rowMark - Metrics.s0_5) / 2)
                 }
               }
@@ -373,7 +381,6 @@ struct SessionRow<Items: View>: View {
           .padding(.leading, rowLeading)
           .padding(.horizontal, Metrics.pad)
           .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
-          // Branch children sit tighter (40pt) under their root so the whole tree reads as one compact unit
           .frame(minHeight: minH)
           .overlay(alignment: .bottom) {
             if divider {
@@ -738,9 +745,9 @@ struct MoreRow: View {
         }
       }
       // Its chevron on its sessions' marks
-      .padding(.leading, (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead + Metrics.gap : 0))
+      .padding(.leading, (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead : 0))
       .padding(.horizontal, Metrics.pad)
-      .frame(minHeight: branchLine != nil ? Metrics.row : Metrics.sheetRow)
+      .frame(minHeight: Metrics.sheetRow)
       .contentShape(Rectangle())
     }
     .buttonStyle(ListRowStyle(active: false))
@@ -776,7 +783,7 @@ private struct ForkBranchGuide: View {
           }
         }
         .padding(.leading, leading + (Metrics.rowMark - Metrics.s0_5) / 2)
-        .frame(width: leading + Metrics.lead + Metrics.gap, alignment: .leading)
+        .frame(width: leading + Metrics.lead, alignment: .leading)
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

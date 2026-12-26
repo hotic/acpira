@@ -82,8 +82,15 @@ export struct SessionRowItem {
   }
 
   private rowHeight(): number {
-    if (this.branch !== undefined) return Metrics.row;
     return this.place === undefined && this.snippet === undefined ? ListMetrics.sheetRow : ListMetrics.sessionRow;
+  }
+
+  private rootStemTop(): number {
+    return (this.rowHeight() + Metrics.rowMark) / 2 + Metrics.s1;
+  }
+
+  private rootStemHeight(): number {
+    return Math.max(0, this.rowHeight() - this.rootStemTop());
   }
 
   private toggleLabel(): string {
@@ -167,12 +174,25 @@ export struct SessionRowItem {
               this.agentMark()
             }
             .padding({ left: this.leading(), right: Metrics.gap })
-            if (!this.branchRoot.folded) {
-              Column()
-                .width(ListMetrics.s0_5)
-                .height((this.rowHeight() - Metrics.rowMark) / 2)
-                .backgroundColor($r('app.color.line_strong'))
-                .position({ x: this.leading() + (Metrics.rowMark - ListMetrics.s0_5) / 2, y: (this.rowHeight() + Metrics.rowMark) / 2 })
+            if (!this.branchRoot.folded && this.rootStemHeight() > 0) {
+              Stack() {
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .backgroundColor($r('app.color.line_strong'))
+                Column()
+                  .width('100%')
+                  .height('100%')
+                  .linearGradient({
+                    angle: 180,
+                    colors: [[Color.Transparent, 0.0], [Color.Black, Math.min(1, Metrics.s1 / this.rootStemHeight())], [Color.Black, 1.0]]
+                  })
+                  .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
+              }
+              .width(ListMetrics.s0_5)
+              .height(this.rootStemHeight())
+              .position({ x: this.leading() + (Metrics.rowMark - ListMetrics.s0_5) / 2, y: this.rootStemTop() })
+              .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
             }
           }
           .height(this.rowHeight())
@@ -539,18 +559,18 @@ export struct ForkBranchGuide {
             .height('100%')
             .linearGradient({
               angle: 180,
-              colors: [[Color.Black, 0.0], [Color.Black, 1 - Metrics.pad / Metrics.row], [Color.Transparent, 1.0]]
+              colors: [[Color.Black, 0.0], [Color.Black, 1 - Metrics.pad / ListMetrics.sheetRow], [Color.Transparent, 1.0]]
             })
             .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
         }
       }
       .width(ListMetrics.s0_5)
-      .height(Metrics.row)
+      .height(ListMetrics.sheetRow)
       .position({ x: this.leading() + (Metrics.rowMark - ListMetrics.s0_5) / 2, y: 0 })
       .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
     }
-    .width(this.leading() + Metrics.lead + Metrics.gap)
-    .height(Metrics.row)
+    .width(this.leading() + Metrics.lead)
+    .height(ListMetrics.sheetRow)
     .accessibilityText(t('session.showLess'))
     .onClick(() => this.onFold(this.line.rootId))
   }

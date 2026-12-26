@@ -110,8 +110,8 @@ internal fun SessionRow(
   val fill = Palette.active
   val density = LocalDensity.current
   val baseLeading = Metrics.pad + if (nested) Metrics.nest else Metrics.s0
-  val branchOffset = if (branchLine != null) Metrics.lead + Metrics.gap else Metrics.s0
-  val rowHeight = if (branchLine != null) Metrics.row else if (place == null && snippet == null) Metrics.sheetRow else Metrics.sessionRow
+  val branchOffset = if (branchLine != null) Metrics.lead else Metrics.s0
+  val rowHeight = if (place == null && snippet == null) Metrics.sheetRow else Metrics.sessionRow
   val ruleStart = with(density) { (baseLeading + branchOffset + Metrics.lead + Metrics.gap).toPx() }
   val hair = with(density) { Metrics.hairline.toPx() }
   val toggleLabel = when {
@@ -124,7 +124,6 @@ internal fun SessionRow(
     verticalAlignment = Alignment.CenterVertically,
     modifier = Modifier
       .fillMaxWidth()
-      // Branch children sit tighter (40dp) under their root so the whole tree reads as one compact unit
       .heightIn(min = rowHeight)
       .background(Palette.bg0)
       // The sidebar's open chat: the desktop column's fill, rounded and held in from both edges (a square one ran into
@@ -137,8 +136,8 @@ internal fun SessionRow(
         }
         // Each lazy item owns its segment. A child drawing above its bounds can be clipped during a swipe.
         if (branchRoot?.folded == false) {
-          val top = (size.height + Metrics.rowMark.toPx()) / 2
-          drawBranchGuide(baseLeading, trunkColor, top = top)
+          val top = (size.height + Metrics.rowMark.toPx()) / 2 + Metrics.s1.toPx()
+          if (top < size.height) drawBranchGuide(baseLeading, trunkColor, top = top, fadeTop = true)
         }
       }
       .drawBehind { if (divider) drawRect(line, Offset(ruleStart, size.height - hair), androidx.compose.ui.geometry.Size(size.width - ruleStart, hair)) }
@@ -460,7 +459,7 @@ internal fun MoreRow(
     horizontalArrangement = Arrangement.spacedBy(Metrics.gap),
     modifier = modifier
       .fillMaxWidth()
-      .heightIn(min = if (branchLine != null) Metrics.row else Metrics.sheetRow)
+      .heightIn(min = Metrics.sheetRow)
       .clickable(onClick = onClick)
       .padding(start = if (branchLine == null) baseLeading else Metrics.s0, end = Metrics.pad)
       .testTag(tag),
@@ -664,19 +663,22 @@ private fun BranchGutter(line: BranchLine, leading: Dp, onFold: (String) -> Unit
   val color = Palette.lineStrong
   val label = t("session.showLess")
   Spacer(
-    Modifier.size(leading + Metrics.lead + Metrics.gap, Metrics.row)
+    Modifier.size(leading + Metrics.lead, Metrics.sheetRow)
       .drawBehind { drawBranchGuide(leading, color, last = line.last) }
       .clickable { onFold(line.rootId) }
       .semantics { contentDescription = label },
   )
 }
 
-private fun DrawScope.drawBranchGuide(leading: Dp, color: Color, top: Float = 0f, last: Boolean = false) {
+private fun DrawScope.drawBranchGuide(leading: Dp, color: Color, top: Float = 0f, fadeTop: Boolean = false, last: Boolean = false) {
   val x = (leading + Metrics.rowMark / 2).toPx()
   val start = Offset(x, top)
   val end = Offset(x, size.height)
   val width = Metrics.s0_5.toPx()
-  if (last) {
+  if (fadeTop) {
+    val head = Brush.verticalGradient(listOf(color.copy(alpha = 0f), color), startY = top, endY = minOf(size.height, top + Metrics.s1.toPx()))
+    drawLine(head, start, end, width)
+  } else if (last) {
     val tail = Brush.verticalGradient(listOf(color, color.copy(alpha = 0f)), startY = size.height - Metrics.pad.toPx(), endY = size.height)
     drawLine(tail, start, end, width)
   } else {

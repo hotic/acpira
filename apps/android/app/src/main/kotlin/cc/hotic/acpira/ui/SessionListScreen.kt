@@ -379,7 +379,7 @@ fun SessionListScreen(model: AppModel) {
 private class ProjectBucket(
   val open: Boolean,
   val mark: ProjectMark?,
-  val pins: List<SessionSummary>,
+  val pins: List<ProjectListEntry>,
   val entries: List<ProjectListEntry>,
   val more: MoreSummary?,
   val empty: Boolean = false,
@@ -418,6 +418,10 @@ private fun buildListPlan(
   val byProject = viewMode == SessionListView.project && !searching && !archivedOnly
   val pinsInProject = byProject && pinPlace == PinPlace.project
 
+  fun branchEntries(items: List<SessionSummary>) = flatBranchEntries(items, moreShown, activeId, foldedBranches, model.lists::projectOf)
+  fun branchGroup(id: String, caption: String?, items: List<SessionSummary>, dated: Boolean = false) =
+    SessionGroup(id, caption, items, dated, if (!searching && !archivedOnly) branchEntries(items) else null)
+
   // Fast single-pass path for by-project view: `sorted` is already ordered newest-first
   if (byProject) {
     val topPins = if (pinsInProject) null else ArrayList<SessionSummary>()
@@ -451,7 +455,7 @@ private fun buildListPlan(
       }
     }
 
-    val groups = if (!topPins.isNullOrEmpty()) listOf(SessionGroup("pinned", t("session.group.pinned"), topPins)) else emptyList()
+    val groups = if (!topPins.isNullOrEmpty()) listOf(branchGroup("pinned", t("session.group.pinned"), topPins)) else emptyList()
     val buckets = HashMap<String, ProjectBucket>(listedProjects.size * 2)
     for (cwd in listedProjects) {
       val open = cwd in openProjects
@@ -463,7 +467,7 @@ private fun buildListPlan(
         val extra = moreShown[cwd] ?: 0
         val page = SessionListGroupRows(sessions, ListScene.PER_PROJECT, extra, moreShown, activeId, foldedBranches, model.lists::projectOf)
         buckets[cwd] = ProjectBucket(
-          open = true, mark = null, pins = pins, entries = page.entries,
+          open = true, mark = null, pins = branchEntries(pins), entries = page.entries,
           more = if (page.canFold) MoreSummary.of(page.rest) else null,
         )
       }
@@ -474,7 +478,7 @@ private fun buildListPlan(
       val extra = moreShown[ListScene.CHATS_KEY] ?: 0
       val page = SessionListGroupRows(sessions, ListScene.PER_PROJECT, extra, moreShown, activeId, foldedBranches, model.lists::projectOf)
       ProjectBucket(
-        open = true, mark = null, pins = pins, entries = page.entries,
+        open = true, mark = null, pins = branchEntries(pins), entries = page.entries,
         more = if (page.canFold) MoreSummary.of(page.rest) else null,
         empty = pins.isEmpty() && sessions.isEmpty(),
       )
@@ -509,17 +513,11 @@ private fun buildListPlan(
   }
 
   val groups = ArrayList<SessionGroup>()
-  val branchGroup: (String, String?, List<SessionSummary>, Boolean) -> SessionGroup = { id, caption, items, dated ->
-    val entries = if (!searching && !archivedOnly && id != "pinned") {
-      flatBranchEntries(items, moreShown, activeId, foldedBranches, model.lists::projectOf)
-    } else null
-    SessionGroup(id, caption, items, dated, entries)
-  }
   if (searching || viewMode == SessionListView.none) {
     val all = if (pinnedOut.isEmpty()) restOut else if (restOut.isEmpty()) pinnedOut else pinnedOut + restOut
     groups += branchGroup("all", null, all, false)
   } else {
-    if (pinnedOut.isNotEmpty()) groups += SessionGroup("pinned", t("session.group.pinned"), pinnedOut)
+    if (pinnedOut.isNotEmpty()) groups += branchGroup("pinned", t("session.group.pinned"), pinnedOut)
     if (viewMode == SessionListView.agent) {
       val byAgent = LinkedHashMap<String, ArrayList<SessionSummary>>()
       for (s in restOut) byAgent.getOrPut(s.agent) { ArrayList() }.add(s)
@@ -795,25 +793,21 @@ private class ListScene(
         drag = drag, onDrop = ::drop,
       )
     }
-    if (open) {
-      // Inside its project a row is one line, the mark naming the agent; no caption says when, so every row keeps its time
-      for (s in pins) item(key = "p:$cwd:${s.id}", contentType = "sessionNested") {
-        SessionItem(s, null, time.format(s.updatedAt), divider = false, nested = true, modifier = zone(false, s.id).dropMarks(false, if (s.id == lastRow) tail else null))
-      }
-      if (pins.isNotEmpty() && (entries.isNotEmpty() || paged)) item(key = "pinEnd:$cwd", contentType = "pinRule") { PinRule() }
-    }
-    for (entry in entries) when (entry) {
-      is ProjectListEntry.Session -> item(key = "p:$cwd:${entry.id}", contentType = "sessionNested") {
-        SessionItem(entry.session, null, time.format(entry.session.updatedAt), divider = false, nested = true, branchLine = entry.branch, branchRoot = entry.root,
-          modifier = Modifier.animateItem().then(zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null)))
-      }
-      is ProjectListEntry.BranchMore -> item(key = "p:$cwd:${entry.id}", contentType = "more") {
-        val bKey = "branch:${entry.line.rootId}"
-        val bExtra = moreShown[bKey] ?: 0
-        val summary = MoreSummary.of(entry.rest)
-        MoreRow(summary, model::agentName, tag = "more:$bKey", nested = true, branchLine = entry.line, onToggleBranch = ::toggleBranch,
-          modifier = Modifier.animateItem().then(zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null))) {
-          if (!closeSwipe()) onMore(bKey, if (summary.count == 0) null else bExtra + MORE_PAGE)
+    for (entry in pins + entries) {
+      if (entry.id == entries.firstOrNull()?.id && pins.isNotEmpty()) item(key = "pinEnd:$cwd", contentType = "pinRule") { PinRule() }
+      when (entry) {
+        is ProjectListEntry.Session -> item(key = "p:$cwd:${entry.id}", contentType = "sessionNested") {
+          SessionItem(entry.session, null, time.format(entry.session.updatedAt), divider = false, nested = true, branchLine = entry.branch, branchRoot = entry.root,
+            modifier = Modifier.animateItem().then(zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null)))
+        }
+        is ProjectListEntry.BranchMore -> item(key = "p:$cwd:${entry.id}", contentType = "more") {
+          val bKey = "branch:${entry.line.rootId}"
+          val bExtra = moreShown[bKey] ?: 0
+          val summary = MoreSummary.of(entry.rest)
+          MoreRow(summary, model::agentName, tag = "more:$bKey", nested = true, branchLine = entry.line, onToggleBranch = ::toggleBranch,
+            modifier = Modifier.animateItem().then(zone(false, entry.id).dropMarks(false, if (entry.id == lastRow) tail else null))) {
+            if (!closeSwipe()) onMore(bKey, if (summary.count == 0) null else bExtra + MORE_PAGE)
+          }
         }
       }
     }
@@ -835,18 +829,19 @@ private class ListScene(
     val more = bucket.more
     val extra = moreShown[CHATS_KEY] ?: 0
     item(key = "caption:chats", contentType = "caption") { Caption(t("session.group.chats")) }
-    for (s in pins) item(key = "c:${s.id}", contentType = "sessionChat") { SessionItem(s, null, time.format(s.updatedAt), divider = false) }
-    if (pins.isNotEmpty() && entries.isNotEmpty()) item(key = "pinEnd:chats", contentType = "pinRule") { PinRule() }
-    for (entry in entries) when (entry) {
-      is ProjectListEntry.Session -> item(key = "c:${entry.id}", contentType = "sessionChat") {
-        SessionItem(entry.session, null, time.format(entry.session.updatedAt), divider = false, branchLine = entry.branch, branchRoot = entry.root, modifier = Modifier.animateItem())
-      }
-      is ProjectListEntry.BranchMore -> item(key = "c:${entry.id}", contentType = "more") {
-        val bKey = "branch:${entry.line.rootId}"
-        val bExtra = moreShown[bKey] ?: 0
-        val summary = MoreSummary.of(entry.rest)
-        MoreRow(summary, model::agentName, nested = false, branchLine = entry.line, onToggleBranch = ::toggleBranch, tag = "more:$bKey", modifier = Modifier.animateItem()) {
-          if (!closeSwipe()) onMore(bKey, if (summary.count == 0) null else bExtra + MORE_PAGE)
+    for (entry in pins + entries) {
+      if (entry.id == entries.firstOrNull()?.id && pins.isNotEmpty()) item(key = "pinEnd:chats", contentType = "pinRule") { PinRule() }
+      when (entry) {
+        is ProjectListEntry.Session -> item(key = "c:${entry.id}", contentType = "sessionChat") {
+          SessionItem(entry.session, null, time.format(entry.session.updatedAt), divider = false, branchLine = entry.branch, branchRoot = entry.root, modifier = Modifier.animateItem())
+        }
+        is ProjectListEntry.BranchMore -> item(key = "c:${entry.id}", contentType = "more") {
+          val bKey = "branch:${entry.line.rootId}"
+          val bExtra = moreShown[bKey] ?: 0
+          val summary = MoreSummary.of(entry.rest)
+          MoreRow(summary, model::agentName, nested = false, branchLine = entry.line, onToggleBranch = ::toggleBranch, tag = "more:$bKey", modifier = Modifier.animateItem()) {
+            if (!closeSwipe()) onMore(bKey, if (summary.count == 0) null else bExtra + MORE_PAGE)
+          }
         }
       }
     }

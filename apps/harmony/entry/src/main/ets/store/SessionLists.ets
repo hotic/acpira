@@ -661,6 +661,16 @@ export class SessionLists {
     this.toast(t('session.archived', title), t('common.undo'), () => this.setArchived(id, false));
   }
 
+  detachBranch(id: string): void {
+    if (!this.host.postLive({ type: 'detachBranch', id: id })) {
+      this.patch(id, (x: SessionSummary) => {
+        x.branchOf = undefined;
+        x.sideChatOf = undefined;
+        x.pinned = undefined;
+      });
+    }
+  }
+
   setUnread(id: string, unread: boolean): void {
     if (this.host.postLive({ type: 'setSessionUnread', id: id, unread: unread })) {
       return;

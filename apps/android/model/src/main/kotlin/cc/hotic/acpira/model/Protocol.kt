@@ -76,6 +76,8 @@ data class SubagentPersona(
   val duty: String? = null,
   /** Every new conversation starts with the handoff pack of the session's changes */
   val changes: Boolean? = null,
+  /** Round 1 carries the user's latest raw message from the parent session */
+  val userRequest: Boolean? = null,
 )
 
 /** Personas summoned together by one `@name` (subagents.ts SubagentGroup) */
@@ -693,6 +695,8 @@ sealed interface WebviewMsg {
   data class EditTurn(val requestId: String, val edit: EditTurnRequest) : WebviewMsg
   /** A new session holding this one's turns through `turnIndex`; agent: continue it on another agent */
   data class ForkSession(val sessionId: String, val turnIndex: Int? = null, val agent: AgentId? = null, val branch: Boolean? = null) : WebviewMsg
+  /** Detach a sub-branch or side chat into an independent top-level session */
+  data class DetachBranch(val id: String, val select: Boolean? = null) : WebviewMsg
   /** Drop the agent process and resume the same native session */
   data class Reconnect(val sessionId: String?) : WebviewMsg
   /** Follow / stop following one subagent's transcript (the `subagent` push); per viewer, one at a time */
@@ -805,6 +809,7 @@ sealed interface WebviewMsg {
       is RetryTurn -> "retryTurn"
       is EditTurn -> "editTurn"
       is ForkSession -> "forkSession"
+      is DetachBranch -> "detachBranch"
       is Reconnect -> "reconnect"
       is ObserveSubagent -> "observeSubagent"
       is UnobserveSubagent -> "unobserveSubagent"
@@ -934,6 +939,7 @@ sealed interface WebviewMsg {
       is RetryTurn -> opt("sessionId", m.sessionId)
       is EditTurn -> { put("requestId", m.requestId); put("edit", m.edit.toJson()) }
       is ForkSession -> { put("sessionId", m.sessionId); m.turnIndex?.let { put("turnIndex", it) }; opt("agent", m.agent); m.branch?.let { put("branch", it) } }
+      is DetachBranch -> { put("id", m.id); m.select?.let { put("select", it) } }
       is Reconnect -> opt("sessionId", m.sessionId)
       is ObserveSubagent -> { put("sessionId", m.sessionId); put("subagentId", m.subagentId) }
       is UnobserveSubagent -> { put("sessionId", m.sessionId); put("subagentId", m.subagentId) }
@@ -971,7 +977,7 @@ sealed interface WebviewMsg {
     val types = listOf(
       "ready", "resync", "loadEarlier", "resyncSessions", "send", "stop", "permission", "answer", "buildPlan", "setMode",
       "setConfig", "selectSession", "deselectSession", "newSession", "renameSession", "suggestSessionTitle", "deleteSession", "restoreSession", "pinSession",
-      "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "findInSessions", "forkSession", "selectAccount", "refreshQuota",
+      "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "findInSessions", "forkSession", "detachBranch", "selectAccount", "refreshQuota",
       "compact", "retry", "takeOverSession", "dequeue", "sendQueued", "steerQueued", "editQueued", "categoryOp",
       "moveSession", "sessionMarkdown", "addAccount", "removeAccount", "unlockCredentials", "login", "reconnect",
       "retryTurn", "editTurn", "observeSubagent", "unobserveSubagent", "cancelSubagent", "stopAsyncTask", "stopCommand", "goal",

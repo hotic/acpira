@@ -100,6 +100,8 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   /// A new session of the same project holding this session's turns up to and including `turnIndex` (an agent turn);
   /// agent: continue it on another agent
   case forkSession(sessionId: String, turnIndex: Int? = nil, agent: AgentId? = nil, branch: Bool? = nil)
+  /// Detach a sub-branch or side chat from its parent so it stands as an independent top-level session
+  case detachBranch(id: String, select: Bool? = nil)
   /// Rebind the session to this account (also the agent's default account from then on)
   case selectAccount(sessionId: String?, id: String)
   /// An account list came into view: refresh that agent's quotas. `manual`: an explicit refresh, the only one an agent with
@@ -204,7 +206,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   public static let types = [
     "ready", "loadEarlier", "resync", "resyncSessions", "send", "stop", "permission", "answer", "buildPlan", "setMode", "setConfig", "selectSession",
     "deselectSession", "newSession", "renameSession", "suggestSessionTitle", "deleteSession", "restoreSession", "pinSession", "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "findInSessions",
-    "forkSession", "selectAccount", "refreshQuota", "compact", "retry", "takeOverSession", "dequeue", "sendQueued",
+    "forkSession", "detachBranch", "selectAccount", "refreshQuota", "compact", "retry", "takeOverSession", "dequeue", "sendQueued",
     "steerQueued", "editQueued", "categoryOp", "moveSession", "sessionMarkdown", "addAccount", "removeAccount",
     "unlockCredentials", "login", "reconnect", "retryTurn", "editTurn", "observeSubagent", "unobserveSubagent",
     "cancelSubagent", "stopAsyncTask", "stopCommand", "goal", "searchFiles", "setSetting", "controls", "projectDir", "projectStatus",
@@ -247,6 +249,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case .searchSessions: "searchSessions"
     case .findInSessions: "findInSessions"
     case .forkSession: "forkSession"
+    case .detachBranch: "detachBranch"
     case .selectAccount: "selectAccount"
     case .refreshQuota: "refreshQuota"
     case .compact: "compact"
@@ -297,7 +300,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case type, patches, listPatches, window, textAppends, subagentPatches, sessionId, text, attachments, steer, blockId, optionId, answers, images, skip, planId, model, id, configId
     case value, agent, branch, category, cwd, chat, settings, title, pinned, archived, unread, query, seq, find, turnIndex, retainedAttachments, clientId
     case file, via, methodId, requestId, edit, subagentId, taskId, action, objective, key, fresh, dir, path, base
-    case toolCallId, nth, cols, rows, data, binary, chars, format, shown, probe, also, manual, local
+    case toolCallId, nth, cols, rows, data, binary, chars, format, shown, probe, also, manual, local, select
   }
 
   public init(from decoder: Decoder) throws {
@@ -353,6 +356,8 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case "forkSession":
       self = .forkSession(sessionId: try str(.sessionId), turnIndex: try c.decodeIfPresent(Int.self, forKey: .turnIndex),
                           agent: try opt(.agent), branch: try c.decodeIfPresent(Bool.self, forKey: .branch))
+    case "detachBranch":
+      self = .detachBranch(id: try str(.id), select: try c.decodeIfPresent(Bool.self, forKey: .select))
     case "selectAccount": self = .selectAccount(sessionId: try opt(.sessionId), id: try str(.id))
     case "refreshQuota":
       self = .refreshQuota(agent: try str(.agent), sessionId: try opt(.sessionId), manual: try c.decodeIfPresent(Bool.self, forKey: .manual))
@@ -505,6 +510,9 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
       try c.encodeIfPresent(turnIndex, forKey: .turnIndex)
       try c.encodeIfPresent(agent, forKey: .agent)
       try c.encodeIfPresent(branch, forKey: .branch)
+    case let .detachBranch(id, select):
+      try c.encode(id, forKey: .id)
+      try c.encodeIfPresent(select, forKey: .select)
     case let .refreshQuota(agent, sessionId, manual):
       try c.encode(agent, forKey: .agent)
       try c.encodeIfPresent(sessionId, forKey: .sessionId)

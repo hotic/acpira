@@ -60,6 +60,7 @@ private val LOCAL_GLYPHS = mapOf(
   "monitor" to listOf("M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M8 21h8", "M12 17v4"),
   "pcCase" to listOf("M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", "M15 14h.01", "M9 6h6", "M9 10h6"),
   "macMini" to listOf("M4 8h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z", "M7 16v2h10v-2", "M6 12h.01"),
+  "branchDetach" to listOf("M6 3v12", "M3 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z", "M10.5 12A7.5 7.5 0 0 1 17 6h3.5", "M17.5 3 20.5 6l-3 3"),
 )
 
 object IconStore {

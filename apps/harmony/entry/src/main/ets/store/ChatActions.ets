@@ -217,6 +217,10 @@ export class ChatActions {
     return !this.host.live || this.host.engineFeatures.includes('forkBranch');
   }
 
+  supportsDetachBranch(): boolean {
+    return !this.host.live || this.host.engineFeatures.includes('detachBranch');
+  }
+
   canForkSession(id: string): boolean {
     if (this.supportsForkLatest()) return true;
     const view = this.host.heldView(id);

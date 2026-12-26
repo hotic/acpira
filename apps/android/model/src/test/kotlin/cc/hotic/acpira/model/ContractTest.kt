@@ -332,8 +332,8 @@ class ContractTest {
     check(SubagentGroup.serializer(), TS.interfaceFields(subagents, "SubagentGroup"))
     check(InitState.serializer(), TS.interfaceFields(protocol, "InitState"), setOf("agentInstalls"))
     check(SettingsView.serializer(), TS.interfaceFields(shared("settings.ts"), "SettingsView"), setOf(
-      "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection",
-      "agentCpuCap", "agentPriority", "proxy", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "keybindings",
+      "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection", "sideHandoffMode",
+      "agentCpuCap", "agentPriority", "proxy", "secretsStore", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "antigravityForkCache", "keybindings",
     ))
     for ((s, name) in listOf(
       FileHit.serializer() to "FileHit", ProjectEntry.serializer() to "ProjectEntry", ProjectHunk.serializer() to "ProjectHunk",
@@ -531,6 +531,7 @@ private object Samples {
     WebviewMsg.SearchSessions("zebracorn", 3),
     WebviewMsg.FindInSessions("Zebra.", 4, SessionFindOptions(folders = listOf("/w"), agent = "codex", source = "reply", regex = true)),
     WebviewMsg.ForkSession("s1", 1, "codex", true),
+    WebviewMsg.DetachBranch("s1", true),
     WebviewMsg.SelectAccount("s1", "acc-1"),
     WebviewMsg.RefreshQuota("claude", "s1", manual = true),
     WebviewMsg.Compact("s1"),

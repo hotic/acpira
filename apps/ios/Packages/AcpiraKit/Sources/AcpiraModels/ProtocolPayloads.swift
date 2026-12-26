@@ -578,6 +578,8 @@ public struct SubagentPersona: Codable, Hashable, Sendable, Identifiable {
   public var duty: String?
   /// Every new conversation starts with the handoff pack of the session's changes
   public var changes: Bool?
+  /// Round 1 carries the user's latest raw message from the parent session
+  public var userRequest: Bool?
 
   public init(id: String, name: String, agent: AgentId, model: String? = nil, effort: String? = nil, mode: RelayMode = .consult,
               when: String = "", enabled: Bool = true) {
@@ -603,7 +605,7 @@ public struct SubagentGroup: Codable, Hashable, Sendable, Identifiable {
 /// The settings the engine pushes (settings.ts SettingsView), as the subset the phone reads; a key missing from the
 /// push reads as DEFAULT_SETTINGS has it. Not mirrored: the desktop / IDE-only keys (sessionScope, sessionListPosition,
 /// font sizes and smoothing, diffMarkers, imageRendering, shareEditorSelection, agentCpuCap, agentPriority, proxy, openFilesWith, desktopLayout,
-/// panel*)
+/// panel*, sshLocalAgents, antigravityForkCache, keybindings)
 public struct SettingsView: Codable, Hashable, Sendable {
   /// `auto` or a Locale
   public var language: String
