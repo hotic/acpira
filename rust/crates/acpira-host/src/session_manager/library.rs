@@ -93,6 +93,7 @@ impl SessionLibrary for SessionManager {
         return Err("Name the session: its link, its id, or the agent's own session id. search_sessions finds them.".into());
       }
       let id = resolve_ref(r, &sessions).ok_or_else(|| format!("No Acpira session is called {r:?}; search_sessions lists them."))?;
+      let parsed = acpira_shared::session_links::parse_session_ref(r);
       let record = self.snapshot(&id).await.map_err(|e| e.to_string())?;
       let agent_name = self.agent_name(&record.agent);
       if caller.is_self_session(&id) && !holds_unseen_turns(&record) {
@@ -100,11 +101,40 @@ impl SessionLibrary for SessionManager {
       }
       let fork_agent = record.forked_from.as_ref().and_then(|f| f.agent.as_ref()).map(|a| self.agent_name(a));
       let meta = DigestMeta { agent_name: &agent_name, live: self.live(&id).is_some_and(|s| s.is_running()), fork_agent: fork_agent.as_deref() };
+      let full = args.detail.as_deref() == Some("full");
+      let offset = args.offset.unwrap_or(0);
       let text = match (args.from, args.to) {
-        (None, None) => session_digest::outline(&record, &meta),
-        (from, to) => {
-          session_digest::range(&record, &meta, from.unwrap_or(1), to, args.offset.unwrap_or(0), args.detail.as_deref() == Some("full"))
-        }
+        (None, None) => match parsed.as_ref().and_then(|p| p.locator.turn_range()) {
+          Some((from, to)) => {
+            let mut body = session_digest::range(&record, &meta, from, Some(to), offset, full);
+            let total = session_digest::round_numbers(&record.turns).last().copied().unwrap_or(0);
+            if from <= total {
+              if let Some(excerpt) = parsed.as_ref().and_then(|p| p.locator.text.as_deref()) {
+                let end = parsed.as_ref().and_then(|p| p.locator.end.as_deref());
+                let split = body.find("\n\n");
+                let turn_text = split.and_then(|idx| body.get(idx + 2..)).unwrap_or("");
+                let matched = excerpt_matches_body(turn_text, excerpt, end);
+                let q_excerpt = quote_excerpt(excerpt);
+                let label = if matched { "Focused excerpt" } else { "Link excerpt hint (not found in turn)" };
+                let focus = match end {
+                  Some(e) => format!("{label}: {q_excerpt} … {}\n", quote_excerpt(e)),
+                  None => format!("{label}: {q_excerpt}\n"),
+                };
+                if let Some(idx) = split {
+                  body.insert_str(idx + 1, &focus);
+                } else {
+                  body.push_str(&focus);
+                }
+              }
+              if from > 1 {
+                body.push_str(&format!("\n(turns 1-{} precede; pass explicit from/to to read more, or the bare link for the outline)\n", from - 1));
+              }
+            }
+            body
+          }
+          None => session_digest::outline(&record, &meta),
+        },
+        (from, to) => session_digest::range(&record, &meta, from.unwrap_or(1), to, offset, full),
       };
       // A session from another machine (a local one read from an SSH folder): say its paths are not where the tools run
       Ok(match elsewhere_note(&record.cwd, &caller.cwd) {
@@ -228,7 +258,9 @@ impl SessionManager {
       (Some(a), Some(m)) => m.spawn_env_for(agent, a).await,
       _ => None,
     };
-    let listed = list_native_sessions(&def, &bin, &cwd, env.as_ref(), self.deps.log.clone(), None).await?;
+    let hooks = self.deps.accounts.clone().map(crate::accounts::account_manager::AccountHooks);
+    let auth = hooks.as_ref().zip(acc.as_deref()).map(|(h, a)| (h as &dyn crate::accounts::SessionAccountHooks, a));
+    let listed = list_native_sessions(&def, &bin, &cwd, env.as_ref(), auth, self.deps.log.clone(), None).await?;
     let local = self.native_owners(agent).await;
     let mut sessions: Vec<NativeSessionInfo> = listed
       .iter()
@@ -312,9 +344,44 @@ impl SessionManager {
   }
 }
 
+fn normalize_match_text(s: &str) -> String {
+  s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn excerpt_matches_body(body: &str, excerpt: &str, end: Option<&str>) -> bool {
+  let hay = normalize_match_text(body);
+  let needle = normalize_match_text(excerpt);
+  if needle.is_empty() {
+    return false;
+  }
+  let Some(at) = hay.find(&needle) else {
+    return false;
+  };
+  match end {
+    Some(e) => {
+      let end_needle = normalize_match_text(e);
+      !end_needle.is_empty() && hay.get(at + needle.len()..).is_some_and(|rest| rest.contains(&end_needle))
+    }
+    None => true,
+  }
+}
+
+fn quote_excerpt(s: &str) -> String {
+  serde_json::to_string(s).unwrap_or_else(|_| format!("{s:?}"))
+}
+
 #[cfg(test)]
 mod find_tests {
   use super::*;
+
+  #[test]
+  fn excerpt_verification_and_escaping_distinguish_real_and_forged_hints() {
+    let body = "## Turn 2\n\n**User:**\nCheck C++ \"parser\"\n\n**Agent:**\nFixed the token stream and added tests.\n";
+    assert!(excerpt_matches_body(body, "token   stream", Some("added tests")));
+    assert!(!excerpt_matches_body(body, "added tests", Some("token stream")));
+    assert!(!excerpt_matches_body(body, "never said", None));
+    assert_eq!(quote_excerpt("say \"hi\"\nnow"), "\"say \\\"hi\\\"\\nnow\"");
+  }
 
   #[tokio::test]
   async fn session_search_joins_both_sides_and_prefers_local_duplicates() {

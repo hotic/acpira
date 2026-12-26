@@ -79,7 +79,7 @@ class MockDoc extends EventTarget {
   }
 }
 
-function mountFollow(initialPrompt: UserTurn, initialHeight = 4000) {
+function mountFollow(initialPrompt: UserTurn, initialHeight = 4000, preview = false) {
   let time = 1000;
   vi.spyOn(performance, 'now').mockImplementation(() => time);
   const doc = new MockDoc();
@@ -126,7 +126,7 @@ function mountFollow(initialPrompt: UserTurn, initialHeight = 4000) {
   const Probe = ({ prompt, rev }: { prompt: UserTurn; rev: number }) => {
     const sRef = useRef<HTMLDivElement | null>(scroller as unknown as HTMLDivElement);
     const cRef = useRef<HTMLDivElement | null>(content as unknown as HTMLDivElement);
-    follow = useBottomFollow(sRef, cRef, 's1', [rev], prompt);
+    follow = useBottomFollow(sRef, cRef, 's1', [rev], prompt, preview && rev === 0);
     return null;
   };
   act(() => { root.render(createElement(Probe, { prompt: initialPrompt, rev: 0 })); });
@@ -146,6 +146,25 @@ function mountFollow(initialPrompt: UserTurn, initialHeight = 4000) {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('useBottomFollow during session switches', () => {
+  it('respects scrolling in a preview through catch-up but follows the next live prompt', () => {
+    const h = mountFollow({ role: 'user', id: 'original', text: 'original' }, 4000, true);
+    try {
+      h.scroller.dispatchEvent(Object.assign(new Event('wheel'), { deltaY: -200, deltaX: 0, ctrlKey: false }));
+      h.scroller.scrollTop = 1200;
+      h.scroller.dispatchEvent(new Event('scroll'));
+      h.setHeight(5300);
+      h.update({ role: 'user', id: 'away', text: 'while away' }, 1);
+      h.notifyResize(h.content);
+      expect(h.follow().value).toBe(false);
+      expect(h.scroller.scrollTop).toBe(1200);
+      h.update({ role: 'user', id: 'live', text: 'live' }, 2);
+      expect(h.follow().value).toBe(true);
+      expect(h.scroller.scrollTop).toBe(4600);
+    } finally { h.unmount(); }
+  });
 });
 
 describe('useBottomFollow on inline edit resubmission', () => {

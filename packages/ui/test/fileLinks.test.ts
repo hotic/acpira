@@ -134,16 +134,34 @@ describe('file href encoding', () => {
 describe('session links in replies', () => {
   it('rewrite session anchors to the harden-safe hash and leave other schemes alone', () => {
     const a = (href: string) => ({ type: 'element', tagName: 'a', properties: { href }, children: [] });
-    const tree = { type: 'root', children: [a('acpira://session/s1'), a('cursor://hotic.acpira/session/s2?windowId=1'), a('vscode://other.ext/session/s3'), a('#acpira-session:s4')] };
+    const tree = {
+      type: 'root',
+      children: [
+        a('acpira://session/s1'),
+        a('cursor://hotic.acpira/session/s2?windowId=1'),
+        a('vscode://hotic.acpira/session/s2?turn=5&text=hello%20world'),
+        a('vscode://other.ext/session/s3'),
+        a('#acpira-session:s4'),
+      ],
+    };
     rewriteFileHrefs()(tree);
-    expect(tree.children.map(c => c.properties.href)).toEqual(['#acpira-session:s1', '#acpira-session:s2', 'vscode://other.ext/session/s3', '#acpira-session:s4']);
-    expect(decodeSessionHref('#acpira-session:s1')).toBe('s1');
+    expect(tree.children.map(c => c.properties.href)).toEqual([
+      '#acpira-session:s1',
+      '#acpira-session:s2',
+      '#acpira-session:s2?turn=5&t64=aGVsbG8gd29ybGQ',
+      'vscode://other.ext/session/s3',
+      '#acpira-session:s4',
+    ]);
+    expect(decodeSessionHref('#acpira-session:s1')).toEqual({ id: 's1' });
+    expect(decodeSessionHref('#acpira-session:s2?turn=5-7&text=foo%20bar')).toEqual({ id: 's2', turn: 5, to: 7, text: 'foo bar' });
+    expect(decodeSessionHref('#acpira-session:s2?turn=5&t64=aGVsbG8gd29ybGQ')).toEqual({ id: 's2', turn: 5, text: 'hello world' });
     expect(decodeSessionHref('#acpira-session:../x')).toBeUndefined();
   });
 
   it('find a session link in inline code, with the label of a wrapped Markdown link', () => {
     expect(parseCodeSessionLink('[Plan](acpira://session/p1)')).toEqual({ id: 'p1', label: 'Plan' });
-    expect(parseCodeSessionLink(' vscode://hotic.acpira/session/p2 ')).toEqual({ id: 'p2' });
+    expect(parseCodeSessionLink('[Turn 4](acpira://session/p1?turn=4)')).toEqual({ id: 'p1', turn: 4, label: 'Turn 4' });
+    expect(parseCodeSessionLink(' vscode://hotic.acpira/session/p2?turn=2&text=hi ')).toEqual({ id: 'p2', turn: 2, text: 'hi' });
     expect(parseCodeSessionLink('[a.ts](file:///repo/a.ts)')).toBeUndefined();
     expect(parseCodeSessionLink('p3')).toBeUndefined();
   });

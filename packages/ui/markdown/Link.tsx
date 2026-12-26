@@ -4,7 +4,7 @@ import type { ExtraProps } from 'streamdown';
 import { vscodeApi } from '../vscodeApi';
 import { cn } from '../ui/cn';
 import { InlineShortcutHint } from '../ui/ShortcutHint';
-import { sessionIdOfLink } from '@acpira/shared/sessionLinks';
+import { hasSessionLocator, parseSessionLink, sessionLink } from '@acpira/shared/sessionLinks';
 import { FileMenu } from './ImageMenu';
 import { isIncompleteLink } from './streamReferences';
 import { OpenSessionContext, OpenToolFileContext, decodeSessionHref, parseCodeSessionLink, parseFileLink, parseLinkTarget, parseWrappedLink, type FileLink } from './fileLinks';
@@ -53,7 +53,7 @@ export const Link = memo(function Link({ href, children, node: _node, ...rest }:
   const openFile = useContext(OpenToolFileContext);
   const openSession = useContext(OpenSessionContext);
   if (isIncompleteLink(href)) return <>{children}</>;
-  const session = href ? (decodeSessionHref(href) ?? sessionIdOfLink(href)) : undefined;
+  const session = href ? (decodeSessionHref(href) ?? parseSessionLink(href)) : undefined;
   const file = href && !session ? fileFromHref(href) : undefined;
   const anchor = (
     <a
@@ -62,7 +62,7 @@ export const Link = memo(function Link({ href, children, node: _node, ...rest }:
         e.preventDefault();
         if (!href) return;
         if (session) {
-          openSession?.(session);
+          openSession?.(session.id, session);
           return;
         }
         if (file) {
@@ -91,7 +91,7 @@ export const InlineCode = memo(function InlineCode({ children, className, node: 
   const text = textOf(children);
   // A session link in backticks (bare or a whole `[title](link)`) opens the session, showing the label when there is one
   const session = openSession ? parseCodeSessionLink(text) : undefined;
-  if (session) return <CodeLink className={className} title={session.label ? undefined : session.id} label={session.label ?? children} open={() => openSession!(session.id)} rest={rest} />;
+  if (session) return <CodeLink className={className} title={session.label ? undefined : hasSessionLocator(session) ? sessionLink(session.id, undefined, session) : session.id} label={session.label ?? children} open={() => openSession!(session.id, session)} rest={rest} />;
   // Some models wrap the whole `[label](file:///…)` link in backticks; show the label, open the target.
   const wrapped = openFile ? parseWrappedLink(text) : undefined;
   const file = wrapped?.file ?? (openFile ? parseFileLink(text) : undefined);

@@ -76,7 +76,7 @@ const READ_THROTTLE_MS = 64;
 // on every streaming chunk (which would otherwise keep a 120-160 Hz DisplayLink awake continuously).
 const SELF_PIN_GUARD_MS = 150;
 
-export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, content: RefObject<HTMLDivElement | null>, resetKey: unknown, changes: DependencyList, prompt?: UserTurn): FollowState {
+export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, content: RefObject<HTMLDivElement | null>, resetKey: unknown, changes: DependencyList, prompt?: UserTurn, catchingUp = false): FollowState {
   const pinned = useRef(true);
   const untouched = useRef(true);
   const holding = useRef(-Infinity);
@@ -540,12 +540,17 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
   // A new prompt (sent here, edited inline, or from another window) brings the reader back to the tail, even after
   // a scroll away or a click/keypress in the thread (a plugin card's Apply, or submitting HistoryEditor) released follow.
   const lastPrompt = useRef(prompt);
+  const preview = useRef(catchingUp);
   useLayoutEffect(() => {
     const previous = lastPrompt.current;
     lastPrompt.current = prompt;
-    if (!bringsToTail(previous, prompt)) return;
+    // A prompt restored with the catch-up predates any scroll made while reading the preview.
+    // Normal growth still follows the bottom if the reader never left it.
+    const restored = preview.current;
+    preview.current = catchingUp;
+    if (restored || !bringsToTail(previous, prompt)) return;
     jumpToTail.current?.();
-  }, [prompt]);
+  }, [prompt, catchingUp]);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !pinned.current || holdingDown.current || performance.now() - holding.current < FOLD_SETTLE_MS) return;

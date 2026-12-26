@@ -1,5 +1,5 @@
 import { Fragment, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { ImageIcon, MessageSquarePlus } from 'lucide-react';
+import { ImageIcon, Link2, MessageSquarePlus } from 'lucide-react';
 import type { Draft } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
 import { usePluginPieces } from '../pluginSlots';
@@ -56,8 +56,9 @@ function pickIn(root: HTMLElement | null): Picked | undefined {
 // page's selection, so the bar hands the selected text to the plugin's runtime method
 export type QuoteAction = Picked & { index?: number; button: string; divider: string; close: () => void };
 
-export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare, extra, floating }: {
+export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare, onCopyLink, extra, floating }: {
   root: RefObject<HTMLElement | null>; session?: string; onShare?: (range: Range) => void;
+  onCopyLink?: (range: Range, text: string) => void;
   floating?: boolean;
   extra?: (selection: QuoteAction) => React.ReactNode;
 }) {
@@ -226,6 +227,14 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare,
     close();
     onShare(selectedRange);
   };
+  const copyLink = () => {
+    if (!picked || !onCopyLink) return;
+    const selectedRange = picked.range.cloneRange();
+    const text = picked.text;
+    document.getSelection()?.removeAllRanges();
+    close();
+    onCopyLink(selectedRange, text);
+  };
   // The bar stays up, the button pulsing, until the plugin answers; then it goes with the selection, unless another
   // selection has taken the bar meanwhile
   const act = async (key: string, piece: (typeof actions)[number]) => {
@@ -277,12 +286,13 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare,
                   : <div className="flex items-center">
                       <button type="button"
                         data-part="quote-add"
+                        aria-label={t('quote.add')}
                         // Pressing the button must not collapse the selection it acts on
                         onMouseDown={e => e.preventDefault()}
                         onClick={add}
                         className={BAR_BUTTON}>
                         <MessageSquarePlus strokeWidth={1.5} />
-                        {t('quote.add')}
+                        {t('quote.addShort')}
                       </button>
                       {onShare && (
                         <>
@@ -297,7 +307,26 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare,
                           </button>
                         </>
                       )}
-                      {picked && extra?.({ ...picked, index: turnOf(picked.range), button: BAR_BUTTON, divider: BAR_RULE, close })}
+                      {onCopyLink && (
+                        <>
+                          <span className={BAR_RULE} aria-hidden />
+                          <button type="button"
+                            data-part="quote-link"
+                            title={t('turn.copyLink')}
+                            aria-label={t('turn.copyLink')}
+                            onMouseDown={e => e.preventDefault()}
+                            onClick={copyLink}
+                            className={BAR_BUTTON}>
+                            <Link2 strokeWidth={1.5} />
+                            {t('session.copy.link')}
+                          </button>
+                        </>
+                      )}
+                      {/* Only the toolbar tracks the clipped selection. Its ACP menu gets the same
+                          room as the fork menu, including space over the dock and floating chats. */}
+                      {picked && extra && <ShellLayerContext.Provider value={shellLayer}>
+                        {extra({ ...picked, index: turnOf(picked.range), button: BAR_BUTTON, divider: BAR_RULE, close })}
+                      </ShellLayerContext.Provider>}
                       {session && actions.map(p => {
                         const key = `${p.plugin}/${p.id}`;
                         return (

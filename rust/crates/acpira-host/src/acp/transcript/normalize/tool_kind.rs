@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use acpira_shared::session_links::{session_link, session_ref_id};
+use acpira_shared::session_links::{parse_session_ref, session_link};
 use acpira_shared::transcript::*;
 
 use crate::i18n::t;
@@ -417,10 +417,12 @@ pub(super) fn session_tool_target(key: &str, args: Option<&Map<String, Value>>) 
   let args = args?;
   let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
   let num = |k: &str| args.get(k).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())));
-  let session = text("session").map(|r| session_ref_id(r).map(|id| session_link(&id)).unwrap_or_else(|| r.to_owned()));
+  let raw_session = text("session");
+  let parsed = raw_session.and_then(parse_session_ref);
+  let session = raw_session.map(|r| parsed.as_ref().map(|p| session_link(&p.id)).unwrap_or_else(|| r.to_owned()));
   let rest = if key == READ_SESSION_VERB {
     match (num("from"), num("to")) {
-      (None, None) => None,
+      (None, None) => parsed.as_ref().and_then(|p| p.locator.turn_range()).map(|(a, b)| format!("{a}-{b}")),
       (from, to) => Some(format!("{}-{}", from.map(|n| n.to_string()).unwrap_or_default(), to.map(|n| n.to_string()).unwrap_or_default())),
     }
   } else {

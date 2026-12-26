@@ -1,8 +1,8 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { FileText, FileVideo, Folder, Image as ImageIcon, MessageSquareText, SquareDashedMousePointer, TextSelect, X } from 'lucide-react';
+import { CornerUpLeft, FileText, FileVideo, Folder, Image as ImageIcon, MessageSquareText, SquareDashedMousePointer, TextSelect, X } from 'lucide-react';
 import type { Attachment, Draft } from '@acpira/shared/transcript';
 import { attachmentLabel, imageMimeOf } from '@acpira/shared/attachments';
-import { sessionIdOfLink } from '@acpira/shared/sessionLinks';
+import { parseSessionLink, sessionIdOfLink, type SessionLocator } from '@acpira/shared/sessionLinks';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
@@ -102,7 +102,7 @@ function useTextPeek() {
 function openFor(a: Draft | Attachment, ctx: {
   blobUrl?: (blob: string) => string;
   openFile?: (path: string, line?: number) => void;
-  openSession?: (id: string) => void;
+  openSession?: (id: string, locator?: SessionLocator) => void;
   peek: { open: (name: string, text: string, comment?: string) => void; openBlob: (name: string, url: string, comment?: string) => void };
 }): (() => void) | undefined {
   if (a.kind === 'text') {
@@ -111,11 +111,11 @@ function openFor(a: Draft | Attachment, ctx: {
     const url = a.blob && ctx.blobUrl ? ctx.blobUrl(a.blob) : undefined;
     return url ? () => ctx.peek.openBlob(a.name, url, comment) : undefined;
   }
-  // A session dragged in from the list opens that session
-  const session = a.kind === 'file' ? sessionIdOfLink(a.uri) : undefined;
+  // A session dragged in from the list (or pasted as a turn/excerpt link) opens that session at its target
+  const session = a.kind === 'file' ? parseSessionLink(a.uri) : undefined;
   if (session) {
     const open = ctx.openSession;
-    return open && (() => open(session));
+    return open && (() => open(session.id, session));
   }
   // A folder link (a dropped folder) has nothing to open as a file
   if ((a.kind === 'file' || a.kind === 'selection') && ctx.openFile && !(a.kind === 'file' && isFolderUri(a.uri))) {
@@ -143,6 +143,7 @@ const isImage = (a: Named) => a.kind === 'image' || (a.kind === 'file' && !isFol
 const chipIcon = (a: Named) => (a.kind === 'selection' ? <TextSelect strokeWidth={1.5} />
   : a.kind === 'file' && isFolderUri(a.uri) ? <Folder strokeWidth={1.5} />
   : isSession(a) ? <MessageSquareText strokeWidth={1.5} />
+  : a.kind === 'text' && a.context?.sourceId === 'acpira.sideChat' ? <CornerUpLeft strokeWidth={1.5} />
   : a.kind === 'text' && a.context ? <SquareDashedMousePointer strokeWidth={1.5} /> : undefined);
 const chipTitle = (a: Named) => {
   if (a.kind === 'file') return 'data' in a && a.data ? a.name : a.uri;

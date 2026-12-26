@@ -15,7 +15,7 @@ use acpira_shared::slash_commands::{command_name, named_command};
 use acpira_shared::transcript::*;
 use acpira_shared::turn_settings::capture_turn_settings;
 
-use crate::acp::session::attachments::{PreparedPrompt, prepare_prompt, preview_attachment, prompt_caps_of};
+use crate::acp::session::attachments::{PreparedPrompt, prepare_with_preview, preview_attachment, prompt_caps_of};
 use crate::acp::session::compaction::{CompactionCompletion, is_compact_command};
 use crate::acp::session::edit::{Handoff, HistoryContext, fork_lineage_block, history_context, prompt_text_bytes};
 use crate::acp::session::{AcpSession, Core};
@@ -246,10 +246,11 @@ impl AcpSession {
       return;
     }
     // A plugin's rewrite reaches the agent; the bubble keeps what the user wrote
-    if let Some(rewritten) = context.plugins.text
+    let wire_text = context.plugins.text;
+    if let Some(rewritten) = &wire_text
       && let Some(block) = staging.prepared.blocks.iter_mut().find(|b| b.get("type").and_then(Value::as_str) == Some("text") && b.get("text").and_then(Value::as_str) == Some(text.as_str()))
     {
-      block["text"] = Value::String(rewritten);
+      block["text"] = Value::String(rewritten.clone());
     }
     staging.prepared.blocks.splice(0..0, context.lead);
     staging.prepared.blocks.extend(context.tail);
@@ -278,7 +279,7 @@ impl AcpSession {
     let mut droid_cut = false;
     let result = match &turn.proc {
       Some(p) if accepted.compacting && Self::droid_compact_launch(&self.core.lock()).is_some() => {
-        self.compact_droid(p, &turn, &text, &accepted).await
+        self.compact_droid(p, &turn, wire_text.as_deref().unwrap_or(&text), &accepted).await
       }
       Some(p) => {
         let mut params = self.prompt_params(turn.acp_id.as_deref(), blocks);
@@ -562,7 +563,17 @@ impl AcpSession {
       Some(s) => s.prepared,
       None => {
         let caps = self.caps(&self.core.lock());
-        prepare_prompt(&self.id, text, drafts, &self.deps.blobs, &self.file_reader(Some(drafts)).await, Some(caps)).await
+        let files = self.file_reader(Some(drafts)).await;
+        prepare_with_preview(&self.id, text, drafts, &self.deps.blobs, &files, Some(caps), |index, image| {
+          let mut c = self.core.lock();
+          if !c.phase.staging_aborted
+            && let Some(Turn::User(user)) = &mut c.phase.staging_prompt
+            && let Some(slot) = user.attachments.as_mut().and_then(|a| a.get_mut(index))
+          {
+            *slot = image.clone();
+            self.touch(&mut c);
+          }
+        }).await
       }
     };
     // A fork or rebound peer receives the retained transcript once, on its next prompt. A native fork skipped the

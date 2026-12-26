@@ -7,7 +7,7 @@ import type { BrowserLook, BrowserPage, ContextItem, EditorSelection, HostMsg } 
 import { sanitizeSetting } from '@acpira/shared/settings';
 import type { BrowserOpened, PlatformRequest } from '@acpira/shared/sidecar';
 import type { SessionView } from '@acpira/shared/transcript';
-import { sessionIdOfLink } from '@acpira/shared/sessionLinks';
+import { parseSessionLink, type SessionLocator } from '@acpira/shared/sessionLinks';
 import { FileVault } from './accounts/AccountStore';
 import { BrowserPanel, WebviewBridge, openTourPanel, pageFont } from './bridge';
 import { setHostLocale, t } from './i18n';
@@ -352,12 +352,20 @@ export async function activate(context: vscode.ExtensionContext) {
 
   // Bring a session up: the editor tab already showing it, else the sidebar. The page itself switches (showSession), so a
   // sidebar left on the settings page comes back to the chat; an unknown id gets the engine's record-load message there
-  const revealSession = (sessionId: string) => {
+  const revealSession = (sessionId: string, locator?: SessionLocator) => {
+    const target = {
+      type: 'showSession' as const,
+      id: sessionId,
+      ...(locator?.turn !== undefined ? { turn: locator.turn } : {}),
+      ...(locator?.to !== undefined ? { to: locator.to } : {}),
+      ...(locator?.text !== undefined ? { text: locator.text } : {}),
+      ...(locator?.end !== undefined ? { end: locator.end } : {}),
+    };
     const showing = [...bridges].find(b => b.sessionId === sessionId);
     const panel = showing && panels.get(showing);
-    if (panel) { panel.reveal(undefined, false); showing.postShell({ type: 'showSession', id: sessionId }); return; }
+    if (panel) { panel.reveal(undefined, false); showing.postShell(target); return; }
     void vscode.commands.executeCommand(`${VIEW_ID}.focus`);
-    withSidebar(b => b.postShell({ type: 'showSession', id: sessionId }));
+    withSidebar(b => b.postShell(target));
   };
 
   // open_browser's check from the user's machine runs in a chat page (they render there even in a remote window): the chat used
@@ -468,14 +476,17 @@ export async function activate(context: vscode.ExtensionContext) {
         broadcast({ type: 'editorCopy', selection: copied });
       },
     }, { providedPasteEditKinds: [], copyMimeTypes: ['application/vnd.acpira.copy'] }),
-    // Copied session links (`vscode://hotic.acpira/session/<id>`) open here. VS Code hands the URI to the frontmost window,
-    // which may not be the one (or the remote host) the link came from: a session this window's store lacks is said so
+    // Copied session links (`vscode://hotic.acpira/session/<id>?turn=5`) open here. VS Code hands the URI to the frontmost
+    // window, which may not be the one (or the remote host) the link came from: a session this window's store lacks is said so
     vscode.window.registerUriHandler({
       handleUri(uri) {
-        const id = sessionIdOfLink(`${uri.scheme}://${uri.authority}${uri.path}`);
-        if (!id) { log.warn(`unhandled URI: ${uri.path}`); return; }
-        const known = [...bridges].some(b => b.sessionId === id) || storedHere(sessionsDir, id);
-        if (known) revealSession(id);
+        // VS Code pre-decodes `uri.query`; generated links use Base64URL (`t64`/`e64`) which stays untouched, and
+        // escaping `#` prevents a decoded `#` in a hand-written `text=` query from being cut off as a fragment.
+        const query = uri.query ? `?${uri.query.replace(/#/g, '%23')}` : '';
+        const parsed = parseSessionLink(`${uri.scheme}://${uri.authority}${uri.path}${query}`);
+        if (!parsed) { log.warn(`unhandled URI: ${uri.path}`); return; }
+        const known = [...bridges].some(b => b.sessionId === parsed.id) || storedHere(sessionsDir, parsed.id);
+        if (known) revealSession(parsed.id, parsed);
         else void vscode.window.showWarningMessage(t('sessionLink.notHere'));
       },
     }),

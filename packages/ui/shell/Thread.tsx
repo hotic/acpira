@@ -5,6 +5,7 @@ import type { SubagentSummary } from '@acpira/shared/subagents';
 import { useAppearance } from '../appearance';
 import { useLocale } from '../i18n';
 import { cn } from '../ui/cn';
+import { SectionBoundary } from '../ui/SectionBoundary';
 import { useMergedRefs } from '../ui/mergeRefs';
 import { QuietEntranceContext } from '../ui/Row';
 import { FollowContext, useBottomFollow } from '../chat/useBottomFollow';
@@ -23,6 +24,7 @@ import { nodesByTurn, scopeSubagentsByTurn } from '../chat/subagents/subagentSta
 import { PromptActions } from '../plugins/MessageActions';
 import { useSessionOutline } from '../plugins/outline';
 import { useReportLink } from '../chat/reportLink';
+import { useLinkJump, type SessionLinkTarget } from '../chat/linkJump';
 import { StaticProseScrollContext } from '../markdown/Prose';
 import type { ShellProps } from './ShellProps';
 
@@ -50,8 +52,11 @@ interface ThreadProps extends Pick<ShellProps, 'earlier' | 'onLoadEarlier' | 'be
   onInspect?: (id: string) => void;
   onPermission: (blockId: string, optionId: string) => void;
   onFailureAction?: (action: FailureAction) => void;
-  // Offers "Set as goal" under the last typed prompt (absent: no goal can be set now)
-  // The button is expected once the starting agent reports its goal capability: keep its room meanwhile
+  // Floating transcripts navigate independently and never own the page's plugin outline.
+  focus?: number;
+  jump?: number;
+  linkTarget?: SessionLinkTarget;
+  viewActive?: boolean;
   searchBridge?: RefObject<ThreadSearchBridge | undefined>;
 }
 
@@ -284,8 +289,9 @@ export function watchEarlierScroll(el: HTMLElement, load: () => void, rewrapping
   return { reset, dispose: () => listeners.abort() };
 }
 
-// A short opening may fill itself. Finished steps can stay folded as more blocks land, so cap even fills adding no height.
-const OPENING_PARTS = 2;
+// A short opening fills itself until the viewport overflows. Finished steps can stay folded as more blocks land,
+// so cap even fills adding no height; local desktop IPC handles a few megabytes of folded chunks in milliseconds.
+export const OPENING_PARTS = 12;
 export class OpeningHistoryFill {
   remaining = OPENING_PARTS;
   private earlier: ThreadProps['earlier'];
@@ -331,12 +337,17 @@ function useEarlierReach(scroller: RefObject<HTMLDivElement | null>, headMounted
     }, rewrapping);
     return () => { watch.dispose(); watching.current = undefined; };
   }, [ready, scroller, rewrapping, session, onLoadEarlier, fill]);
-  useEffect(() => {
-    // The byte budget can leave just one short exchange even when the window starts on a turn boundary.
+  useLayoutEffect(() => {
+    // Fill immediately once the viewport has geometry so a short tail does not paint an empty gap for a frame.
     if (!ready || catchingUp || !session || !onLoadEarlier || !fill.remaining) return;
+    const el = scroller.current;
+    if (el && scrollerUsable(el)) {
+      fill.laidOut(el, () => onLoadEarlier(session));
+      return;
+    }
     const frame = requestAnimationFrame(() => {
-      const el = scroller.current;
-      if (el) fill.laidOut(el, () => onLoadEarlier(session));
+      const cur = scroller.current;
+      if (cur) fill.laidOut(cur, () => onLoadEarlier(session));
     });
     return () => cancelAnimationFrame(frame);
   }, [scroller, ready, catchingUp, session, earlier?.turns, earlier?.blocks, onLoadEarlier, fill]);
@@ -358,7 +369,9 @@ export const Thread = memo(function Thread(props: ThreadProps) {
     <div data-fade-host className="thread-fade relative z-0 flex min-h-0 min-w-0 flex-1 flex-col">
       <div data-thread tabIndex={-1} className="scroll-stable relative z-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
         <Fragment key={props.session}>
-          <ThreadContent key={props.replayKey} {...props} />
+          <SectionBoundary name="thread" resetKey={props.session} className="m-auto max-w-(--chat-w)">
+            <ThreadContent key={props.replayKey} {...props} />
+          </SectionBoundary>
         </Fragment>
       </div>
     </div>
@@ -389,7 +402,7 @@ function ThreadContent(props: ThreadProps) {
     lastPromptRef.current = next;
     return next?.turn;
   }, [turns, turnOffset, earlier]);
-  const follow = useBottomFollow(ref, body, replayKey, [turns, running], lastPrompt);
+  const follow = useBottomFollow(ref, body, replayKey, [turns, running], lastPrompt, catchingUp);
   // Exchanges out of sight skip style, layout and paint once laid out at their real size (chat/exchangeSkip.ts)
   const exchangeRef = useExchangeSkip(appearance, locale, fontSizes, follow.rewrap, follow.setStale);
   // Fade the lower edge while the reader is scrolled away from the bottom (thread-fade): text leaving the view above a
@@ -534,12 +547,13 @@ function ThreadContent(props: ThreadProps) {
     };
     return () => { beforePrepend.current = undefined; };
   }, [beforePrepend, session, earlier?.turns, earlier?.blocks, prepend, resetEarlierIntent, firstKey, recycled, reveal]);
-  const revealExchange = useCallback((k: number) => {
+  const revealExchange = useCallback((k: number, endK = k) => {
     showFrom(k);
     if (k < 0) return;
     const slots = slotsRef.current;
+    const hi = Math.min(slots.length - 1, Math.max(k, endK) + 1);
     const keys: number[] = [];
-    for (let i = Math.max(0, k - 1); i <= Math.min(slots.length - 1, k + 1); i++) {
+    for (let i = Math.max(0, k - 1); i <= hi; i++) {
       keys.push(slots[i]!.key);
     }
     if (keys.length) reveal(keys);
@@ -551,9 +565,41 @@ function ThreadContent(props: ThreadProps) {
       releaseFollow,
     };
   }
-  useSessionOutline(ref, session, turns, starts, turnOffset, running, { mount: turn => revealExchange(starts.indexOf(turn)), release: releaseFollow });
+  const { focus, jump } = props;
+  const focused = useRef<number>(undefined);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || focus === undefined || focused.current === focus) return;
+    if (jump !== undefined) {
+      const k = exchangeAt(starts, jump);
+      if (k < 0 || jump > lastTurn) return;
+      releaseFollow();
+      // The target can still be outside the opening slice or replaced by a recycled spacer.
+      if (k < window.start || recycled.has(starts[k]!)) {
+        revealExchange(k);
+        return;
+      }
+      el.querySelector<HTMLElement>(`[data-turn="${jump}"]`)?.scrollIntoView({ block: 'center' });
+    } else if (focused.current !== undefined) el.scrollTop = el.scrollHeight;
+    focused.current = focus;
+  }, [focus, jump, starts, lastTurn, window.start, recycled, revealExchange, releaseFollow]);
+  useSessionOutline(ref, session, turns, starts, turnOffset, running, { mount: turn => revealExchange(starts.indexOf(turn)), release: releaseFollow }, focus === undefined);
   // The context report's hover or pick lights its calls' rows here and dims the rest (chat/reportLink.ts)
   useReportLink(ref, body, { session, enabled: appearance.reportLink !== 'off', turns, turnOffset, starts, showFrom: revealExchange, release: releaseFollow });
+  useLinkJump(ref, body, {
+    session,
+    target: props.linkTarget,
+    active: props.viewActive,
+    turns,
+    earlier,
+    catchingUp,
+    starts,
+    windowStart: window.start,
+    recycled,
+    revealExchange,
+    releaseFollow,
+    onLoadEarlier: props.onLoadEarlier,
+  });
 
   const canFork = Boolean(useContext(TurnActionsContext)?.fork);
   const forkAfter = forkedFrom && forkedFrom.turnIndex <= lastTurn ? exchangeAt(starts, forkedFrom.turnIndex) : -1;
@@ -768,7 +814,7 @@ const ExchangeSection = memo(function ExchangeSection({ slot, lead, partialTurn,
 });
 
 function isCompacting(turn: Turn | undefined): turn is UserTurn {
-  return turn?.role === 'user' && /^\/compact(?:\s|$)/.test(turn.text.trim());
+  return turn?.role === 'user' && typeof turn.text === 'string' && /^\/compact(?:\s|$)/.test(turn.text.trim());
 }
 
 function joinsReply(turn: Turn | undefined): turn is UserTurn {
@@ -776,7 +822,7 @@ function joinsReply(turn: Turn | undefined): turn is UserTurn {
 }
 
 function clearsActions(turn: UserTurn): boolean {
-  return !turn.auto || !!turn.id?.startsWith('side:') || (turn.autoReason === 'subagents' && shownReports(turn.text).length > 0);
+  return !turn.auto || !!turn.id?.startsWith('side:') || (turn.autoReason === 'subagents' && typeof turn.text === 'string' && shownReports(turn.text).length > 0);
 }
 
 function hasActions(turn: AgentTurn, switchedAway: boolean, running: boolean, compacting: boolean, canFork: boolean): boolean {
@@ -787,8 +833,8 @@ function hasActions(turn: AgentTurn, switchedAway: boolean, running: boolean, co
 export function hasForkableTurn(turns: readonly Turn[], running: boolean): boolean {
   const activeTurn = running ? turns.length - 1 : -1;
   for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i]!;
-    if (turn.role !== 'agent') continue;
+    const turn = turns[i];
+    if (!turn || turn.role !== 'agent') continue;
     if (hasActions(turn, joinsReply(turns[i + 1]), i === activeTurn && !turn.stop, isCompacting(turns[i - 1]), true)) return true;
   }
   return false;
@@ -810,5 +856,5 @@ function endsWithTurnActions(slot: ExchangeSlot | undefined, activeTurn: number,
 // relay's handback row already shows the return)
 export function isContinue(turn: UserTurn): boolean {
   return turn.auto === true && (turn.autoReason === 'accountSwitch' || turn.autoReason === 'retry' || turn.autoReason === 'gate' || (turn.autoReason === 'goal' && turn.goalContinue === true)
-    || (turn.autoReason === 'subagents' && !turn.id?.startsWith('side:') && shownReports(turn.text).length === 0));
+    || (turn.autoReason === 'subagents' && !turn.id?.startsWith('side:') && typeof turn.text === 'string' && shownReports(turn.text).length === 0));
 }

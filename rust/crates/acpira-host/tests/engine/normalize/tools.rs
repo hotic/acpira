@@ -362,6 +362,16 @@ fn the_host_session_tools_name_what_they_read_in_every_adapter_naming() {
   apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "r1", "status": "completed", "kind": "execute",
     "content": [{ "type": "content", "content": { "type": "text", "text": "# Title" } }] }));
   expect_match(block(&s, 0, 0), json!({ "verbKey": "verb.readSession", "kind": "other", "target": "acpira://session/abc 3-5" }));
+  // A link carrying ?turn= fills the range when from/to are omitted, and explicit from/to still win
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "r3", "title": "read_session", "status": "pending",
+    "rawInput": { "session": "vscode://hotic.acpira/session/abc?turn=5&text=foo" } }));
+  expect_match(block(&s, 0, 4), json!({ "verbKey": "verb.readSession", "target": "acpira://session/abc 5-5" }));
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "r4", "title": "read_session", "status": "pending",
+    "rawInput": { "session": "acpira://session/abc?turn=5-7" } }));
+  expect_match(block(&s, 0, 5), json!({ "verbKey": "verb.readSession", "target": "acpira://session/abc 5-7" }));
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "r5", "title": "read_session", "status": "pending",
+    "rawInput": { "session": "acpira://session/abc?turn=5", "from": 1, "to": 3 } }));
+  expect_match(block(&s, 0, 6), json!({ "verbKey": "verb.readSession", "target": "acpira://session/abc 1-3" }));
 }
 
 // A historical edit continues on a fresh agent session, and the built-in agent numbers its calls per session: its

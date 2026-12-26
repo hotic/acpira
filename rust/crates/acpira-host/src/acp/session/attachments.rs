@@ -3,7 +3,7 @@
 use base64::Engine;
 use serde_json::{Value, json};
 
-use acpira_shared::session_links::{session_id_of_link, session_link};
+use acpira_shared::session_links::{parse_session_link, session_id_of_link, session_link_at};
 use acpira_shared::attachments::{MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, base64_bytes, ext_of_mime, ext_of_name, image_mime_of, sniff_image_mime};
 use acpira_shared::transcript::{Attachment, Draft, TextContext, line_range_label};
 
@@ -83,9 +83,30 @@ pub async fn prepare_prompt(
   files: &FileReader,
   caps: Option<PromptCaps>,
 ) -> PreparedPrompt {
+  prepare_with_preview(session_id, text, drafts, blobs, files, caps, |_, _| {}).await
+}
+
+/// As each image lands, the sender can already show it. A GIF's frame sheet, the next file or a workspace
+/// hook may still take a while. Index by draft, since a rejected attachment leaves no slot in the result.
+pub(super) async fn prepare_with_preview(
+  session_id: &str,
+  text: &str,
+  drafts: &[Draft],
+  blobs: &TranscriptStore,
+  files: &FileReader,
+  caps: Option<PromptCaps>,
+  preview: impl Fn(usize, &Attachment) + Send,
+) -> PreparedPrompt {
   let mut out =
     PreparedPrompt { blocks: if text.is_empty() { vec![] } else { vec![json!({ "type": "text", "text": text })] }, ..Default::default() };
   let no_images = caps.is_some_and(|c| !c.image && !c.images_regardless);
+  let image_attachment = move |index, mime: &str, name, saved: &Option<(String, String)>| {
+    let image = Attachment::Image { blob: saved.as_ref().map(|s| s.0.clone()), mime_type: mime.to_owned(), name };
+    if saved.is_some() {
+      preview(index, &image);
+    }
+    image
+  };
   // Quotes lead the prompt: the user's text usually refers to them ("why this?")
   let quotes: Vec<Value> = drafts
     .iter()
@@ -95,7 +116,7 @@ pub async fn prepare_prompt(
     })
     .collect();
   out.blocks.splice(0..0, quotes);
-  for d in drafts {
+  for (index, d) in drafts.iter().enumerate() {
     match d {
       Draft::Image { mime_type, data, name } => {
         let label = name.clone().unwrap_or_else(|| t("common.image"));
@@ -111,8 +132,8 @@ pub async fn prepare_prompt(
         // Sniff actual magic bytes so a JPEG pasted or named `.png` goes out with its true MIME type
         let mime = sniff_image_mime(&bytes).unwrap_or(mime_type.as_str());
         let saved = stage(&mut out, blobs, session_id, ext_of_mime(mime), &bytes, &label).await;
+        out.attachments.push(image_attachment(index, mime, name.clone(), &saved));
         push_image(&mut out, mime, bytes, Some(data), &label, saved.as_ref().map(|s| s.1.as_str())).await;
-        out.attachments.push(Attachment::Image { blob: saved.map(|s| s.0), mime_type: mime.to_owned(), name: name.clone() });
       }
       Draft::Text { name, text, context } => {
         if text.len() > MAX_TEXT_BYTES {
@@ -183,12 +204,18 @@ pub async fn prepare_prompt(
         out.blocks.push(json!({ "type": "resource_link", "uri": uri, "name": name }));
         out.attachments.push(Attachment::File { uri, name: name.clone() });
       }
-      // A session dragged in from the list: a marker and its canonical link, which the agent reads with Acpira's
-      // read_session (the MCP instructions say how). A resource_link with this scheme is not something every CLI reads
-      Draft::File { uri, name, .. } if let Some(id) = session_id_of_link(uri) => {
-        let link = session_link(&id);
-        let label = if name.is_empty() { id.clone() } else { name.clone() };
-        out.blocks.push(json!({ "type": "text", "text": format!("[Acpira session: {label}] {link}") }));
+      // A session dragged in from the list (or pasted as a link, optionally naming turns / an excerpt): a marker and its
+      // canonical link, which the agent reads on demand with Acpira's read_session. A resource_link with this scheme is
+      // not something every CLI reads
+      Draft::File { uri, name, .. } if let Some(parsed) = parse_session_link(uri) => {
+        let link = session_link_at(&parsed.id, &parsed.locator);
+        let label = if name.is_empty() { parsed.id.clone() } else { name.clone() };
+        let turn_note = match parsed.locator.turn_range() {
+          Some((a, b)) if a == b => format!(" (turn {a})"),
+          Some((a, b)) => format!(" (turns {a}-{b})"),
+          None => String::new(),
+        };
+        out.blocks.push(json!({ "type": "text", "text": format!("[Acpira session: {label}{turn_note}] {link}") }));
         out.attachments.push(Attachment::File { uri: link, name: name.clone() });
       }
       Draft::File { uri, name, .. } => {
@@ -198,8 +225,8 @@ pub async fn prepare_prompt(
             continue;
           }
           let saved = stage(&mut out, blobs, session_id, ext_of_mime(mime), &bytes, name).await;
+          out.attachments.push(image_attachment(index, mime, Some(name.clone()), &saved));
           push_image(&mut out, mime, bytes, None, name, saved.as_ref().map(|s| s.1.as_str())).await;
-          out.attachments.push(Attachment::Image { blob: saved.map(|s| s.0), mime_type: mime.to_owned(), name: Some(name.clone()) });
         } else {
           let link_name = if name.is_empty() { basename(uri) } else { name.clone() };
           out.blocks.push(json!({ "type": "resource_link", "uri": uri, "name": link_name }));
@@ -381,6 +408,18 @@ mod tests {
     let out = prepare_prompt("s", "look at this", &[draft], &blobs, &FileReader::Local, None).await;
     assert_eq!(out.blocks[1], json!({ "type": "text", "text": "[Acpira session: Plugin skins] acpira://session/abc-1" }));
     assert_eq!(out.attachments, vec![Attachment::File { uri: "acpira://session/abc-1".into(), name: "Plugin skins".into() }]);
+
+    let targeted = Draft::File { uri: "cursor://hotic.acpira/session/abc-1?turn=5&text=hello%20world".into(), name: "Plugin skins".into(), data: None };
+    assert!(!reads_files(std::slice::from_ref(&targeted)));
+    let out = prepare_prompt("s", "look at turn 5", &[targeted], &blobs, &FileReader::Local, None).await;
+    assert_eq!(
+      out.blocks[1],
+      json!({ "type": "text", "text": "[Acpira session: Plugin skins (turn 5)] acpira://session/abc-1?turn=5&t64=aGVsbG8gd29ybGQ" })
+    );
+    assert_eq!(
+      out.attachments,
+      vec![Attachment::File { uri: "acpira://session/abc-1?turn=5&t64=aGVsbG8gd29ybGQ".into(), name: "Plugin skins".into() }]
+    );
   }
 
   #[tokio::test]

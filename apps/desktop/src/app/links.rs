@@ -57,20 +57,51 @@ impl App {
 
   /// A notification or a session link: the window already showing it, else the focused one switches, else a new one
   pub fn show_session(self: &Arc<Self>, id: &str) {
+    self.show_session_at(id, &acpira_shared::session_links::SessionLocator::default());
+  }
+
+  /// Bring a session up, optionally scrolling to and highlighting a linked turn / excerpt
+  pub fn show_session_at(self: &Arc<Self>, id: &str, locator: &acpira_shared::session_links::SessionLocator) {
+    let show_msg = || {
+      let mut obj = serde_json::Map::new();
+      obj.insert("type".into(), json!("showSession"));
+      obj.insert("id".into(), json!(id));
+      let norm = locator.normalized();
+      if let Some(turn) = norm.turn {
+        obj.insert("turn".into(), json!(turn));
+      }
+      if let Some(to) = norm.to {
+        obj.insert("to".into(), json!(to));
+      }
+      if let Some(text) = norm.text {
+        obj.insert("text".into(), json!(text));
+      }
+      if let Some(end) = norm.end {
+        obj.insert("end".into(), json!(end));
+      }
+      serde_json::Value::Object(obj)
+    };
     if let Some(on) = self.windows().into_iter().find(|w| w.session_id().as_deref() == Some(id)) {
       on.reveal();
+      if !locator.is_empty() {
+        on.post(show_msg());
+      }
       return;
     }
     if let Some(w) = self.focused_window() {
       w.reveal();
-      w.post(json!({ "type": "showSession", "id": id }));
+      w.post(show_msg());
       return;
     }
-    self.open(Some(Initial::Session(id.to_owned())), self.place_of_last());
+    if let Some(w) = self.open(Some(Initial::Session(id.to_owned())), self.place_of_last())
+      && !locator.is_empty()
+    {
+      w.post(show_msg());
+    }
   }
 
-  /// Session links (acpira://session/<id>), from the launch arguments, a second launch or the system. A link names a
-  /// session this machine's store has (or a window shows), else the page says the link came from elsewhere
+  /// Session links (acpira://session/<id>[?turn=…]), from the launch arguments, a second launch or the system. A link
+  /// names a session this machine's store has (or a window shows), else the page says the link came from elsewhere
   pub fn take_link(self: &Arc<Self>, url: &str) {
     {
       let mut pending = self.pending_links.lock();
@@ -79,12 +110,13 @@ impl App {
         return;
       }
     }
-    let Some(id) = acpira_shared::session_links::session_id_of_link(url) else {
+    let Some(parsed) = acpira_shared::session_links::parse_session_link(url) else {
       // Any other acpira:// link (a plain notification's click on Windows, `acpira://open`) brings the app forward
       log(&format!("link without a session: {url}"));
       self.second_instance(vec![]);
       return;
     };
+    let id = &parsed.id;
     let sessions = self.client().sessions_dir().map(PathBuf::from).unwrap_or_else(|| self.paths.data_home.join("sessions"));
     // A store with sessions.db may keep a session in the database alone, with no record file to look for: the engine
     // answers for it when the session is shown, with the same not-here toast for a session it does not list
@@ -92,7 +124,7 @@ impl App {
       || sessions.join(format!("{id}.json")).exists()
       || sessions.join("sessions.db").exists();
     if known {
-      self.show_session(&id);
+      self.show_session_at(id, &parsed.locator);
       return;
     }
     let Some(w) = self.focused_window().or_else(|| self.open(Some(Initial::MostRecent), self.place_of_last())) else { return };

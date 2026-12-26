@@ -1,12 +1,12 @@
-import { Fragment, memo, useContext, useMemo, useState, type ReactNode } from 'react';
-import { ChartNoAxesColumn, Check, ChevronRight, Copy, CornerDownRight, GitBranch, ImageIcon } from 'lucide-react';
+import { Fragment, memo, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { ChartNoAxesColumn, Check, ChevronRight, Copy, CornerDownRight, GitBranch, ImageIcon, Link2 } from 'lucide-react';
 import type { AgentTurn, TurnSettings } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { Popover } from '../ui/Popover';
 import { OptionContent } from '../ui/Panel';
-import { useCopied } from '../ui/useCopied';
+import { useCopyAction, useCopied } from '../ui/useCopied';
 import { TurnActionsContext } from '../chrome/turnActions';
 import { AgentMark } from './AgentMark';
 import { elapsedDuration } from './folding';
@@ -26,6 +26,12 @@ export const TurnActions = memo(function TurnActions({ turn, turnIndex, settings
   const ctx = useContext(TurnActionsContext);
   const reply = useMemo(() => replyMarkdown(turn), [turn]);
   const copyState = useCopied(reply);
+  const copyLinkFn = ctx?.copyLink;
+  const writeLink = useCallback(() => {
+    const url = copyLinkFn?.(turnIndex);
+    return url ? navigator.clipboard.writeText(url) : Promise.reject(new Error('unavailable'));
+  }, [copyLinkFn, turnIndex]);
+  const linkState = useCopyAction(`${ctx?.sessionId ?? ''}:${turnIndex}`, writeLink);
   const [statsOpen, setStatsOpen] = useState(false);
   const [forkOpen, setForkOpen] = useState(false);
   // A plugin button's popover (plugins/MessageActions.tsx) keeps the row shown like the stats card does
@@ -34,14 +40,17 @@ export const TurnActions = memo(function TurnActions({ turn, turnIndex, settings
   // its stats even when nothing streamed (`hasTurnStats`)
   const stats = hasTurnStats(turn);
   const canShare = Boolean(ctx?.share && hasTurnContent(turn));
+  const canCopyLink = Boolean(copyLinkFn && (hasTurnContent(turn) || stats));
   const copyLabel = copyState.state === 'copied' ? t('code.copied') : copyState.state === 'failed' ? t('code.copyFailed') : t('turn.copy');
-  if (!stats && !ctx?.fork && !canShare) return null;
+  const linkLabel = linkState.state === 'copied' ? t('session.copied.link') : linkState.state === 'failed' ? t('code.copyFailed') : t('turn.copyLink');
+  if (!stats && !ctx?.fork && !canShare && !canCopyLink) return null;
   return (
     <div
       data-open={statsOpen || forkOpen || pluginOpen || undefined}
       data-turn-actions
       className="-mt-gap box-content flex h-ctl-sm items-center justify-end gap-0.5 py-1 opacity-0 transition-opacity duration-(--code-copy-duration) ease-out group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 [@media(hover:none)]:opacity-100 motion-reduce:transition-none data-[open]:opacity-100 data-[landing]:opacity-100"
     >
+      {ctx?.start?.(turn, turnIndex, reply)}
       {ctx && reply && <PluginActions session={ctx.sessionId} turn={turnIndex} text={reply} onOpenChange={setPluginOpen} />}
       {reply && (
         <>
@@ -49,6 +58,14 @@ export const TurnActions = memo(function TurnActions({ turn, turnIndex, settings
             {copyState.state === 'copied' ? <Check strokeWidth={1.5} /> : <Copy strokeWidth={1.5} />}
           </IconButton>
           <span className="sr-only" role="status">{copyState.state === 'idle' ? '' : copyLabel}</span>
+        </>
+      )}
+      {canCopyLink && (
+        <>
+          <IconButton size="sm" data-part="turn-link" title={linkLabel} aria-label={linkLabel} onClick={linkState.copy}>
+            {linkState.state === 'copied' ? <Check strokeWidth={1.5} /> : <Link2 strokeWidth={1.5} />}
+          </IconButton>
+          <span className="sr-only" role="status">{linkState.state === 'idle' ? '' : linkLabel}</span>
         </>
       )}
       {canShare && (

@@ -1,6 +1,6 @@
 import type { DragEvent } from 'react';
 import type { Draft } from '@acpira/shared/transcript';
-import { sessionIdOfLink, sessionLink } from '@acpira/shared/sessionLinks';
+import { parseSessionLink, sessionLink } from '@acpira/shared/sessionLinks';
 
 // What a drag begun on the page (a session row, a Files tree row) carries to the composer. The desktop app's WKWebView
 // lists "Files" in a page drag's types and may leave a custom format out of them, so the drag's drafts are kept here for
@@ -37,10 +37,10 @@ export function pastedSessions(text: string, titleOf: (id: string) => string | u
   if (!parts.length) return undefined;
   const drafts: Draft[] = [];
   for (const part of parts) {
-    const id = sessionIdOfLink(part);
-    const title = id ? titleOf(id) : undefined;
-    if (!id || !title) return undefined;
-    const uri = sessionLink(id);
+    const parsed = parseSessionLink(part);
+    const title = parsed ? titleOf(parsed.id) : undefined;
+    if (!parsed || !title) return undefined;
+    const uri = sessionLink(parsed.id, undefined, parsed);
     if (!drafts.some(d => d.kind === 'file' && d.uri === uri)) drafts.push({ kind: 'file', uri, name: title });
   }
   return drafts;
