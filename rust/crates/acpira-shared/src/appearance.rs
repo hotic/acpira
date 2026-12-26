@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 
 /// (axis key, allowed values in option order); the order is the digit order of the combo code
-pub const AXES: [(&str, &[&str]); 30] = [
+pub const AXES: [(&str, &[&str]); 31] = [
   ("density", &["cozy", "compact", "airy"]),
   ("radius", &["12", "8", "16"]),
   ("surface", &["hairline", "tonal", "stroke"]),
@@ -34,10 +34,11 @@ pub const AXES: [(&str, &[&str]); 30] = [
   ("stepIcons", &["on", "off"]),
   ("toolInput", &["off", "on"]),
   ("hideOfflineIcons", &["off", "on"]),
+  ("pauseMotionOnBlur", &["on", "off"]),
 ];
 
-/// Baseline combo code 201110200302100111000000000000 decoded
-const BASE: &str = "201110200302100111000000000000";
+/// Baseline combo code 2011102003021001110000000000000 decoded
+const BASE: &str = "2011102003021001110000000000000";
 
 pub type Appearance = Map<String, Value>;
 
@@ -84,5 +85,6 @@ mod tests {
     assert_eq!(a["stepIcons"], "on");
     assert_eq!(a["toolInput"], "off");
     assert_eq!(a["hideOfflineIcons"], "off");
+    assert_eq!(a["pauseMotionOnBlur"], "on");
   }
 }
