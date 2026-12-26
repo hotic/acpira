@@ -2,7 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { GitMark, ProjectChange, ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmMark, ScmRepo, ScmStatus } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
-import { ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Download, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, FolderTree, GitBranch, GitCommitHorizontal, Layers, List, ListTree, LoaderCircle, Minus, Pencil, Plus, RefreshCw, RotateCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
+import { ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Download, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, FolderTree, GitBranch, GitCommitHorizontal, Layers, List, ListTree, Minus, Pencil, Plus, RefreshCw, RotateCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
 import { getLocale, t, useLocale } from '../i18n';
 import { Button, CARET_TURN, IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
@@ -18,7 +18,8 @@ import { DiffStat } from '../chat/ToolCall';
 import { vscodeApi } from '../vscodeApi';
 import { lastRead, project, sameRead } from './api';
 import { commitClock, commitFullDate, commitSides, fetchForRefresh, graphOf, handoffToAgent, isDivergedError, isRepoDiverged, observeScmWidthTiers, readGraph, syncCountLabel, type GraphPage } from './scmHistory';
-import { CommitHistoryList } from './ScmGraph';
+import { CHANGE_END, CommitHistoryList, END_ALIGN } from './ScmGraph';
+import { ActionIcon, Counts, Spin, SyncIcon } from './ScmIndicators';
 import { DiscardDialog, DivergedDialog } from './ScmDialogs';
 import { TREE_ROW, stylesAt } from './FileTree';
 import { useNearBlocks } from './nearBlocks';
@@ -31,9 +32,6 @@ import { panel, usePanelValue, type CommitFileRef, type CommitReviewRef } from '
 // changes as a list or a tree), its graph folded at the foot. Every read and change is the engine's (scm.rs), asked per
 // session: the engine resolves the session's project folders and runs the user's own git there
 
-// The commit menu's square sets the centre line for trailing controls, counts, dots and letters down the tab.
-const CHANGE_END = 'flex w-ctl shrink-0 items-center justify-center';
-const END_ALIGN = 'mr-[calc((var(--ctl)-var(--ctl-sm))/2)]';
 // Every section of the tab shares the Files tab's outer keylines (--tree-lead / --tree-trail) so switching tabs never
 // shifts the column, while leaving room in the trailing gutter for the stable list scrollbar.
 const SIDES = 'pl-[var(--tree-lead,var(--spacing-gap))] pr-[max(var(--scrollbar-thin),var(--tree-trail,var(--spacing-gap)))]';
@@ -41,26 +39,8 @@ const SIDES = 'pl-[var(--tree-lead,var(--spacing-gap))] pr-[max(var(--scrollbar-
 const POLL_MS = 4000;
 // Minimum spin duration for manual refresh so fast local git status still gives clear feedback
 const REFRESH_MIN_MS = 500;
-// Brief completion tick after remote / branch actions so fast pushes visibly confirm
-const DONE_FLASH_MS = 900;
-
-// Wrapped in a span rather than spinning the SVG directly so Blink keeps the transform on the compositor;
-// size-full! overrides parent IconButton [&_svg]:size-icon rules so the rotating box and SVG share one centre
-const Spin = ({ className = 'size-icon', strokeWidth = 1.75 }: { className?: string; strokeWidth?: number }) => (
-  <span className={cn('inline-flex shrink-0 items-center justify-center animate-spin live-spin', className)}>
-    <LoaderCircle className="size-full!" strokeWidth={strokeWidth} />
-  </span>
-);
-// Mirrors VS Code's $(sync) / $(sync~spin): rotate the sync glyph in place instead of swapping to a loader ring
-const SyncIcon = ({ spinning, className = 'size-icon' }: { spinning?: boolean; className?: string }) => (
-  <span className={cn('inline-flex shrink-0 items-center justify-center', spinning && 'animate-spin live-spin', className)}><RefreshCw className="size-full!" strokeWidth={1.5} /></span>
-);
-
-const DoneTick = ({ className = 'size-icon' }: { className?: string }) => (
-  <span className={cn('fade-in inline-flex shrink-0 items-center justify-center text-ok', className)}>
-    <Check className="size-full!" strokeWidth={2} />
-  </span>
-);
+// Leave a full second to read the tick after its entrance. The return fade follows this hold.
+const DONE_FLASH_MS = 1250;
 
 // Empty state aligned directly on the tab's leading content line (used for inline status / loading / errors)
 const EmptyRow = ({ children }: { children: ReactNode }) => <div className="flex min-h-row items-center text-3 text-fg-3">{children}</div>;
@@ -239,14 +219,6 @@ function Group({ label, count, open, onToggle, actions, menuOpen, onContextMenu,
   );
 }
 
-// Commits to bring in and to send out, matching VS Code's typographic "1↓ 2↑" format (extension repository.ts)
-const Counts = ({ behind, ahead }: { behind: number; ahead: number }) => (
-  <span className="inline-flex items-center gap-1 tabular-nums">
-    {behind > 0 && <span title={t('scm.behind', { n: behind })}>{behind}↓</span>}
-    {ahead > 0 && <span title={t('scm.ahead', { n: ahead })}>{ahead}↑</span>}
-  </span>
-);
-
 type Act = (ask: ScmAsk, then?: ScmAsk) => Promise<boolean>;
 
 // The branch a repository is on, a word at its row's end: its list opens under it, typed letters filter it, and a name
@@ -276,7 +248,7 @@ function BranchPick({ sessionId, repo, act, busy, done, className }: { sessionId
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger render={
         <button type="button" title={t('scm.checkout')} className={cn(className, 'data-[popup-open]:bg-active data-[popup-open]:text-fg-1')}>
-          {busy ? <Spin /> : done ? <DoneTick /> : <GitBranch className="size-icon shrink-0" strokeWidth={1.5} />}<span className="truncate">{label}{repo.dirty ? '*' : ''}</span>
+          <ActionIcon icon={GitBranch} busy={busy} done={done} /><span className="truncate">{label}{repo.dirty ? '*' : ''}</span>
         </button>} />
       <Popover.Portal><Popover.Positioner width="md" align="end"><Popover.Popup aria-label={t('scm.checkout')}>
         <Command.Root<ScmBranch & { create?: boolean }> items={items} itemToStringValue={b => b.name} inputValue={query} onInputValueChange={setQuery}>
@@ -299,9 +271,9 @@ function BranchPick({ sessionId, repo, act, busy, done, className }: { sessionId
 
 // A repository's own menu, from its row's end: what moves commits, then where else to look at the folder. Always shown:
 // hidden until hover, the column under the pane's actions stands empty on every row but the picked one
-function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, narrowSpin }: {
+function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, canSync }: {
   repo: ScmRepo; act: Act; onPull: (r: ScmRepo) => void; onSync: (r: ScmRepo) => void;
-  terminal: boolean; busy: boolean; spinning?: boolean; done?: boolean; narrowSpin?: boolean;
+  terminal: boolean; busy: boolean; spinning: boolean; done: boolean; canSync: boolean;
 }) {
   const item = (Icon: typeof Check, label: string, run: () => void, trail?: number, lock = false) => (
     <DropdownMenu.Item disabled={lock && busy} onClick={run}><OptionContent icon={<Icon strokeWidth={1.5} />} trail={trail ? <span className="shrink-0 text-3 text-fg-3 tabular-nums">{trail}</span> : undefined}>{label}</OptionContent></DropdownMenu.Item>
@@ -311,15 +283,8 @@ function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, n
     <DropdownMenu.Root>
       <DropdownMenu.Trigger render={
         <IconButton size="sm" title={t('scm.more')} aria-label={t('scm.more')} className={cn('ml-0.5 shrink-0 data-[popup-open]:bg-active', END_ALIGN)}>
-          {spinning ? <SyncIcon spinning />
-            : done ? <DoneTick />
-            : narrowSpin ? (
-              <>
-                <span className="hidden group-data-[scm-narrow]/scm:inline-flex"><SyncIcon spinning /></span>
-                <Ellipsis strokeWidth={1.5} className="group-data-[scm-narrow]/scm:hidden" />
-              </>
-            )
-            : <Ellipsis strokeWidth={1.5} />}
+          {canSync && <Ellipsis strokeWidth={1.5} className="group-data-[scm-narrow]/scm:hidden" />}
+          <ActionIcon icon={Ellipsis} busy={spinning} done={done} className={canSync ? 'hidden group-data-[scm-narrow]/scm:inline-flex' : undefined} />
         </IconButton>
       } />
       <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="sm"><DropdownMenu.Popup aria-label={t('scm.more')}>
@@ -361,11 +326,11 @@ function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, 
           <BranchPick sessionId={sessionId} repo={repo} act={act} busy={here === 'checkout'} done={doneHere === 'checkout'} className={cn(WORD, 'shrink-[3] overflow-hidden group-data-[scm-xs]/scm:hidden')} />
           {canSync && (
             <button type="button" disabled={here !== undefined} title={t('scm.sync')} aria-label={t('scm.sync')} onClick={() => onSync(repo)} className={cn(WORD, 'shrink-0 group-data-[scm-narrow]/scm:hidden', syncing && 'text-fg-1')}>
-              {synced ? <DoneTick /> : <SyncIcon spinning={syncing} />}
-              {hasCounts && <Counts behind={repo.behind} ahead={repo.ahead} />}
+              <ActionIcon icon={RefreshCw} busy={syncing} done={synced} />
+              <Counts behind={repo.behind} ahead={repo.ahead} fold />
             </button>
           )}
-          <RepoMenu repo={repo} act={act} onPull={onPull} onSync={onSync} terminal={terminal} busy={here !== undefined} spinning={syncing && !canSync} done={synced && !canSync} narrowSpin={syncing && canSync} />
+          <RepoMenu repo={repo} act={act} onPull={onPull} onSync={onSync} terminal={terminal} busy={here !== undefined} spinning={syncing} done={synced} canSync={canSync} />
         </span>
       }>
       <span className="min-w-0 truncate">{repo.name}</span>
@@ -778,6 +743,13 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
     const op = then ? 'sync' : ask.op;
     const repo = 'repo' in ask ? ask.repo : undefined;
     const key = repo ?? '';
+    // A second action supersedes the previous confirmation, including when the new action fails.
+    const timers = doneTimers.current;
+    if (timers.has(key)) {
+      clearTimeout(timers.get(key));
+      timers.delete(key);
+      setDoneOps(m => withKey(m, key, undefined));
+    }
     setBusyOps(m => withKey(m, key, op));
     try {
       for (const one of then ? [ask, then] : [ask]) {
@@ -803,7 +775,6 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
       }
       if (repo && (op === 'pull' || op === 'push' || op === 'sync' || op === 'fetch' || op === 'checkout')) {
         setDoneOps(m => withKey(m, repo, op));
-        const timers = doneTimers.current;
         clearTimeout(timers.get(repo));
         timers.set(repo, setTimeout(() => { timers.delete(repo); setDoneOps(m => withKey(m, repo, undefined)); }, DONE_FLASH_MS));
       }
@@ -1090,7 +1061,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
                 </Button>
               ) : <>
                 <Button variant="primary" disabled={!canCommit} title={staged.length ? undefined : t('scm.commitAllHint')} onClick={() => void commit('commit')} className="min-w-0 flex-1 justify-center rounded-r-none">
-                  {committing ? <Spin /> : <Check strokeWidth={1.5} className="size-icon" />}{t('scm.commit')}
+                  <ActionIcon icon={Check} busy={committing} />{t('scm.commit')}
                 </Button>
                 <CommitMenu disabled={!canCommit} busy={busy} onPick={mode => void commit(mode)} onRemote={curRepo?.upstream ? op => {
                   if (op === 'sync') syncRepo(curRepo);
@@ -1135,10 +1106,10 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
             onCommit={h => panel.setScmGraphHeight(h)} onReset={() => panel.setScmGraphHeight(undefined)} />}
           actions={<>
             <IconButton size="sm" title={t('scm.pull')} aria-label={t('scm.pull')} disabled={busy} onClick={() => curRepo && pullRepo(curRepo)} className="text-fg-2">
-              {busyOp === 'pull' ? <SyncIcon spinning /> : doneOp === 'pull' ? <DoneTick /> : <ArrowDownToLine strokeWidth={1.5} />}
+              <ActionIcon icon={ArrowDownToLine} busy={busyOp === 'pull'} done={doneOp === 'pull'} />
             </IconButton>
             <IconButton size="sm" title={t('scm.push')} aria-label={t('scm.push')} disabled={busy} onClick={() => void act({ op: 'push', repo: cur.dir })} className={cn(END_ALIGN, 'text-fg-2')}>
-              {busyOp === 'push' ? <SyncIcon spinning /> : doneOp === 'push' ? <DoneTick /> : <ArrowUpFromLine strokeWidth={1.5} />}
+              <ActionIcon icon={ArrowUpFromLine} busy={busyOp === 'push'} done={doneOp === 'push'} />
             </IconButton>
           </>}>
           <div key={cur.dir} data-scm-graph role="tree" aria-label={t('scm.graph')}

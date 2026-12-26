@@ -26,8 +26,9 @@ const GRAPH_MID_Y = 12;
 // Chunk the commit list near the scroller viewport so off-screen rows and SVGs stay unmounted during sidebar drags.
 const COMMIT_BLOCK = 16;
 
-// Keep aligned with Scm.tsx CHANGE_END
-const CHANGE_END = 'flex w-ctl shrink-0 items-center justify-center';
+// The commit menu's square sets the centre line for trailing controls, counts, dots and letters down the tab.
+export const CHANGE_END = 'flex w-ctl shrink-0 items-center justify-center';
+export const END_ALIGN = 'mr-[calc((var(--ctl)-var(--ctl-sm))/2)]';
 // Stack resting time and hover commit-diff action in one cell so hovering never shifts refs or commit subjects.
 // Reveal on hover or keyboard focus-visible only (not focus-within, which stays lit after a click expands the row).
 const TAIL_STACK = "grid [grid-template-areas:'x'] items-center *:[grid-area:x]";
@@ -244,7 +245,7 @@ export const CommitHistoryList = memo(function CommitHistoryList({
           onClick={() => onToggleCommit(c)}
           onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onToggleCommit(c); } }}
           className={cn(
-            'tree-row group/commit flex min-h-row cursor-pointer select-none items-center gap-1.5 rounded-md pr-2 pl-0.5 outline-none focus-visible:ring-1 focus-visible:ring-focus hover:text-fg-1',
+            'tree-row group/commit flex min-h-row cursor-pointer select-none items-center gap-1.5 rounded-md pl-0.5 outline-none focus-visible:ring-1 focus-visible:ring-focus hover:text-fg-1',
             (expanded || commitReviewActive) && 'text-fg-1',
           )}>
           <GraphCell row={row} width={width} hollow={incoming || local} />
@@ -277,16 +278,16 @@ export const CommitHistoryList = memo(function CommitHistoryList({
             </span>
           )}
           <span className={cn(TAIL_STACK, 'shrink-0 justify-items-end')}>
-            <span style={timeStyle} className={cn('text-right font-mono text-3 text-fg-3 tabular-nums', TAIL_HIDE, 'group-data-[scm-compact]/scm:hidden', isLoading && 'opacity-0')}>
+            <span style={timeStyle} className={cn('mr-2 text-right font-mono text-3 text-fg-3 tabular-nums', TAIL_HIDE, 'group-data-[scm-compact]/scm:hidden', isLoading && 'opacity-0')}>
               {times[i]}
             </span>
             {isLoading && (
-              <span className="inline-flex size-icon shrink-0 items-center justify-center animate-spin live-spin text-fg-3">
+              <span className="mr-2 inline-flex size-icon shrink-0 items-center justify-center animate-spin live-spin text-fg-3">
                 <LoaderCircle className="size-full!" strokeWidth={1.5} />
               </span>
             )}
             {!isLoading && (
-              <span className={cn('flex shrink-0 items-center', TAIL_SHOW)} onClick={e => e.stopPropagation()}>
+              <span className={cn('flex shrink-0 items-center gap-0.5', END_ALIGN, TAIL_SHOW)} onClick={e => e.stopPropagation()}>
                 <CopyCommitHash hash={c.hash} />
                 {onOpenCommitReview && (
                   <IconButton size="sm" className="group-data-[scm-compact]/scm:hidden" title={t('scm.openCommitChanges')} aria-label={t('scm.openCommitChanges')}
