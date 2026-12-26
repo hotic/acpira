@@ -305,7 +305,7 @@ impl Platform for Win {
     snapshot
   }
 
-  fn remark(&self, app: &App, _rows: &[Row]) -> Option<&'static str> {
+  fn remark(&self, app: &App, _window: &Window<Elem>, _rows: &[Row]) -> Option<&'static str> {
     self.out_of_reach(app).then_some("! this app runs as administrator and the agent's own app does not: Windows lets it be read only in part and not driven at all")
   }
 

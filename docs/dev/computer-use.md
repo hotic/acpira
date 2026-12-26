@@ -4,14 +4,12 @@ An agent reads and operates the windows of other apps on the user's computer: `c
 
 ## Shape
 
-- `core.rs` is the driver every system shares. Everything below up to "Windows" is the macOS side.
-- The driver is the engine's own binary, a child process and never an app or bundle of its own: macOS attributes its Accessibility and Screen Recording use to the app that owns the engine, so the grants are that app's and the user sees one name in System Settings.
-- A process of its own, because the overlay needs AppKit's main thread and a hung target app must not hang the engine. One per engine; every session's calls queue for it.
-- The `computer` tool group's switch is the whole consent: no per-app question, every app may be driven once it is on. Its tools are not in `host_tools::ALL`: the built-in agent asks for `computer_act` like for any MCP tool.
-- Never driven, switch or not: the `NEVER` list in `computer.rs`, and the app the engine itself belongs to, since it shows Acpira's permission cards and settings and an agent clicking there would grant itself more. The driver refuses them from the `deny` list every request carries. An editor hosting the extension is not covered: the agent can reach Acpira's cards inside it.
-- A request that fails midway is never sent again: its steps may have run.
-
-- Transcript rows: the four tools are not shown as MCP calls. The target is the app, and an act's second line is the driver's `> ` line (`did_line` in `core.rs`), read back from the reply (`computer_did` in the engine's normalizer) so clicks name elements instead of refs; the webview parses the same format (`chat/computerTools.ts`). Changing it means changing all three.
+- `core.rs` is the shared driver. Everything below up to "Windows" is macOS.
+- The driver is a child process of the engine's own binary, never a separate bundle: macOS attributes Accessibility and Screen Recording to the owning app, so System Settings shows one name. A separate process gives the overlay AppKit's main thread and isolates hung target apps; one per engine, all sessions queued.
+- The `computer` tool group's switch is the whole consent (no per-app prompt). Its tools are not in `host_tools::ALL`: the built-in agent calls them over MCP.
+- Never driven: `NEVER` in `computer.rs` and the engine's own app (passed via each request's `deny` list, so an agent cannot click Acpira's permission cards). An editor hosting the extension is not covered.
+- Failed requests are never retried: earlier steps may have run.
+- Transcript rows: the target is the app, and line 2 of an act is `did_line` (`core.rs`), parsed by `computer_did` (normalizer) and `chat/computerTools.ts` (plus mobile shells). Changing it means changing all of them.
 
 ## Reading
 
@@ -19,7 +17,7 @@ An agent reads and operates the windows of other apps on the user's computer: `c
 - Refs are kept per app by element identity (`CFEqual`), so they survive re-reads and a diff can name what changed.
 - A locked session makes every app list itself as its only window: reads would loop, so the driver refuses while locked and the walk never visits an element twice.
 - Title bar buttons' children are skipped: AppKit rebuilds those glyphs without a notification when the key state changes, which showed up as elements coming and going.
-- Tables give `AXVisibleRows`; anything outside the window or its scroll areas is counted on its parent, not listed.
+- Tables and outlines give `AXVisibleRows` + `AXHeader` (never `AXColumn`, which re-walks every off-screen cell), browsers `AXVisibleColumns`, and lists `AXVisibleChildren`; `AXChildren` is sliced rather than copied whole so virtualized panels (`openAndSavePanelService`) do not materialize thousands of views. `AXSheet` and `AXPopover` float outside the parent window's clip rect and are visited ahead of `AXWebArea`.
 - App names follow the system's language (Finder is "访达"), so an app is also found by its bundle's file name.
 - Chromium and Electron build their web tree only for a client that asks: `AXManualAccessibility` (Electron), else `AXEnhancedUserInterface`, which Chrome answers with an error and obeys. The page then appears all at once a second or two later, under one `AXWebArea`: the first read waits for that row.
 - No page ever appears for a Chromium window that is fully covered (Chromium stops drawing it), nor for some Electron apps at all (Discord). Pictures still work; a background browser click by position now needs a live AX hit in the intended page.
@@ -32,6 +30,7 @@ An agent reads and operates the windows of other apps on the user's computer: `c
 - Waiting is by `AXObserver` notifications going quiet, not by sleeping.
 - AppKit takes posted keys in the background as it is, in its key window. Keys for another window of the app, any keys for Chromium, and commands need the app to believe it is active (below). Keys never go to the user's front app when the target is another of its windows.
 - A background app reports the menu items that act on its key window (Undo, Select All) as disabled, and a command shortcut reaches the menus only of the front app. So: a shortcut presses its menu item, and a disabled or missing item is tried again while the app believes it is active.
+- An attached `AXSheet` becomes the app's `AXFocusedWindow` with its own WindowServer id while its `AXWindow` attribute still names the parent window (`AXTopLevelUIElement` names the sheet). While a modal sheet or `AXModal` dialog owns a window, host menu equivalents (such as `⌘⇧G` for Find Previous) are skipped so panel shortcuts are not hijacked.
 - Chromium gives a menu command chosen with no key window to its app delegate, which brings the browser window used last to the front and acts there (`ActivateBrowser` in its `app_controller_mac` source: New Tab, Open Location, History, Downloads and more). Its commands, by shortcut or by menu path, are pressed only while it believes it is active with the target window key.
 - Chrome 158 on macOS 27.2: New Tab requests `kShowWindow`, including the tab strip button. A localized title cannot distinguish a browser control from a page button: use its live `AXWebArea` ancestry. Restoring the front app does not undo z-order.
 - Menu titles follow the system's language; an unknown one is answered with what that menu offers.
@@ -49,10 +48,9 @@ All in `private.rs`, resolved at run time. Facts verified on macOS 26 and 27 by 
 
 ## Overlay
 
-- `NSWindowAbove` relative to the target neither tracks its bounds nor survives a raise. Follow the visible id in WindowServer; let the canvas margin extend under the menu bar (`constrainFrameRect:toScreen:`), or AppKit shifts the frame down on order-in.
-- The pointer is one bitmap from `paint.rs` on every system (macOS shows it as a layer's contents), so its look changes in one place. A test binary that makes a Core Graphics bitmap context stalls for minutes: the main bundle lookup lists `target/debug/deps`.
-- In one `act`, every step that lands somewhere except the last is shown by a clone flying in from outside the window; the agent's own pointer takes the last. `core.rs` marks the steps, `motion.rs` holds the curve and timing both systems draw with, so macOS and Windows move alike.
-- objc2 cannot send `functionWithControlPoints::::` (unnamed selector parts), so macOS moves are keyframe animations sampled from `motion.rs` rather than a timing function.
+- `NSWindowAbove` neither tracks target bounds nor survives a raise: follow the visible WindowServer id and let the canvas margin extend under the menu bar (`constrainFrameRect:toScreen:`), or AppKit shifts the frame down on order-in.
+- One pointer bitmap from `paint.rs` on every system. A test binary creating a Core Graphics bitmap context stalls for minutes (main bundle lookup scans `target/debug/deps`).
+- In multi-step `act` batches, clones fly in for every placed step except the last, which the agent's pointer takes (`core.rs`, `motion.rs`); macOS samples `motion.rs` into keyframe animations because objc2 cannot send unnamed selector parts (`functionWithControlPoints::::`).
 
 ## Windows
 

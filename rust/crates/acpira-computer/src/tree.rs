@@ -100,6 +100,8 @@ pub struct Node<E> {
   pub floats: bool,
   /// In reading order.
   pub children: Vec<E>,
+  /// Children deliberately not fetched because a non-virtualized container exceeded its per-read slice cap.
+  pub unread: usize,
   /// Children the element itself reports as not on screen (a table's other rows), which are not in `children`.
   pub off_screen: usize,
 }
@@ -122,6 +124,7 @@ impl<E> Node<E> {
       clips: false,
       floats: false,
       children: Vec::new(),
+      unread: 0,
       off_screen: 0,
     }
   }
@@ -163,6 +166,11 @@ impl<E: Clone + Eq + Hash> Refs<E> {
 
   pub fn elem(&self, reference: &str) -> Option<&E> {
     self.by_ref.get(reference)
+  }
+
+  #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "only macOS modal notes look up refs by element"))]
+  pub fn reference(&self, elem: &E) -> Option<&str> {
+    self.by_elem.get(elem).map(String::as_str)
   }
 }
 
@@ -221,7 +229,8 @@ pub fn read<E: Clone + Eq + Hash>(reader: &mut impl Reader<E>, root: &E, refs: &
     }
 
     let value = node.value.as_deref().map(clip_text);
-    let listed = !(node.plain && node.title.is_none() && value.as_deref().is_none_or(str::is_empty));
+    // Keep otherwise-plain containers when they carry unread or off-screen counts so callers get a ref for `focus`.
+    let listed = !(node.plain && node.title.is_none() && value.as_deref().is_none_or(str::is_empty) && node.unread == 0 && node.off_screen == 0);
     let mut own = parent;
     let mut child_depth = depth;
     if listed {
@@ -257,7 +266,7 @@ pub fn read<E: Clone + Eq + Hash>(reader: &mut impl Reader<E>, root: &E, refs: &
       own = Some(rows.len() - 1);
       child_depth = depth + 1;
     }
-    note(&mut left_out, own, 0, node.off_screen);
+    note(&mut left_out, own, node.unread, node.off_screen);
     let child_clip = match (node.clips, node.frame) {
       (true, Some(frame)) => clip.intersect(&frame),
       _ => clip,
@@ -295,8 +304,17 @@ pub fn outline(snapshot: &Snapshot) -> String {
   out
 }
 
-/// What changed between two reads, one line per change. Empty when nothing did.
+/// What changed between two complete reads, one line per change. Empty when nothing did.
 pub fn diff(before: &[Row], after: &[Row]) -> String {
+  diff_with(before, after, true)
+}
+
+/// Added and changed rows when `after` stopped early at a budget cut: omits removals that the cut left unverified.
+pub fn diff_partial(before: &[Row], after: &[Row]) -> String {
+  diff_with(before, after, false)
+}
+
+fn diff_with(before: &[Row], after: &[Row], include_removed: bool) -> String {
   let old: HashMap<&str, &Row> = before.iter().map(|row| (row.reference.as_str(), row)).collect();
   let new: HashSet<&str> = after.iter().map(|row| row.reference.as_str()).collect();
   let mut out = String::new();
@@ -311,9 +329,11 @@ pub fn diff(before: &[Row], after: &[Row]) -> String {
       _ => {}
     }
   }
-  for row in before {
-    if !new.contains(row.reference.as_str()) {
-      let _ = writeln!(out, "- {} {}", row.reference, row.text);
+  if include_removed {
+    for row in before {
+      if !new.contains(row.reference.as_str()) {
+        let _ = writeln!(out, "- {} {}", row.reference, row.text);
+      }
     }
   }
   out
@@ -332,6 +352,7 @@ mod tests {
     let before = [row("e1", 0, "window \"A\""), row("b1", 1, "button \"Save\""), row("e2", 1, "statictext = \"1\"")];
     let after = [row("e1", 0, "window \"A\""), row("e2", 1, "statictext = \"2\""), row("e3", 1, "sheet")];
     assert_eq!(diff(&before, &after), "~ e2 statictext = \"1\" → statictext = \"2\"\n+   e3 sheet\n- b1 button \"Save\"\n");
+    assert_eq!(diff_partial(&before, &after), "~ e2 statictext = \"1\" → statictext = \"2\"\n+   e3 sheet\n");
     assert_eq!(diff(&before, &before), "");
   }
 
@@ -392,5 +413,38 @@ mod tests {
     // Everything still waiting when the budget runs out is counted on the row the walk stopped under.
     let cut = read(&mut fake, &1, &mut refs, Budget { rows: 2, ..Budget::default() });
     assert_eq!(outline(&cut), "e1 window \"Main\"\n  e2 scroll (+4 not read)\n! the window has more than 2 rows; read one part with focus\n");
+  }
+
+  #[test]
+  fn plain_containers_with_unread_or_offscreen_children_keep_a_focusable_ref() {
+    struct Sliced;
+    impl Reader<u32> for Sliced {
+      fn node(&mut self, elem: &u32) -> Option<Node<u32>> {
+        match elem {
+          1 => {
+            let mut root = Node::new("window", "window".into(), 'e');
+            root.title = Some("Open".into());
+            root.children = vec![2];
+            Some(root)
+          }
+          2 => {
+            let mut group = Node::new("group", "group".into(), 'e');
+            group.plain = true;
+            group.children = vec![3];
+            group.unread = 1800;
+            group.off_screen = 200;
+            Some(group)
+          }
+          3 => {
+            let mut item = Node::new("button", "button".into(), 'b');
+            item.title = Some("a.dmg".into());
+            Some(item)
+          }
+          _ => None,
+        }
+      }
+    }
+    let snapshot = read(&mut Sliced, &1, &mut Refs::default(), Budget::default());
+    assert_eq!(outline(&snapshot), "e1 window \"Open\"\n  e2 group (+1800 not read) (+200 off screen)\n    b1 button \"a.dmg\"\n");
   }
 }

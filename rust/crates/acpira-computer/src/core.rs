@@ -23,6 +23,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const MAX_ROWS: usize = 1500;
+/// Maximum historical rows kept for partial diffs across truncated reads.
+const MAX_BASELINE_ROWS: usize = MAX_ROWS * 2;
 
 #[derive(Clone)]
 pub struct Window<E> {
@@ -109,7 +111,11 @@ pub trait Platform {
   /// `root` (a window or an element of one) as rows.
   fn read(&mut self, app: &App, root: &Self::Elem, refs: &mut Refs<Self::Elem>, budget: Budget) -> Snapshot;
   /// A line to add under a window's outline, about what the outline cannot show.
-  fn remark(&self, _app: &App, _rows: &[Row]) -> Option<&'static str> {
+  fn remark(&self, _app: &App, _window: &Window<Self::Elem>, _rows: &[Row]) -> Option<&'static str> {
+    None
+  }
+  /// Extra context for the selected target (such as an active modal sheet or blocking dialog), using the latest refs.
+  fn note(&mut self, _target: &Target<Self::Elem>, _refs: Option<&Refs<Self::Elem>>, _rows: Option<&[Row]>) -> Option<String> {
     None
   }
   /// What an app without a window still offers, as text.
@@ -141,8 +147,10 @@ type Failure = String;
 
 #[derive(Default)]
 struct Seen {
-  /// The rows last sent to the caller.
+  /// The rows actually observed in the latest read (exposed via `Scene.rows` for hit checks and labels).
   rows: Option<Vec<Row>>,
+  /// Historical rows retained only for incremental diffs across budget-truncated reads.
+  baseline: Option<Vec<Row>>,
   /// Pixels per point of the last picture sent. 0 before any picture.
   scale: f64,
 }
@@ -283,8 +291,15 @@ impl<P: Platform> Driver<P> {
     text
   }
 
-  fn note_over(&mut self, app: &App, text: &mut String) {
-    if let Some(line) = self.platform.over(app) {
+  fn note_target(&mut self, target: &Target<P::Elem>, text: &mut String) {
+    let current = scene(&self.known, target);
+    if let Some(line) = self.platform.note(target, current.refs, current.rows) {
+      text.push_str(&line);
+      if !line.ends_with('\n') {
+        text.push('\n');
+      }
+    }
+    if let Some(line) = self.platform.over(&target.app) {
       text.push_str(&line);
       text.push('\n');
     }
@@ -303,15 +318,7 @@ impl<P: Platform> Driver<P> {
     let Some(known) = self.known.get_mut(&app.pid) else { return String::new() };
     let snapshot = self.platform.read(app, &window.elem, &mut known.refs, budget);
     let seen = known.windows.entry(window.key).or_default();
-    let text = match &seen.rows {
-      Some(previous) if !full => {
-        let changes = tree::diff(previous, &snapshot.rows);
-        if changes.is_empty() { "(no change)\n".to_string() } else { changes }
-      }
-      _ => tree::outline(&snapshot),
-    };
-    seen.rows = Some(snapshot.rows);
-    text
+    record_snapshot(seen, snapshot, full)
   }
 
   fn observe(&mut self, request: &Json) -> Result<Json, Failure> {
@@ -329,7 +336,7 @@ impl<P: Platform> Driver<P> {
     } else if let Some(window) = target.window() {
       let full = request["full"].as_bool().unwrap_or(false);
       text.push_str(&self.report(&target.app, window, budget, full));
-      if let Some(remark) = scene(&self.known, &target).rows.and_then(|rows| self.platform.remark(&target.app, rows)) {
+      if let Some(remark) = scene(&self.known, &target).rows.and_then(|rows| self.platform.remark(&target.app, window, rows)) {
         text.push_str(remark);
         text.push('\n');
       }
@@ -337,7 +344,7 @@ impl<P: Platform> Driver<P> {
       text.push_str(&format!("{} has no window{}.\n", target.app.name, P::ELSEWHERE));
       text.push_str(&self.platform.windowless(&target.app));
     }
-    self.note_over(&target.app, &mut text);
+    self.note_target(&target, &mut text);
     Ok(json!({"ok": true, "text": text, "ms": {"read": ms(started.elapsed())}}))
   }
 
@@ -429,7 +436,7 @@ impl<P: Platform> Driver<P> {
     } else if before.is_none() && target.window().is_none() {
       text.push_str(&format!("(the app still has no window{})\n", P::ELSEWHERE));
     }
-    self.note_over(&target.app, &mut text);
+    self.note_target(&target, &mut text);
     let reading = at.elapsed();
     let image = if request["screenshot"] == true {
       match self.capture(&target, &mut text) {
@@ -485,6 +492,46 @@ impl<P: Platform> Driver<P> {
       None => Err("unknown op: use apps, observe, act or see".into()),
     }
   }
+}
+
+/// Formats a window snapshot against `seen` without turning budget-truncated reads into bogus element removals or
+/// polluting `seen.rows` (`Scene.rows`) with stale unvisited controls.
+fn record_snapshot(seen: &mut Seen, snapshot: Snapshot, full: bool) -> String {
+  let text = match (&mut seen.baseline, full, &snapshot.cut) {
+    (Some(baseline), false, Some(cut)) => {
+      let mut text = tree::diff_partial(baseline, &snapshot.rows);
+      if text.is_empty() {
+        text.push_str("(no change in the rows read)\n");
+      }
+      text.push_str(&format!("! {cut}; read one part with focus\n"));
+      let mut index_by_ref: HashMap<String, usize> = baseline
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.reference.clone(), index))
+        .collect();
+      for row in &snapshot.rows {
+        if let Some(&index) = index_by_ref.get(&row.reference) {
+          baseline[index] = row.clone();
+        } else if baseline.len() < MAX_BASELINE_ROWS {
+          index_by_ref.insert(row.reference.clone(), baseline.len());
+          baseline.push(row.clone());
+        }
+      }
+      text
+    }
+    (Some(baseline), false, None) => {
+      let changes = tree::diff(baseline, &snapshot.rows);
+      *baseline = snapshot.rows.clone();
+      if changes.is_empty() { "(no change)\n".to_string() } else { changes }
+    }
+    _ => {
+      let text = tree::outline(&snapshot);
+      seen.baseline = Some(snapshot.rows.clone());
+      text
+    }
+  };
+  seen.rows = Some(snapshot.rows);
+  text
 }
 
 /// Whether the caller's never-list names the app, by its system id or by its path.
@@ -644,5 +691,23 @@ mod tests {
     assert!(ask(json!({"app": "Tool", "deny": ["Tool"]})).is_ok());
     assert!(ask(json!({"pid": 7, "deny": [""]})).is_ok());
     assert!(ask(json!({})).is_err());
+  }
+
+  #[test]
+  fn truncated_follow_up_reads_preserve_the_cut_warning_and_skip_false_removals() {
+    let row = |reference: &str, text: &str| Row { reference: reference.into(), depth: 0, text: text.into(), frame: Rect::default(), role: String::new() };
+    let mut seen = Seen::default();
+    let initial = Snapshot { rows: vec![row("e1", "window \"Open\""), row("t1", "textfield = \"\""), row("b1", "button \"Open\"")], cut: None };
+    assert!(record_snapshot(&mut seen, initial, false).contains("b1 button \"Open\""));
+
+    let cut = Snapshot { rows: vec![row("e1", "window \"Open\""), row("t1", "textfield = \"a\"")], cut: Some("the app answered slowly: stopped after 1200 ms".into()) };
+    let report = record_snapshot(&mut seen, cut, false);
+    assert!(report.contains("~ t1 textfield = \"\" → textfield = \"a\""), "{report}");
+    assert!(report.contains("! the app answered slowly: stopped after 1200 ms; read one part with focus"), "{report}");
+    assert!(!report.contains("- b1"), "truncated tail must not look deleted: {report}");
+    assert_eq!(seen.rows.as_ref().map(Vec::len), Some(2), "live Scene.rows must hold only what the truncated read actually saw");
+
+    let recovered = Snapshot { rows: vec![row("e1", "window \"Open\""), row("t1", "textfield = \"a\""), row("b1", "button \"Open\"")], cut: None };
+    assert_eq!(record_snapshot(&mut seen, recovered, false), "(no change)\n");
   }
 }

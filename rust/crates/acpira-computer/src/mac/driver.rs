@@ -6,6 +6,7 @@
 use super::ax::{self, Attrs, Elem, Value};
 use super::input;
 use super::menu::{self, Menus};
+use super::modal::{self, ModalInspector, ModalSurface};
 use super::private::{self, SyntheticFocus};
 use super::settle::Watch;
 use super::tree::Ax;
@@ -40,6 +41,9 @@ const KEY_PROOF: Duration = Duration::from_millis(250);
 const LIST_TIMEOUT: f32 = 0.3;
 /// How long the system may take to put the user's app back in front.
 const HAND_BACK: Duration = Duration::from_millis(400);
+
+/// How long `cmd+shift+g` in a modal file panel may take to open its path input field.
+const MODAL_PROMPT_WAIT: Duration = Duration::from_millis(350);
 
 struct Names {
   windows: CFString,
@@ -81,6 +85,7 @@ pub struct Mac {
   frame_attributes: Attrs,
   names: Names,
   menus: Menus,
+  modal: ModalInspector,
   apps: HashMap<i32, AppState>,
   /// The app in front when the step under way began, when that is not the target: who gets the front back.
   user_front: Option<(i32, [u32; 6])>,
@@ -96,6 +101,11 @@ fn check_front(app: &App, front: Option<i32>) -> Result<(), String> {
 
 fn background_browser(app: &App) -> bool {
   !app.frontmost && (safari::is_safari(app) || apps::is_chromium_browser(app))
+}
+
+fn is_go_to_folder(combo: &input::Combo) -> bool {
+  (combo.flags & !input::FUNCTION) == (input::CMD | input::SHIFT)
+    && (combo.character.is_some_and(|c| c.eq_ignore_ascii_case(&'g')) || combo.code == 0x05)
 }
 
 impl Mac {
@@ -120,6 +130,7 @@ impl Mac {
         enhanced_interface: name("AXEnhancedUserInterface"),
       },
       menus: Menus::new(),
+      modal: ModalInspector::new(),
       apps: HashMap::new(),
       user_front: None,
     }
@@ -237,13 +248,30 @@ impl Mac {
     Ok((input::Target { pid: target.app.pid, window: id, origin: (window.frame.x, window.frame.y), frontmost: target.app.frontmost }, window.frame))
   }
 
+  /// Rejects actions targeting an element outside the window's active modal scope, and returns the live modal state.
+  fn ensure_unblocked(&self, app: &Elem, window: &Elem, elem: &Elem) -> Result<Option<ModalSurface>, String> {
+    let surface = self.modal.inspect(app, window);
+    if let Some(ref active) = surface
+      && !active.allows(elem)
+    {
+      return Err(format!(
+        "this element lies outside the active {}; observe the window and act on controls inside that {} instead",
+        active.kind.label(),
+        active.kind.label()
+      ));
+    }
+    Ok(surface)
+  }
+
   /// Background browser clicks by position require a live hit in the page. Native buttons such as New Tab can
-  /// activate the browser even via AXPress. Other native refs (e.g. items in a select popup) keep their AX action.
-  fn browser_click(&self, scene: &MacScene, place: &Place, point: Option<(f64, f64)>) -> Result<bool, String> {
+  /// activate the browser even via AXPress. Verified controls inside the active modal sheet or dialog keep their AX
+  /// actions without raw pointer events.
+  fn browser_click(&self, scene: &MacScene, place: &Place, point: Option<(f64, f64)>, surface: Option<&ModalSurface>) -> Result<bool, String> {
     if !background_browser(&scene.target.app) {
       return Ok(true);
     }
     let window = scene.target.window().ok_or("a browser click needs a window")?;
+    let app = self.app_elem(scene.target.app.pid)?;
     let elem = match place {
       Place::Ref(reference) => scene.elem(reference)?.clone(),
       Place::At(..) => {
@@ -251,11 +279,23 @@ impl Mac {
         if self.frame_of(&window.elem) != Some(window.frame) {
           return Err("the browser window moved; take another picture before clicking".into());
         }
-        self.app_elem(scene.target.app.pid)?.at(x, y).ok_or("cannot identify the target under this point; use a page element's ref")?
+        app.at(x, y).ok_or("cannot identify the target under this point; use a page element's ref")?
       }
     };
     if !elem.in_window(&window.elem) {
       return Err("the browser element could not be located in the requested window".into());
+    }
+    if let Some(active) = surface
+      && !active.allows(&elem)
+    {
+      return Err(format!(
+        "this element lies outside the active {}; act on controls inside that {} instead",
+        active.kind.label(),
+        active.kind.label()
+      ));
+    }
+    if matches!(place, Place::Ref(_)) && surface.is_some_and(|active| active.allows(&elem)) {
+      return Ok(false); // Native modal sheet/dialog control: allow semantic AX actions, never raw pointer events.
     }
     let role = CFString::from_static_string("AXRole");
     let parent = CFString::from_static_string("AXParent");
@@ -281,8 +321,31 @@ impl Mac {
   }
 
   fn click(&mut self, scene: &MacScene, place: &Place, button: Button, count: u8) -> Result<(), String> {
+    let app = self.app_elem(scene.target.app.pid)?;
+    let surface = match (place, scene.target.window()) {
+      (Place::Ref(reference), Some(window)) => {
+        let elem = scene.elem(reference)?;
+        if !elem.in_window(&window.elem) {
+          return Err(format!("{reference} is not in the requested window; observe it again"));
+        }
+        self.ensure_unblocked(&app, &window.elem, elem)?
+      }
+      (Place::At(..), Some(window)) => {
+        let surface = self.modal.inspect(&app, &window.elem);
+        if let Some(ref active) = surface
+          && active.kind != modal::SurfaceKind::Dialog
+        {
+          return Err(format!(
+            "a {} blocks this window; click controls inside it by ref rather than window coordinates",
+            active.kind.label()
+          ));
+        }
+        surface
+      }
+      _ => None,
+    };
     let point = self.screen_point(scene, place);
-    let may_post = self.browser_click(scene, place, point.as_ref().ok().copied())?;
+    let may_post = self.browser_click(scene, place, point.as_ref().ok().copied(), surface.as_ref())?;
     self.point_out(scene, point.as_ref().ok().copied(), true);
     if let Place::Ref(reference) = place
       && count <= 1
@@ -300,6 +363,13 @@ impl Mac {
       if button == Button::Left && reference.starts_with('t') && elem.set_bool(&self.names.focused, true) == ax::AX_OK {
         return Ok(());
       }
+      // Table/outline/list rows in active modal panels select via AXSelected rather than AXPress.
+      if button == Button::Left
+        && let Some(ref active) = surface
+        && self.modal.select_row(elem, active)
+      {
+        return Ok(());
+      }
     }
     if !may_post {
       return Err("this browser control has no suitable background action; no pointer event posted".into());
@@ -309,17 +379,48 @@ impl Mac {
     input::click(&pointer, (x - frame.x, y - frame.y), button, count)
   }
 
-  /// Whether the app's own focused window is the target's: where its keys go.
-  fn is_key(&self, target: &MacTarget) -> bool {
-    let (Some(state), Some(window)) = (self.apps.get(&target.app.pid), target.window()) else { return false };
-    matches!(state.elem.get(&self.names.focused_window), Some(Value::Elems(found)) if found.first() == Some(&window.elem))
+  /// Whether `focused_win` (`AXFocusedWindow`) is `window` itself or an attached sheet/popover belonging to `window`.
+  fn matches_target_window(focused_win: &Elem, window: &Elem) -> bool {
+    focused_win == window || focused_win.in_window(window)
   }
 
-  /// Runs `run` while the target app believes it is active and the target window is its key window. The user's own
-  /// front app keeps the real focus.
+  /// Whether `focused_win` (`AXFocusedWindow`) proves keyboard delivery will reach `window`'s active surface (requiring
+  /// the sheet itself when an attached `AXSheet` has its own WindowServer key window).
+  fn matches_key_surface(&self, app: &Elem, window: &Window<Elem>, focused_win: &Elem) -> bool {
+    if let Some(surface) = self.modal.inspect(app, &window.elem)
+      && let Some(ref sheet) = surface.blocking_sheet
+      && sheet.window_id().is_some_and(|sheet_id| Some(sheet_id) != window_id(window))
+    {
+      return focused_win == sheet || focused_win.within(sheet);
+    }
+    Self::matches_target_window(focused_win, &window.elem)
+  }
+
+  /// The WindowServer id that should receive synthetic key focus: an active attached sheet's own window id when it has
+  /// one, else the target window's id.
+  fn key_window_id(&self, app_pid: i32, window: &Window<Elem>) -> Option<u32> {
+    let sheet_id = self
+      .app_elem(app_pid)
+      .ok()
+      .and_then(|app| self.modal.inspect(&app, &window.elem))
+      .and_then(|surface| surface.active.window_id().or_else(|| surface.root.window_id()));
+    sheet_id.or_else(|| window_id(window))
+  }
+
+  /// Whether the app's own focused window (or sheet) is the target's: where its keys go.
+  fn is_key(&self, target: &MacTarget) -> bool {
+    let (Some(state), Some(window)) = (self.apps.get(&target.app.pid), target.window()) else { return false };
+    matches!(
+      state.elem.get(&self.names.focused_window),
+      Some(Value::Elems(found)) if found.first().is_some_and(|focused| self.matches_key_surface(&state.elem, window, focused))
+    )
+  }
+
+  /// Runs `run` while the target app believes it is active and the target window (or its active sheet) is its key
+  /// window. The user's own front app keeps the real focus.
   fn focused<T>(&self, target: &MacTarget, what: &str, run: impl FnOnce() -> T) -> Result<T, String> {
     let window = target.window().ok_or_else(|| format!("{what} needs a window"))?;
-    let id = window_id(window).ok_or_else(|| format!("{what} is not possible in this window"))?;
+    let id = self.key_window_id(target.app.pid, window).ok_or_else(|| format!("{what} is not possible in this window"))?;
     if target.app.hidden {
       return Err(format!("{} is hidden, so {what} cannot reach it: show it first", target.app.name));
     }
@@ -358,7 +459,7 @@ impl Mac {
     let window = target.window().ok_or("cannot post keys without a target window")?;
     let app = self.app_elem(target.app.pid)?;
     let lands = || match app.get(&self.names.focused_window) {
-      Some(Value::Elems(found)) if !found.is_empty() => found.first() == Some(&window.elem),
+      Some(Value::Elems(found)) if !found.is_empty() => found.first().is_some_and(|focused| self.matches_key_surface(&app, window, focused)),
       // In the background some apps name no key window. Check the live list, not the one from the start of the batch.
       _ => !target.app.frontmost && self.window_elems(&app).as_slice() == std::slice::from_ref(&window.elem),
     };
@@ -392,17 +493,30 @@ impl Mac {
 
   fn type_text(&mut self, scene: &MacScene, on: Option<&str>, text: &str) -> Result<(), String> {
     let target = scene.target;
-    let field = on.map(|reference| scene.elem(reference)).transpose()?;
-    if let Some(elem) = field {
-      if !target.window().is_some_and(|window| elem.in_window(&window.elem)) {
+    let app = self.app_elem(target.app.pid)?;
+    let modal_surface = target.window().and_then(|window| self.modal.inspect(&app, &window.elem));
+    let resolved_field: Option<Elem> = match on {
+      Some(reference) => Some(scene.elem(reference)?.clone()),
+      None => match &modal_surface {
+        Some(surface) => Some(self.modal.focused_text_input(&app, surface).ok_or(
+          "no text field has keyboard focus in this modal dialog; pass `on` with a text field ref, or observe the dialog first",
+        )?),
+        None => None,
+      },
+    };
+    if let Some(ref elem) = resolved_field {
+      let Some(window) = target.window().filter(|window| elem.in_window(&window.elem)) else {
         return Err("the field is not in the requested window; observe it again".into());
-      }
+      };
+      let surface = self.ensure_unblocked(&app, &window.elem, elem)?;
+      let in_native_modal = surface.as_ref().is_some_and(|surface| surface.allows(elem));
       self.point_out(scene, self.frame_of(elem).map(|frame| frame.center()), false);
       if !matches!(elem.get(&self.names.focused), Some(Value::Bool(true))) && elem.set_bool(&self.names.focused, true) != ax::AX_OK {
         return Err("the requested field did not take focus; use its set action instead".into());
       }
-      // Inserting at the caret through accessibility needs no focus at all. Chromium accepts the write and ignores it.
-      if !self.chromium(target.app.pid) {
+      // Inserting at the caret through accessibility needs no focus at all. Chromium web fields accept the write and
+      // ignore it, whereas native modal sheets/dialogs attached to Chromium are real AppKit/remote controls.
+      if !self.chromium(target.app.pid) || in_native_modal {
         let before = self.value_text(elem);
         if elem.set_text(&self.names.selected_text, text) == ax::AX_OK {
           // An unchanged echo can also mean an asynchronous edit, or replacement by identical text: never replay it.
@@ -411,12 +525,20 @@ impl Mac {
             _ => return Ok(()),
           }
         }
+        if !target.app.frontmost && safari::is_safari(&target.app) {
+          return safari::edit(elem, text, false).map_err(|_| {
+            "Safari in the background could not edit this modal field without posting keys (which would raise Safari); use `set` with the field's ref instead".to_string()
+          });
+        }
       }
     } else {
       self.point_out(scene, None, false);
     }
+    if !target.app.frontmost && safari::is_safari(&target.app) {
+      return Err("Safari in the background cannot take posted keystrokes without coming forward; pass the field's ref to `set` or `type`".into());
+    }
     let pid = target.app.pid;
-    self.with_keys(target, false, field, || input::type_text(pid, text))
+    self.with_keys(target, false, resolved_field.as_ref(), || input::type_text(pid, text))
   }
 
   fn key(&mut self, scene: &MacScene, keys: &str, repeat: u16) -> Result<(), String> {
@@ -426,10 +548,19 @@ impl Mac {
       return Err(reason.into());
     }
     self.point_out(scene, None, false);
-    // A command shortcut reaches the menus only of the front app: for any other app the menu item is pressed.
     let pid = target.app.pid;
-    if combo.flags & input::CMD != 0 && !target.app.frontmost {
-      let app = self.app_elem(pid)?;
+    let app = self.app_elem(pid)?;
+    let modal_before = target.window().and_then(|window| self.modal.inspect(&app, &window.elem));
+    let go_to_folder = modal_before.is_some() && is_go_to_folder(&combo);
+    let before_prompt = if go_to_folder {
+      modal_before.as_ref().map(|surface| (surface.depth, self.modal.focused_text_input(&app, surface)))
+    } else {
+      None
+    };
+
+    // A command shortcut reaches the menus only of the front app, except while a modal sheet/dialog owns the window:
+    // host menu equivalents (such as Chrome's Edit > Find Previous on cmd+shift+g) must not hijack panel shortcuts.
+    let result = if combo.flags & input::CMD != 0 && !target.app.frontmost && modal_before.is_none() {
       // An item that is disabled, or missing, leaves the shortcut to the keys
       let press = || {
         let mut pressed = 0;
@@ -439,23 +570,63 @@ impl Mac {
         pressed
       };
       if self.commands_need_key(target) {
-        return self.focused(target, "this shortcut", || {
+        self.focused(target, "this shortcut", || {
           let pressed = press();
           if pressed < repeat {
             input::press(pid, combo, repeat - pressed);
           }
-        });
+        })
+      } else {
+        let pressed = press();
+        if pressed == repeat {
+          Ok(())
+        } else {
+          self.with_keys(target, true, None, || input::press(pid, combo, repeat - pressed))
+        }
       }
-      let pressed = press();
-      if pressed == repeat {
-        return Ok(());
+    } else {
+      let active = combo.flags & input::CMD != 0 || modal_before.is_some();
+      self.with_keys(target, active, None, || input::press(pid, combo, if go_to_folder { 1 } else { repeat }))
+    };
+    result?;
+
+    if go_to_folder
+      && let (Some(window), Some((prev_depth, prev_input))) = (target.window(), before_prompt)
+    {
+      let started = Instant::now();
+      let mut opened = false;
+      while started.elapsed() < MODAL_PROMPT_WAIT {
+        if let Some(after) = self.modal.inspect(&app, &window.elem) {
+          let now_input = self.modal.focused_text_input(&app, &after);
+          if now_input.is_some() && (after.depth > prev_depth || now_input != prev_input) {
+            opened = true;
+            break;
+          }
+        }
+        if started.elapsed() >= MODAL_PROMPT_WAIT {
+          break;
+        }
+        sleep(Duration::from_millis(25));
       }
-      return self.with_keys(target, true, None, || input::press(pid, combo, repeat - pressed));
+      if !opened {
+        return Err("cmd+shift+g was sent, but no path input field opened in this modal panel; do not retry cmd+shift+g — observe the dialog and drive its search field, sidebar or folder controls by ref instead".into());
+      }
     }
-    self.with_keys(target, false, None, || input::press(pid, combo, repeat))
+    Ok(())
   }
 
   fn scroll(&mut self, scene: &MacScene, place: Option<&Place>, down: i32, right: i32) -> Result<(), String> {
+    if place.is_none()
+      && let Some(window) = scene.target.window()
+      && let Ok(app) = self.app_elem(scene.target.app.pid)
+      && let Some(surface) = self.modal.inspect(&app, &window.elem)
+      && surface.kind != modal::SurfaceKind::Dialog
+    {
+      return Err(format!(
+        "a {} is open on this window; pass `on` with the list or container ref inside it to scroll",
+        surface.kind.label()
+      ));
+    }
     let (pointer, frame) = self.pointer_target(scene.target, "scrolling")?;
     let (x, y) = match place {
       Some(place) => self.screen_point(scene, place)?,
@@ -520,35 +691,92 @@ impl Platform for Mac {
     self.window_elems(&elem).iter().map(|window| self.describe(window)).collect()
   }
 
-  /// The app's focused window, else its main window.
+  /// The app's active modal dialog when one is up, else its focused window, else its main window.
   fn front(&mut self, app: &App, windows: &[Window<Elem>]) -> Option<usize> {
     let elem = self.app_elem(app.pid).ok()?;
-    [&self.names.focused_window, &self.names.main_window].into_iter().find_map(|name| match elem.get(name) {
-      Some(Value::Elems(found)) => found.first().and_then(|found| windows.iter().position(|window| window.elem == *found)),
+    let index_of = |name: &CFString| match elem.get(name) {
+      Some(Value::Elems(found)) => found
+        .first()
+        .and_then(|found| windows.iter().position(|window| Self::matches_target_window(found, &window.elem))),
       _ => None,
-    })
+    };
+    let focused = index_of(&self.names.focused_window);
+    let modal = windows.iter().position(|window| !window.minimized && self.modal.is_modal_window(&window.elem));
+    if let Some(index) = focused
+      && (modal.is_none() || self.modal.is_modal_window(&windows[index].elem))
+    {
+      return Some(index);
+    }
+    modal.or(focused).or_else(|| index_of(&self.names.main_window))
   }
 
   fn read(&mut self, app: &App, root: &Elem, refs: &mut Refs<Elem>, budget: Budget) -> Snapshot {
+    let is_window = self.modal.role_of(root).as_deref() == Some("AXWindow");
+    let root_cap = (!is_window).then_some(budget.rows);
+    self.reader.begin(root_cap);
     let mut snapshot = tree::read(&mut self.reader, root, refs, budget);
+    if self.reader.take_timed_out() && snapshot.cut.is_none() {
+      snapshot.cut = Some("an accessibility element timed out during the read".into());
+    }
+    let waits_for_web = is_window
+      && !self.modal.is_modal_window(root)
+      && self.app_elem(app.pid).ok().and_then(|app_elem| self.modal.inspect(&app_elem, root)).is_none();
     let Some(state) = self.apps.get_mut(&app.pid) else { return snapshot };
-    // A web tree that was just switched on appears a moment later, all at once.
-    while let Some(until) = state.waking
+    // A web tree that was just switched on appears a moment later, all at once. Native modal dialogs and focused
+    // subtree reads hold no web area and must not stall for 2.5 s waiting for one.
+    while waits_for_web
+      && let Some(until) = state.waking
       && !snapshot.rows.iter().any(|row| row.role == WEB_AREA)
       && Instant::now() < until
     {
       sleep(Duration::from_millis(100));
+      self.reader.begin(None);
       snapshot = tree::read(&mut self.reader, root, refs, budget);
+      if self.reader.take_timed_out() && snapshot.cut.is_none() {
+        snapshot.cut = Some("an accessibility element timed out during the read".into());
+      }
     }
-    state.waking = None;
+    if waits_for_web {
+      state.waking = None;
+    }
     snapshot
   }
 
   /// Chromium gives no page for a window that is fully covered (it stops rendering it), and some Electron apps give
   /// none at all.
-  fn remark(&self, app: &App, rows: &[Row]) -> Option<&'static str> {
-    (self.chromium(app.pid) && !rows.iter().any(|row| row.role == WEB_AREA))
-      .then_some("! the app publishes no page here, or its window is fully covered and not being drawn. Use a picture (see); a background browser click by position requires an identifiable page target")
+  fn remark(&self, app: &App, window: &Window<Elem>, rows: &[Row]) -> Option<&'static str> {
+    if !self.chromium(app.pid)
+      || self.modal.is_modal_window(&window.elem)
+      || rows.iter().any(|row| row.role == WEB_AREA || row.role == "AXSheet")
+      || rows.first().is_some_and(|first| first.role != "AXWindow")
+    {
+      return None;
+    }
+    Some(if capture::allowed(false) {
+      "! the app publishes no page here, or its window is fully covered and not being drawn. Use a picture (see); a background browser click by position requires an identifiable page target"
+    } else {
+      "! the app publishes no page here (its window may be fully covered), and Screen Recording is not granted so computer_see cannot picture it either. Uncover the window or operate native controls by ref"
+    })
+  }
+
+  fn note(&mut self, target: &MacTarget, refs: Option<&Refs<Elem>>, rows: Option<&[Row]>) -> Option<String> {
+    let window = target.window()?;
+    if let Some(blocker) = self.modal.blocking_window(&target.windows, target.chosen) {
+      return Some(format!(
+        "! modal dialog \"{}\" blocks this window; omit window or set window=\"{}\" to operate it",
+        blocker.title, blocker.title
+      ));
+    }
+    let app = self.app_elem(target.app.pid).ok()?;
+    let surface = self.modal.inspect(&app, &window.elem)?;
+    let Some(refs) = refs else {
+      return Some(format!("! {} is active on this window", surface.kind.label()));
+    };
+    let active_ref = (surface.active != window.elem).then(|| refs.reference(&surface.active)).flatten();
+    let focus_desc = surface.focused.as_ref().and_then(|elem| modal::describe_elem(elem, refs, rows));
+    let default_desc = surface.default_button.as_ref().and_then(|elem| modal::describe_elem(elem, refs, rows));
+    let cancel_desc = surface.cancel_button.as_ref().and_then(|elem| modal::describe_elem(elem, refs, rows));
+    Some(modal::format_modal_note(surface.kind, active_ref, focus_desc.as_deref(), default_desc.as_deref(), cancel_desc.as_deref()))
   }
 
   fn windowless(&mut self, app: &App) -> String {
@@ -593,21 +821,43 @@ impl Platform for Mac {
 
   fn step(&mut self, scene: &MacScene, step: &Step) -> Result<(), String> {
     let target = scene.target;
+    let stamp = apps::input_stamp();
     let front = private::front_pid();
     self.user_front = None;
     check_front(&target.app, front)?;
     if target.window().is_none() && background_browser(&target.app) && matches!(step, Step::Key { .. } | Step::Menu { .. }) {
       return Err("this background browser has no target window; a menu or shortcut could open one in front".into());
     }
-    self.user_front = front.filter(|front| *front != target.app.pid).map(|pid| (pid, apps::input_stamp()));
-    if !target.app.frontmost && safari::is_safari(&target.app) {
+    let app_elem = self.app_elem(target.app.pid)?;
+    if let Some(window) = target.window()
+      && !self.modal.is_modal_window(&window.elem)
+      && let Some(blocker) = self
+        .window_elems(&app_elem)
+        .into_iter()
+        .find(|candidate| *candidate != window.elem && self.modal.is_modal_window(candidate) && !self.describe(candidate).minimized)
+    {
+      let title = self.describe(&blocker).title;
+      return Err(format!(
+        "modal dialog \"{title}\" blocks {}; omit window or set window=\"{title}\" to handle it first",
+        target.app.name
+      ));
+    }
+    let native_modal = target.window().and_then(|window| self.modal.inspect(&app_elem, &window.elem)).is_some();
+    // Re-verify foreground and HID counts after modal pre-check IPCs before arming `user_front`.
+    let front_after = private::front_pid();
+    check_front(&target.app, front_after)?;
+    if front_after != front || (front != Some(target.app.pid) && stamp != apps::input_stamp()) {
+      return Err("user input or a foreground switch occurred before the step ran; observe the target before continuing".into());
+    }
+    self.user_front = front.filter(|front| *front != target.app.pid).map(|pid| (pid, stamp));
+    if !target.app.frontmost && safari::is_safari(&target.app) && !native_modal {
       let edit = match step {
         Step::Type { on, text } => Some((on.as_deref(), text, false)),
         Step::Set { on, value } if on.starts_with('t') => Some((Some(on.as_str()), value, true)),
         _ => None,
       };
       if let Some((on, text, whole)) = edit {
-        let field = safari::field(scene, &self.app_elem(target.app.pid)?, on)?;
+        let field = safari::field(scene, &app_elem, on)?;
         self.point_out(scene, self.frame_of(&field).map(|frame| frame.center()), false);
         return safari::edit(&field, text, whole);
       }
@@ -617,9 +867,21 @@ impl Platform for Mac {
       Step::Type { on, text } => self.type_text(scene, on.as_deref(), text),
       Step::Set { on, value } => {
         let elem = scene.elem(on)?;
+        if let Some(window) = target.window() {
+          if !elem.in_window(&window.elem) {
+            return Err(format!("{on} is not in the requested window; observe it again"));
+          }
+          self.ensure_unblocked(&app_elem, &window.elem, elem)?;
+        }
         self.point_out(scene, self.frame_of(elem).map(|frame| frame.center()), false);
+        let before = self.value_text(elem);
         match elem.set_text(&self.names.value, value) {
-          ax::AX_OK => Ok(()),
+          ax::AX_OK => match (before.as_deref(), self.value_text(elem).as_deref()) {
+            (Some(prev), Some(after)) if after == prev && prev != value => {
+              Err(format!("{on} accepted set but its value stayed unchanged; click it and type instead"))
+            }
+            _ => Ok(()),
+          },
           ax::AX_INVALID_ELEMENT => Err(format!("{on} no longer exists; observe the window again")),
           status => Err(format!("{on} does not take a value (AX error {status}); click it and type instead")),
         }
@@ -664,6 +926,7 @@ impl Platform for Mac {
         Some(scene.elem(request["ref"].as_str().unwrap_or("")).map(|elem| {
           json!({
             "ok": true,
+            "pid": elem.pid(),
             "actions": elem.actions(),
             "frame": self.frame_of(elem).map(rect),
             "window": scene.target.window().map(|window| rect(window.frame)),
@@ -688,5 +951,13 @@ mod tests {
     app.frontmost = true;
     assert!(check_front(&app, Some(20)).is_err());
     assert!(check_front(&app, None).is_err());
+  }
+
+  #[test]
+  fn go_to_folder_shortcut_is_recognized_case_insensitively() {
+    assert!(is_go_to_folder(&input::parse_combo("cmd+shift+g").unwrap()));
+    assert!(is_go_to_folder(&input::parse_combo("Shift+Cmd+G").unwrap()));
+    assert!(!is_go_to_folder(&input::parse_combo("cmd+g").unwrap()));
+    assert!(!is_go_to_folder(&input::parse_combo("cmd+shift+f").unwrap()));
   }
 }

@@ -14,7 +14,7 @@ use core_foundation_sys::array::{
   kCFTypeArrayCallBacks,
 };
 use core_foundation_sys::base::{
-  CFEqual, CFGetTypeID, CFHash, CFRelease, CFRetain, CFTypeID, CFTypeRef, kCFAllocatorDefault,
+  CFEqual, CFGetTypeID, CFHash, CFIndex, CFRelease, CFRetain, CFTypeID, CFTypeRef, kCFAllocatorDefault,
 };
 use core_foundation_sys::number::{
   CFBooleanGetTypeID, CFBooleanGetValue, CFNumberGetTypeID, CFNumberGetValue, kCFNumberFloat64Type,
@@ -25,10 +25,13 @@ use std::hash::{Hash, Hasher};
 
 pub type AXError = i32;
 pub const AX_OK: AXError = 0;
-/// The app did not answer in time. After an action this usually means the action opened something modal.
-pub const AX_CANNOT_COMPLETE: AXError = -25204;
+pub const AX_ILLEGAL_ARGUMENT: AXError = -25201;
 /// The app refused the call because the element no longer exists.
 pub const AX_INVALID_ELEMENT: AXError = -25202;
+/// The app did not answer in time. After an action this usually means the action opened something modal.
+pub const AX_CANNOT_COMPLETE: AXError = -25204;
+pub const AX_ATTRIBUTE_UNSUPPORTED: AXError = -25205;
+pub const AX_NO_VALUE: AXError = -25212;
 
 #[repr(C)]
 pub struct OpaqueAx(c_void);
@@ -76,6 +79,19 @@ unsafe extern "C" {
     attribute: CFStringRef,
     value: *mut CFTypeRef,
   ) -> AXError;
+  fn AXUIElementGetAttributeValueCount(
+    element: AXUIElementRef,
+    attribute: CFStringRef,
+    count: *mut CFIndex,
+  ) -> AXError;
+  fn AXUIElementCopyAttributeValues(
+    element: AXUIElementRef,
+    attribute: CFStringRef,
+    index: CFIndex,
+    max_values: CFIndex,
+    values: *mut CFArrayRef,
+  ) -> AXError;
+  fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
   fn AXUIElementCopyParameterizedAttributeValue(element: AXUIElementRef, name: CFStringRef, parameter: CFTypeRef, result: *mut CFTypeRef) -> AXError;
   fn AXValueCreate(kind: u32, value: *const c_void) -> AXValueRef;
   fn AXUIElementSetAttributeValue(
@@ -228,6 +244,59 @@ impl Elem {
     value
   }
 
+  /// Reads the length of an array attribute without materializing its elements.
+  pub fn count(&self, attribute: &CFString) -> Option<usize> {
+    let mut count: CFIndex = 0;
+    // SAFETY: live element and attribute; `count` is written on success.
+    let status = unsafe {
+      AXUIElementGetAttributeValueCount(self.0, attribute.as_concrete_TypeRef(), &mut count)
+    };
+    match status {
+      AX_OK if count >= 0 => Some(count as usize),
+      AX_NO_VALUE => Some(0),
+      _ => None,
+    }
+  }
+
+  /// Reads up to `max` element values from an array attribute starting at `index`. Returns `Ok(Vec)` when the
+  /// attribute is supported (including when empty), or `Err(AXError)` when unsupported or failed.
+  pub fn slice(&self, attribute: &CFString, index: usize, max: usize) -> Result<Vec<Elem>, AXError> {
+    if max == 0 {
+      return Ok(Vec::new());
+    }
+    let mut out: CFArrayRef = std::ptr::null();
+    // SAFETY: live element and attribute; `out` receives +1 array on success.
+    let status = unsafe {
+      AXUIElementCopyAttributeValues(
+        self.0,
+        attribute.as_concrete_TypeRef(),
+        index as CFIndex,
+        max as CFIndex,
+        &mut out,
+      )
+    };
+    if status == AX_OK && !out.is_null() {
+      let decoded = decode(out.cast());
+      // SAFETY: balances the +1 from CopyAttributeValues.
+      unsafe { CFRelease(out.cast()) };
+      return match decoded {
+        Some(Value::Elems(elems)) => Ok(elems),
+        _ => Ok(Vec::new()),
+      };
+    }
+    if matches!(status, AX_NO_VALUE) || (status == AX_ILLEGAL_ARGUMENT && index == 0 && self.count(attribute) == Some(0)) {
+      return Ok(Vec::new());
+    }
+    Err(status)
+  }
+
+  /// The process ID owning this accessibility element (differs from the host app for XPC remote views such as `NSOpenPanel`).
+  pub fn pid(&self) -> Option<i32> {
+    let mut pid = 0i32;
+    // SAFETY: live element; `pid` is written on success.
+    (unsafe { AXUIElementGetPid(self.0, &mut pid) } == AX_OK && pid > 0).then_some(pid)
+  }
+
   pub fn set_text(&self, attribute: &CFString, text: &str) -> AXError {
     let value = CFString::new(text);
     // SAFETY: live element, attribute and value.
@@ -286,8 +355,36 @@ impl Elem {
     (status == AX_OK && !elem.is_null()).then(|| Elem(elem))
   }
 
+  /// The sheet, drawer or window at the top of this element's local hierarchy (`AXTopLevelUIElement`).
+  pub fn top_level(&self) -> Option<Elem> {
+    match self.get(&CFString::from_static_string("AXTopLevelUIElement")) {
+      Some(Value::Elems(found)) => found.into_iter().next(),
+      _ => None,
+    }
+  }
+
+  /// Whether `self` is `ancestor` or descends from it, crossing XPC remote-view parent links when needed.
+  pub fn within(&self, ancestor: &Elem) -> bool {
+    if self == ancestor || self.top_level().as_ref() == Some(ancestor) {
+      return true;
+    }
+    let parent = CFString::from_static_string("AXParent");
+    let mut node = self.clone();
+    for _ in 0..48 {
+      let Some(Value::Elems(parents)) = node.get(&parent) else { return false };
+      let Some(next) = parents.into_iter().next() else { return false };
+      if next == *ancestor {
+        return true;
+      }
+      node = next;
+    }
+    false
+  }
+
   pub fn in_window(&self, window: &Elem) -> bool {
-    self == window || matches!(self.get(&CFString::from_static_string("AXWindow")), Some(Value::Elems(found)) if found.first() == Some(window))
+    self == window
+      || matches!(self.get(&CFString::from_static_string("AXWindow")), Some(Value::Elems(found)) if found.first() == Some(window))
+      || self.within(window)
   }
 
   /// The WindowServer window id of this element's window.

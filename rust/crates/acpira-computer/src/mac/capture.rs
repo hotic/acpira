@@ -55,7 +55,7 @@ pub fn allowed(prompt: bool) -> bool {
 /// A picture of the window `window`, whose size on screen is `points`.
 pub fn window(window: u32, points: (f64, f64)) -> Result<Shot, String> {
   if !allowed(false) {
-    return Err("Screen Recording is not granted to the app that runs the agent, so windows cannot be pictured; reading and acting still work".into());
+    return Err("Screen Recording is not granted to the app that runs the agent (System Settings > Privacy & Security > Screen Recording), so pictures are unavailable in this session; do not retry computer_see or screenshot:true, use computer_observe and element refs instead".into());
   }
   // Ask WindowServer about sharing only when capture failed. A blank picture alone proves nothing.
   let unavailable = |reason: &str| -> String {

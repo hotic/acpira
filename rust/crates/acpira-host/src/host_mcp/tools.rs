@@ -21,11 +21,12 @@ tool output included, and answers turn numbers. Sessions come back as `[title](a
 read_session, and quote it as it is when you mention the session to the user.";
 
 const READ_SESSION_DESCRIPTION: &str = "Read another Acpira session, whichever agent ran it. Without from / to it answers \
-the outline (about 12 KB): what was asked, edited files, plan state, one line per turn and the last reply. Then read only the \
-turns you need with from / to: one page of about 16 KB, and a page that stops early names where to go on (a turn longer than \
-a page goes on with offset). detail \"full\" adds \
-tool output and diffs. `session` takes a link (acpira://session/<id>, vscode://hotic.acpira/session/<id>), an id, or the \
-agent's own session id.";
+the outline (about 12 KB): what was asked, edited files, plan state, one line per turn and the last reply — unless `session` \
+is a link naming specific turns (`?turn=5`, `?turn=5-7`, optionally `&text=…`), in which case it reads only those turns \
+directly (pass explicit from / to to read other turns, or omit the query for the outline). Each range read is one page of \
+about 16 KB, and a page that stops early names where to go on (a turn longer than a page goes on with offset). detail \
+\"full\" adds tool output and diffs. `session` takes a link (acpira://session/<id>, vscode://hotic.acpira/session/<id>, \
+with optional ?turn=N), an id, or the agent's own session id.";
 
 const PLUGIN_GUIDE_DESCRIPTION: &str = "How to write an Acpira plugin (the plugin.json format, TypeScript definitions and React \
 pieces, tools, hooks, commands, schedules, dependencies, themes, with complete examples) and the state of every plugin \
@@ -303,14 +304,16 @@ here to find the name the other computer tools take as `app`.";
 const COMPUTER_OBSERVE_DESCRIPTION: &str = "Read one window of an app on the user's computer as an indented outline, \
 one element per line: `b3 button \"Save\"`, `t1 textfield \"Name\" = \"Ada\"`. The leading word is the element's ref, which \
 stays the same across calls. The first call for a window answers the whole outline, later ones only what changed since \
-(`+` added, `~` changed, `-` removed); `full` asks for the outline again. A large window is cut short: a line ending in \
-`(+N not read)` can be read on its own with `focus`. The window may be in the background or covered, and the user's \
-pointer, keyboard focus and front app stay untouched.";
+(`+` added, `~` changed, `-` removed); `full` asks for the outline again. A large window is cut short: `(+N not read)` \
+can be read on its own with `focus` (reads that subtree without moving keyboard focus), and `(+N off screen)` marks \
+rows outside the scroll viewport. Lines starting with `!` flag modal sheets/dialogs or truncation. The window may be \
+in the background or covered, and the user's pointer, keyboard focus and front app stay untouched.";
 
 /// `KEYS` stands for the key step's example, which names the system's own modifier keys (`computer_keys`)
-const COMPUTER_ACT_DESCRIPTION: &str = "Operate an app's window in the background. Batch the steps that are already \
-known, stopping where the next choice depends on the result. The reply shows what changed; for a virtual machine, \
-canvas or visual check, set `screenshot:true` to see the result in this call. A blue frame shows the window. Steps: \
+const COMPUTER_ACT_DESCRIPTION: &str = "Operate an app's window in the background. Batch steps whose targets are \
+already known, stopping where a step opens a dialog, sheet or path prompt so the next call can observe its refs first. \
+The reply shows what changed; for a virtual machine, canvas or visual check, set `screenshot:true` to see the result in \
+this call. A blue frame shows the window. Steps: \
 {do:\"click\", on:\"b3\"} (also \"double_click\" and \"right_click\"); \
 {do:\"type\", on:\"t1\", text:\"…\"} inserts at the caret (without `on` it types into whatever has focus); \
 {do:\"set\", on:\"t1\", value:\"…\"} replaces the whole value; \
@@ -318,7 +321,8 @@ canvas or visual check, set `screenshot:true` to see the result in this call. A 
 {do:\"scroll\", on:\"e5\", down:5} in lines (also up, left, right); \
 {do:\"menu\", path:\"File > Save As…\"}, with the titles in the language the app shows them in; \
 {do:\"wait\", ms:500}. \
-Use refs from the outline, or `at:[x, y]` from the last picture of this window. Use computer_see for a picture before acting. The steps stop at the first one that fails.";
+Prefer refs from computer_observe (they work without Screen Recording); use `at:[x, y]` with computer_see only for \
+canvases or unlabelled controls. The steps stop at the first one that fails.";
 
 /// The key step's example for the system the engine runs on: the Windows driver has no cmd key to press
 fn computer_keys() -> &'static str {
@@ -385,7 +389,8 @@ pub(super) fn computer_tool_defs() -> Vec<Value> {
         "properties": {
           "app": app,
           "window": window,
-          "focus": { "type": "string", "description": "A ref from an earlier outline: read only what is under that element." },
+          "focus": { "type": "string", "description": "A ref from an earlier outline (such as a modal sheet or container): read only what is under that element, without changing keyboard focus." },
+          "rows": { "type": "integer", "minimum": 20, "maximum": 1500, "description": "Maximum outline rows to return (default 400)." },
           "full": { "type": "boolean", "description": "Answer the whole outline even when this window was read before." },
         },
         "required": ["app"],
@@ -472,7 +477,7 @@ pub(super) fn session_tool_defs() -> Vec<Value> {
       "inputSchema": {
         "type": "object",
         "properties": {
-          "session": { "type": "string", "description": "The session's link (acpira://session/<id>), id, or the agent's own session id." },
+          "session": { "type": "string", "description": "The session's link (acpira://session/<id>, optionally with ?turn=N or ?turn=N-M), id, or the agent's own session id." },
           "from": { "type": "integer", "minimum": 1, "description": "First turn to read (1-based). Omit from and to for the outline." },
           "to": { "type": "integer", "minimum": 1, "description": "Last turn to read (inclusive); defaults to the last turn." },
           "offset": { "type": "integer", "minimum": 0, "description": "Where to go on inside the from turn, as named by a page that cut it." },

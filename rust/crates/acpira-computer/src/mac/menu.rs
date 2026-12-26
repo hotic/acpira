@@ -84,7 +84,9 @@ fn refused_item(shortcut: &Shortcut, background_browser: bool) -> Option<&'stati
   }
   let new_surface = matches!(key, Some('t' | 'n')) && matches!(shortcut.flags & !input::SHIFT, input::CMD);
   let dialog = shortcut.flags == input::CMD && matches!(key, Some('o' | 'p' | 's'));
-  (background_browser && (new_surface || dialog)).then_some("this browser command can bring a window or dialog forward; use the existing page in the background")
+  (background_browser && (new_surface || dialog)).then_some(
+    "background browsers refuse New Tab, New Window, Open, Save and Print commands because they bring the browser forward (the tab-strip + button does too); navigate in the existing tab or ask the user to open one",
+  )
 }
 
 /// Why a menu item was not pressed. A background app reports the items that act on its key window (Undo, Select

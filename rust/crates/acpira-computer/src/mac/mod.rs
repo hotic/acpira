@@ -6,6 +6,7 @@ mod capture;
 mod driver;
 mod input;
 mod menu;
+mod modal;
 mod overlay;
 mod private;
 mod safari;
