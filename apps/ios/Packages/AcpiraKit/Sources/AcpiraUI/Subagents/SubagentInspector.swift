@@ -106,8 +106,9 @@ struct SubagentInspector: View {
 /// a lazy stack inside a collection cell.
 @MainActor
 func inspectorItems(view: SessionView, node: SubagentSummary, loaded: Bool,
-                    wholeTurns: Set<Int>? = nil, liveSplits: LiveReplySplits? = nil) -> [ThreadItem] {
-  var items = threadItems(view, wholeTurns: wholeTurns, liveSplits: liveSplits)
+                    wholeTurns: Set<Int>? = nil, liveSplits: LiveReplySplits? = nil,
+                    hidden: Set<StepKind> = []) -> [ThreadItem] {
+  var items = threadItems(view, wholeTurns: wholeTurns, liveSplits: liveSplits, hidden: hidden)
   let receipt = receiptOnly(node)
   let empty = !view.turns.contains { if case .agent = $0 { true } else { false } }
   let loading = !receipt && (!loaded || (empty && node.state == .running))
@@ -151,6 +152,7 @@ private struct InspectorThread: View {
   var loaded: Bool
   #if os(iOS)
   @Environment(\.motionEnabled) private var motion
+  @Environment(\.processPrefs) private var processPrefs
   @State private var gate = QuietGate()
   @State private var control = TranscriptControl()
   @State private var liveSplits = LiveReplySplits()
@@ -174,7 +176,8 @@ private struct InspectorThread: View {
     // Subscribe only to frozen-row promotions, matching ChatScreen's `Thread`
     let _ = splits.revision
     let whole = splits.note(view)
-    let items = inspectorItems(view: view, node: node, loaded: loaded, wholeTurns: whole, liveSplits: splits)
+    let items = inspectorItems(view: view, node: node, loaded: loaded, wholeTurns: whole, liveSplits: splits,
+                               hidden: processPrefs.hidden)
     GeometryReader { proxy in
       TranscriptViewport(safe: proxy.frame(in: .global), control: control)
     }

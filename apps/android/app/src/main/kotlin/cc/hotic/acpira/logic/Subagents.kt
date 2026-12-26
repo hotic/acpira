@@ -2,6 +2,9 @@ package cc.hotic.acpira.logic
 
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.model.AgentBlock
+import cc.hotic.acpira.model.AgentTurn
+import cc.hotic.acpira.model.CompactionBlock
+import cc.hotic.acpira.model.PermissionBlock
 import cc.hotic.acpira.model.SubagentState
 import cc.hotic.acpira.model.SubagentSummary
 import cc.hotic.acpira.model.SubagentTranscript
@@ -166,6 +169,53 @@ fun shownReports(text: String): List<SubagentReport> {
     }
   }
   return out.mapIndexed { i, r -> r.copy(line = firstPlainLine(bodies[i].toString())) }.filter { it.name != SIDEKICK_NAME }
+}
+
+/** What leads the reply woken by `SubagentReturns` (Turns.tsx `joined: 'rows'` + chat.css `[data-subagent-reports]`) */
+enum class WakeLead { ProcessHead, Prose, Row }
+
+fun wakeLead(
+  turn: AgentTurn,
+  subagents: List<SubagentSummary> = emptyList(),
+  running: Boolean = false,
+  hidden: Set<StepKind> = emptySet(),
+  partial: Boolean = false,
+): WakeLead {
+  val shown = displayTurn(turn, absorbedNotices(turn))
+  val placed = delegatedIds(shown.blocks, subagents, partial = partial)
+  val rest = placeNodes(subagents, placed).rest
+  val sections = splitPlanSections(shown.blocks, placed)
+  val outcome = turnOutcome(shown) != null
+  val showOpening = StepKind.commentary !in hidden
+  sections.forEachIndexed { i, section ->
+    val lastSection = i == sections.size - 1
+    val visible = section.blocks.any { it !is PermissionBlock || it.planId == null }
+    val planWait = section.blocks.any { it is PermissionBlock && it.planId != null }
+    val rendersCodex = visible || (lastSection && ((running && !planWait) || outcome || rest.isNotEmpty()))
+    if (rendersCodex) {
+      val sectionRunning = lastSection && running
+      val sectionTurn = if (lastSection) shown.copy(blocks = section.blocks)
+      else shown.copy(blocks = section.blocks, stop = null, error = null, command = null)
+      val split = splitCodexBlocks(section.blocks.map(::observedBlock), live = sectionRunning)
+      if (split.goalsLead.isNotEmpty()) return WakeLead.Row
+      if (showOpening && split.opening.any { it.markdown.isNotBlank() || !it.images.isNullOrEmpty() }) {
+        return WakeLead.Prose
+      }
+      val hasTools = sectionTurn.blocks.any { it is ToolCallBlock }
+      val rawSteps = if (split.opening.isEmpty()) split.process else split.process.drop(split.opening.size)
+      val process = visibleSteps(rawSteps, hidden)
+      if (split.showsProcess(sectionTurn, sectionRunning, process, hasTools, showOpening)) {
+        val retired = !sectionRunning && !hasTools && process.all { it is CompactionBlock }
+        if (!retired) return WakeLead.ProcessHead
+        if (process.isNotEmpty()) return WakeLead.Row
+      }
+      if (split.notices.isNotEmpty() || (lastSection && rest.isNotEmpty())) return WakeLead.Row
+      if (split.reply.any { it.markdown.isNotBlank() || !it.images.isNullOrEmpty() }) return WakeLead.Prose
+      return WakeLead.Row
+    }
+    if (section.plan != null) return WakeLead.Row
+  }
+  return WakeLead.Row
 }
 
 /**

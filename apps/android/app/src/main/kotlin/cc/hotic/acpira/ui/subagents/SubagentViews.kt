@@ -303,8 +303,8 @@ private const val CLOCK_TICK_MS = 1000L
  */
 @Composable
 fun SubagentReturns(reports: List<SubagentReport>, modifier: Modifier = Modifier) {
-  CompositionLocalProvider(LocalRowHeight provides WebMetrics.processRow, LocalRowDenseHeight provides WebMetrics.processRow) {
-    Column(modifier.fillMaxWidth().padding(horizontal = Metrics.pad + Metrics.threadInset), verticalArrangement = Arrangement.spacedBy(WebMetrics.processRowGap)) {
+  CompositionLocalProvider(LocalRowHeight provides WebMetrics.chatRow) {
+    Column(modifier.fillMaxWidth().padding(horizontal = Metrics.pad + Metrics.threadInset)) {
       for (r in reports) {
         AcpRow(lead = { VendorMark(r.agent, r.name, Palette.fg1, size = WebMetrics.icon) }) {
           Text(r.name, color = Palette.fg1, maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false, modifier = Modifier.alignByBaseline())

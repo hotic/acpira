@@ -2,11 +2,15 @@ package cc.hotic.acpira.logic
 
 import cc.hotic.acpira.model.AgentBlock
 import cc.hotic.acpira.model.AgentTurn
+import cc.hotic.acpira.model.CompactionBlock
 import cc.hotic.acpira.model.SubagentPatch
 import cc.hotic.acpira.model.SubagentSummary
 import cc.hotic.acpira.model.SubagentTranscript
 import cc.hotic.acpira.model.TextBlock
 import cc.hotic.acpira.model.TextStreamingDelta
+import cc.hotic.acpira.model.ToolCallBlock
+import cc.hotic.acpira.model.ToolKind
+import cc.hotic.acpira.model.TurnStop
 import cc.hotic.acpira.model.UserTurn
 import cc.hotic.acpira.model.WebviewMsg
 import cc.hotic.acpira.model.WireJson
@@ -136,6 +140,33 @@ class SubagentsTest {
     assertEquals("old new bold", firstPlainLine("~~old~~ new __bold__"))
     assertNull(firstPlainLine("---\n\n"))
     assertEquals("OK then", shownReports("(Acpira) done\n\n## GPT (codex)\n\n**OK** then").first().line)
+  }
+
+  @Test fun wakeLeadSeparatesProcessHeadFromProseAndOtherRows() {
+    assertEquals(WakeLead.ProcessHead, wakeLead(AgentTurn(blocks = emptyList()), running = true))
+    val withTool = AgentTurn(
+      blocks = listOf(
+        ToolCallBlock(id = "t1", kind = ToolKind.read, verb = "Read"),
+        TextBlock(markdown = "all done"),
+      ),
+      stop = TurnStop.end_turn,
+    )
+    assertEquals(WakeLead.ProcessHead, wakeLead(withTool, running = false))
+    assertEquals(WakeLead.Prose, wakeLead(AgentTurn(blocks = listOf(TextBlock(markdown = "plain reply")), stop = TurnStop.end_turn)))
+    val withOpening = AgentTurn(
+      blocks = listOf(
+        TextBlock(markdown = "opening note"),
+        ToolCallBlock(id = "t1", kind = ToolKind.read, verb = "Read"),
+        TextBlock(markdown = "all done"),
+      ),
+      stop = TurnStop.end_turn,
+    )
+    assertEquals(WakeLead.Prose, wakeLead(withOpening, running = false))
+    assertEquals(WakeLead.ProcessHead, wakeLead(withOpening, running = false, hidden = setOf(StepKind.commentary)))
+    assertEquals(
+      WakeLead.Row,
+      wakeLead(AgentTurn(blocks = listOf(CompactionBlock(id = "c1")), stop = TurnStop.end_turn)),
+    )
   }
 
   @Test fun subagentPatchAppliesIncrementallyAndResyncsOnceOnMismatch() {

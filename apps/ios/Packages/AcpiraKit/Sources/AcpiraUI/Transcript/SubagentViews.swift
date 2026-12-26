@@ -232,7 +232,7 @@ struct SubagentReturns: View {
   let reports: [SubagentReport]
 
   var body: some View {
-    VStack(alignment: .leading, spacing: Metrics.processRowGap) {
+    VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(reports.enumerated()), id: \.offset) { _, r in
         Row {
           VendorMark(brand: r.agent, name: r.name, size: WebMetrics.icon).foregroundStyle(Palette.fg1)
@@ -246,8 +246,7 @@ struct SubagentReturns: View {
         .accessibilityElement(children: .combine)
       }
     }
-    .environment(\.rowHeight, WebMetrics.processRow)
-    .environment(\.rowDenseHeight, WebMetrics.processRow)
+    .environment(\.rowHeight, WebMetrics.chatRow)
     .padding(.horizontal, Metrics.pad)
   }
 }

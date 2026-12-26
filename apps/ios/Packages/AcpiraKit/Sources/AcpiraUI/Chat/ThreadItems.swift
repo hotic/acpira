@@ -96,7 +96,8 @@ struct ThreadItem: Equatable {
 /// row (process fold), frozen reply rows and a small live tail row so streaming updates only touch the last few blocks.
 @MainActor
 func threadItems(_ session: SessionView, preOpen: Set<PreOpen> = [], loadingEarlier: Bool = false,
-                 wholeTurns: Set<Int>? = nil, liveSplits: LiveReplySplits? = nil) -> [ThreadItem] {
+                 wholeTurns: Set<Int>? = nil, liveSplits: LiveReplySplits? = nil,
+                 hidden: Set<StepKind> = []) -> [ThreadItem] {
   let groups = exchanges(session.turns)
   let activeAgent = session.turns.lastIndex { if case .agent = $0 { true } else { false } }
   // Each child reaches only the turn that announced it
@@ -133,15 +134,23 @@ func threadItems(_ session: SessionView, preOpen: Set<PreOpen> = [], loadingEarl
     // its reply relies on the preceding exchange's bottom gap instead of adding a second one
     var gap: CGFloat = hasPrompt && !exchange.agents.isEmpty ? WebMetrics.msgGap : 0
     if let user = exchange.user, isWake(user) {
-      // The wake continues the reply above a row gap below it (`-mt-msg-join`); the woken reply hugs the report rows,
-      // at their pitch when it opens with a row (Turns.tsx `joined: 'rows'`)
+      // The wake continues the reply above a row gap below it (`-mt-msg-join`); the woken reply separates a leading
+      // process fold head by half a gap (chat.css `[data-subagent-reports]`), keeps a row gap before leading prose,
+      // and hugs any other leading row at row pitch (Turns.tsx `joined: 'rows'`)
       gap = Metrics.gap
       let reports = shownReports(user.text)
       if !reports.isEmpty {
         out.append(ThreadItem(id: "r\(exchange.id + base)", kind: .returns(reports), exchange: exchange.id, top: gap, preOpen: opened))
-        let first = exchange.agents.first
-        let live = first.map { session.running && $0.index == activeAgent && !$0.turn.hasEnded } ?? false
-        gap = live || (first?.turn.blocks.contains { if case .text = $0 { false } else { true } } ?? false) ? 0 : Metrics.gap
+        if let first = exchange.agents.first {
+          let firstIndex = first.index + base
+          let live = session.running && first.index == activeAgent && !first.turn.hasEnded
+          let firstNodes = nodes[firstIndex] ?? []
+          let firstSubagents = first.index == 0 && (session.earlier?.blocks ?? 0) > 0
+            ? partialTurnNodes(first.turn.blocks, firstNodes) : firstNodes
+          gap = afterReportsGap(first.turn, subagents: firstSubagents, running: live, hidden: hidden)
+        } else {
+          gap = 0
+        }
       }
     }
     for item in exchange.agents {
@@ -168,7 +177,8 @@ func threadItems(_ session: SessionView, preOpen: Set<PreOpen> = [], loadingEarl
       let memo: TurnRowsKey? = running || liveSplits == nil ? nil : TurnRowsKey(
         turn: item.turn, subagents: subagents, scope: scope, last: isLastTurn, settings: exchange.user?.settings,
         retry: item.index == retry, actions: actions, compacting: compacting, gap: gap, preOpen: opened,
-        exchange: exchange.id, whole: wholeTurns?.contains(index), revision: live ? liveSplits?.revision : nil)
+        hidden: hidden, exchange: exchange.id, whole: wholeTurns?.contains(index),
+        revision: live ? liveSplits?.revision : nil)
       let from = out.count
       if let memo, let kept = liveSplits?.rows(at: index, for: memo) {
         out.append(contentsOf: kept)
@@ -305,11 +315,60 @@ struct TurnRowsKey: Equatable {
   var compacting: Bool
   var gap: CGFloat
   var preOpen: Set<PreOpen>
+  var hidden: Set<StepKind> = []
   var exchange: Int
   /// The turn keeps one row (`wholeTurns`); nil where no turn is cut
   var whole: Bool?
   /// A turn this thread saw running: its rows also follow what has been frozen of it (`LiveReplySplits.revision`)
   var revision: Int?
+}
+
+/// Gap between `SubagentReturns` and the reply it woke (Turns.tsx `joined: 'rows'` + chat.css `[data-subagent-reports]`):
+/// `Metrics.gapHalf` before a leading process fold head, `Metrics.gap` before leading prose, `0` before another row.
+private func afterReportsGap(_ turn: AgentTurn, subagents: [SubagentSummary], running: Bool,
+                             hidden: Set<StepKind> = []) -> CGFloat {
+  let shown = displayTurn(turn, absorbed: absorbedNotices(turn))
+  let placed = delegatedIds(shown.blocks, subagents)
+  let rest = placeNodes(subagents, placed: placed).rest
+  let sections = splitPlanSections(shown.blocks, placed: placed)
+  let outcome = turnOutcome(shown) != nil
+  let showOpening = !hidden.contains(.commentary)
+  for (i, section) in sections.enumerated() {
+    let lastSection = i == sections.count - 1
+    let visible = section.blocks.contains { if case .permission(let p) = $0 { p.planId == nil } else { true } }
+    let planWait = section.blocks.contains { if case .permission(let p) = $0 { p.planId != nil } else { false } }
+    let rendersCodex = visible || (lastSection && ((running && !planWait) || outcome || !rest.isEmpty))
+    if rendersCodex {
+      let sectionRunning = lastSection && running
+      var sectionTurn = shown
+      sectionTurn.blocks = section.blocks
+      if !lastSection { sectionTurn.stop = nil; sectionTurn.error = nil; sectionTurn.command = nil }
+      let split = splitCodexBlocks(section.blocks.map(observedBlock), live: sectionRunning)
+      if !split.goalsLead.isEmpty { return 0 }
+      if showOpening && split.opening.contains(where: {
+        if case .text(let t) = $0 { return t.markdown.contains { !$0.isWhitespace } || !(t.images ?? []).isEmpty }
+        return false
+      }) {
+        return Metrics.gap
+      }
+      let hasTools = sectionTurn.blocks.contains { $0.toolCall != nil }
+      let rawSteps = split.opening.isEmpty ? split.process : Array(split.process.dropFirst(split.opening.count))
+      let process = visibleSteps(rawSteps, hiding: hidden)
+      if split.showsProcess(sectionTurn, running: sectionRunning, steps: process, hasTools: hasTools,
+                            showOpening: showOpening) {
+        let retired = !sectionRunning && !hasTools && !process.contains { if case .compaction = $0 { false } else { true } }
+        if !retired { return Metrics.gapHalf }
+        if !process.isEmpty { return 0 }
+      }
+      if !split.notices.isEmpty || (lastSection && !rest.isEmpty) { return 0 }
+      if split.reply.contains(where: { $0.markdown.contains { !$0.isWhitespace } || !($0.images ?? []).isEmpty }) {
+        return Metrics.gap
+      }
+      return 0
+    }
+    if section.plan != nil { return 0 }
+  }
+  return 0
 }
 
 /// Summoned agents' wake: the automatic prompt that hands their replies back (HistoryMessage.tsx SubagentsReported)
