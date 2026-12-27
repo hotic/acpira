@@ -296,10 +296,54 @@ describe('useImageZoom pan routing', () => {
       expect(diagram.style.transform).toContain('scale(2)');
       expect(onPan).toHaveBeenCalledTimes(1);
       expect(onViewChange).toHaveBeenCalledTimes(1);
-      act(() => { doc.defaultView.dispatchEvent(new Event('pointerup')); });
+      act(() => { doc.defaultView.dispatchEvent(Object.assign(new Event('pointerup'))); });
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses canvas pixel dimensions for max zoom parity with images', () => {
+    class FakeCanvas extends FakeElement {
+      width = 1480;
+      height = 5910;
+    }
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', doc.defaultView);
+    vi.stubGlobal('requestAnimationFrame', doc.defaultView.requestAnimationFrame);
+    vi.stubGlobal('cancelAnimationFrame', doc.defaultView.cancelAnimationFrame);
+    vi.stubGlobal('HTMLImageElement', class extends FakeElement {});
+    vi.stubGlobal('HTMLCanvasElement', FakeCanvas);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const canvas = new FakeCanvas(doc, 'canvas');
+    // Ordinary 2x share card displayed at 740 CSS px: max scale stays at MAX_SCALE (4), not 5
+    canvas.baseWidth = 740;
+    canvas.baseHeight = 400;
+    let api!: ReturnType<typeof useImageZoom>;
+    function Harness() {
+      const zoom = useImageZoom('ready', { commitScale: true });
+      api = zoom;
+      useEffect(() => {
+        zoom.targetRef.current = canvas as unknown as HTMLElement;
+      }, [zoom]);
+      return null;
+    }
+
+    const container = doc.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+    try {
+      act(() => root.render(createElement(Harness)));
+      expect(api.getMaxScale()).toBe(4);
+      // Tall 1480px canvas fitted down to ~163 CSS px wide reaches 1480 / 163 ≈ 9.08x, matching img naturalWidth / cw
+      canvas.baseWidth = 163;
+      canvas.baseHeight = 650;
+      act(() => api.reset());
+      expect(api.getMaxScale()).toBeCloseTo(1480 / 163, 2);
+    } finally {
+      act(() => root.unmount());
       vi.unstubAllGlobals();
     }
   });

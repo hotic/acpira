@@ -103,7 +103,6 @@ if (desktopShell()) void loadToolPanel();
 const LazyToolPanelDock = lazy(() => loadToolPanel().then(m => ({ default: m.ToolPanelDock })));
 const LazyFilesLayout = lazy(() => loadFilesLayout().then(m => ({ default: m.FilesLayout })));
 const LazySubagentGraph = lazy(() => loadSubagentGraph().then(m => ({ default: m.SubagentGraph })));
-const LazySharePreviewDialog = lazy(() => import('../chat/SharePreview').then(m => ({ default: m.SharePreviewDialog })));
 
 // Same value semantics as SidekickRelay's useSidekickModels, memoized on [options, agent] so stream pushes skip scanning controls.
 function useMemoSidekickModels(options: ConfigControl[], agent?: string): SidekickModels {
@@ -1133,9 +1132,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
             openInEditor={openInEditor ? () => openInEditor(filePreview.path) : undefined} onClose={() => setFilePreview(null)} />
         )}
         {sharePayload && (
-          <Suspense fallback={null}>
-            <LazySharePreviewDialog payload={sharePayload} onClose={() => setSharePayload(undefined)} />
-          </Suspense>
+          <sharePayload.Preview payload={sharePayload} onClose={() => setSharePayload(undefined)} />
         )}
         {remotePick && <RemoteFolderDialog alias={remotePick} onClose={() => setRemotePick(undefined)}
           onAdd={folder => { setRemotePick(undefined); openProject(folder); }} />}

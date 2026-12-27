@@ -359,8 +359,8 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
     const el = targetRef.current;
     if (!el) return 1;
     const nat = optionsRef.current?.naturalSize;
-    const natW = nat?.width ?? (el instanceof HTMLImageElement ? el.naturalWidth : 0);
-    const natH = nat?.height ?? (el instanceof HTMLImageElement ? el.naturalHeight : 0);
+    const natW = nat?.width ?? (el instanceof HTMLImageElement ? el.naturalWidth : el instanceof HTMLCanvasElement ? el.width : 0);
+    const natH = nat?.height ?? (el instanceof HTMLImageElement ? el.naturalHeight : el instanceof HTMLCanvasElement ? el.height : 0);
     const committed = committedScaleRef.current || 1;
     const cw = geom?.clientW ?? baseSizeRef.current?.w ?? (el.clientWidth / committed);
     const ch = geom?.clientH ?? baseSizeRef.current?.h ?? (el.clientHeight / committed);
@@ -373,10 +373,11 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
     const nat = optionsRef.current?.naturalSize;
     const committed = committedScaleRef.current || 1;
     const cw = geom?.clientW ?? baseSizeRef.current?.w ?? (el.clientWidth / committed);
+    const rasterWidth = el instanceof HTMLImageElement ? el.naturalWidth : el instanceof HTMLCanvasElement ? el.width : 0;
     const fitCap = nat
       ? Math.min(MAX_FIT_SCALE, getActualScale(geom) * 2.5)
-      : cw > 0 && el instanceof HTMLImageElement && el.naturalWidth > 0
-        ? Math.min(MAX_FIT_SCALE, el.naturalWidth / cw)
+      : cw > 0 && rasterWidth > 0
+        ? Math.min(MAX_FIT_SCALE, rasterWidth / cw)
         : MAX_SCALE;
     // Tiny pixel-art sprites (e.g. 16x16) need extra zoom headroom to reach a comfortable inspection size (~512px).
     const tinyCap = !nat && optionsRef.current?.maxScale && cw > 0 && cw < 32

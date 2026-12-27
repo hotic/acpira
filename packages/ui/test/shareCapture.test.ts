@@ -1,5 +1,37 @@
-import { describe, expect, it } from 'vitest';
-import { shareFileName, shareRasterSize } from '../chat/shareCapture';
+import { describe, expect, it, vi } from 'vitest';
+import { shareFileName, shareFontFilter, sharePng, shareRasterSize } from '../chat/shareCapture';
+
+describe('sharePng', () => {
+  it('hands out a promise before encoding, shares one export across copy and save, and can retry', async () => {
+    const png = new Blob(['pixels'], { type: 'image/png' });
+    const toBlob = vi.fn((done: BlobCallback) => done(png)).mockImplementationOnce(done => done(null));
+    const encode = sharePng({ toBlob });
+    const failed = encode();
+    expect(toBlob).not.toHaveBeenCalled();
+    await expect(failed).rejects.toThrow('PNG encoding failed');
+    const copy = encode();
+    const save = encode();
+    expect(await copy).toBe(png);
+    expect(await save).toBe(png);
+    expect(await encode()).toBe(png);
+    expect(toBlob).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('shareFontFilter', () => {
+  it('skips unused subsets without dropping a loaded variant, a pending font or an ambiguous range', () => {
+    const include = shareFontFilter([
+      { family: '"Inter Variable"', unicodeRange: 'U+0-FF', status: 'loaded' },
+      { family: 'Inter Variable', unicodeRange: 'U+0-FF', status: 'unloaded' },
+      { family: 'Inter Variable', unicodeRange: 'U+400-45F, U+490-491', status: 'unloaded' },
+      { family: 'KaTeX_Math', unicodeRange: 'U+0-10FFFF', status: 'loading' },
+    ]);
+    expect(include('@font-face{font-family:Inter Variable;unicode-range:U+400-45f,U+490-491}')).toBe(false);
+    expect(include('@font-face{font-family:"Inter Variable";font-weight:700;unicode-range:U+0-ff}')).toBe(true);
+    expect(include('@font-face{font-family:Inter Variable;unicode-range:U+4E00-9FFF}')).toBe(true);
+    expect(include('@font-face{font-family:KaTeX_Math;font-style:italic}')).toBe(true);
+  });
+});
 
 describe('shareRasterSize', () => {
   it('keeps ordinary screenshots at 2x', () => {

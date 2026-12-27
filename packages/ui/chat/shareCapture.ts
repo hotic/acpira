@@ -372,9 +372,25 @@ export function shareRasterSize(width: number, height: number): { width: number;
   return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) };
 }
 
-// Rasterizes a live ShareCard element into a high-DPI PNG Blob
+// The same pixels back zoom, copy and save. WKWebView can do the whole PNG encode synchronously
+// inside toBlob, so start it only on demand, after the click has handed its promise to the clipboard.
+export function sharePng(canvas: Pick<HTMLCanvasElement, 'toBlob'>): () => Promise<Blob> {
+  let pending: Promise<Blob> | undefined;
+  return () => pending ??= Promise.resolve().then(() => new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('PNG encoding failed'))), 'image/png');
+  })).catch(error => {
+    pending = undefined;
+    throw error;
+  });
+}
+
 export async function renderShareCardToPng(cardEl: HTMLElement): Promise<Blob> {
+  return (await renderShareCard(cardEl)).png();
+}
+
+export async function renderShareCard(cardEl: HTMLElement, canvas = document.createElement('canvas'), signal?: AbortSignal) {
   await Promise.all([...cardEl.querySelectorAll('img')].map(img => pendingMedia.get(img)));
+  signal?.throwIfAborted();
   const rect = cardEl.getBoundingClientRect();
   // Rounded up: offsetHeight rounds to the nearest pixel, so a fractional card would lose its bottom border row
   const width = Math.max(1, Math.ceil(rect.width) || cardEl.offsetWidth);
@@ -383,12 +399,13 @@ export async function renderShareCardToPng(cardEl: HTMLElement): Promise<Blob> {
   const clonedCard = cloneWithPaintedMedia(cardEl);
   // The SVG can wrap text differently. Let the card grow rather than clipping its reply or watermark to the live height.
   clonedCard.style.height = 'auto';
-  await inlineImages(clonedCard);
   // Kept alive until the draw below: WebKit only starts decoding an SVG's nested images on its first draw and paints
   // them blank there, unless the same data URLs are already decoded
-  const decoded = await predecode(clonedCard);
-
-  const cssText = await collectStylesheets();
+  const [cssText, decoded] = await Promise.all([
+    collectStylesheets(),
+    inlineImages(clonedCard).then(() => predecode(clonedCard)),
+  ]);
+  signal?.throwIfAborted();
   const shellEl = cardEl.closest<HTMLElement>('.acp-shell');
   const shellVars = collectCustomProperties(shellEl);
 
@@ -418,14 +435,12 @@ export async function renderShareCardToPng(cardEl: HTMLElement): Promise<Blob> {
   const serialized = new XMLSerializer().serializeToString(wrapper);
   const img = new Image();
   img.decoding = 'sync';
-  const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context is unavailable');
 
   // Leave transparent room below the natural card. Its opaque frame crosses the centre column all the way to the
   // bottom, so only that column is needed to find the painted edge, including any SVG-only layout growth.
   let renderHeight = estimatedHeight + Math.max(32, Math.ceil(estimatedHeight / 8));
-  let height: number;
   for (let attempt = 0; ; attempt++) {
     if (attempt === MAX_CAPTURE_ATTEMPTS) throw new Error('Could not find the share card bottom edge');
     const raster = shareRasterSize(width, renderHeight);
@@ -433,32 +448,34 @@ export async function renderShareCardToPng(cardEl: HTMLElement): Promise<Blob> {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${renderHeight}" viewBox="0 0 ${width} ${renderHeight}"><foreignObject x="0" y="0" width="${width}" height="${renderHeight}">${serialized}</foreignObject></svg>`;
     img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     await img.decode();
-    canvas.width = raster.width;
+    signal?.throwIfAborted();
+    // Clip the height probe to one pixel wide. Translate by whole pixels to sample the same column
+    // at the final scale. WebKit needs a full draw to start decoding images outside that column.
+    canvas.width = decoded.length ? raster.width : 1;
     canvas.height = raster.height;
-    ctx.drawImage(img, 0, 0, raster.width, raster.height);
+    ctx.drawImage(img, decoded.length ? 0 : -Math.floor(raster.width / 2), 0, raster.width, raster.height);
     // A second draw after a task picks up any nested image WebKit was still decoding during the first.
     if (decoded.length) {
       await new Promise(resolve => setTimeout(resolve, 32));
+      signal?.throwIfAborted();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, raster.width, raster.height);
     }
     const column = ctx.getImageData(Math.floor(canvas.width / 2), 0, 1, canvas.height).data;
-    height = canvas.height;
+    let height = canvas.height;
     while (height > 0 && column[(height - 1) * 4 + 3] === 0) height--;
     if (height === 0) throw new Error('Share card rendered no pixels');
-    if (height < canvas.height) break;
+    if (height < canvas.height) {
+      // Keep the checked SVG viewport and scale. A canvas-to-canvas copy changed watermark pixels on WebKit.
+      canvas.height = height;
+      if (canvas.width !== raster.width) canvas.width = raster.width;
+      ctx.drawImage(img, 0, 0, raster.width, raster.height);
+      decoded.length = 0;
+      return { width, canvas, png: sharePng(canvas) };
+    }
     // No transparent tail means the probe itself may still be clipping the card. Retry instead of exporting a cut edge.
     renderHeight *= 2;
   }
-  // Crop the raster that was checked, rather than laying it out again at a different height or scale.
-  const rasterHeight = canvas.height;
-  canvas.height = height;
-  ctx.drawImage(img, 0, 0, canvas.width, rasterHeight);
-  decoded.length = 0;
-
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('PNG encoding failed'))), 'image/png');
-  });
 }
 
 async function predecode(root: HTMLElement): Promise<HTMLImageElement[]> {
@@ -486,9 +503,33 @@ async function inlineImages(root: HTMLElement): Promise<void> {
   }));
 }
 
+// The same family can have many unicode-range subsets. A loaded weight or style keeps its
+// whole range. If the browser serializes a range differently, keep the face rather than risk gaps.
+export function shareFontFilter(faces: Iterable<Pick<FontFace, 'family' | 'unicodeRange' | 'status'>>) {
+  const families = new Set<string>();
+  const loaded = new Set<string>();
+  const unused = new Set<string>();
+  const key = (family: string, range: string) => `${family}\0${range.replace(/\s/g, '').toLowerCase()}`;
+  for (const face of faces) {
+    const family = face.family.replace(/^['"]|['"]$/g, '');
+    const active = face.status === 'loaded' || face.status === 'loading';
+    if (active) families.add(family);
+    if (face.unicodeRange) (active ? loaded : unused).add(key(family, face.unicodeRange));
+  }
+  return (block: string) => {
+    const family = /font-family\s*:\s*(['"]?)([^;'"}]+)\1/i.exec(block)?.[2]?.trim();
+    if (!family) return true;
+    if (!families.has(family)) return false;
+    const range = /unicode-range\s*:\s*([^;}]+)/i.exec(block)?.[1];
+    if (!range) return true;
+    const id = key(family, range);
+    return loaded.has(id) || !unused.has(id);
+  };
+}
+
 async function collectStylesheets(): Promise<string> {
-  const chunks: string[] = [];
-  for (const sheet of [...document.styleSheets]) {
+  const include = document.fonts && shareFontFilter(document.fonts);
+  const chunks = await Promise.all([...document.styleSheets].map(async sheet => {
     let raw = '';
     try {
       raw = [...sheet.cssRules].map(rule => rule.cssText).join('\n');
@@ -500,36 +541,26 @@ async function collectStylesheets(): Promise<string> {
         } catch { /* Ignore unreachable external sheet */ }
       }
     }
-    if (raw) chunks.push(await inlineFontFaces(raw, sheet.href ?? location.href));
-  }
+    if (!raw.includes('@font-face')) return raw;
+    const base = sheet.href ?? location.href;
+    const faces = /@font-face\s*\{[^}]*\}/g;
+    const urls = /url\((['"]?)([^'")]+)\1\)/g;
+    const data = new Map<string, string>();
+    const jobs: Promise<void>[] = [];
+    for (const [block] of raw.matchAll(faces)) {
+      if (include && !include(block)) continue;
+      for (const [full, , url] of block.matchAll(urls)) {
+        if (!url || url.startsWith('data:')) continue;
+        let resolved: string;
+        try { resolved = new URL(url, base).href; } catch { continue; }
+        jobs.push(fetchFontDataUrl(resolved).then(src => { if (src) data.set(full, `url("${src}")`); }));
+      }
+    }
+    if (!jobs.length) return raw;
+    await Promise.all(jobs);
+    return raw.replace(faces, block => block.replace(urls, url => data.get(url) ?? url));
+  }));
   return chunks.join('\n');
-}
-
-async function inlineFontFaces(css: string, baseHref: string): Promise<string> {
-  if (!css.includes('@font-face')) return css;
-  const blocks = [...css.matchAll(/@font-face\s*\{[^}]*\}/g)];
-  if (!blocks.length) return css;
-  const loadedFamilies = typeof document !== 'undefined' && document.fonts
-    ? new Set([...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replace(/^['"]|['"]$/g, '')))
-    : undefined;
-  let result = css;
-  for (const [block] of blocks) {
-    if (loadedFamilies) {
-      const fam = /font-family\s*:\s*(['"]?)([^;'"]+)\1/i.exec(block)?.[2]?.trim();
-      if (fam && !loadedFamilies.has(fam)) continue;
-    }
-    let replaced = block;
-    const urls = [...block.matchAll(/url\((['"]?)([^'")]+)\1\)/g)];
-    for (const [full, , rawUrl] of urls) {
-      if (!rawUrl || rawUrl.startsWith('data:')) continue;
-      let resolved: string;
-      try { resolved = new URL(rawUrl, baseHref).href; } catch { continue; }
-      const dataUrl = await fetchFontDataUrl(resolved);
-      if (dataUrl) replaced = replaced.replace(full, `url("${dataUrl}")`);
-    }
-    if (replaced !== block) result = result.replace(block, replaced);
-  }
-  return result;
 }
 
 function fetchFontDataUrl(url: string): Promise<string> {
@@ -538,7 +569,7 @@ function fetchFontDataUrl(url: string): Promise<string> {
     pending = fetch(url)
       .then(res => (res.ok ? res.blob() : Promise.reject(new Error('font fetch failed'))))
       .then(blobToDataUrl)
-      .catch(() => '');
+      .catch(() => { fontDataCache.delete(url); return ''; });
     fontDataCache.set(url, pending);
   }
   return pending;

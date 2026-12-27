@@ -12,7 +12,7 @@ import { AgentMark } from './AgentMark';
 import { useImageZoom } from '../markdown/Lightbox';
 import { ModelMark } from './ModelMark';
 import { MarkSvg } from '../chrome/marks';
-import { blobToDataUrl, renderShareCardToPng, shareFileName } from './shareCapture';
+import { blobToDataUrl, renderShareCard, shareFileName } from './shareCapture';
 import type { ShareMeta } from './turnActionHelpers';
 
 const contextMenuCollision = { side: 'flip', align: 'flip', fallbackAxisSide: 'none' } as const;
@@ -78,7 +78,7 @@ export function ShareCard({ ref, meta, node, children }: {
   );
 }
 
-// Frameless screenshot overlay: only the rendered PNG itself floats over the scrim, scaled to fit whole;
+// Frameless screenshot overlay: only the finished canvas floats over the scrim, scaled to fit whole;
 // wheel zooms (drag to pan while zoomed, double-click to reset), right-clicking opens Copy image and Save image.
 export function SharePreviewDialog({ payload, onClose }: {
   payload: SharePayload;
@@ -86,75 +86,49 @@ export function SharePreviewDialog({ payload, onClose }: {
 }) {
   useLocale();
   const layer = useContext(ShellLayerContext);
-  const cardRef = useRef<HTMLDivElement>(null);
-  const pngCache = useRef<Promise<Blob> | undefined>(undefined);
-  const [renderedImg, setRenderedImg] = useState<{ src: string; width: number; height: number }>();
-  const zoom = useImageZoom(renderedImg?.src, { commitScale: true });
+  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  const [rendered, setRendered] = useState<{ payload: SharePayload; shot: Awaited<ReturnType<typeof renderShareCard>> }>();
+  const shot = rendered?.payload === payload ? rendered.shot : undefined;
+  const zoom = useImageZoom(shot ? 'ready' : undefined, { commitScale: true });
+  const { targetRef } = zoom;
 
-  const ensurePng = useCallback((): Promise<Blob> => {
-    if (pngCache.current) return pngCache.current;
-    const el = cardRef.current;
-    if (!el) return Promise.reject(new Error('Share card is not mounted'));
-    const job = renderShareCardToPng(el).catch(err => {
-      pngCache.current = undefined;
-      throw err;
-    });
-    pngCache.current = job;
-    return job;
-  }, []);
-
-  // The card lays out off-stage; only the finished PNG is shown, decoded before it mounts so it lands in one frame
-  // instead of swapping a live card for a blank-then-painted image
+  // The portal mounts after its parent. Start as soon as the card has its contents, then reveal the
+  // canvas in one frame. A dismissed or superseded capture must never paint over a newer shot.
   useEffect(() => {
-    let cancelled = false;
-    pngCache.current = undefined;
-    setRenderedImg(undefined);
-    const raf = requestAnimationFrame(() => {
-      void ensurePng()
-        .then(blobToDataUrl)
-        .then(async src => {
-          const probe = new Image();
-          probe.src = src;
-          await probe.decode().catch(() => {});
-          // Measured once the capture is done: video frames and widget snapshots land in the card while it runs
-          const el = cardRef.current;
-          if (cancelled || !el) return;
-          const rect = el.getBoundingClientRect();
-          const width = Math.max(1, Math.ceil(rect.width) || el.offsetWidth);
-          // The SVG's natural layout may be taller than the live card; keep the finished PNG's aspect ratio.
-          setRenderedImg({ src, width, height: width * probe.naturalHeight / probe.naturalWidth });
-        })
-        .catch(() => {});
-    });
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf);
-    };
-  }, [payload, ensurePng]);
+    const canvas = targetRef.current;
+    if (!card || !(canvas instanceof HTMLCanvasElement)) return;
+    const controller = new AbortController();
+    void renderShareCard(card, canvas, controller.signal).then(result => {
+      if (!controller.signal.aborted) setRendered({ payload, shot: result });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [card, payload, targetRef]);
 
   const onCopy = useCallback(() => {
+    if (!shot) return;
     if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') return;
-    const pending = ensurePng();
+    const pending = shot.png();
     void navigator.clipboard.write([new ClipboardItem({ 'image/png': pending })]).catch(() => {});
-  }, [ensurePng]);
+  }, [shot]);
 
   const onSave = useCallback(async () => {
+    if (!shot) return;
     const fileName = shareFileName(payload.meta.sessionTitle);
     try {
-      const blob = await ensurePng();
+      const blob = await shot.png();
       const saveHost = hostImageSave();
       if (saveHost) {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         await saveHost(bytes, fileName);
         return;
       }
-      const dataUrl = renderedImg?.src ?? await blobToDataUrl(blob);
+      const dataUrl = await blobToDataUrl(blob);
       const link = document.createElement('a');
       link.href = dataUrl;
       link.download = fileName;
       link.click();
     } catch { /* Dismissed or save failed */ }
-  }, [ensurePng, payload.meta.sessionTitle, renderedImg]);
+  }, [shot, payload.meta.sessionTitle]);
 
   return (
     <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
@@ -168,35 +142,29 @@ export function SharePreviewDialog({ payload, onClose }: {
           {/* Capture source: laid out at the chat column width but never painted */}
           <div aria-hidden className="pointer-events-none invisible absolute inset-0 flex items-center justify-center p-page">
             <div className="w-chat-column max-w-full">
-              <ShareCard ref={cardRef} meta={payload.meta} node={payload.node} />
+              <ShareCard ref={setCard} meta={payload.meta} node={payload.node} />
             </div>
           </div>
           <ContextMenu.Root>
-            {renderedImg && (
-              <ContextMenu.Trigger
-                render={
-                  <img
-                    ref={zoom.imgRef}
-                    data-share-dialog
-                    data-share-image
-                    src={renderedImg.src}
-                    width={renderedImg.width}
-                    height={renderedImg.height}
-                    alt={payload.meta.sessionTitle}
-                    draggable={false}
-                    onClick={e => e.stopPropagation()}
-                    onDoubleClick={e => { e.stopPropagation(); zoom.reset(); }}
-                    onPointerDown={zoom.onPointerDown}
-                    // Shown whole: at most the card's own width, scaled down (ratio kept) when taller than the stage
-                    style={{ '--share-w': `${renderedImg.width}px` } as CSSProperties}
-                    className={cn(
-                      'acp-share-stage block h-auto max-h-full w-auto shrink-0 rounded-lg shadow-pop select-none',
-                      zoom.canPan && (zoom.dragging ? 'cursor-grabbing' : 'cursor-grab'),
-                    )}
-                  />
-                }
-              />
-            )}
+            <ContextMenu.Trigger
+              render={
+                <canvas
+                  ref={targetRef as Ref<HTMLCanvasElement>}
+                  data-share-dialog={shot ? true : undefined}
+                  data-share-image={shot ? true : undefined}
+                  role="img"
+                  aria-label={payload.meta.sessionTitle}
+                  onClick={e => e.stopPropagation()}
+                  onDoubleClick={e => { e.stopPropagation(); zoom.reset(); }}
+                  onPointerDown={zoom.onPointerDown}
+                  style={shot ? ({ '--share-w': `${shot.width}px` } as CSSProperties) : undefined}
+                  className={shot ? cn(
+                    'acp-share-stage block h-auto max-h-full w-auto shrink-0 rounded-lg shadow-pop select-none',
+                    zoom.canPan && (zoom.dragging ? 'cursor-grabbing' : 'cursor-grab'),
+                  ) : 'hidden'}
+                />
+              }
+            />
             <ContextMenu.Portal container={layer?.current ?? undefined}>
               <ContextMenu.Positioner className={positionerClass} collisionAvoidance={contextMenuCollision} collisionBoundary={layer?.current ?? undefined}>
                 <ContextMenu.Popup finalFocus={false} className={popupClass} onClick={e => e.stopPropagation()}>

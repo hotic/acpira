@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { roundOfTurn, sessionLink } from '@acpira/shared/sessionLinks';
 import type { AgentId, AgentInfo, AgentTurn, Turn, ViewEarlier } from '@acpira/shared/transcript';
 import { sessionLinkBase } from '../chat/sessionLinkBase';
-import type { SharePayload } from '../chat/SharePreview';
+import type { SharePayload, SharePreviewDialog } from '../chat/SharePreview';
 import { turnShareMeta } from '../chat/turnActionHelpers';
 import { isContinue } from './Thread';
 import type { ShellProps } from './ShellProps';
@@ -27,6 +27,10 @@ export function shareMetaAt({ title, agent, controls, turns, turnOffset, modelSh
   return turnShareMeta({ sessionTitle: title, agent, controls, usage, settings, shapes: modelShapes });
 }
 
+// Resolve both chunks before mounting. Even a cached import inside React.lazy suspends on first open
+// and React can hold the empty fallback for 300 ms.
+const loadShare = () => Promise.all([import('../chat/shareCapture'), import('../chat/SharePreview')]);
+
 // Capture a turn or a text selection for sharing; turn actions also offer copying a link and forking.
 export function useShellSharing(
   p: SharingProps,
@@ -38,7 +42,7 @@ export function useShellSharing(
 ) {
   const { on } = p;
   // Per-turn actions (copy / link / fork / share / stats): memoized like the other contexts so a stream push does not re-render consumers
-  const [sharePayload, setSharePayload] = useState<SharePayload>();
+  const [sharePayload, setSharePayload] = useState<SharePayload & { Preview: typeof SharePreviewDialog }>();
   useEffect(() => setSharePayload(undefined), [p.activeSessionId]);
   const shareInput: ShareMetaInput = { title: p.title, agent: p.agent, controls: p.controls, modelShapes: p.modelShapes, turns, turnOffset: p.earlier?.turns ?? 0, earlier: p.earlier };
   const shareInputRef = useRef(shareInput);
@@ -50,9 +54,9 @@ export function useShellSharing(
   const shareTurn = useCallback((turnIndex: number, messageEl: HTMLElement) => {
     const sid = activeSessionRef.current;
     const meta = shareMetaAt(shareInputRef.current, turnIndex);
-    void import('../chat/shareCapture').then(m => {
+    void loadShare().then(([m, { SharePreviewDialog: Preview }]) => {
       if (activeSessionRef.current !== sid || !messageEl.isConnected) return;
-      setSharePayload({ meta, node: m.cloneMessageContent(messageEl) });
+      setSharePayload({ Preview, meta, node: m.cloneMessageContent(messageEl) });
     });
   }, []);
 
@@ -60,10 +64,10 @@ export function useShellSharing(
     const sid = activeSessionRef.current;
     // Clone synchronously before the async import so click/focus cleanup cannot collapse the range.
     const frozen = range.cloneRange();
-    void import('../chat/shareCapture').then(m => {
+    void loadShare().then(([m, { SharePreviewDialog: Preview }]) => {
       if (activeSessionRef.current !== sid || !frozen.startContainer.isConnected) return;
       const turnIndex = m.turnIndexOfNode(frozen.startContainer) ?? m.turnIndexOfNode(frozen.commonAncestorContainer);
-      setSharePayload({ meta: shareMetaAt(shareInputRef.current, turnIndex), node: m.cloneSelectionContent(frozen) });
+      setSharePayload({ Preview, meta: shareMetaAt(shareInputRef.current, turnIndex), node: m.cloneSelectionContent(frozen) });
     });
   }, []);
 
