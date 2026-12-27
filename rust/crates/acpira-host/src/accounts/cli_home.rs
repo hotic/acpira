@@ -74,6 +74,22 @@ fn real_path(path: &Path) -> PathBuf {
   }
 }
 
+/// Remove any previously created symlink or junction inside `home` for an entry that now belongs exclusively to the
+/// account (`keep`), without touching real directories or the shared home itself.
+pub fn unlink_owned_links(home: &Path, shared: &Path, keep: &[&str]) {
+  if home == shared {
+    return;
+  }
+  for name in keep {
+    let target = home.join(name);
+    if crate::platform::files::is_link(&target)
+      && let Err(e) = crate::platform::files::remove_link(&target)
+    {
+      eprintln!("Could not unlink isolated CLI home entry {name}: {e}");
+    }
+  }
+}
+
 /// Link every entry of the CLI's regular home into an account home, except the files that make up the login, so
 /// sessions, config, skills and history stay one store whichever account runs. Entries already present are left alone
 /// (a file the CLI replaced by rename stays the account's own copy). Windows falls back to junctions / hard links.
@@ -81,6 +97,7 @@ pub fn link_shared(home: &Path, shared: &Path, keep: &[&str]) {
   if home == shared {
     return;
   }
+  unlink_owned_links(home, shared, keep);
   let Ok(entries) = std::fs::read_dir(shared) else { return };
   for entry in entries.flatten() {
     let name = entry.file_name();
@@ -96,9 +113,24 @@ pub fn link_shared(home: &Path, shared: &Path, keep: &[&str]) {
   }
 }
 
+/// Whether `home` is a real private account directory directly owned under `root` (never a symlink/junction or path
+/// escaping `root`, so deleting credentials or files can never hit the user's default CLI home).
+pub fn is_owned_home(root: &Path, home: &Path) -> bool {
+  if !home.starts_with(root) || home == root || home.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+    return false;
+  }
+  if crate::platform::files::is_link(home) {
+    return false;
+  }
+  if let (Ok(real_root), Ok(real_home)) = (std::fs::canonicalize(root), std::fs::canonicalize(home)) {
+    return real_home.starts_with(&real_root) && real_home != real_root;
+  }
+  true
+}
+
 /// Remove an account directory, but only one this host created under its accounts root
 pub async fn remove_home(root: &Path, home: &Path) {
-  if home.starts_with(root) && home != root {
+  if is_owned_home(root, home) {
     let _ = tokio::fs::remove_dir_all(home).await;
   }
 }

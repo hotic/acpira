@@ -22,7 +22,9 @@ use acpira_shared::num::Num;
 use acpira_shared::transcript::{AccountQuota, QuotaWindow};
 
 use super::account_store::{AccountCredential, AccountDraft};
-use super::cli_home::{LOCAL_LOGIN, account_home, create_private_dir, home_meta, json_file, jwt_claims, link_shared, plan_label, poll_until, remove_home};
+use super::cli_home::{
+  LOCAL_LOGIN, account_home, create_private_dir, home_meta, is_owned_home, json_file, jwt_claims, link_shared, plan_label, poll_until, remove_home,
+};
 use super::devin::BinaryFn;
 use super::keychain;
 use super::provider::{AccountProvider, LoginFlow, QuotaRead};
@@ -34,8 +36,9 @@ use crate::util::{iso_of_ms, now_iso, random_uuid};
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 /// OS keyring service name used by `openai/codex` (`codex-rs/login/src/auth/storage.rs`)
 const KEYRING_SERVICE: &str = "Codex Auth";
-/// The login files an account home keeps for itself
-const OWN: [&str; 1] = ["auth.json"];
+/// The login files and directories an account home keeps for itself (`auth.json`, and `secrets/` for Codex 0.179+
+/// `secret_auth_storage` which stores `$CODEX_HOME/secrets/codex_auth.age`)
+const OWN: [&str; 2] = ["auth.json", "secrets"];
 
 /// Value of `cli_auth_credentials_store` in `$CODEX_HOME/config.toml`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,10 +125,8 @@ async fn read_auth(home: &Path, keyring: &Arc<dyn KeyringStore>) -> Option<Value
       Some(v) => Some(v),
       None => json_file(&home.join("auth.json")).await,
     },
-    CodexCredentialsStore::File => match json_file(&home.join("auth.json")).await {
-      Some(v) => Some(v),
-      None => read_keyring_auth(home, keyring).await,
-    },
+    // File mode reads auth.json only (matching upstream FileAuthStorage) so removed/signed-out logins never resurrect stale keyring items
+    CodexCredentialsStore::File => json_file(&home.join("auth.json")).await,
   }
 }
 
@@ -176,6 +177,11 @@ impl AccountProvider for CodexAccountProvider {
   fn login(&self) -> BoxFuture<Result<LoginFlow>> {
     let (homes, binary, keyring) = (self.homes.clone(), self.binary.clone(), self.keyring.clone());
     Box::pin(async move {
+      if configured_store(&default_home()) == CodexCredentialsStore::Ephemeral {
+        return Err(anyhow!(
+          "Codex is configured with cli_auth_credentials_store = \"ephemeral\", which does not persist logins for Acpira to read"
+        ));
+      }
       let bin = binary().await.ok_or_else(|| anyhow!(tp("host.notFound", &[("command", "codex-acp"), ("agent", "Codex")])))?;
       let home = homes.join(random_uuid());
       create_private_dir(&home).await?;
@@ -228,6 +234,10 @@ impl AccountProvider for CodexAccountProvider {
     let home = account_home(&cred)?;
     let keyring = self.keyring.clone();
     Some(Box::pin(async move {
+      // Verify `home` is a real Acpira-owned account directory before touching the OS keyring or disk
+      if !is_owned_home(&homes, &home) {
+        return;
+      }
       // Compute canonical store key before removing the directory so symlinks resolve identically to Codex
       let primary = compute_store_key(&home);
       let alt = store_key_for_raw_path(&home);
@@ -361,22 +371,56 @@ mod tests {
     kr.delete(KEYRING_SERVICE, &key).unwrap();
     assert_eq!(draft_of(&home, "s".into(), None, &kr_dyn).await.unwrap().label, "file@x.io");
 
-    // `file` mode prefers auth.json and falls back to keyring when auth.json is absent
+    // `file` mode reads auth.json ONLY (never falls back to stale keyring credentials)
     std::fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"file\"\n").unwrap();
     kr.insert(KEYRING_SERVICE, &key, &json!({ "tokens": { "id_token": jwt("ring@x.io", "pro"), "access_token": "tok-ring" } }).to_string());
     assert_eq!(draft_of(&home, "s".into(), None, &kr_dyn).await.unwrap().label, "file@x.io");
     std::fs::remove_file(home.join("auth.json")).unwrap();
-    assert_eq!(draft_of(&home, "s".into(), None, &kr_dyn).await.unwrap().label, "ring@x.io");
+    assert!(draft_of(&home, "s".into(), None, &kr_dyn).await.is_none());
 
     // `ephemeral` returns None even when keyring has an entry
     std::fs::write(home.join("config.toml"), "cli_auth_credentials_store = \"ephemeral\"\n").unwrap();
     assert!(draft_of(&home, "s".into(), None, &kr_dyn).await.is_none());
 
-    // `forget` deletes BOTH the hashed keyring entry and the private home dir
+    // `forget` refuses to delete keyring entries or files for a symlinked or foreign home outside `homes`
+    let outside = dir.path().join("real-codex-home");
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_key = compute_store_key(&outside);
+    kr.insert(KEYRING_SERVICE, &outside_key, r#"{"tokens":{"id_token":"keep"}}"#);
+    let spoof = homes.join("spoof-link");
+    crate::platform::files::create_link(&spoof, &outside, &outside).unwrap();
     let provider = CodexAccountProvider::new(homes.clone(), Arc::new(|| Box::pin(async { None }))).with_keyring(kr.clone());
+    provider
+      .forget(AccountCredential { secret: spoof.to_string_lossy().into_owned(), meta: None })
+      .unwrap()
+      .await;
+    assert!(kr.contains(KEYRING_SERVICE, &outside_key), "symlinked home must not delete real Codex keyring entry");
+    assert!(outside.exists());
+
+    // `forget` deletes BOTH the hashed keyring entry and the real owned private home dir
     let cred = AccountCredential { secret: home.to_string_lossy().into_owned(), meta: Some(home_meta(&home)) };
     provider.forget(cred).unwrap().await;
     assert!(!home.exists());
     assert!(!kr.contains(KEYRING_SERVICE, &key));
+  }
+
+  #[test]
+  fn isolates_codex_secrets_dir_and_unlinks_legacy_secrets_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("default-codex");
+    let acct = dir.path().join("acct-1");
+    std::fs::create_dir_all(shared.join("secrets")).unwrap();
+    std::fs::create_dir_all(&acct).unwrap();
+    std::fs::write(shared.join("secrets/codex_auth.age"), "encrypted-default").unwrap();
+    std::fs::write(shared.join("config.toml"), "model = \"o3\"\n").unwrap();
+
+    // Simulate an older Acpira build that symlinked/junctioned `secrets/` into the private account home
+    crate::platform::files::create_link(&acct.join("secrets"), &shared.join("secrets"), &shared.join("secrets")).unwrap();
+    assert!(crate::platform::files::is_link(&acct.join("secrets")));
+
+    link_shared(&acct, &shared, &OWN);
+    assert!(std::fs::symlink_metadata(acct.join("secrets")).is_err(), "legacy secrets link must be removed");
+    assert_eq!(std::fs::read_to_string(shared.join("secrets/codex_auth.age")).unwrap(), "encrypted-default");
+    assert!(acct.join("config.toml").exists(), "non-login config.toml stays shared");
   }
 }
