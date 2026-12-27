@@ -129,9 +129,25 @@ private let claudeOptions: [PermissionOption] = decode("""
     #expect(dockPlan(view.turns, running: view.running) == nil)
     #expect(heldPrompt(view, outgoing: sent) == before)
     #expect(heldStage(view, outgoing: sent, agent: "fake") == stage)
-    view.turns += [.user(UserTurn(text: "follow up")), .agent(AgentTurn())]
+    // The next push can carry just the user's bubble while a beforePrompt hook runs.
+    var prompt = UserTurn(text: "follow up")
+    prompt.id = "p"
+    view.turns.append(.user(prompt))
+    let second = Outgoing(text: "later", attachments: [], after: view)
+    let shown = heldPrompt(view, outgoing: [second])
+    #expect(shown.queued?.map(\.text) == ["later"])
+    #expect(heldStage(view, outgoing: sent, agent: "fake") == nil)
+    let echoed = heldPrompt(view, outgoing: sent)
+    #expect(heldPrompt(view) == echoed)
+    view.turns.append(.agent(AgentTurn()))
+    #expect(echoed == view)
+    #expect(shown.turns == view.turns)
     #expect(heldPrompt(view, outgoing: sent) == view)
     #expect(heldStage(view, outgoing: sent, agent: "fake") == nil)
+    // A prompt with captured settings can wait behind an active /compact.
+    prompt.settings = TurnSettings()
+    view.turns = [.agent(AgentTurn()), .user(prompt)]
+    #expect(heldPrompt(view) == view)
     #expect(dockPlan([.agent(AgentTurn(blocks: [done]))], running: true)?.count == 1)
   }
 

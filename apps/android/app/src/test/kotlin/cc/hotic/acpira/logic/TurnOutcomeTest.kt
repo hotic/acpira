@@ -9,6 +9,7 @@ import cc.hotic.acpira.model.PlanStatus
 import cc.hotic.acpira.model.SessionView
 import cc.hotic.acpira.model.TextBlock
 import cc.hotic.acpira.model.TurnError
+import cc.hotic.acpira.model.TurnSettings
 import cc.hotic.acpira.model.TurnStop
 import cc.hotic.acpira.model.UserTurn
 import cc.hotic.acpira.ui.dockPlan
@@ -38,9 +39,21 @@ class TurnOutcomeTest {
     assertNull(dockPlan(staging.turns, staging.running))
     assertEquals(heldPrompt(idle, sent), heldPrompt(staging, sent))
     assertEquals(heldStage(idle, sent, "fake"), heldStage(staging, sent, "fake"))
-    val next = staging.copy(turns = staging.turns + UserTurn(text = "follow up") + AgentTurn())
+    // The next push can carry just the user's bubble while a beforePrompt hook runs.
+    val prompt = UserTurn(id = "p", text = "follow up")
+    val echo = staging.copy(turns = staging.turns + prompt)
+    val next = echo.copy(turns = echo.turns + AgentTurn())
+    assertEquals(next, heldPrompt(echo, sent))
+    assertEquals(next, heldPrompt(echo))
+    val second = Outgoing.after(echo, "later", emptyList(), steer = false)
+    val shown = heldPrompt(echo, listOf(second))
+    assertEquals(next.turns, shown.turns)
+    assertEquals("later", shown.queued?.single()?.text)
     assertEquals(next, heldPrompt(next, sent))
     assertNull(heldStage(next, sent, "fake"))
+    // A prompt with captured settings can wait behind an active /compact.
+    val accepted = staging.copy(turns = staging.turns + prompt.copy(settings = TurnSettings()))
+    assertEquals(accepted, heldPrompt(accepted))
     assertEquals(done.entries, dockPlan(listOf(old.copy(endedAt = null)), running = true))
   }
 

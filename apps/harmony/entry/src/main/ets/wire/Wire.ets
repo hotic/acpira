@@ -151,6 +151,7 @@ export interface Turn {
   // composer: a prompt's attachments and selections, and why an agent turn stopped short
   attachments?: Attachment[];
   settings?: TurnSettings;
+  planId?: string;
   auto?: boolean;
   autoReason?: string;
   goalContinue?: boolean;

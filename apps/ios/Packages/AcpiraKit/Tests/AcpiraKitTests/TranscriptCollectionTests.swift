@@ -1004,6 +1004,57 @@ import UIKit
   }
 }
 
+extension TranscriptCollectionTests {
+  /// The engine echoes the prompt before opening its reply. Removing the working row even for that one
+  /// push pulls the prompt below the dock, then pushes it back up when the reply arrives.
+  @Test func stagedPromptKeepsItsPositionUntilTheReplyOpens() async throws {
+    let model = AppModel(blank: .current([]))
+    var session = SessionView(id: UUID().uuidString, agent: "claude", title: "", cwd: "", status: .ready)
+    let history = String(repeating: "Previous reply.\n\n", count: 18)
+    session.turns = [.user(UserTurn(text: "First")), .agent(AgentTurn(blocks: [.text(TextBlock(markdown: history))], stop: .end_turn))]
+    let sent = [Outgoing(text: "Follow up", attachments: [], after: session)]
+    model.liveSessions.insert(session.id)
+    func page() -> some View {
+      AcpiraUI.Thread(session: heldPrompt(session, outgoing: sent)).environment(model)
+        .environment(\.liveStage, heldStage(session, outgoing: sent, agent: "Claude"))
+        .environment(\.motionEnabled, true)
+    }
+    let host = UIHostingController(rootView: page())
+    host.safeAreaRegions = []
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 350))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+    host.view.layoutIfNeeded()
+    let view = try #require(scrollViews(in: host.view).compactMap { $0 as? TranscriptCollectionView }.first)
+    func bubbleY() throws -> CGFloat {
+      let path = try #require(view.readerIndexPath?("u2"))
+      return try #require(view.layoutAttributesForItem(at: path)).frame.minY - view.contentOffset.y
+    }
+    try await Task.sleep(for: .milliseconds(350))
+    let before = try bubbleY()
+    let frames = FollowFrames(view)
+    let link = CADisplayLink(target: frames, selector: #selector(FollowFrames.sample))
+    link.add(to: .main, forMode: .common)
+    defer { link.invalidate(); view.stopFollowing() }
+    var preview = UserTurn(text: "Follow up")
+    preview.id = "p"
+    var accepted = preview
+    accepted.settings = TurnSettings()
+    let previous = session.turns
+    session.running = true
+    for tail: [Turn] in [[.user(preview)], [.user(accepted), .agent(AgentTurn())]] {
+      session.turns = previous + tail
+      host.rootView = page()
+      try await Task.sleep(for: .milliseconds(350))
+      let position = try bubbleY()
+      #expect(abs(position - before) < 1)
+    }
+    #expect(frames.peak > 0)
+    #expect(frames.reversal < 1)
+  }
+}
+
 @MainActor @Suite(.serialized) struct TranscriptEditFollowTests {
   /// Editing a sent prompt replaces it at the same positional `u<index>` row id with a new `UserTurn.id`. Even when
   /// the reader was scrolled up, submitting the edit must re-arm bottom follow so the edited message stays visible.

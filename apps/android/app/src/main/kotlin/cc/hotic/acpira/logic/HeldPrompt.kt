@@ -46,8 +46,14 @@ fun heldPrompt(session: SessionView, outgoing: List<Outgoing> = emptyList()): Se
   val pending = outgoing.zip(states).filter { it.second !is Outgoing.State.Settled }.map { it.first }
   val head = heldHead(session)
   if (head == null) {
-    if (pending.isEmpty()) return session
-    var view = session
+    // Keep the working row while the engine has echoed only the prompt. A prompt waiting behind
+    // /compact already has settings and must leave the compaction active.
+    val prompt = session.turns.lastOrNull() as? UserTurn
+    var view = if (session.running && prompt != null && !prompt.id.isNullOrEmpty() &&
+      prompt.settings == null && prompt.auto != true && prompt.planId == null) {
+      session.copy(turns = session.turns + AgentTurn())
+    } else session
+    if (pending.isEmpty()) return view
     // The engine's copy of a steer it is still steering in: the card stands for it, so it is not drawn twice
     val steering = states.mapNotNull { (it as? Outgoing.State.Steering)?.id }.toSet()
     val engineQueued = session.queued

@@ -36,8 +36,14 @@ func heldPrompt(_ session: SessionView, outgoing: [Outgoing] = []) -> SessionVie
   let states = outgoing.states(in: session)
   let pending = zip(outgoing, states).filter { !$1.settled }.map(\.0)
   guard let head = heldHead(session) else {
-    guard !pending.isEmpty else { return session }
     var view = session
+    // The engine echoes the user turn before attachments and hooks finish. Keep the working row until
+    // the real reply opens. A prompt waiting behind /compact already has settings.
+    if session.running, case .user(let user)? = session.turns.last, user.id?.isEmpty == false,
+       user.settings == nil, user.auto != true, user.planId == nil {
+      view.turns.append(.agent(AgentTurn()))
+    }
+    guard !pending.isEmpty else { return view }
     // The engine's copy of a steer it is still steering in: the card stands for it, so it is not drawn twice
     let steering = Set(states.compactMap { if case .steering(let id) = $0 { id } else { nil } })
     if let queued = session.queued, !steering.isEmpty {

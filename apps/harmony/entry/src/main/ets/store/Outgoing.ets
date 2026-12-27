@@ -73,8 +73,16 @@ function heldHead(view: SessionView): QueuedPrompt | undefined {
   return !view.running && head?.sending !== true && (view.status === 'starting' || view.status === 'ready') ? head : undefined;
 }
 
+// The engine echoes the prompt while attachments and hooks run. A prompt behind /compact already has settings.
+function stagedPrompt(view: SessionView): boolean {
+  const last = view.turns[view.turns.length - 1];
+  return view.running && last?.role === 'user' && (last.id ?? '') !== '' && last.settings === undefined &&
+    last.auto !== true && last.planId === undefined;
+}
+
 /** The single working row under a staged prompt, from the tap until the actual reply takes its place. */
 export function heldStage(view: SessionView, agent: string): string {
+  if (stagedPrompt(view)) return t('host.working');
   if (heldHead(view) === undefined) return t('mobile.sending');
   return view.status === 'starting' ? t('mobile.starting', new Map<string, string>([['agent', agent]])) : t('host.working');
 }
@@ -141,7 +149,8 @@ export class Outgoing {
   thread(view: SessionView): SessionView {
     const pending = this.sent.get(view.id) ?? [];
     const head = heldHead(view);
-    if (head === undefined && pending.length === 0) return view;
+    const echoed = stagedPrompt(view);
+    if (!echoed && head === undefined && pending.length === 0) return view;
     const turns = view.turns;
     const last = turns[turns.length - 1];
     const live = liveTail(turns, view.running);
@@ -160,6 +169,7 @@ export class Outgoing {
     }
     let shown = turns;
     if (user !== undefined) shown = turns.concat([user, emptyReply]);
+    else if (echoed) shown = turns.concat([emptyReply]);
     else if (steers.length > 0) {
       const reply = turnWithBlocks(last, (last.blocks ?? []).concat(steers));
       shown = turns.slice(0, -1).concat([reply]);
