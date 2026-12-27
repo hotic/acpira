@@ -10,6 +10,19 @@ use serde::Deserialize;
 
 use crate::acp::vendors::claude_retry::session_log;
 
+/// A trailing tag can name a provider or a model variant. Strip it only when both the provider
+/// (full id or first component) and the complete model id agree. model_key would drop dates and -latest.
+pub(super) fn without_source_tag<'a>(id: &str, name: &'a str) -> Option<&'a str> {
+  let (base, tag) = name.strip_suffix(')')?.rsplit_once(" (")?;
+  let (provider, model) = id.split_once('/')?;
+  if tag.is_empty() || base.is_empty() || model.contains('/') {
+    return None;
+  }
+  let matches_source = provider.eq_ignore_ascii_case(tag)
+    || provider.split_once(['-', '_']).is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(tag));
+  (matches_source && model.eq_ignore_ascii_case(&base.replace(' ', "-"))).then_some(base)
+}
+
 /// These Claude Code selectors can change their target. A versioned report is already authoritative.
 pub(super) fn claude_alias(id: &str) -> bool {
   matches!(id.trim_end_matches("[1m]").to_ascii_lowercase().as_str(), "opus" | "sonnet" | "haiku" | "fable")

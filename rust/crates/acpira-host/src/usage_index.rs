@@ -28,7 +28,7 @@ use acpira_shared::transcript::{SessionControls, TurnUsage};
 use acpira_shared::usage::{UsageModel, UsageRow, UsageSession, UsageView};
 
 use crate::acp::vendors::{claude_workflow_log, kimi_failure, pi_usage};
-use model_names::{ClaudeLog, claude_alias, gemini_name};
+use model_names::{ClaudeLog, claude_alias, gemini_name, without_source_tag};
 use crate::store::data_dir::home_dir;
 use crate::store::session_search::{IndexActivity, Indexed, IndexedVariant};
 use crate::store::transcript_store::TranscriptStore;
@@ -438,6 +438,7 @@ fn stamp_of((time, size): (Option<SystemTime>, u64)) -> (Option<i64>, u64) {
 fn view_of(index: &IndexFile) -> UsageView {
   let mut view = UsageView::default();
   let mut models: HashMap<(String, String), u32> = HashMap::new();
+  let mut source_labels = HashMap::new();
   let mut rows: BTreeMap<(i64, u32, Option<u32>), UsageRow> = BTreeMap::new();
   let mut ids: Vec<&String> = index.sessions.keys().collect();
   ids.sort();
@@ -450,8 +451,12 @@ fn view_of(index: &IndexFile) -> UsageView {
     view.sessions.push(UsageSession { agent: entry.agent.clone(), cwd: entry.cwd.clone() });
     for fact in entry.turns.values() {
       let model = fact.model.as_ref().map(|m| {
-        let name = fact.name.as_deref().unwrap_or(m);
-        let name = gemini_name(m, name).unwrap_or_else(|| name.to_owned());
+        let raw = fact.name.as_deref().unwrap_or(m);
+        let base = without_source_tag(m, raw).unwrap_or(raw);
+        let name = gemini_name(m, base).unwrap_or_else(|| base.to_owned());
+        if base != raw {
+          source_labels.entry(raw).or_insert_with(|| name.clone());
+        }
         let next = models.len() as u32;
         *models.entry((m.clone(), name.clone())).or_insert_with(|| {
           view.models.push(UsageModel { id: m.clone(), name });
@@ -471,6 +476,12 @@ fn view_of(index: &IndexFile) -> UsageView {
       row.tools += fact.tools;
       row.added += fact.added;
       row.removed += fact.removed;
+    }
+  }
+  // Some agents report the display name as the id. Only reuse a label proved by a qualified id above.
+  for model in &mut view.models {
+    if model.id == model.name && let Some(name) = source_labels.get(model.name.as_str()) {
+      model.name.clone_from(name);
     }
   }
   let mut rows: Vec<UsageRow> = rows.into_values().collect();
@@ -697,6 +708,29 @@ mod tests {
     assert_eq!(d.turns[0].1.model.as_deref(), Some("claude-opus-4-6"));
     assert_eq!(d.turns[1].1.name.as_deref(), Some("Claude Opus 5.5"));
     assert_eq!(d.turns[2].1.model.as_deref(), Some("claude-sonnet-4-6"));
+  }
+
+  #[test]
+  fn provider_tags_share_the_usage_label_but_keep_source_ids() {
+    let mut turns = BTreeMap::new();
+    for (id, name, tokens) in [
+      ("cloud/demo-2-pro", "Demo 2 Pro", 10),
+      ("lab-local/demo-2-pro", "Demo 2 Pro (LAB)", 7),
+      ("Demo 2 Pro (LAB)", "Demo 2 Pro (LAB)", 3),
+      ("other/demo-2-pro", "Demo 2 Pro (LAB)", 5),
+      ("lab/demo-2-pro-latest", "Demo 2 Pro (LAB)", 4),
+      ("lab/demo-2-pro", "Demo 2 Pro (Fast)", 6),
+    ] {
+      turns.insert(id.into(), TurnFact { model: Some(id.into()), name: Some(name.into()), tokens, ..Default::default() });
+    }
+    let entry = SessionEntry { stamp: (None, 0), claude_aliases_checked: false, agent: "acpira".into(), cwd: "/p".into(), turns };
+    let v = view_of(&IndexFile { version: VERSION, sessions: HashMap::from([("s".into(), entry)]) });
+    let spend = |name: &str| v.rows.iter().filter(|r| v.models[r.model.unwrap() as usize].name == name).map(|r| r.tokens).sum::<u64>();
+    assert_eq!(spend("Demo 2 Pro"), 20);
+    assert_eq!(spend("Demo 2 Pro (LAB)"), 9);
+    assert_eq!(spend("Demo 2 Pro (Fast)"), 6);
+    assert!(v.models.iter().any(|m| m.id == "lab-local/demo-2-pro" && m.name == "Demo 2 Pro"));
+    assert_eq!(v.rows.iter().map(|r| r.tokens).sum::<u64>(), 35);
   }
 
   #[test]
