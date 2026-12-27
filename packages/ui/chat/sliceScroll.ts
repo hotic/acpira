@@ -61,6 +61,9 @@ export function peekSelfScroll(scroller: HTMLElement): number | undefined {
   return selfScrolled.get(scroller)?.top;
 }
 
+// At the smallest desktop zoom one native scroll step spans four CSS pixels.
+const MAX_SCROLL_ROUNDING_PX = 4;
+
 function restoreSliceScrollWithEnd({ scroller, content, contentHeight, contentBottom, top, bottom, atBottom }: SliceScroll, needEnd: boolean): { added: number; end: number | undefined } {
   const rect = content.getBoundingClientRect();
   const added = rect.height - contentHeight;
@@ -84,6 +87,8 @@ function restoreSliceScrollWithEnd({ scroller, content, contentHeight, contentBo
   // changes with page zoom, so assuming one CSS pixel still made a zoomed WebKit transcript shake on every slice.
   const afterBottom = content.getBoundingClientRect().bottom - portTop;
   const next = contentBottom - afterBottom;
+  // A clamped scroll cannot preserve the old position. Turning that distance into a margin leaves scrollable blank space.
+  if (Math.abs(next) > MAX_SCROLL_ROUNDING_PX) return { added, end: afterBottom };
   const marginTop = next ? `${next}px` : '';
   if (content.style.marginTop !== marginTop) content.style.marginTop = marginTop;
   // Adding `marginTop = next` shifts content's bottom by `+next`, landing at `contentBottom` without another layout read.
@@ -127,7 +132,7 @@ export function pinTranscriptBottom(scroller: HTMLElement, content: HTMLElement)
   // grows by whole lines the existing adjustment still lands flush on `edge`, avoiding two extra full layouts.
   if (margin) {
     const prevMargin = Number.parseFloat(margin) || 0;
-    if (Math.abs(prevMargin) <= 4) {
+    if (Math.abs(prevMargin) <= MAX_SCROLL_ROUNDING_PX) {
       scroller.scrollTop = scrollHeight;
       if (Math.abs(edge - content.getBoundingClientRect().bottom) < 0.001) return true;
     }
@@ -137,7 +142,7 @@ export function pinTranscriptBottom(scroller: HTMLElement, content: HTMLElement)
   const shift = edge - content.getBoundingClientRect().bottom;
   // Overflowing descendants can extend the scroll range beyond the transcript box. Only compensate for rounding
   // (one native scroll step can span four CSS pixels at the desktop's smallest page zoom).
-  if (shift && Math.abs(shift) <= 4) content.style.marginTop = `${shift}px`;
+  if (shift && Math.abs(shift) <= MAX_SCROLL_ROUNDING_PX) content.style.marginTop = `${shift}px`;
   return true;
 }
 

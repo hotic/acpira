@@ -538,7 +538,7 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
         <header className="st-title">
           <FloatingTitle place={titlePlace} leading={empty ? <StartingTitle status={status} agent={activeAgent} fallback={t('sideChat.newBranch')} /> : undefined} />
         </header>
-        <div className="st-thread-wrap relative flex min-h-0 flex-1 flex-col [overflow-wrap:anywhere] [&_[data-thread]]:overscroll-contain">
+        <div className="st-thread-wrap relative flex min-h-0 flex-1 flex-col [overflow-wrap:anywhere] [&_[data-thread]]:overscroll-x-contain">
           {view && !empty && <TurnActionsContext.Provider value={actions}>
             <PromptMarksContext.Provider value={marks}>
               <Thread session={id} focus={item.focus} jump={item.jump} fontSizes={host.fontSizes}

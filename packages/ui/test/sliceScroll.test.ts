@@ -79,6 +79,16 @@ describe('history slice scroll anchoring', () => {
     }
   }
 
+  it('keeps the first message at the top when a shrinking slice clamps the reader there', () => {
+    const view = transcript(1, false);
+    view.scroller.scrollTop = 20;
+    const kept = captureSliceScroll(view.scroller)!;
+    view.prepend(-200);
+    restoreSliceScroll(kept);
+    expect(view.scroller.scrollTop).toBe(0);
+    expect(view.content.style.marginTop).toBe('');
+  });
+
   it('does not interrupt a wheel when earlier tools land entirely inside a closed fold', () => {
     const view = transcript(1, false);
     const kept = captureSliceScroll(view.scroller)!;

@@ -305,7 +305,7 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
             </div>
           </header>
           {pageCaption && <WindowCaption />}
-          <div className="relative flex min-h-0 flex-1 flex-col [overflow-wrap:anywhere] [&_[data-thread]]:overscroll-contain">
+          <div className="relative flex min-h-0 flex-1 flex-col [overflow-wrap:anywhere] [&_[data-thread]]:overscroll-x-contain">
             {p.session && !empty && (
               <TurnActionsContext.Provider value={actions}>
                 <PromptMarksContext.Provider value={marks}>
