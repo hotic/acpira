@@ -45,6 +45,7 @@ pub struct ChangeSnapshot {
 
 /// What a live session knows of its list entry ahead of the index: `(state, question)`, and the fields that follow them
 pub struct ListRow {
+  pub title: String,
   pub pinned: Option<bool>,
   pub archived: Option<bool>,
   pub category: Option<String>,
@@ -200,6 +201,7 @@ impl AcpSession {
     let mut history = ListHistory::default();
     let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms(), &mut history);
     ListRow {
+      title: Self::title_of(&c),
       pinned: c.pinned,
       archived: c.archived,
       category: c.category.clone(),

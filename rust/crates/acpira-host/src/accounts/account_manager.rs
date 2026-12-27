@@ -896,20 +896,8 @@ impl AccountManager {
   pub async fn add_key(self: &Arc<Self>, agent: &str, key: &str) -> Result<AccountInfo> {
     let p = self.provider(agent)?;
     let draft = p.key_account(key.trim().to_owned()).await?;
-    let home = |meta: &Option<std::collections::BTreeMap<String, String>>| meta.as_ref().and_then(|m| m.get("home").cloned());
-    let new_home = home(&draft.meta);
-    let same = self.store.list(Some(agent)).into_iter().find(|a| a.label == draft.label);
-    let replaced = match same {
-      Some(a) => self.store.credential(&a.id).await.ok().flatten(),
-      None => None,
-    };
-    let added = self.store_draft(agent, draft, "key added", "host.accountAdded").await?;
-    if let Some(old) = replaced.filter(|old| home(&old.meta) != new_home)
-      && let Some(fut) = p.forget(old)
-    {
-      fut.await;
-    }
-    Ok(added)
+    // `store_draft` forgets any superseded private home/keyring slot when replacing the same identity.
+    self.store_draft(agent, draft, "key added", "host.accountAdded").await
   }
 
   /// Unlock the agent's credential store: the provider's unlock command runs in a terminal where the user types the

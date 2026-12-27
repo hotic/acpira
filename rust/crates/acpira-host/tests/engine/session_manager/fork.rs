@@ -604,7 +604,7 @@ async fn side_chat_streams_only_its_branch_but_keeps_the_parent_for_the_agent() 
   run.await.unwrap();
   let frames: Vec<_> = m.events.lock().unwrap().iter().filter(|f| f["type"] == "sideChat").cloned().collect();
   let first = &frames[0]["session"];
-  assert_eq!(first["earlier"], json!({"turns":2,"blocks":0}));
+  assert_eq!(first["earlier"], json!({"turns":2,"blocks":0,"rounds":1}));
   assert_eq!(first["turns"], json!([]));
   assert!(m.view_of(&child).unwrap()["turns"][3]["blocks"].to_string().contains("resource:acpira://history/"));
   assert!(frames.iter().any(|f| f["patch"]["keep"] == 0 && f["patch"]["turns"][0]["text"] == "first"));

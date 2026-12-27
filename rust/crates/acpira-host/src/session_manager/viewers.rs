@@ -115,9 +115,9 @@ impl SessionManager {
     for s in index {
       let session = match (live.get(&s.id), elsewhere.as_ref().and_then(|entries| entries.get(&s.id))) {
         (Some(l), _) => {
-          let crate::acp::session::view::ListRow { pinned, archived, category, branch_of, side_chat_of, marks: (state, question), wake_at, completed_at, live } = l.list_row_snapshot();
+          let crate::acp::session::view::ListRow { title, pinned, archived, category, branch_of, side_chat_of, marks: (state, question), wake_at, completed_at, live } = l.list_row_snapshot();
           // A live list edit can precede its index flush, including a second toggle on the same family.
-          let s = SessionSummary { pinned, archived, category, branch_of, side_chat_of, question: question.then_some(true), wake_at, completed_at, live, ..s };
+          let s = SessionSummary { title, pinned, archived, category, branch_of, side_chat_of, question: question.then_some(true), wake_at, completed_at, live, ..s };
           mark(s, state)
         }
         (None, Some(e)) => mark(e.clone(), e.state),

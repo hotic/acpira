@@ -161,7 +161,7 @@ describe('FileVault', () => {
     writeFileSync(file, '{ nope');
     const logs: string[] = [];
     const vault = new FileVault(file, l => logs.push(l));
-    await vault.store('k', 'v');
+    await expect(vault.store('k', 'v')).rejects.toThrow(/refusing to write/);
     expect(readFileSync(file, 'utf8')).toBe('{ nope');
     expect(await vault.get('k')).toBeUndefined();
     expect(logs.some(l => l.includes('unreadable'))).toBe(true);
