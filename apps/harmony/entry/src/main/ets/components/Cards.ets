@@ -1,3 +1,4 @@
+import { ProseFiles } from './Copy';
 import { LengthMetrics } from '@kit.ArkUI';
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { Block, PermissionChoice, TurnX } from '../wire/Blocks';
@@ -559,6 +560,8 @@ struct ActionGlyph {
  */
 @ComponentV2
 export struct TurnActions {
+  @Consumer('proseFiles') files: ProseFiles | undefined = undefined;
+  @Param index: number = -1;
   @Param turn: TurnX = { role: 'agent' };
   @Param retry: boolean = false;
   /** Fork and retry are offered only when the chat wires them */
@@ -672,6 +675,12 @@ export struct TurnActions {
       if (this.retry && this.actions) {
         ActionGlyph({ icon: 'rotateCcw', label: t('common.retry'), onTap: () => this.onRetry() })
       }
+      if (this.actions && replyMarkdown(this.turn).length > 0 && this.files?.branches.parent(this.index) !== undefined) {
+        ActionGlyph({
+          icon: 'cornerUpLeft', label: t(this.files?.branches.direct(this.index) ? 'sideChat.send' : 'sideChat.sendToComposer'),
+          onTap: () => this.files?.branches.handoff(this.index, replyMarkdown(this.turn), this.files?.branches.direct(this.index) === true)
+        })
+      }
       if (replyMarkdown(this.turn).length > 0) {
         ActionGlyph({
           icon: this.copied ? 'check' : 'copy', label: this.copied ? t('code.copied') : t('turn.copy'),
@@ -683,6 +692,12 @@ export struct TurnActions {
             }, WebMetrics.copiedMs);
           }
         })
+      }
+      if (this.actions && this.files !== undefined && (this.turn.blocks ?? []).length > 0) {
+        ActionGlyph({ icon: 'link', label: t('turn.copyLink'), onTap: () => {
+          const link = this.files?.branches.link(this.index);
+          if (link) copyText(this.getUIContext(), link);
+        } })
       }
       if (shareBlocks(this.turn).length > 0) {
         ActionGlyph({ icon: 'image', label: t('turn.share'), onTap: () => this.onShare() })

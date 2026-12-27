@@ -332,7 +332,7 @@ class ContractTest {
     check(SubagentGroup.serializer(), TS.interfaceFields(subagents, "SubagentGroup"))
     check(InitState.serializer(), TS.interfaceFields(protocol, "InitState"), setOf("agentInstalls"))
     check(SettingsView.serializer(), TS.interfaceFields(shared("settings.ts"), "SettingsView"), setOf(
-      "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection", "sideHandoffMode",
+      "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection",
       "agentCpuCap", "agentPriority", "proxy", "secretsStore", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "antigravityForkCache", "keybindings",
     ))
     for ((s, name) in listOf(
@@ -530,6 +530,7 @@ private object Samples {
     WebviewMsg.MarkAllRead,
     WebviewMsg.SearchSessions("zebracorn", 3),
     WebviewMsg.FindInSessions("Zebra.", 4, SessionFindOptions(folders = listOf("/w"), agent = "codex", source = "reply", regex = true)),
+    WebviewMsg.SideChat("parent", "h1", "s1", 2, "answer"),
     WebviewMsg.ForkSession("s1", 1, "codex", true),
     WebviewMsg.DetachBranch("s1", true),
     WebviewMsg.SelectAccount("s1", "acc-1"),
@@ -653,6 +654,7 @@ private object Samples {
     """{"type":"providerProbed","id":"p1","outcome":{"kind":"failed","error":"401"}}""",
     """{"type":"usage","view":{"sessions":[{"agent":"claude","cwd":"/w"}],"models":[{"id":"opus","name":"Opus 5.5"}],"rows":[{"at":1761591600000,"session":0,"model":0,"tokens":12000,"input":10000,"output":2000,"cachedRead":4000,"turns":3,"prompts":2,"workMs":90000,"longestMs":45000,"tools":5,"added":42,"removed":11}]}}""",
     """{"type":"sessionUnavailable","id":"s1","reason":"record unreadable"}""",
+    """{"type":"sideChat","requestId":"h1","error":"stale","session":null,"patch":null}""",
   )
 }
 

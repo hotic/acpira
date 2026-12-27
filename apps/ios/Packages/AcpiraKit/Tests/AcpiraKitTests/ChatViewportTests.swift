@@ -49,6 +49,32 @@ import UIKit
     checkEdges(composer.view, within: host.view, expected: viewport.insetBy(dx: margin, dy: 0), name: "composer")
   }
 
+  @Test func turnLinkReleasesBottomFollowOnTheCurrentChat() async throws {
+    let session = try #require(Fixtures.session("showcase"))
+    let model = AppModel(blank: .current([]))
+    model.views[session.id] = session
+    model.path = [.chat(session.id)]
+    let page = NavigationStack { ChatScreen(id: session.id) }.environment(model).environment(\.motionEnabled, false)
+    let host = UIHostingController(rootView: page)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 640))
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true; window.rootViewController = nil }
+    host.view.layoutIfNeeded()
+    let thread = try #require(first(TranscriptCollectionView.self, in: host.view, children: \.subviews))
+    let prompt = try #require(thread.readerIndexPath?("u0"))
+    #expect(!thread.indexPathsForVisibleItems.contains(prompt))
+    let url = try #require(URL(string: "acpira://session/\(session.id)?turn=1"))
+    #expect(model.openLink(url))
+    for _ in 0..<100 where model.linkedTurn != nil {
+      try await Task.sleep(for: .milliseconds(10))
+      host.view.layoutIfNeeded()
+    }
+    #expect(model.linkedTurn == nil)
+    #expect(thread.indexPathsForVisibleItems.contains(prompt))
+    #expect(!thread.maintainsBottomAnchor)
+  }
+
   private func checkEdges(_ view: UIView, within page: UIView, expected: CGRect, name: String) {
     let actual = view.convert(view.bounds, to: page)
     #expect(abs(actual.minX - expected.minX) <= 0.5 && abs(actual.maxX - expected.maxX) <= 0.5,

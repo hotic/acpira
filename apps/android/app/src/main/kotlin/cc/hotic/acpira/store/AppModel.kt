@@ -627,12 +627,8 @@ class AppModel(
    * transcript through that turn (apps/ios AppModel `fork` / `engineFork`). [turnIndex] counts from the session's first
    * turn (`turnsBefore` in for a windowed view). [agent] is explicit when the fork picker was used.
    */
-  fun fork(sessionId: String, turnIndex: Int? = null, agent: String? = null, branch: Boolean = false, fromList: Boolean = false) {
-    val opened: (String) -> Unit = { id ->
-      if (fromList && listInSidebar) path.clear()
-      path.add(Screen.Chat(id))
-      showToast(t("mobile.forked"))
-    }
+  fun fork(sessionId: String, turnIndex: Int? = null, agent: String? = null, branch: Boolean = false, fromList: Boolean = false, excerpt: String? = null) {
+    val opened: (String) -> Unit = { id -> openFork(id, fromList, sessionId, turnIndex, excerpt) }
     if (live) {
       if (branch && !supportsForkBranch) {
         showToast(t("host.forkBranchUnsupported", "host" to (computer ?: t("host.sessionCopyAnother"))))
@@ -982,6 +978,7 @@ class AppModel(
         present(message)
       }
       is HostMsg.Patch, HostMsg.NoSession -> present(message)
+      is HostMsg.SideChat -> handoffAnswered(message.requestId, message.error)
       is HostMsg.SessionUnavailable -> {
         if (returningSession == message.id) returningSession = null
         if (views[message.id] == null) unavailable[message.id] = message.reason
@@ -1139,6 +1136,7 @@ private fun demoFork(source: SessionView, at: Int, id: String, stamp: String, ag
   val target = agent ?: source.agent
   val title = if (keepTitle) source.title else t("session.forkTitle", "title" to source.title)
   val view = source.copy(
+    forkedFrom = cc.hotic.acpira.model.ForkOrigin(source.id, source.turnsBefore + at),
     id = id, agent = target, title = title, turns = source.turns.take(at + 1), running = false, queued = null, createdAt = stamp, updatedAt = stamp,
   )
   val summary = SessionSummary(id = id, title = title, agent = target, cwd = source.cwd, updatedAt = stamp, accountId = source.accountId, branchOf = branchOf)

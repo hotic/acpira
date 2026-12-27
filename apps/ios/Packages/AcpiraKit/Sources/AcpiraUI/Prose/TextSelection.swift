@@ -62,8 +62,14 @@ struct TextSelectionSurface: UIViewRepresentable {
       }
     }
     view.actions = actions
+    view.branchMenu = nil
     if let quote {
       view.actions.insert(SelectionAction(title: t("quote.add"), image: "text.quote", run: quote.run), at: 0)
+      if let id = media.session, let index = screenshotTurn {
+        view.branchMenu = { [weak model, weak view] text in
+          model?.branchMenu(id, index: index, text: text) { _ = view?.resignFirstResponder() } ?? []
+        }
+      }
     }
     if let marks {
       // The names can arrive after the text was held back (the agent advertises its commands late)
@@ -198,6 +204,7 @@ extension EnvironmentValues {
 final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
   var actions: [SelectionAction] = []
   var onScreenshot: ((NSAttributedString) -> Void)?
+  var branchMenu: ((String) -> [UIMenuElement])?
   weak var selectionScope: TextSelectionScope?
   lazy var selectionMenu = UIEditMenuInteraction(delegate: self)
   private var previewOffset = 0
@@ -391,12 +398,13 @@ final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
 
   func menu(for range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu {
     let selected = selectionText(attributedText, range: range)
-    var custom = actions.map { action in
+    var custom: [UIMenuElement] = actions.map { action in
       UIAction(title: action.title, image: UIImage(systemName: action.image)) { [weak self] _ in
         _ = self?.resignFirstResponder()
         action.run(selected)
       }
     }
+    custom += branchMenu?(selected) ?? []
     if onScreenshot != nil, !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       custom.append(UIAction(title: t("turn.share"), image: UIImage(systemName: "photo")) { [weak self] _ in
         guard let self, let onScreenshot, selectedRange.length > 0,

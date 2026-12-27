@@ -12,12 +12,14 @@ import cc.hotic.acpira.logic.controlsForTurn
 import cc.hotic.acpira.logic.editTurnConfig
 import cc.hotic.acpira.logic.isModelControl
 import cc.hotic.acpira.logic.openTurnControls
+import cc.hotic.acpira.logic.SessionLinks
 import cc.hotic.acpira.model.ModelShapes
 import cc.hotic.acpira.model.TurnSettings
 import cc.hotic.acpira.model.AccountInfo
 import cc.hotic.acpira.model.ConfigControl
 import cc.hotic.acpira.model.SessionControls
 import cc.hotic.acpira.model.WireJson
+import cc.hotic.acpira.model.WebviewMsg
 import cc.hotic.acpira.ui.Staged
 import kotlinx.coroutines.MainScope
 import kotlinx.serialization.builtins.ListSerializer
@@ -29,6 +31,8 @@ import kotlinx.serialization.builtins.ListSerializer
  */
 class ChatState(context: Context, demo: Boolean) {
   private val drafts = HashMap<String, ChatDraft>()
+  internal var linkedTurn by mutableStateOf<SessionLinks.Parsed?>(null)
+  internal var pendingHandoff by mutableStateOf<WebviewMsg.SideChat?>(null)
   // Before the first send there is no session id. The entry's agent and folder identify its draft.
   private val newDrafts = HashMap<Screen.New, NewSessionDraft>()
 
@@ -57,6 +61,7 @@ class ChatState(context: Context, demo: Boolean) {
   /** A new wire to the same computer keeps the drafts and the logins the screens showed */
   fun adopt(from: ChatState) {
     drafts.putAll(from.drafts)
+    linkedTurn = from.linkedTurn
     newDrafts.putAll(from.newDrafts)
     accounts = from.accounts
   }

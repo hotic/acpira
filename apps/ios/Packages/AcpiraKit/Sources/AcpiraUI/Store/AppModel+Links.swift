@@ -19,7 +19,9 @@ extension AppModel {
       path.append(.file(session: session, path: file.path, line: file.line))
       return true
     }
-    guard let id = SessionLinks.id(ofLink: url.absoluteString) else { return false }
+    guard let parsed = SessionLinks.parse(url.absoluteString) else { return false }
+    let id = parsed.id
+    linkedTurn = parsed.locator.turn == nil ? nil : parsed
     if path.last == .chat(id) { return true }
     // Launched by the link before any computer's wire is up: the chat opens on the first wire instead of being called
     // missing by a model that knows nothing yet

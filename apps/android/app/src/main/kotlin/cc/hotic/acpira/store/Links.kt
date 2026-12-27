@@ -17,7 +17,9 @@ fun AppModel.openLink(url: String): Boolean {
     push(Screen.File(session, file.path, file.line))
     return true
   }
-  val id = SessionLinks.idOfLink(url) ?: return false
+  val link = SessionLinks.parse(url) ?: return false
+  val id = link.id
+  chat.linkedTurn = link.takeIf { it.locator.turn != null }
   if (path.lastOrNull() == Screen.Chat(id)) return true
   // The engine knows sessions this list may not show yet; the demo only its own
   if (!live && views[id] == null) {

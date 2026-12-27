@@ -388,6 +388,7 @@ enum Inline {
       for i in bytes.indices {
         switch bytes[i] {
         case 10, 92, 96, 33, 91, 60, 42, 95, 126: return true
+        case 97 where bytes[i...].starts(with: "acpira://session/".utf8): return true
         case 104 where bytes[i...].starts(with: "http".utf8): return true
         case 119 where bytes[i...].starts(with: "www.".utf8): return true
         default: continue
@@ -464,7 +465,7 @@ struct InlineParser {
       if c == "<", let width = htmlBreak() { flush(); out.append(.lineBreak); i += width; continue }
       if c == "<", let image = htmlImage() { flush(); out.append(image); continue }
       if c == "<", let auto = autolink() { flush(); out.append(auto); continue }
-      if (c == "h" || c == "w"), let bare = bareURL() { flush(); out.append(bare); continue }
+      if (c == "h" || c == "w" || c == "a"), let bare = bareURL() { flush(); out.append(bare); continue }
       if c == "*" || c == "_" || c == "~" {
         if let styled = delimited() { flush(); out.append(styled); continue }
         // A run that opens nothing stays literal
@@ -700,6 +701,7 @@ struct InlineParser {
     let width: Int
     if matches("https://", at: i) { width = 8 }
     else if matches("http://", at: i) { width = 7 }
+    else if matches("acpira://session/", at: i) { width = "acpira://session/".count }
     else if matches("www.", at: i) { width = 4 }
     else { return nil }
     var end = i + width

@@ -4,6 +4,7 @@ import Foundation
 
 /// Account metadata from the SSH engine owning this session; credentials never cross the peer wire.
 public struct RemoteAuth: Codable, Hashable, Sendable {
+  public var sideChat: Bool?
   public var agent: AgentInfo
   public var accounts: [AccountInfo]
   public var action: AccountAction?

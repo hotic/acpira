@@ -46,6 +46,22 @@ import WebKit
   /// Keep the closure's identity across streamed pushes; a new one invalidates every hosted fold's environment.
   lazy var holdScroll = HoldScroll { [weak self] in self?.hold() }
 
+  func toTurn(_ index: Int, in rows: [ThreadItem]) {
+    guard let view, let row = rows.first(where: { item in
+      switch item.kind {
+      case .user(_, let at, _, _), .agent(_, let at, _, _, _, _, _, _, _, _),
+           .replyPiece(_, _, let at, _): at >= index
+      case .liveTail(let payload): payload.index >= index
+      default: false
+      }
+    }), let path = view.readerIndexPath?(row.id) else { return }
+    view.releaseReaderAnchor()
+    view.maintainsBottomAnchor = false
+    view.layoutIfNeeded()
+    view.scrollToItem(at: path, at: .top, animated: false)
+    view.followIfAtEndAfterFold()
+  }
+
   func toLatest(animated: Bool) {
     view?.followBottom(animated: animated)
   }
@@ -82,6 +98,7 @@ struct TranscriptViewport: UIViewRepresentable {
 
 /// The thread's rows, updated only by content or environment changes, independently of viewport animation.
 struct TranscriptCollection: UIViewRepresentable {
+  @Environment(AppModel.self) private var model: AppModel?
   let items: [ThreadItem]
   let control: TranscriptControl
   var liveSplits: LiveReplySplits? = nil
@@ -129,6 +146,7 @@ struct TranscriptCollection: UIViewRepresentable {
     // This belongs in the copied environment: an outer override would be replaced by the cell's `\.self` below.
     values.hostedTranscript = true
     control.view = view
+    context.coordinator.model = model
     view.loadEarlier = earlier == nil ? nil : loadEarlier
     view.fillEarlier = earlier == nil ? nil : fillEarlier
     view.motion = motion
@@ -221,6 +239,7 @@ struct TranscriptCollection: UIViewRepresentable {
   @MainActor final class Coordinator: NSObject, UICollectionViewDelegate, UIGestureRecognizerDelegate,
                                       UIContextMenuInteractionDelegate {
     private let control: TranscriptControl
+    weak var model: AppModel?
     private weak var collectionView: TranscriptCollectionView?
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>?
     private var items: [String: ThreadItem] = [:]
@@ -638,6 +657,8 @@ struct TranscriptCollection: UIViewRepresentable {
                                              width: frame.width, point: point)
       } else { return nil }
       let quoteAction = environment.sessionActions.quote
+      let session = environment.media.session
+      let index = hitTargets[hit.id]?.turnIndex
       let offersSelection = link != nil || entry?.offersSelection == true
       let rowID = hit.id
       let pointInCell = hit.pointInCell
@@ -675,6 +696,10 @@ struct TranscriptCollection: UIViewRepresentable {
           items.append(UIAction(title: t("quote.add"), image: UIImage(systemName: "text.quote")) { _ in
             quoteAction(link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource))
           })
+          if let session, let index, let model = self?.model {
+            let text = link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource)
+            items += model.branchMenu(session, index: index, text: text, dismiss: {})
+          }
         }
         if paths.isEmpty {
           items.append(UIAction(title: t("common.copy"), image: UIImage(systemName: "doc.on.doc")) { _ in

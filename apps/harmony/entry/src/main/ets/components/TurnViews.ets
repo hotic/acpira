@@ -9,6 +9,7 @@ import {
 import { delegatedIds, Placement, placeNodes, SidekickModels, sidekickModels } from '../logic/Subagents';
 import { liveTail } from '../logic/Composing';
 import { t } from '../store/L10n';
+import { ChatImages } from '../store/ChatImages';
 import { processLook } from '../store/Prefs';
 import { ThreadContext } from '../store/Thread';
 import { Bubble } from './Bubble';
@@ -88,6 +89,8 @@ function sectionSig(s: PlanSection): string {
 /** One agent turn: its stretches (each a CodexMessage) with the plan cards between them, then the reply's actions */
 @ComponentV2
 export struct AgentMessage {
+  @Provider('replyIndex') replyIndex: () => number = (): number => this.index;
+  @Consumer('chatImages') chatImages: ChatImages = new ChatImages();
   @Param turn: Turn = { role: 'agent' };
   /**
    * The turn's place in the session, counted from its first turn whatever the view's window holds (fork from here, the
@@ -123,6 +126,7 @@ export struct AgentMessage {
       payload.blocks = shareBlocks(this.turnX());
     }
     payload.cardWidth = Metrics.contentW;
+    payload.images = this.chatImages;
     this.sharing = true;
     captureShare(this.getUIContext(), payload).then((picture: image.PixelMap | undefined) => {
       this.sharing = false;
@@ -242,7 +246,7 @@ export struct AgentMessage {
       }, (section: PlanSection) => sectionSig(section))
       if (showsTurnActions(this.turnX(), this.running)) {
         TurnActions({
-          turn: this.turnX(), retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
+          index: this.index, turn: this.turnX(), retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
           onRetry: () => this.onRetry(), onFork: () => this.onFork(this.index), onShare: () => this.share()
         })
       }
@@ -776,6 +780,8 @@ export struct AgentHeadItem {
 
 @ComponentV2
 export struct AgentReplyPieceItem {
+  @Provider('replyIndex') replyIndex: () => number = (): number => this.index;
+  @Consumer('chatImages') chatImages: ChatImages = new ChatImages();
   @Param imageRefs: ImageRef[] = [];
   @Param turn: Turn = { role: 'agent' };
   @Param index: number = 0;
@@ -797,6 +803,7 @@ export struct AgentReplyPieceItem {
       payload.blocks = shareBlocks(tx);
     }
     payload.cardWidth = Metrics.contentW;
+    payload.images = this.chatImages;
     this.sharing = true;
     captureShare(this.getUIContext(), payload).then((picture: image.PixelMap | undefined) => {
       this.sharing = false;
@@ -843,6 +850,7 @@ export struct AgentReplyPieceItem {
 
 @ComponentV2
 export struct AgentTailItem {
+  @Consumer('chatImages') chatImages: ChatImages = new ChatImages();
   @Param turn: Turn = { role: 'agent' };
   @Param index: number = 0;
   @Param split: CodexSplit = new CodexSplit();
@@ -863,6 +871,7 @@ export struct AgentTailItem {
     payload.meta = shareMeta(this.thread.title, this.thread.agent, this.thread.controls, tx);
     payload.blocks = shareBlocks(tx);
     payload.cardWidth = Metrics.contentW;
+    payload.images = this.chatImages;
     this.sharing = true;
     captureShare(this.getUIContext(), payload).then((picture: image.PixelMap | undefined) => {
       this.sharing = false;
@@ -896,7 +905,7 @@ export struct AgentTailItem {
       }
       if (showsTurnActions(asTurn(this.turn), false)) {
         TurnActions({
-          turn: asTurn(this.turn), retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
+          index: this.index, turn: asTurn(this.turn), retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
           onRetry: () => this.onRetry(), onFork: () => this.onFork(this.index), onShare: () => this.share()
         })
       }

@@ -137,7 +137,7 @@ struct ContractTests {
     guard case .initState(let state) = try decode(ContractSamples.pushes[0]) as HostMsg else { Issue.record("not init"); return }
     try checkStruct(state, try need(TS.interface(proto, "InitState")), leftOut: ["agentInstalls", "openDefaultApp"])
     try checkStruct(state.settings, try need(TS.interface(Self.source("settings.ts"), "SettingsView")), leftOut: [
-      "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection", "sideHandoffMode",
+      "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection",
       "agentCpuCap", "agentPriority", "proxy", "secretsStore", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "antigravityForkCache", "keybindings",
     ])
     let subagents = try Self.source("subagents.ts")
@@ -158,7 +158,7 @@ struct ContractTests {
       Issue.record("not sessionEarlier"); return
     }
     try checkStruct(chunk, try need(TS.interface(Self.source("sessionWindow.ts"), "SessionEarlier")))
-    guard case .subagentPatch(let subPatch)? = try ContractSamples.pushes.last.map({ try decode($0) as HostMsg }) else {
+    guard case .subagentPatch(let subPatch)? = try ContractSamples.pushes.compactMap({ try decode($0) as HostMsg }).first(where: { if case .subagentPatch = $0 { true } else { false } }) else {
       Issue.record("not subagentPatch"); return
     }
     try checkStruct(subPatch, try need(TS.interface(Self.source("sessionPatch.ts"), "SubagentPatch")))
@@ -606,6 +606,7 @@ enum ContractSamples {
     .markAllRead,
     .searchSessions(query: "zebracorn", seq: 3),
     .findInSessions(query: "zebra", seq: 4, find: SessionFindOptions()),
+    .sideChat(sessionId: "s0", requestId: "h1", op: SideHandoff(id: "s1", turnIndex: 3, text: "result")),
     .forkSession(sessionId: "s1", turnIndex: 1, agent: "codex", branch: true),
     .detachBranch(id: "s1", select: true),
     .selectAccount(sessionId: "s1", id: "acc-1"),
@@ -744,5 +745,6 @@ enum ContractSamples {
     #"{"type":"sessionUnavailable","id":"s1","reason":"record unreadable"}"#,
     #"{"type":"sessionEarlier","chunk":{"id":"s1","from":{"turns":4,"blocks":2},"turns":[{"role":"user","id":"u4","text":"go"}],"blocks":[{"type":"text","markdown":"x"}],"earlier":{"turns":3,"blocks":0}}}"#,
     #"{"type":"subagentPatch","patch":{"sessionId":"s1","subagentId":"n1","base":3,"rev":4,"running":true,"keep":1,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":1,"blocks":[{"type":"text","markdown":"next"}],"textAppend":"!","textStreaming":"sealed","textEndedAt":1000}}"#,
+    #"{"type":"sideChat","requestId":"h1","session":\#(view),"patch":{"id":"s1","base":1,"view":\#(view),"keep":0,"turns":[]},"error":"stale"}"#,
   ]
 }

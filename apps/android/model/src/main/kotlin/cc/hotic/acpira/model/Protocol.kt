@@ -110,6 +110,7 @@ data class SettingsView(
   val accountSwitch: String = "off",
   val theme: String = "auto",
   val steerQueued: Boolean = false,
+  val sideHandoffMode: String = "composer",
   val notifySound: Boolean = true,
   val notifySystem: Boolean = false,
   /** Agents whose Plan mode approves tool requests without a card */
@@ -365,6 +366,7 @@ sealed interface HostMsg {
   data object NoSession : HostMsg
   /** The session this view picked cannot be shown (record gone or unreadable); [reason] is the engine's sentence */
   data class SessionUnavailable(val id: String, val reason: String) : HostMsg
+  data class SideChat(val requestId: String, val error: String?) : HostMsg
   /** evicted: views the engine no longer counts as sent (its SentViews budget), whose kept copies the page drops */
   data class Session(val session: SessionView, val evicted: List<String>? = null) : HostMsg
   data class Patch(val patch: SessionPatch, val evicted: List<String>? = null) : HostMsg
@@ -459,7 +461,7 @@ sealed interface HostMsg {
       "accounts", "accountActions", "hidden", "settings", "controls", "sessionHits", "sessionMatches", "subagent", "subagentPatch", "files", "diffSource",
       "imageBlob", "stagedFile", "sessionMarkdown", "projectDir", "projectStatus", "projectFile", "sessionChanges",
       "terminalOutput", "terminalState", "editTurnResult", "deleteSessionResult", "suggestSessionTitleResult", "appearance", "connections", "localDir",
-      "providers", "providerProbed", "usage", "sessionUnavailable",
+      "providers", "providerProbed", "usage", "sessionUnavailable", "sideChat",
     )
 
     /**
@@ -481,6 +483,7 @@ sealed interface HostMsg {
         "sessions" -> Sessions(field("sessions", ListSerializer(SessionSummary.serializer())))
         "categories" -> Categories(field("categories", SessionCategories.serializer()))
         "noSession" -> NoSession
+        "sideChat" -> SideChat(obj.string("requestId") ?: "", obj.string("error"))
         "sessionUnavailable" -> SessionUnavailable(obj.string("id") ?: "", obj.string("reason") ?: "")
         "session" -> Session(field("session", SessionView.serializer()), optional("evicted", ListSerializer(String.serializer())))
         "sessionPatch" -> sessionUpdate(obj, "patch") {
@@ -693,6 +696,8 @@ sealed interface WebviewMsg {
   data class RetryTurn(val sessionId: String?) : WebviewMsg
   /** Rewrite a sent prompt, answered with `editTurnResult` echoing requestId */
   data class EditTurn(val requestId: String, val edit: EditTurnRequest) : WebviewMsg
+  /** A standalone child returns a reply or excerpt to its parent, acknowledged by request id. */
+  data class SideChat(val sessionId: String, val requestId: String, val child: String, val turnIndex: Int, val text: String) : WebviewMsg
   /** A new session holding this one's turns through `turnIndex`; agent: continue it on another agent */
   data class ForkSession(val sessionId: String, val turnIndex: Int? = null, val agent: AgentId? = null, val branch: Boolean? = null) : WebviewMsg
   /** Detach a sub-branch or side chat into an independent top-level session */
@@ -808,6 +813,7 @@ sealed interface WebviewMsg {
       is Retry -> "retry"
       is RetryTurn -> "retryTurn"
       is EditTurn -> "editTurn"
+      is SideChat -> "sideChat"
       is ForkSession -> "forkSession"
       is DetachBranch -> "detachBranch"
       is Reconnect -> "reconnect"
@@ -938,6 +944,11 @@ sealed interface WebviewMsg {
       is Retry -> opt("sessionId", m.sessionId)
       is RetryTurn -> opt("sessionId", m.sessionId)
       is EditTurn -> { put("requestId", m.requestId); put("edit", m.edit.toJson()) }
+      is SideChat -> {
+        put("sessionId", m.sessionId)
+        put("requestId", m.requestId)
+        put("op", buildJsonObject { put("action", "handoff"); put("id", m.child); put("turnIndex", m.turnIndex); put("text", m.text) })
+      }
       is ForkSession -> { put("sessionId", m.sessionId); m.turnIndex?.let { put("turnIndex", it) }; opt("agent", m.agent); m.branch?.let { put("branch", it) } }
       is DetachBranch -> { put("id", m.id); m.select?.let { put("select", it) } }
       is Reconnect -> opt("sessionId", m.sessionId)
@@ -977,7 +988,7 @@ sealed interface WebviewMsg {
     val types = listOf(
       "ready", "resync", "loadEarlier", "resyncSessions", "send", "stop", "permission", "answer", "buildPlan", "setMode",
       "setConfig", "selectSession", "deselectSession", "newSession", "renameSession", "suggestSessionTitle", "deleteSession", "restoreSession", "pinSession",
-      "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "findInSessions", "forkSession", "detachBranch", "selectAccount", "refreshQuota",
+      "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "findInSessions", "sideChat", "forkSession", "detachBranch", "selectAccount", "refreshQuota",
       "compact", "retry", "takeOverSession", "dequeue", "sendQueued", "steerQueued", "editQueued", "categoryOp",
       "moveSession", "sessionMarkdown", "addAccount", "removeAccount", "unlockCredentials", "login", "reconnect",
       "retryTurn", "editTurn", "observeSubagent", "unobserveSubagent", "cancelSubagent", "stopAsyncTask", "stopCommand", "goal",

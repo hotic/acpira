@@ -207,6 +207,8 @@ extension AppModel {
       present(message)
     case .sessionPatch, .noSession:
       present(message)
+    case let .sideChat(request, nil, nil, error):
+      handoffAnswered(request, error: error)
     case let .sessionUnavailable(id, reason):
       if returningSession == id { returningSession = nil }
       if views[id] == nil { unavailable[id] = reason }
@@ -360,6 +362,7 @@ extension AppModel {
   /// attached to the old wire
   func resume(from previous: AppModel) {
     agents = previous.agents
+    linkedTurn = previous.linkedTurn
     // The same computer's engine, most likely the same one: what it offers stays offered until this wire's hello says
     // otherwise, instead of every feature going away and coming back within the handshake
     engineFeatures = previous.engineFeatures

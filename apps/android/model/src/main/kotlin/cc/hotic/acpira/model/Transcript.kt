@@ -693,6 +693,7 @@ data class SessionSummary(
   val live: Live? = null,
   /** True when the session lives on a connected SSH host's engine rather than this engine */
   val remoteRun: Boolean? = null,
+  val remoteSideChat: Boolean? = null,
 ) {
   /** The model a session last ran: the wire id is its identity, the name its label */
   @Serializable
@@ -834,7 +835,7 @@ data class SubagentTranscript(val rev: Long, val running: Boolean, val turns: Li
 
 /** Account metadata from the SSH engine owning this session; credentials never cross the peer wire */
 @Serializable
-data class RemoteAuth(val agent: AgentInfo, val accounts: List<AccountInfo> = emptyList(), val action: AccountAction? = null)
+data class RemoteAuth(val agent: AgentInfo, val accounts: List<AccountInfo> = emptyList(), val action: AccountAction? = null, val sideChat: Boolean? = null)
 
 @Serializable
 data class ForkOrigin(val sessionId: String, val turnIndex: Int = 0, val agent: AgentId? = null)

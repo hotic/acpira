@@ -1,3 +1,4 @@
+import { Branches } from '../store/Branches';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { FileLink } from '../logic/FileLinks';
@@ -37,6 +38,8 @@ export function openOutside(ui: UIContext, url: string): void {
 
 /** Only a chat owns a workspace and a draft. Non-chat prose keeps its system selection menu. */
 export interface ProseFiles {
+  branches: Branches;
+  fork: (index: number, text: string) => void;
   cwd: () => string;
   open: (file: FileLink) => void;
   quote: (label: string) => void;

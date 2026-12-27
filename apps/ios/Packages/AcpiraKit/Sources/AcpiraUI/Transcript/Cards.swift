@@ -547,12 +547,27 @@ struct TurnActions: View {
               .accessibilityHint(Text(web: t("alert.retryHint")))
           }
           let reply = replyMarkdown(turn)
+          if let id = media.session, let model, !reply.isEmpty, model.handoffParent(id, index) != nil {
+            let direct = model.directHandoff(id, index)
+            IconButton(.cornerUpLeft, size: .web, label: t(direct ? "sideChat.send" : "sideChat.sendToComposer")) {
+              model.handoff(id, index: index, text: reply, direct: direct)
+            }
+            .disabled(direct && model.pendingHandoff != nil)
+          }
           if !reply.isEmpty {
             IconButton(copied ? .check : .copy, size: .web, label: copied ? t("code.copied") : t("turn.copy")) {
               UIPasteboardBridge.copy(reply)
               Haptics.play(.copy)
               copied = true
               sessionActions.toast(t("code.copied"), .copy)
+            }
+          }
+          if content, let id = media.session {
+            IconButton(.link, size: .web, label: t("turn.copyLink")) {
+              guard let view = model?.views[id] else { return }
+              UIPasteboardBridge.copy(SessionLinks.replyLink(view, at: index))
+              Haptics.play(.copy)
+              sessionActions.toast(t("session.copied.link"), .link)
             }
           }
           // Where the picture can open: a chat with a Lightbox (a child's transcript shows no action row at all)
@@ -686,11 +701,7 @@ struct TurnActions: View {
     Haptics.play(.copy)
     Task {
       defer { sharing = false }
-      // The turn's images, loaded before the card is drawn (ImageRenderer runs no tasks)
-      if var only = view {
-        only.turns = [.agent(turn)]
-        await media.loader.preload(only)
-      }
+      // `ShareCapture.open` preloads only this card's images, code highlights and complex Mermaid diagrams.
       await ShareCapture.open(card, scale: displayScale, media: media, accent: accent)
     }
     #endif

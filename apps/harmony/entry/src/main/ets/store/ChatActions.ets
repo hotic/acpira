@@ -61,8 +61,8 @@ export interface ChatActionsHost extends ChatHost {
   readonly summaries: SessionSummary[];
   toast: string | undefined;
   heldView(id: string): SessionView | undefined;
-  requestFork(id: string, turnIndex?: number, agent?: string, branch?: boolean): void;
-  openDemoFork(fork: SessionView, branchOf?: string): void;
+  requestFork(id: string, turnIndex?: number, agent?: string, branch?: boolean, excerpt?: string): void;
+  openDemoFork(fork: SessionView, branchOf?: string, excerpt?: string): void;
 }
 
 /** What the open chat's cards, docks and stop button ask of its session. */
@@ -282,7 +282,7 @@ export class ChatActions {
    * Fork from a turn (`turnIndex` counted from the session's first turn): a new session holding the transcript up to
    * and including it, opened in place of this one
    */
-  fork(turnIndex: number, agent?: string, branch?: boolean): void {
+  fork(turnIndex: number, agent?: string, branch?: boolean, excerpt?: string): void {
     const view = this.host.view;
     const at = turnIndex - earlierTurns(view);
     if (view === undefined || at < 0 || at >= view.turns.length) {
@@ -294,13 +294,13 @@ export class ChatActions {
         return;
       }
       // The engine shows the fork it made: the chat opens on it (`session`, as a new session's)
-      this.host.requestFork(view.id, turnIndex, agent, branch);
+      this.host.requestFork(view.id, turnIndex, agent, branch, excerpt);
       return;
     }
-    this.finishDemoFork(view, at, agent, branch);
+    this.finishDemoFork(view, at, agent, branch, excerpt);
   }
 
-  private finishDemoFork(view: SessionView, at: number, agent?: string, branch?: boolean): void {
+  private finishDemoFork(view: SessionView, at: number, agent?: string, branch?: boolean, excerpt?: string): void {
     const fork = viewWithTurns(view, view.turns.slice(0, at + 1));
     const source = this.host.summaries.find((s: SessionSummary) => s.id === view.id);
     const liveRoot = hasLiveBranchRoot(source, this.host.summaries);
@@ -314,6 +314,7 @@ export class ChatActions {
       : t('session.forkTitle', new Map<string, string>([['title', view.title]]));
     fork.running = false;
     fork.queued = undefined;
-    this.host.openDemoFork(fork, branchOf);
+    fork.forkedFrom = { sessionId: view.id, turnIndex: earlierTurns(view) + at };
+    this.host.openDemoFork(fork, branchOf, excerpt);
   }
 }

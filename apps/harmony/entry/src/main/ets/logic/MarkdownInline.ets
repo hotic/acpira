@@ -40,9 +40,9 @@ export function plainInline(inlines: MdInline[]): string {
 }
 
 const autolinkRe = /[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>/y;
-const bareUrlRe = /(?:https?:\/\/|www\.)[^\s<]+/y;
-const inlineStarts = /[\\`[!<]|https?:\/\/|www\./g;
-const inlineSyntax: RegExp = /[\n\\`[<*_~]|https?:\/\/|www\./;
+const bareUrlRe = /(?:https?:\/\/|acpira:\/\/session\/|www\.)[^\s<]+/y;
+const inlineStarts = /[\\`[!<]|https?:\/\/|acpira:\/\/session\/|www\./g;
+const inlineSyntax: RegExp = /[\n\\`[<*_~]|https?:\/\/|acpira:\/\/session\/|www\./;
 
 export function parseInline(text: string): MdInline[] {
   // Plain paragraphs and large lists need no character-by-character inline scan.
@@ -216,7 +216,7 @@ function autolinkEnd(text: string, start: number): number {
 }
 
 function bareUrlAt(text: string, start: number): string {
-  if (!text.startsWith('http://', start) && !text.startsWith('https://', start) && !text.startsWith('www.', start)) return '';
+  if (!text.startsWith('http://', start) && !text.startsWith('https://', start) && !text.startsWith('acpira://session/', start) && !text.startsWith('www.', start)) return '';
   if (start > 0 && letterOrNumber(text.charAt(start - 1))) return '';
   bareUrlRe.lastIndex = start;
   const match: RegExpExecArray | null = bareUrlRe.exec(text);
@@ -399,7 +399,7 @@ class InlineParser {
           continue;
         }
       }
-      if (c === 'h' || c === 'w') {
+      if (c === 'h' || c === 'w' || c === 'a') {
         const bare = this.bareUrl();
         if (bare !== undefined) {
           flush();

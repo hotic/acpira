@@ -100,6 +100,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   /// A new session of the same project holding this session's turns up to and including `turnIndex` (an agent turn);
   /// agent: continue it on another agent
   case forkSession(sessionId: String, turnIndex: Int? = nil, agent: AgentId? = nil, branch: Bool? = nil)
+  case sideChat(sessionId: String, requestId: String, op: SideHandoff)
   /// Detach a sub-branch or side chat from its parent so it stands as an independent top-level session
   case detachBranch(id: String, select: Bool? = nil)
   /// Rebind the session to this account (also the agent's default account from then on)
@@ -206,7 +207,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   public static let types = [
     "ready", "loadEarlier", "resync", "resyncSessions", "send", "stop", "permission", "answer", "buildPlan", "setMode", "setConfig", "selectSession",
     "deselectSession", "newSession", "renameSession", "suggestSessionTitle", "deleteSession", "restoreSession", "pinSession", "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "findInSessions",
-    "forkSession", "detachBranch", "selectAccount", "refreshQuota", "compact", "retry", "takeOverSession", "dequeue", "sendQueued",
+    "forkSession", "sideChat", "detachBranch", "selectAccount", "refreshQuota", "compact", "retry", "takeOverSession", "dequeue", "sendQueued",
     "steerQueued", "editQueued", "categoryOp", "moveSession", "sessionMarkdown", "addAccount", "removeAccount",
     "unlockCredentials", "login", "reconnect", "retryTurn", "editTurn", "observeSubagent", "unobserveSubagent",
     "cancelSubagent", "stopAsyncTask", "stopCommand", "goal", "searchFiles", "setSetting", "controls", "projectDir", "projectStatus",
@@ -249,6 +250,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case .searchSessions: "searchSessions"
     case .findInSessions: "findInSessions"
     case .forkSession: "forkSession"
+    case .sideChat: "sideChat"
     case .detachBranch: "detachBranch"
     case .selectAccount: "selectAccount"
     case .refreshQuota: "refreshQuota"
@@ -299,7 +301,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   private enum Keys: String, CodingKey {
     case type, patches, listPatches, window, textAppends, subagentPatches, sessionId, text, attachments, steer, blockId, optionId, answers, images, skip, planId, model, id, configId
     case value, agent, branch, category, cwd, chat, settings, title, pinned, archived, unread, query, seq, find, turnIndex, retainedAttachments, clientId
-    case file, via, methodId, requestId, edit, subagentId, taskId, action, objective, key, fresh, dir, path, base
+    case op, file, via, methodId, requestId, edit, subagentId, taskId, action, objective, key, fresh, dir, path, base
     case toolCallId, nth, cols, rows, data, binary, chars, format, shown, probe, also, manual, local, select
   }
 
@@ -353,6 +355,8 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case "usage": self = .usage
     case "searchSessions": self = .searchSessions(query: try str(.query), seq: try c.decode(Int.self, forKey: .seq))
     case "findInSessions": self = .findInSessions(query: try str(.query), seq: try int(.seq), find: try c.decode(SessionFindOptions.self, forKey: .find))
+    case "sideChat":
+      self = .sideChat(sessionId: try str(.sessionId), requestId: try str(.requestId), op: try c.decode(SideHandoff.self, forKey: .op))
     case "forkSession":
       self = .forkSession(sessionId: try str(.sessionId), turnIndex: try c.decodeIfPresent(Int.self, forKey: .turnIndex),
                           agent: try opt(.agent), branch: try c.decodeIfPresent(Bool.self, forKey: .branch))
@@ -505,6 +509,10 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
       try c.encode(query, forKey: .query)
       try c.encode(seq, forKey: .seq)
       try c.encode(find, forKey: .find)
+    case let .sideChat(sessionId, requestId, op):
+      try c.encode(sessionId, forKey: .sessionId)
+      try c.encode(requestId, forKey: .requestId)
+      try c.encode(op, forKey: .op)
     case let .forkSession(sessionId, turnIndex, agent, branch):
       try c.encode(sessionId, forKey: .sessionId)
       try c.encodeIfPresent(turnIndex, forKey: .turnIndex)
@@ -658,6 +666,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
   case noSession
   /// The session this view picked cannot be shown (record gone or unreadable); `reason` is the engine's sentence
   case sessionUnavailable(id: String, reason: String)
+  case sideChat(requestId: String, session: SessionView?, patch: SessionPatch?, error: String?)
   /// The whole session view: the first push of a session, a session switch, or the answer to `resync`
   /// `evicted`: views the engine no longer counts as sent (its SentViews budget), whose kept copies the page drops
   case session(session: SessionView, evicted: [String]? = nil)
@@ -734,7 +743,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     "hidden", "settings", "controls", "sessionHits", "sessionMatches", "subagent", "files", "diffSource", "imageBlob", "stagedFile", "sessionMarkdown",
     "projectDir", "projectStatus", "projectFile", "sessionChanges", "terminalOutput", "terminalState", "editTurnResult",
     "deleteSessionResult", "suggestSessionTitleResult", "appearance", "connections", "localDir", "providers", "providerProbed", "usage", "sessionUnavailable",
-    "sessionEarlier", "subagentPatch",
+    "sessionEarlier", "subagentPatch", "sideChat",
   ]
 
   /// The wire `type`
@@ -745,6 +754,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case .sessions: "sessions"
     case .categories: "categories"
     case .noSession: "noSession"
+    case .sideChat: "sideChat"
     case .sessionUnavailable: "sessionUnavailable"
     case .session: "session"
     case .sessionPatch: "sessionPatch"
@@ -802,6 +812,9 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case "sessions": self = .sessions(sessions: try c.decode([SessionSummary].self, forKey: .sessions))
     case "categories": self = .categories(categories: try c.decode(SessionCategories.self, forKey: .categories))
     case "noSession": self = .noSession
+    case "sideChat":
+      self = .sideChat(requestId: try str(.requestId), session: try c.decodeIfPresent(SessionView.self, forKey: .session),
+                       patch: try c.decodeIfPresent(SessionPatch.self, forKey: .patch), error: try opt(.error))
     case "sessionUnavailable": self = .sessionUnavailable(id: try str(.id), reason: try str(.reason))
     case "session":
       self = .session(session: try c.decode(SessionView.self, forKey: .session), evicted: try c.decodeIfPresent([String].self, forKey: .evicted))
@@ -985,6 +998,11 @@ public enum HostMsg: Codable, Hashable, Sendable {
       try c.encode(outcome, forKey: .outcome)
     case .usage(let view):
       try c.encode(view, forKey: .view)
+    case let .sideChat(requestId, session, patch, error):
+      try c.encode(requestId, forKey: .requestId)
+      try c.encodeIfPresent(session, forKey: .session)
+      try c.encodeIfPresent(patch, forKey: .patch)
+      try c.encodeIfPresent(error, forKey: .error)
     case let .sessionUnavailable(id, reason):
       try c.encode(id, forKey: .id)
       try c.encode(reason, forKey: .reason)

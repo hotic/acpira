@@ -1,5 +1,12 @@
 package cc.hotic.acpira.ui
 
+import cc.hotic.acpira.design.LocalDark
+import cc.hotic.acpira.store.directHandoff
+import cc.hotic.acpira.store.handoff
+import cc.hotic.acpira.store.handoffParent
+import cc.hotic.acpira.store.replyLink
+import cc.hotic.acpira.ui.prose.LocalBranchSelection
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.graphicsLayer
@@ -323,6 +330,7 @@ fun AgentMessage(
   val screenshot = rememberTurnScreenshot(readOnly, turn, settings, controls)
   CompositionLocalProvider(
     LocalReplyTap provides tap,
+    LocalBranchSelection provides branchSelection(index, running || readOnly),
     LocalRowHeight provides WebMetrics.chatRow,
     LocalEntranceScope provides EntranceScope(live = running, scope = key),
     LocalClock provides now,
@@ -558,10 +566,13 @@ private fun TurnActions(
   val media = LocalMedia.current
   val scope = rememberCoroutineScope()
   val shareable = remember(turn) { ShareContent(turn) }
-  // The screenshot being drawn: its watermark and the card's desktop reading width
+  // The screenshot being prepared or drawn: claim immediately on tap so rapid clicks cannot overlap preloads
+  var shareBusy by remember { mutableStateOf(false) }
   var sharing by remember { mutableStateOf<Pair<ShareMeta, Int>?>(null) }
   var forkMenu by remember { mutableStateOf(false) }
-  val cardWidth = with(LocalDensity.current) { Metrics.contentW.roundToPx() }
+  val density = LocalDensity.current
+  val dark = LocalDark.current
+  val cardWidth = with(density) { Metrics.contentW.roundToPx() }
   val initialVisible = last || touchExplore
   var visible by remember { mutableStateOf(initialVisible) }
   LaunchedEffect(shown) { visible = shown }
@@ -581,6 +592,16 @@ private fun TurnActions(
     horizontalArrangement = Arrangement.spacedBy(Metrics.s0_5, Alignment.End),
   ) {
     if (retry && actions != null) ActionButton("rotateCcw", t("common.retry"), "turn.retry", hint = t("alert.retryHint"), enabled = shown) { actions.retry() }
+    val model = media.model
+    val session = media.session
+    val source = if (session != null) model?.views?.get(session) else null
+    if (model != null && source != null && reply.isNotBlank() && source.handoffParent(index, model::summary) != null) {
+      val direct = model.directHandoff(source.id, index)
+      ActionButton("cornerUpLeft", t(if (direct) "sideChat.send" else "sideChat.sendToComposer"), "turn.handoff",
+        enabled = shown && (!direct || model.chat.pendingHandoff == null)) {
+        model.handoff(source.id, index, reply, direct)
+      }
+    }
     if (reply.isNotEmpty()) {
       ActionButton(if (copied) "check" else "copy", t(if (copied) "code.copied" else "turn.copy"), "turn.copy", enabled = shown) {
         if (copyText(context, reply)) actions?.toast?.invoke(t("code.copied"))
@@ -588,25 +609,40 @@ private fun TurnActions(
         copied = true
       }
     }
+    if (content && source != null) {
+      ActionButton("link", t("turn.copyLink"), "turn.copyLink", enabled = shown) {
+        if (copyText(context, source.replyLink(index))) {
+          haptics.play(Haptic.Copy)
+          actions?.toast?.invoke(t("session.copied.link"))
+        }
+      }
+    }
     // Where the picture can open: a chat with a Lightbox (a child's transcript shows no action row at all)
     val lightbox = media.lightbox
     if (lightbox != null && !shareable.isEmpty) {
       Box {
         ActionButton("image", t("turn.share"), "turn.share", enabled = shown) {
-          if (sharing != null) return@ActionButton
+          if (shareBusy || sharing != null) return@ActionButton
+          shareBusy = true
           haptics.play(Haptic.Copy)
           val view = media.session?.let { media.model?.views?.get(it) }
           val agent = view?.agent.orEmpty()
           val meta = shareMeta(context, view?.title.orEmpty(), agent, media.model?.agent(agent)?.name ?: agent, turn.usage, settings, controls)
           scope.launch {
-            // The turn's images at hand before the card is drawn, so it settles in its first frames
-            view?.let { media.loader.preload(it.copy(turns = listOf(turn))) }
-            sharing = meta to cardWidth
+            try {
+              // Prepare only the card's own images, code highlights and Mermaid diagrams so the card paints on frame 1
+              prepareShareContent(context, shareable, media.session, media.loader, dark, density.density)
+              sharing = meta to cardWidth
+            } catch (e: Throwable) {
+              shareBusy = false
+              throw e
+            }
           }
         }
         sharing?.let { (meta, width) ->
           ShareCapture(width, onDone = { picture ->
             sharing = null
+            shareBusy = false
             if (picture != null) lightbox.open(LightboxItem(picture, meta.title.ifBlank { null }, null, framed = true))
           }) { ShareCard(meta, shareable) }
         }

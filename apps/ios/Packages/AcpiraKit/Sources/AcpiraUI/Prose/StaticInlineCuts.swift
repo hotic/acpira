@@ -59,7 +59,8 @@ enum StaticInlineCuts {
           while next < bytes.count && bytes[next] != 62 && bytes[next] != 60 && !isSpace(bytes[next]) { next += 1 }
           guard next < bytes.count && bytes[next] == 62 else { i += 1; continue }
           end = next + 1
-        case 104 where bytes[i...].starts(with: "https://".utf8) || bytes[i...].starts(with: "http://".utf8),
+        case 97 where bytes[i...].starts(with: SessionLinks.prefix.utf8),
+             104 where bytes[i...].starts(with: "https://".utf8) || bytes[i...].starts(with: "http://".utf8),
              119 where bytes[i...].starts(with: "www.".utf8):
           var next = i + 1
           while next < bytes.count && bytes[next] != 60 && !isSpace(bytes[next]) { next += 1 }

@@ -94,6 +94,18 @@ public typealias Appearance = [String: String]
 /// One answer per question id: an option id or free text, or the option ids of a multi-select
 public typealias QuestionAnswers = [String: QuestionAnswer]
 
+/// The sideChat operation a standalone branch sends to its parent.
+public struct SideHandoff: Codable, Hashable, Sendable {
+  public var action: String
+  public var id: String
+  public var turnIndex: Int
+  public var text: String
+
+  public init(id: String, turnIndex: Int, text: String) {
+    action = "handoff"; self.id = id; self.turnIndex = turnIndex; self.text = text
+  }
+}
+
 /// Where a shared text came from (another tool's selection, a picked web page)
 public struct TextContext: Codable, Hashable, Sendable {
   public var sourceId: String
@@ -625,6 +637,7 @@ public struct SettingsView: Codable, Hashable, Sendable {
   public var theme: String
   /// A queued prompt's send button steers it into the running turn where the agent supports it
   public var steerQueued: Bool
+  public var sideHandoffMode: String
   public var notifySound: Bool
   public var notifySystem: Bool
   /// Agents whose Plan mode approves tool requests without a card
@@ -646,6 +659,7 @@ public struct SettingsView: Codable, Hashable, Sendable {
     accountSwitch = try c.decode(.accountSwitch, or: "off")
     theme = try c.decode(.theme, or: "auto")
     steerQueued = try c.decode(.steerQueued, or: false)
+    sideHandoffMode = try c.decode(.sideHandoffMode, or: "composer")
     notifySound = try c.decode(.notifySound, or: true)
     notifySystem = try c.decode(.notifySystem, or: false)
     planAutoApprove = try c.decode(.planAutoApprove, or: [])

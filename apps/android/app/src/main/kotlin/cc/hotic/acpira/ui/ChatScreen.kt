@@ -101,6 +101,7 @@ import cc.hotic.acpira.model.SessionView
 import cc.hotic.acpira.model.SubagentState
 import cc.hotic.acpira.model.UserTurn
 import cc.hotic.acpira.store.AppModel
+import cc.hotic.acpira.store.linkedIndex
 import cc.hotic.acpira.store.Screen
 import cc.hotic.acpira.store.beginEdit
 import cc.hotic.acpira.store.beginEditLast
@@ -364,6 +365,26 @@ fun ChatScreen(model: AppModel, id: String) {
     if (thread.canScrollForward) following = false
     hold.request?.let { (index, offset) -> thread.requestScrollToItem(index, offset) }
     grown.pending = hold.grown
+  }
+  val linked = model.chat.linkedTurn?.takeIf { it.id == id }
+  LaunchedEffect(linked, start, syncing) {
+    val round = linked?.locator?.turn ?: return@LaunchedEffect
+    if (held == null || (model.live && syncing)) return@LaunchedEffect
+    val at = held.linkedIndex(round)
+    if (at == -1 && model.live) {
+      model.loadEarlier(id)
+      return@LaunchedEffect
+    }
+    if (at != null && at >= before) {
+      val local = at - before
+      val skipped = turns.take(local).count { it is UserTurn && hiddenPrompt(it) }
+      grown.pending = null
+      following = false
+      withFrameNanos { }
+      thread.scrollToItem(lead + local - skipped)
+      following = !thread.canScrollForward
+    }
+    model.chat.linkedTurn = null
   }
   // When the part ahead of a windowed thread is asked for (EarlierReach): by the reader's own drag or fling towards
   // the start with it within reach, never by where the layout stands. The scrolls issued here (holding the place, following the

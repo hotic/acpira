@@ -859,6 +859,7 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var live: Live?
   /// True when the session lives on a connected SSH host's engine rather than this engine
   public var remoteRun: Bool? = nil
+  public var remoteSideChat: Bool? = nil
 
   /// `since`: when the turn began (epoch ms)
   public struct Live: Codable, Hashable, Sendable {
@@ -918,6 +919,10 @@ public struct ForkOrigin: Codable, Hashable, Sendable {
   public var sessionId: String
   public var turnIndex: Int
   public var agent: AgentId?
+
+  public init(sessionId: String, turnIndex: Int, agent: AgentId? = nil) {
+    self.sessionId = sessionId; self.turnIndex = turnIndex; self.agent = agent
+  }
 }
 
 /// The agent's goal (AIR goal extension): it keeps working toward `objective` across turns until it judges it met.

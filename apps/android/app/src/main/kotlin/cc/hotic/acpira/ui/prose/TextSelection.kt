@@ -79,6 +79,11 @@ internal fun selectionText(texts: List<AnnotatedString>): String = texts.joinToS
 
 internal val LocalThreadCwd = staticCompositionLocalOf { "" }
 internal val LocalSelectionScreenshot = compositionLocalOf<((AnnotatedString) -> Unit)?> { null }
+
+internal class BranchSelection(val fork: ((String) -> Unit)?, val handoff: ((String) -> Unit)?, val direct: Boolean) {
+  val label get() = t(if (direct) "sideChat.excerpt" else "sideChat.excerptToComposer")
+}
+internal val LocalBranchSelection = compositionLocalOf<BranchSelection?> { null }
 internal const val LIST_MARKER_TAG = "acpira.listMarker"
 
 /** Blocks with text to select: diagrams, formulas and image-only blocks have none (Quotes.swift offersSelection) */
@@ -103,6 +108,7 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
     return
   }
   val haptics = LocalHapticFeedback.current
+  val branch = LocalBranchSelection.current
   // The popup supplies the system URI handler. Capture the chat's file router before entering it.
   val uri = LocalUriHandler.current
   val cwd = LocalThreadCwd.current
@@ -206,6 +212,12 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
         AppMenuGap()
       }
       AppMenuItem(t("quote.add"), onClick = { menu = false; onQuote(code ?: QuoteText.of(block)) }, modifier = Modifier.testTag("block.quote"), icon = { MenuGlyph("messageSquareText") })
+      branch?.fork?.let { fork ->
+        AppMenuItem(t("quote.sideChat"), { menu = false; fork(code ?: QuoteText.of(block)) }, Modifier.testTag("block.branch"), icon = { MenuGlyph("gitBranch") })
+      }
+      branch?.handoff?.let { handoff ->
+        AppMenuItem(branch.label, { menu = false; handoff(code ?: QuoteText.of(block)) }, Modifier.testTag("block.handoff"), icon = { MenuGlyph("cornerUpLeft") })
+      }
       if (code == null) AppMenuItem(t("common.copy"), onClick = { menu = false; copyText(context, QuoteText.forCopy(block)) }, modifier = Modifier.testTag("block.copy"), icon = { MenuGlyph("copy") })
       if (selectable) {
         AppMenuItem(t("history.selectText"), onClick = { menu = false; selecting = true }, modifier = Modifier.testTag("block.select"), icon = { MenuGlyph("textSelect") })
@@ -275,6 +287,7 @@ private fun SelectableBlock(block: MdBlock, onQuote: ((String) -> Unit)?, state:
   val cwd = LocalThreadCwd.current
   val quote by rememberUpdatedState(onQuote)
   val screenshot by rememberUpdatedState(LocalSelectionScreenshot.current)
+  val branch by rememberUpdatedState(LocalBranchSelection.current)
   SelectionContainer(
     state,
     Modifier
@@ -306,6 +319,24 @@ private fun SelectableBlock(block: MdBlock, onQuote: ((String) -> Unit)?, state:
             quote?.invoke(selectionText(state.selectedTexts).ifEmpty { QuoteText.of(block) })
             state.clear()
             close()
+          }
+        }
+        if (quote != null) branch?.let { actions ->
+          actions.fork?.let { fork ->
+            item(BranchKey, t("quote.sideChat")) {
+              val text = selectionText(state.selectedTexts)
+              state.clear()
+              close()
+              if (text.isNotBlank()) fork(text)
+            }
+          }
+          actions.handoff?.let { handoff ->
+            item(HandoffKey, actions.label) {
+              val text = selectionText(state.selectedTexts)
+              state.clear()
+              close()
+              if (text.isNotBlank()) handoff(text)
+            }
           }
         }
         if (screenshot != null) {
@@ -346,6 +377,8 @@ private const val SELECTION_POLL_MS = 100L
 private object OpenFileKey
 private object CopyPathKey
 private object QuoteKey
+private object BranchKey
+private object HandoffKey
 private object ScreenshotKey
 private object CopyKey
 

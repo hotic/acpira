@@ -76,6 +76,7 @@ export interface SessionSummary {
   live?: SessionLive;
   /** True when the session lives on a connected SSH host's engine rather than this engine */
   remoteRun?: boolean;
+  remoteSideChat?: boolean;
 }
 
 export interface SessionLive {
@@ -172,8 +173,15 @@ export interface ViewEarlier {
 
 // Public account metadata of the engine that owns a host-run session; an empty list is authoritative.
 export interface RemoteAuth {
+  sideChat?: boolean;
   agent: AgentInfo;
   accounts: AccountInfo[];
+}
+
+export interface ForkOrigin {
+  sessionId: string;
+  turnIndex: number;
+  agent?: string;
 }
 
 export interface SessionView {
@@ -198,6 +206,7 @@ export interface SessionView {
   commands?: SlashCommand[];
   queued?: QueuedPrompt[];
   sideHandoffs?: string[];
+  forkedFrom?: ForkOrigin;
   canSteer?: boolean;
   goal?: SessionGoal;
   goalActions?: string[];
@@ -279,6 +288,7 @@ export interface UsageView {
 
 /** Every HostMsg in one shape: `type` says which fields carry it */
 export interface HostMsg {
+  requestId?: string;
   type: string;
   blob?: string;
   /** projectFile replies echo the request number and carry text or an error. */
@@ -580,6 +590,7 @@ export interface SettingsView {
   compactAtTokens: number;
   accountSwitch: string;
   steerQueued: boolean;
+  sideHandoffMode?: string;
   planAutoApprove: string[];
   /** agent → control id → hidden model family keys, kept out of the composer menus (settings.ts HiddenMap) */
   hiddenOptions?: Record<string, Record<string, string[]>>;
@@ -850,7 +861,7 @@ export function viewWithTurns(view: SessionView, turns: Turn[]): SessionView {
     id: view.id, agent: view.agent, title: view.title, cwd: view.cwd, status: view.status, running: view.running,
     rev: view.rev, turns: turns, controls: view.controls, usage: view.usage, commands: view.commands, queued: view.queued,
     sideHandoffs: view.sideHandoffs, canSteer: view.canSteer, goal: view.goal, goalActions: view.goalActions, subagents: view.subagents,
-    earlier: view.earlier, remoteAuth: view.remoteAuth
+    earlier: view.earlier, remoteAuth: view.remoteAuth, forkedFrom: view.forkedFrom
   };
   return out;
 }

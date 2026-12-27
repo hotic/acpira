@@ -1,3 +1,5 @@
+import { emitter } from '@kit.BasicServicesKit';
+import { SESSION_LINK_EVENT } from '../logic/SessionLinks';
 import { ListMetrics, Metrics } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { FileLink } from '../logic/FileLinks';
@@ -44,11 +46,34 @@ export struct Root {
   @Local hidden: boolean = false;
   @Local welcoming: boolean = false;
   private stack: NavPathStack = new NavPathStack();
+  private sessionLink: string = '';
   /** The in-app browser's page (components/WebPage.ets), pushed when a reply's web link asks for it */
   @Local web: WebPageState = webPage;
 
   aboutToAppear(): void {
     this.welcoming = this.welcome;
+    emitter.on(SESSION_LINK_EVENT, (event: emitter.EventData) => {
+      this.sessionLink = (event.data?.['link'] as string | undefined) ?? '';
+      this.followLink();
+    });
+    this.sessionLink = (AppStorage.get<Record<string, Object>>('launch')?.['sessionLink'] as string | undefined) ?? '';
+    this.followLink();
+  }
+
+  aboutToDisappear(): void {
+    emitter.off(SESSION_LINK_EVENT);
+  }
+
+  @Monitor('model.synced', 'model.summaries')
+  followLink(): void {
+    if (!this.sessionLink || (!this.model.synced && (this.model.live || this.model.summaries.length === 0))) return;
+    const url = this.sessionLink;
+    this.sessionLink = '';
+    if (this.model.branches.openLink(url) && this.model.openId !== undefined) {
+      const names = this.stack.getAllPathName();
+      if (names.includes('chat')) this.stack.popToName('chat');
+      else this.showRoot('chat', new Route());
+    }
   }
 
   @Monitor('welcome')

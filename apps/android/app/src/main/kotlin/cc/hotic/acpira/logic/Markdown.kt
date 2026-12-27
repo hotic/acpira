@@ -148,7 +148,7 @@ private object Patterns {
   val rule = Regex("""^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$""")
   val tableDelimiter = Regex("""^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$""")
   val autolink = Regex("""<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>""")
-  val bareURL = Regex("""(?:https?://|www\.)[^\s<]+""")
+  val bareURL = Regex("""(?:https?://|acpira://session/|www\.)[^\s<]+""")
   val alertMarker = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*)|[ \t]*)$""", RegexOption.IGNORE_CASE)
 }
 
@@ -577,7 +577,7 @@ internal object Inline {
   private fun hasSyntax(text: String): Boolean {
     for (i in text.indices) when (text[i]) {
       '\\', '\n', '`', '[', '<', '*', '_', '~' -> return true
-      'h', 'w' -> if (InlineParser.startsBareUrl(text, i)) return true
+      'h', 'w', 'a' -> if (InlineParser.startsBareUrl(text, i)) return true
     }
     return false
   }
@@ -609,7 +609,7 @@ internal class InlinePageCuts(private val text: String, private val end: Int) {
     var i = maxOf(from, scanned)
     while (i < cut) {
       val atom = when (text[i]) {
-        'h', 'w' -> InlineParser.startsBareUrl(text, i)
+        'h', 'w', 'a' -> InlineParser.startsBareUrl(text, i)
         '!' -> text.getOrNull(i + 1) == '['
         '\\', '`', '[', '<' -> true
         else -> false
@@ -654,7 +654,7 @@ private class InlineParser(private val chars: String) {
     private const val CJK_STOP = "，。；：！？、）》」』"
 
     fun startsBareUrl(text: String, i: Int): Boolean =
-      text.startsWith("http://", i) || text.startsWith("https://", i) || text.startsWith("www.", i)
+      text.startsWith("http://", i) || text.startsWith("https://", i) || text.startsWith("www.", i) || text.startsWith(SessionLinks.PREFIX, i)
   }
 
   private fun Char.letterOrNumber() = isLetterOrDigit() || Character.getType(this).let { it == Character.LETTER_NUMBER.toInt() || it == Character.OTHER_NUMBER.toInt() }
@@ -703,7 +703,7 @@ private class InlineParser(private val chars: String) {
         val auto = autolink()
         if (auto != null) { flush(); out += auto; continue }
       }
-      if (c == 'h' || c == 'w') { val bare = bareURL(); if (bare != null) { flush(); out += bare; continue } }
+      if (c == 'h' || c == 'w' || c == 'a') { val bare = bareURL(); if (bare != null) { flush(); out += bare; continue } }
       if (c == '*' || c == '_' || c == '~') {
         val styled = delimited()
         if (styled != null) { flush(); out += styled; continue }

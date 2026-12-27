@@ -433,6 +433,13 @@ struct SystemChatBar: ViewModifier {
 /// output, the keyboard, a dock growing), a drag away lets go of it and a drag that ends near it takes it up again.
 /// Reading history stays put whatever arrives below. On iOS the rows sit in a collection view (`TranscriptCollection`)
 struct Thread: View {
+  @Environment(\.syncing) private var syncing
+  #if os(iOS)
+  private struct LinkedRound: Equatable {
+    let round: Int
+    let earlier: ViewEarlier?
+  }
+  #endif
   let session: SessionView
   /// `-open`: folds pre-opened in the last exchange, as in the full-length render
   @Environment(\.preOpen) private var preOpen
@@ -461,10 +468,12 @@ struct Thread: View {
       TranscriptViewport(safe: proxy.frame(in: .global), control: control)
     }
     .background {
-      TranscriptCollection(items: threadItems(session, preOpen: preOpen,
-                                              loadingEarlier: model?.loadingEarlier[session.id] != nil,
-                                              wholeTurns: whole, liveSplits: splits, hidden: processPrefs.hidden),
-                           control: control,
+      let rows = threadItems(session, preOpen: preOpen, loadingEarlier: model?.loadingEarlier[session.id] != nil,
+                             wholeTurns: whole, liveSplits: splits, hidden: processPrefs.hidden)
+      let link = model?.linkedTurn
+      let target = !syncing && link?.id == session.id
+        ? link?.locator.turn.map { LinkedRound(round: $0, earlier: session.earlier) } : nil
+      TranscriptCollection(items: rows, control: control,
                            liveSplits: splits,
                            motion: motion, earlier: session.earlier,
                            catchUpTick: model?.catchUpTicks[session.id] ?? 0,
@@ -477,6 +486,20 @@ struct Thread: View {
         values.foldMemory = control.folds
         values.turnReveal = control.reveal
         values.liveReplySplits = splits
+      }
+      .task(id: target) {
+        guard let target, let model else { return }
+        // Resolve against the same snapshot as the cells, including hidden prompts and split replies.
+        await Task.yield()
+        guard !Task.isCancelled, model.linkedTurn == link else { return }
+        if let at = SessionLinks.linkedIndex(session, round: target.round) {
+          if at < 0, model.live {
+            model.loadEarlier(session.id)
+            return
+          }
+          if at >= 0 { control.toTurn(at, in: rows) }
+        }
+        model.linkedTurn = nil
       }
       // Keep drawing behind the bars and docks; their clearance is a content inset, not a smaller collection frame.
       // Top and bottom only: an open sidebar is the detail column's leading safe area, and a collection reaching

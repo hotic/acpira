@@ -3,6 +3,7 @@ import {
   defaultSettings, HostMsg, InitState, ListHostMsg, SessionCategories, SessionEarlierMsg, SessionPatchMsg,
   SessionsPatchMsg, SessionSummary, sessionUpdateId, SessionView, SettingsView, Turn, UsageView, validSessionView, viewWithTurns
 } from '../wire/Wire';
+import { Branches } from './Branches';
 import { ChatImages } from './ChatImages';
 import { sampleUsageView } from '../logic/UsageStats';
 import { EngineClient, EngineTransport, replayable, ResyncWaiters, WebviewMsg } from '../wire/EngineClient';
@@ -37,6 +38,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   /** What the open chat's cards and docks do, and what its composer and the new-session page's hold */
   readonly images: ChatImages = new ChatImages(this);
   readonly chat: ChatActions = new ChatActions(this);
+  readonly branches: Branches = new Branches(this);
   readonly composer: ComposerState = new ComposerState(this);
   @Trace connection: Connection = Connection.Demo;
   @Trace agents: AgentInfo[] = [];
@@ -350,7 +352,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       } else if (!this.holding || this.view?.id !== id) this.view = undefined;
       if (!this.holding) this.post({ type: 'selectSession', id: id });
     } else {
-      this.view = demoView(id, this.summary(id)?.title ?? '');
+      this.view = this.demoCache.get(id) ?? demoView(id, this.summary(id)?.title ?? '');
     }
   }
 
@@ -380,10 +382,11 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     }
     // The demo answers in place
     const user: Turn = { role: 'user', text: body, attachments: attachments.length > 0 ? attachments : undefined };
-    const agent: Turn = { role: 'agent', blocks: [{ type: 'text', markdown: 'Demo reply: the engine is not connected.' }] };
+    const agent: Turn = { role: 'agent', stop: 'end_turn', blocks: [{ type: 'text', markdown: 'Demo reply: the engine is not connected.' }] };
     const next = viewWithTurns(view, view.turns.concat([user, agent]));
     next.running = false;
     next.rev = (view.rev ?? 0) + 1;
+    this.demoCache.set(next.id, next);
     this.view = next;
   }
 
@@ -425,7 +428,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   }
 
   /** The chat waits on the fork the engine makes without clearing the current chat if the fork is refused */
-  requestFork(id: string, turnIndex?: number, agent?: string, branch?: boolean): void {
+  requestFork(id: string, turnIndex?: number, agent?: string, branch?: boolean, excerpt?: string): void {
+    this.branches.prepareFork(id, turnIndex, excerpt);
     this.awaitingFork = true;
     this.awaitingFrom = this.openId ?? id;
     const msg: WebviewMsg = { type: 'forkSession', sessionId: id, turnIndex: turnIndex, agent: agent, branch: branch === true ? true : undefined };
@@ -433,11 +437,13 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   }
 
   /** The demo's fork: first in the list, and opened in place of the chat it was cut from */
-  openDemoFork(fork: SessionView, branchOf?: string): void {
+  openDemoFork(fork: SessionView, branchOf?: string, excerpt?: string): void {
     const summary: SessionSummary = { id: fork.id, title: fork.title, agent: fork.agent, cwd: fork.cwd, updatedAt: new Date().toISOString(), branchOf: branchOf };
     this.summaries = [summary].concat(this.summaries);
     this.openId = fork.id;
     this.view = fork;
+    this.demoCache.set(fork.id, fork);
+    if (excerpt !== undefined) this.composer.quote(excerpt);
     this.toast = t('mobile.forked');
   }
 
@@ -452,6 +458,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
 
   private receive(message: HostMsg): void {
     switch (message.type) {
+      case 'sideChat': return this.branches.answered(message.requestId ?? '', message.error);
       case 'imageBlob': return this.images.receive(message);
       case 'projectFile': return this.chat.file.receive(message);
       case 'init': {
@@ -520,7 +527,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         }
         this.earlierRequests.settle(next.id);
         // A late push of the old session is not the new one made for the waiting prompt or fork.
-        const forked: boolean = this.awaitingFork && next.id !== this.awaitingFrom && next.id !== this.openId;
+        const forked: boolean = this.awaitingFork && this.branches.accepts(next) && next.id !== this.awaitingFrom && next.id !== this.openId;
         const prompt: string | undefined = this.openId === undefined && next.id !== this.awaitingFrom ? this.awaiting : undefined;
         const present: boolean = (next.id === this.openId && !this.away) || prompt !== undefined || forked;
         const view: SessionView = this.sessionViews.whole(next, present);
@@ -534,7 +541,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
           this.awaitingFork = false;
           this.awaitingFrom = undefined;
           this.openId = view.id;
-          this.toast = t('mobile.forked');
+          this.branches.opened(view);
         } else if (prompt !== undefined) {
           this.awaiting = undefined;
           this.openId = view.id;
@@ -783,12 +790,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   }
 
   heldView(id: string): SessionView | undefined {
-    if (this.view !== undefined && this.view.id === id) {
-      return this.view;
-    }
-    if (this.live) {
-      return undefined;
-    }
+    if (this.view?.id === id) return this.view;
+    if (this.live) return undefined;
     const s = this.summary(id);
     return s === undefined ? undefined : this.demoViewOf(s);
   }
@@ -799,9 +802,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
 
   private demoViewOf(s: SessionSummary): SessionView {
     const hit = this.demoCache.get(s.id);
-    if (hit !== undefined) {
-      return hit;
-    }
+    if (hit !== undefined) return hit;
     const v = demoView(s.id, s.title);
     const view: SessionView = {
       id: s.id, agent: s.agent, title: s.title, cwd: s.cwd, status: v.status, running: false, rev: v.rev, turns: v.turns
@@ -873,7 +874,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       defaultAgent: s.defaultAgent, agentOrder: s.agentOrder, disabledAgents: s.disabledAgents, autoCompact: s.autoCompact,
       compactAtTokens: s.compactAtTokens, accountSwitch: s.accountSwitch, steerQueued: s.steerQueued,
       planAutoApprove: s.planAutoApprove, hiddenOptions: s.hiddenOptions, subagents: s.subagents,
-      subagentGroups: s.subagentGroups
+      subagentGroups: s.subagentGroups, sideHandoffMode: s.sideHandoffMode
     };
     change(next);
     return next;

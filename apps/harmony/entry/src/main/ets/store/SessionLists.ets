@@ -1,3 +1,4 @@
+import { sessionLink } from '../logic/SessionLinks';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { picker, fileIo } from '@kit.CoreFileKit';
@@ -59,7 +60,6 @@ export interface ListHost {
 }
 
 const SSH: string = 'ssh://';
-const SESSION_LINK: string = 'acpira://session/';
 /** How long an export waits for the engine's answer */
 const ASK_TIMEOUT_MS: number = 15000;
 const TITLE_TIMEOUT_MS: number = 60000;
@@ -842,7 +842,7 @@ export class SessionLists {
       this.toast(t(kind === SessionCopy.Link ? 'session.copied.link' : kind === SessionCopy.Markdown ? 'session.copied.markdown' : 'session.copied.cwd'));
     };
     if (kind === SessionCopy.Link) {
-      finish(SESSION_LINK + id);
+      finish(sessionLink(id));
     } else if (kind === SessionCopy.Cwd) {
       finish(this.host.heldView(id)?.cwd ?? this.summary(id)?.cwd);
     } else {

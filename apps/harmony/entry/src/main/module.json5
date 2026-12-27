@@ -21,7 +21,7 @@
         "exported": true,
         "skills": [
           { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
-          { "actions": ["ohos.want.action.viewData"], "uris": [{ "scheme": "acpira", "host": "pair" }] }
+          { "actions": ["ohos.want.action.viewData"], "uris": [{ "scheme": "acpira", "host": "pair" }, { "scheme": "acpira", "host": "session" }] }
         ]
       }
     ],

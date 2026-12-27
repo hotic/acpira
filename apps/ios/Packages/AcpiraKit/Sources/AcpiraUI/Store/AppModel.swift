@@ -131,6 +131,7 @@ final class AppModel {
   /// A session link opened before any paired computer's wire (the link launched the app): the first wire's model opens
   /// it (RootView.followPairing)
   @ObservationIgnored var linked: String?
+  var linkedTurn: SessionLinks.Parsed?
   /// A paired build's model before any wire (`init(blank:)`): it knows no session yet, so a link waits rather than fails
   @ObservationIgnored private(set) var blank = false
   var toast: Toast?
@@ -154,6 +155,7 @@ final class AppModel {
   /// helloOk.features of this wire's engine: additions it serves beyond the protocol version (`localDir`: the folder
   /// browser, `providers`: the built-in agent's model sources). Empty in the demo and from older engines
   var engineFeatures: Set<String> = []
+  var pendingHandoff: (request: String, child: String, parent: String)?
   /// The built-in agent's model sources as the engine last sent them (AppModel+Providers.swift), nil until asked
   var providersView: ProvidersView?
   /// Why the last change to the sources failed, the engine's own words
@@ -829,6 +831,7 @@ final class AppModel {
     let branchOf = branch ? (liveRoot ? sourceSummary?.branchOf : nil) ?? id : nil
     var view = source
     view.id = forkId
+    view.forkedFrom = ForkOrigin(sessionId: id, turnIndex: resolved)
     view.agent = target
     let keepTitle = (branch && liveRoot) || stripForkPrefix(source.title) != source.title.trimmingCharacters(in: .whitespacesAndNewlines)
     view.title = keepTitle ? source.title : t("session.forkTitle", ["title": source.title])

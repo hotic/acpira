@@ -199,6 +199,7 @@ function blockKey(b: MdBlock, i: number): string {
 /** Inline content in one Text: code chips, strong / emphasis / strike, links in the accent that open on a tap */
 @ComponentV2
 export struct InlineText {
+  @Consumer('replyIndex') replyIndex: (() => number) | undefined = undefined;
   @Param inlines: MdInline[] = [];
   @Param fontSize: number = WebType.text1;
   @Param lineHeight: number = WebType.text1Line;
@@ -217,6 +218,7 @@ export struct InlineText {
 
   private follow(url: string): void {
     if (url.length === 0) return;
+    if (this.files?.branches.openLink(url)) return;
     const file = fileTarget(url);
     if (file !== undefined) this.files?.open(file);
     else openLink(this.getUIContext(), url);
@@ -251,7 +253,7 @@ export struct InlineText {
     return undefined;
   }
 
-  private screenshot(range: TextRange): void {
+  private selectText(range: TextRange, item: TextMenuItem): void {
     const runs = spanRuns(this.inlines);
     const start = range.start ?? 0;
     const end = range.end ?? runs.reduce((length: number, run: SpanRun) => length + run.text.length, 0);
@@ -261,6 +263,7 @@ export struct InlineText {
     selected.weight = this.weight;
     selected.ink = this.ink;
     selected.strongInk = this.strongInk;
+    let text = '';
     // Text reports offsets into the concatenated spans, including the inline-code padding.
     let at = 0;
     for (const run of runs) {
@@ -268,12 +271,14 @@ export struct InlineText {
       const right = Math.min(run.text.length, end - at);
       if (left < right) {
         selected.runs.push(run.slice(left, right));
+        const pad = run.code ? 1 : 0;
+        text += run.text.slice(Math.max(left, pad), Math.min(right, run.text.length - pad));
       }
       at += run.text.length;
     }
     if (selected.runs.some((run: SpanRun) => run.text.trim().length > 0)) {
       this.controller.closeSelectionMenu();
-      this.onScreenshot?.(selected);
+      if (!applySelection(item, this.files, this.replyIndex?.(), text)) this.onScreenshot?.(selected);
     }
   }
 
@@ -317,8 +322,7 @@ export struct InlineText {
     // already reads it in the app
     .editMenuOptions({
       onCreateMenu: (items: Array<TextMenuItem>): Array<TextMenuItem> => {
-        const screenshot: TextMenuItem = { content: t('turn.share'), id: TextMenuItemId.of(SELECTION_SCREENSHOT) };
-        const actions = this.onScreenshot === undefined ? items : [screenshot].concat(items);
+        const actions = this.onScreenshot === undefined ? items : selectionMenu(items, this.files, this.replyIndex?.());
         this.menuHit = this.pressed;
         const file = this.menuHit?.codeFile();
         if (file !== undefined && this.files !== undefined) {
@@ -327,7 +331,7 @@ export struct InlineText {
             pathActions.push({ content: t('context.openFile'), id: TextMenuItemId.of(FILE_OPEN) });
           }
           pathActions.push({ content: t('panel.menu.copyPath'), id: TextMenuItemId.of(FILE_COPY) });
-          pathActions.push({ content: t('quote.add'), id: TextMenuItemId.of(FILE_QUOTE) });
+          if (this.onScreenshot === undefined) pathActions.push({ content: t('quote.add'), id: TextMenuItemId.of(FILE_QUOTE) });
           return pathActions.concat(actions);
         }
         if (!isWebPage(this.menuHit?.url ?? '')) return actions;
@@ -338,8 +342,8 @@ export struct InlineText {
       onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
         const url = this.menuHit?.url ?? '';
         const file = this.menuHit?.codeFile();
-        if (item.id.equals(TextMenuItemId.of(SELECTION_SCREENSHOT))) {
-          this.screenshot(range);
+        if (isSelection(item)) {
+          this.selectText(range, item);
           return true;
         }
         if (file !== undefined && item.id.equals(TextMenuItemId.of(FILE_OPEN))) {
@@ -369,12 +373,47 @@ const LINK_OPEN = 'acpira.link.open';
 const LINK_COPY = 'acpira.link.copy';
 const SELECTION_SCREENSHOT = 'acpira.selection.screenshot';
 
+const ADD_QUOTE = 'acpira.selection.quote';
+const SUB_SESSION = 'acpira.selection.branch';
+const HANDOFF = 'acpira.selection.handoff';
+const SEND = 'acpira.selection.send';
+
+function selectionMenu(items: TextMenuItem[], files: ProseFiles | undefined, index: number | undefined): TextMenuItem[] {
+  const actions: TextMenuItem[] = [];
+  if (files !== undefined && index !== undefined) {
+    actions.push({ content: t('quote.add'), id: TextMenuItemId.of(ADD_QUOTE) });
+    if (files.branches.canFork(index)) actions.push({ content: t('quote.sideChat'), id: TextMenuItemId.of(SUB_SESSION) });
+    if (files.branches.parent(index) !== undefined) {
+      const direct = files.branches.direct(index);
+      actions.push({ content: t(direct ? 'sideChat.excerpt' : 'sideChat.excerptToComposer'), id: TextMenuItemId.of(direct ? SEND : HANDOFF) });
+    }
+  }
+  actions.push({ content: t('turn.share'), id: TextMenuItemId.of(SELECTION_SCREENSHOT) });
+  return actions.concat(items);
+}
+
+function isSelection(item: TextMenuItem): boolean {
+  return [SELECTION_SCREENSHOT, ADD_QUOTE, SUB_SESSION, HANDOFF, SEND].some((id: string) => item.id.equals(TextMenuItemId.of(id)));
+}
+
+function applySelection(item: TextMenuItem, files: ProseFiles | undefined, index: number | undefined, text: string): boolean {
+  if (item.id.equals(TextMenuItemId.of(SELECTION_SCREENSHOT))) return false;
+  if (files !== undefined && index !== undefined && text.trim().length > 0) {
+    if (item.id.equals(TextMenuItemId.of(ADD_QUOTE))) files.quote(text);
+    else if (item.id.equals(TextMenuItemId.of(SUB_SESSION))) files.fork(index, text);
+    else files.branches.handoff(index, text, item.id.equals(TextMenuItemId.of(SEND)));
+  }
+  return true;
+}
+
 /**
  * CodeSurface: one fence on the code background inside the conversation ring, its header naming the language with a
  * copy button, the code scrolling sideways and coloured when the language is known
  */
 @ComponentV2
 export struct CodeSurface {
+  @Consumer('replyIndex') replyIndex: (() => number) | undefined = undefined;
+  @Consumer('proseFiles') files: ProseFiles | undefined = undefined;
   @Param text: string = '';
   @Param lang: string = '';
   @Param fenceSource: FenceSource | undefined = undefined;
@@ -433,11 +472,10 @@ export struct CodeSurface {
         .copyOption(CopyOptions.LocalDevice)
         .editMenuOptions({
           onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => {
-            const screenshot: TextMenuItem = { content: t('turn.share'), id: TextMenuItemId.of(SELECTION_SCREENSHOT) };
-            return this.onScreenshot === undefined ? items : [screenshot].concat(items);
+            return this.onScreenshot === undefined ? items : selectionMenu(items, this.files, this.replyIndex?.());
           },
           onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
-            if (!item.id.equals(TextMenuItemId.of(SELECTION_SCREENSHOT))) {
+            if (!isSelection(item)) {
               return false;
             }
             const run = new SpanRun();
@@ -449,7 +487,7 @@ export struct CodeSurface {
               selected.lineHeight = WebType.monoLine;
               selected.mono = true;
               this.controller.closeSelectionMenu();
-              this.onScreenshot?.(selected);
+              if (!applySelection(item, this.files, this.replyIndex?.(), run.text)) this.onScreenshot?.(selected);
             }
             return true;
           }

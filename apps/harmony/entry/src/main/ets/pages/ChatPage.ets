@@ -1,3 +1,4 @@
+import { linkedIndex } from '../logic/SessionLinks';
 import { LengthMetrics } from '@kit.ArkUI';
 import {
   AccountInfo, AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, QueuedPrompt, SessionControls, SessionSummary, SessionView, SlashCommand, Turn
@@ -72,6 +73,8 @@ function shownOf(view: SessionView | undefined): Shown {
 export struct ChatPage {
   @Require @Param model: AppModel;
   @Provider('proseFiles') proseFiles: ProseFiles = {
+    branches: this.model.branches,
+    fork: (index: number, text: string): void => this.openForkPicker(index, text),
     cwd: (): string => this.model.view?.cwd ?? '',
     open: (file: FileLink): void => this.actions.openFile(file),
     quote: (label: string): void => this.model.composer.quote(label)
@@ -97,6 +100,7 @@ export struct ChatPage {
   @Local forkOpen: boolean = false;
   @Local forkKind: string = '';
   @Local forkIndex: number = 0;
+  @Local forkExcerpt: string | undefined = undefined;
   private scroller: Scroller = new Scroller();
   private atEnd: boolean = true;
   /** The thread's first row in sight (a list index) and its height: what holds the reader's place when a part lands */
@@ -143,6 +147,8 @@ export struct ChatPage {
     // onDataAdd shifts the list's held indices. Read the old geometry before it receives the patch.
     const anchor: HistoryAnchor | undefined = moved && !this.atEnd ? this.historyAnchor(held) : undefined;
     const nextRows: ThreadRow[] = this.syncRows(view);
+    if (held.id !== this.shown.id) this.atEnd = true;
+    if (this.locate()) return;
     // A whole view from the engine, not a patch or a part in front: a fresh window may be filled again
     const fresh = this.windows !== this.model.windows;
     if (fresh) {
@@ -165,6 +171,38 @@ export struct ChatPage {
       // Once the list has laid the new rows out (a list already on the page reports no layout of its own)
       setTimeout(() => this.fillShort(), Metrics.earlierSettleMs);
     }
+  }
+
+  @Computed
+  get requestedLink(): string {
+    const link = this.model.branches.target;
+    return link === undefined ? '' : `${link.id}:${link.turn}`;
+  }
+
+  @Monitor('requestedLink')
+  onLink(): void {
+    this.locate();
+  }
+
+  private locate(): boolean {
+    const target = this.model.branches.target;
+    const view = this.model.view;
+    // A cached view and its link can arrive together. Let onView replace the previous chat's rows first.
+    if (view === undefined || this.shown.id !== view.id || target?.id !== view.id || target.turn === undefined) return false;
+    const at = linkedIndex(view, target.turn);
+    if (at === -1) {
+      this.model.loadEarlier();
+      return true;
+    }
+    this.model.branches.target = undefined;
+    if (at === undefined) return false;
+    const row = this.rowSource.all().findIndex((r: ThreadRow) => r.turnAt >= at);
+    if (row < 0) return false;
+    this.atEnd = false;
+    setTimeout(() => {
+      if (this.model.view?.id === target.id) this.scroller.scrollToIndex(row, false, ScrollAlign.START);
+    }, 0);
+    return true;
   }
 
   private historyAnchor(held: Shown): HistoryAnchor | undefined {
@@ -642,6 +680,7 @@ export struct ChatPage {
     })
     // A chat opens at its end without a scroll of its own to report
     .onAppear(() => {
+      this.locate();
       setTimeout(() => this.trackTop(this.scroller.currentOffset()?.yOffset), 0);
     })
     .onScrollIndex((start: number) => {
@@ -696,7 +735,8 @@ export struct ChatPage {
     .blur(this.receded() ? Cmp.gooBlur : 0)
   }
 
-  private openForkPicker(index: number): void {
+  private openForkPicker(index: number, excerpt?: string): void {
+    this.forkExcerpt = excerpt;
     if (this.forkAgentTargets().length === 0) return;
     this.forkIndex = index;
     this.forkKind = '';
@@ -719,11 +759,11 @@ export struct ChatPage {
   }
 
   private pickForkKind(): boolean {
-    return this.model.chat.supportsForkBranch() && !this.isInBranch();
+    return this.forkExcerpt === undefined && this.model.chat.supportsForkBranch() && !this.isInBranch();
   }
 
   private directForkBranch(): boolean {
-    return this.model.chat.supportsForkBranch() && this.isInBranch();
+    return this.model.chat.supportsForkBranch() && (this.forkExcerpt !== undefined || this.isInBranch());
   }
 
   @Builder
@@ -738,7 +778,7 @@ export struct ChatPage {
             onTap: () => {
               this.forkOpen = false;
               this.forkKind = '';
-              this.model.chat.fork(this.forkIndex, agent.id, this.directForkBranch());
+              this.model.chat.fork(this.forkIndex, agent.id, this.directForkBranch(), this.forkExcerpt);
             }
           })
         }, (agent: AgentInfo) => agent.id)

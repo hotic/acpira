@@ -14,6 +14,13 @@ import { Draft, EditTurnRequest, QuestionAnswer, SessionFindOptions, TurnSetting
 const DOMAIN = 0xacb1;
 const TAG = 'AcpiraWire';
 
+export interface HandoffOp {
+  action: string;
+  id: string;
+  turnIndex: number;
+  text: string;
+}
+
 /** Every WebviewMsg this app sends, in one shape: `type` says which fields carry it (protocol.ts WebviewMsg) */
 export interface WebviewMsg {
   type: string;
@@ -45,7 +52,7 @@ export interface WebviewMsg {
   format?: string;
   key?: string;
   value?: Object;
-  op?: string;
+  op?: string | HandoffOp;
   name?: string;
   project?: string;
   primary?: string;

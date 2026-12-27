@@ -247,6 +247,7 @@ public struct RootView: View {
     // A session link that launched the app before any wire (AppModel.openLink): its chat now that one is up
     if let id = previous.linked {
       previous.linked = nil
+      next.linkedTurn = previous.linkedTurn
       if next.path.last != .chat(id) { next.path.append(.chat(id)) }
     }
     // An opened notification from this computer: its chat over whatever the stack holds
