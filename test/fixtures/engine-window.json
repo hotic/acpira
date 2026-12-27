@@ -3,8 +3,11 @@
   "earlier": {
    "turns": 3,
    "blocks": 9,
+   "rounds": 2,
+   "afterUser": true,
    "prompt": {
     "index": 2,
+    "round": 2,
     "turn": {
      "role": "user",
      "id": "u2",
@@ -160,13 +163,16 @@
     "earlier": {
      "turns": 3,
      "blocks": 9,
+     "rounds": 2,
+     "afterUser": true,
      "prompt": {
       "index": 2,
       "turn": {
        "role": "user",
        "id": "u2",
        "text": "u2"
-      }
+      },
+      "round": 2
      }
     }
    }
@@ -204,8 +210,11 @@
     "earlier": {
      "turns": 3,
      "blocks": 4,
+     "rounds": 2,
+     "afterUser": true,
      "prompt": {
       "index": 2,
+      "round": 2,
       "turn": {
        "role": "user",
        "id": "u2",
@@ -289,13 +298,16 @@
     "earlier": {
      "turns": 3,
      "blocks": 4,
+     "rounds": 2,
+     "afterUser": true,
      "prompt": {
       "index": 2,
       "turn": {
        "role": "user",
        "id": "u2",
        "text": "u2"
-      }
+      },
+      "round": 2
      }
     }
    }
@@ -415,13 +427,16 @@
     "earlier": {
      "turns": 3,
      "blocks": 4,
+     "rounds": 2,
+     "afterUser": true,
      "prompt": {
       "index": 2,
       "turn": {
        "role": "user",
        "id": "u2",
        "text": "u2"
-      }
+      },
+      "round": 2
      }
     }
    }
@@ -460,7 +475,8 @@
     ],
     "earlier": {
      "turns": 2,
-     "blocks": 0
+     "blocks": 0,
+     "rounds": 1
     }
    },
    "view": {
@@ -558,7 +574,8 @@
     ],
     "earlier": {
      "turns": 2,
-     "blocks": 0
+     "blocks": 0,
+     "rounds": 1
     }
    }
   },
@@ -567,8 +584,11 @@
     "earlier": {
      "turns": 3,
      "blocks": 9,
+     "rounds": 2,
+     "afterUser": true,
      "prompt": {
       "index": 2,
+      "round": 2,
       "turn": {
        "role": "user",
        "id": "u2",
@@ -683,13 +703,16 @@
     "earlier": {
      "turns": 3,
      "blocks": 9,
+     "rounds": 2,
+     "afterUser": true,
      "prompt": {
       "index": 2,
       "turn": {
        "role": "user",
        "id": "u2",
        "text": "u2"
-      }
+      },
+      "round": 2
      }
     }
    }
@@ -727,8 +750,11 @@
     "earlier": {
      "turns": 3,
      "blocks": 4,
+     "rounds": 2,
+     "afterUser": true,
      "prompt": {
       "index": 2,
+      "round": 2,
       "turn": {
        "role": "user",
        "id": "u2",
@@ -812,13 +838,16 @@
     "earlier": {
      "turns": 3,
      "blocks": 4,
+     "rounds": 2,
+     "afterUser": true,
      "prompt": {
       "index": 2,
       "turn": {
        "role": "user",
        "id": "u2",
        "text": "u2"
-      }
+      },
+      "round": 2
      }
     }
    }
@@ -938,13 +967,16 @@
     "earlier": {
      "turns": 3,
      "blocks": 4,
+     "rounds": 2,
+     "afterUser": true,
      "prompt": {
       "index": 2,
       "turn": {
        "role": "user",
        "id": "u2",
        "text": "u2"
-      }
+      },
+      "round": 2
      }
     }
    }
@@ -983,7 +1015,8 @@
     ],
     "earlier": {
      "turns": 2,
-     "blocks": 0
+     "blocks": 0,
+     "rounds": 1
     }
    },
    "view": {
@@ -1081,7 +1114,8 @@
     ],
     "earlier": {
      "turns": 2,
-     "blocks": 0
+     "blocks": 0,
+     "rounds": 1
     }
    }
   },
@@ -1122,8 +1156,11 @@
     "earlier": {
      "turns": 1,
      "blocks": 1,
+     "rounds": 1,
+     "afterUser": true,
      "prompt": {
       "index": 0,
+      "round": 1,
       "turn": {
        "role": "user",
        "id": "u1",
@@ -1253,13 +1290,16 @@
     "earlier": {
      "turns": 1,
      "blocks": 1,
+     "rounds": 1,
+     "afterUser": true,
      "prompt": {
       "index": 0,
       "turn": {
        "role": "user",
        "id": "u1",
        "text": "u1"
-      }
+      },
+      "round": 1
      }
     }
    }

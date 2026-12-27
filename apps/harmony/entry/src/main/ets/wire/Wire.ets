@@ -457,6 +457,8 @@ export function applySessionPatch(current: SessionView | undefined, p: SessionPa
     tail[0] = turnWithBlocks(head, blocks.concat(p.blocks ?? []));
   }
   const view: SessionView = copyOf(p.view) as Object as SessionView;
+  // Same window start (checked above): keep the held `earlier`, whose round metadata only rides on full views and chunks.
+  if (current.earlier !== undefined) view.earlier = current.earlier;
   view.turns = current.turns.slice(0, p.keep).concat(tail);
   return view;
 }

@@ -76,10 +76,11 @@ private fun applyTurnTail(
 fun applySessionPatch(current: SessionView?, p: SessionPatch): SessionView? {
   if (current == null || current.id != p.id || current.rev != p.base) return null
   // Loading history changes patch indices without changing rev. Absent is distinct from explicit zero offsets.
-  if (current.earlier != p.view.earlier) return null
+  if (current.earlier?.turns != p.view.earlier?.turns || current.earlier?.blocks != p.view.earlier?.blocks) return null
   val turns = applyTurnTail(current.turns, p.keep, p.turns, p.keepBlocks, p.blocks, p.textAppend, p.textStreaming, p.textEndedAt, p.malformedDelta)
     ?: return null
-  return p.view.copy(turns = turns)
+  // Same window start (checked above): keep the held `earlier`, whose round metadata only rides on full views and chunks.
+  return p.view.copy(turns = turns, earlier = current.earlier)
 }
 
 /**
@@ -102,7 +103,8 @@ private const val MAX_SAFE_INTEGER = (1L shl 53) - 1
  */
 fun applySessionEarlier(current: SessionView?, c: SessionEarlier): SessionView? {
   if (current == null || current.id != c.id) return null
-  if ((current.earlier ?: ViewEarlier()) != c.from) return null
+  val at = current.earlier ?: ViewEarlier()
+  if (at.turns != c.from.turns || at.blocks != c.from.blocks) return null
   var held = current.turns
   val blocks = c.blocks
   if (!blocks.isNullOrEmpty()) {

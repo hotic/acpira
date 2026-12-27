@@ -43,11 +43,13 @@ public func applySessionPatch(_ current: SessionView?, _ p: SessionPatch) -> Ses
   // A patch counts its indices inside the window the engine has on record for the page and never moves that window
   // (only a chunk or a whole view does). One for another window means a `sessionEarlier` went missing on the way: its
   // indices would splice into the wrong turns.
-  guard p.view.earlier == current.earlier else { return nil }
+  guard p.view.earlier?.turns == current.earlier?.turns, p.view.earlier?.blocks == current.earlier?.blocks else { return nil }
   guard let turns = applyTurnTail(currentTurns: current.turns, keep: p.keep, turns: p.turns, keepBlocks: p.keepBlocks,
                                   blocks: p.blocks, textAppend: p.textAppend, textStreaming: p.textStreaming,
                                   textEndedAt: p.textEndedAt) else { return nil }
   var next = p.view
+  // Same window start (checked above): keep the held `earlier`, whose round metadata only rides on full views and chunks.
+  next.earlier = current.earlier
   next.turns = turns
   return next
 }
@@ -77,7 +79,8 @@ func newer(_ current: SessionView?, _ next: SessionView) -> SessionView {
 /// The view with the chunk in front, or nil when the chunk was cut for another window or another session. The rev
 /// stays: nothing in the session changed
 public func applySessionEarlier(_ current: SessionView?, _ c: SessionEarlier) -> SessionView? {
-  guard let current, current.id == c.id, (current.earlier ?? ViewEarlier(turns: 0, blocks: 0)) == c.from else { return nil }
+  let at = current?.earlier ?? ViewEarlier(turns: 0, blocks: 0)
+  guard let current, current.id == c.id, at.turns == c.from.turns, at.blocks == c.from.blocks else { return nil }
   var next = current
   if let blocks = c.blocks, !blocks.isEmpty {
     // They are the blocks the held view's first turn was cut by, so that turn is an agent turn
