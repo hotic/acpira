@@ -261,7 +261,13 @@ impl StdioChild {
     }
     let _guard = Guard { child: self, wire_id };
     msg["id"] = json!(wire_id);
-    self.write_line(&msg).await?;
+    if let Err(write_err) = self.write_line(&msg).await {
+      // If the child already exited (e.g. EPIPE), prefer the exit/stderr diagnostics once out_task finishes draining.
+      if let Ok(Ok(Err(why))) = tokio::time::timeout(std::time::Duration::from_millis(200), rx).await {
+        return Err(why);
+      }
+      return Err(write_err);
+    }
     let mut reply = rx.await.map_err(|_| format!("MCP server `{}` ended before replying", self.name))??;
     reply["id"] = client_id;
     Ok(reply)
