@@ -110,12 +110,14 @@
    and what paints the page's colour (sticky prompts, fades) paints the canvas */
 .acp-shell[data-desktop][data-layout="files"] [data-sheet-header] { --sheet-lead: calc(var(--start-x) + 2px); }
 .acp-shell[data-desktop][data-layout="files"] > :is([data-sheet], [data-subagent-panel="docked"]) { --bg-0: var(--canvas); }
-/* The pinned session toggle (FilesLayout.tsx) ends the line where the tool panel's toggle does in the conversation layout.
-   On macOS (the lights take the other end of the line, no caption here) it stands over the session column as that
+/* Keep the toggle anchored as the panel folds. The docked tool panel ends on the explorer's edge;
+   a full-window panel or a window caption keeps the outer inset. */
+.acp-shell[data-desktop] { --toggle-trail: calc(var(--sheet-inset) + var(--line-end) + var(--caps-w)); }
+.acp-shell[data-desktop]:not([data-layout="files"], [data-caption], [data-narrow]) { --toggle-trail: var(--line-end); }
+/* On macOS the files layout's toggle (FilesLayout.tsx) stands over the session column as that
    column's title-row button: its fill ends on the rows' fills under it, the column's padding (--column-pad, spelled out:
    that token lives on the column) off the window's edge, as the default layout's title-row button stands over its rows.
    It is a window anchor like the lights, so it stays there with the column folded */
-.acp-shell[data-desktop][data-layout="files"] { --toggle-trail: calc(var(--sheet-inset) + var(--line-end) + var(--caps-w)); }
 .acp-shell[data-desktop][data-os="mac"][data-layout="files"] {
   --toggle-trail: calc(var(--sheet-inset) + var(--start-x) - 8px - (var(--lead) - var(--icon)) / 2 - var(--icon-fill-inset));
 }
@@ -131,7 +133,9 @@
 .acp-shell[data-desktop] > [data-subagent-panel="docked"] { --pane-lead: var(--start-x); --pane-trail: var(--start-x); }
 .acp-shell[data-desktop][data-caption]:not([data-layout="files"]) > [data-subagent-panel="docked"] { --pane-trail: calc(var(--start-x) + var(--caps-w)); }
 .acp-shell[data-desktop][data-caption]:not([data-layout="files"]):has(> [data-tool-panel-wrap][data-shown]) > [data-subagent-panel="docked"] { --pane-trail: var(--start-x); }
-.acp-shell[data-desktop]:not([data-layout="files"]):has(> [data-panel-toggle]):not(:has(> [data-tool-panel-wrap][data-shown])) > [data-subagent-panel="docked"],
+.acp-shell[data-desktop]:not([data-layout="files"]):has(> [data-panel-toggle]):not(:has(> [data-tool-panel-wrap][data-shown])) > [data-subagent-panel="docked"] {
+  --pane-trail: calc(var(--toggle-trail) - var(--sheet-inset) + var(--icon-fill-inset) + var(--ctl) + var(--line-step));
+}
 .acp-shell[data-desktop][data-layout="files"]:not([data-column]) > [data-subagent-panel="docked"] {
   --pane-trail: calc(var(--start-x) + var(--ctl) + var(--line-step) + var(--caps-w));
 }

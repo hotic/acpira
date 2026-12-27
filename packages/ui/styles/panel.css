@@ -45,10 +45,10 @@
    chat header's line, which leaves it the room. Unlayered like desktop.css's --sheet-lead rules so it beats the default.
    The files layout's toggle folds the session column instead (desktop.css) */
 .acp-shell[data-desktop]:not([data-layout="files"]):has(> [data-panel-toggle]):not(:has(> [data-tool-panel-wrap][data-shown])):not([data-subagent-docked]) [data-sheet-header] {
-  --sheet-trail: calc(var(--line-end) + var(--ctl) + var(--line-step) + var(--caps-w, 0px));
+  --sheet-trail: calc(var(--toggle-trail) - var(--sheet-inset) + var(--ctl) + var(--line-step));
 }
 /* Files and SCM use equal margins inside the conversation layout's explorer. The viewer keeps the window inset
-   beside the pinned panel toggle, except when it ends at the split divider. */
+   except when it ends at the split divider. */
 .acp-shell[data-desktop] [data-tool-panel] {
   --tree-lead: var(--start-x);
   --tree-trail: var(--tree-lead);
@@ -57,13 +57,13 @@
   --viewer-trail: calc(var(--start-x) + var(--sheet-inset));
   --frame-lead: var(--start-x);
   --frame-trail: calc(var(--start-x) + var(--sheet-inset));
-  --panel-tabs-trail: calc(var(--sheet-inset) + var(--line-end) + var(--ctl) + var(--gap) + var(--caps-w, 0px));
+  --panel-tabs-trail: calc(var(--toggle-trail) + var(--ctl) + var(--gap));
 }
 .acp-shell[data-desktop] [data-tool-panel][data-split-nav] { --viewer-trail: var(--start-x); }
 /* Windows caption buttons sit inside the tool panel's tab row (--caps-w), so keep enough panel width for an active tab
    and its trailing close button to fit beside the explorer toggles without clipping behind "+". */
 .acp-shell[data-desktop][data-caption] { --tool-panel-min: 428px; }
-.acp-shell[data-desktop] [data-panel-tabs][data-has-nav] { --panel-tabs-trail: calc(var(--sheet-inset) + var(--line-end) + var(--ctl) + var(--caps-w, 0px) + var(--line-step)); }
+.acp-shell[data-desktop] [data-panel-tabs][data-has-nav] { --panel-tabs-trail: calc(var(--toggle-trail) + var(--ctl) + var(--line-step)); }
 /* Narrow window: the panel covers the whole window, so its leading edge mirrors its trailing edge on the cards' line
    directly under the macOS traffic lights (which stay anchored there). Tabs start after the lights with half a gap's
    breath (the tree's leading line where there are none). A token the tab row reads: the row's padding is a utility,
