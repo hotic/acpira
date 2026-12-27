@@ -80,6 +80,8 @@ export interface SectionProps {
   status?: ReactNode;
   // One small action (a SectionAction), at the right of the title line
   action?: ReactNode;
+  // Keep a changing head action on one line and reserve its height when it disappears
+  stableHead?: boolean;
   // Children are already Cards (several groups), not rows to be wrapped in one Group
   cards?: boolean;
   children?: ReactNode;
@@ -136,7 +138,7 @@ function Surface({ className, children }: { className?: string; children: ReactN
   return <Card className={cn('acp-section-panel flex flex-col overflow-hidden px-pad shadow-none', cardFill, className)}>{children}</Card>;
 }
 
-export function Section({ title, desc, count, status, action, cards, children }: SectionProps) {
+export function Section({ title, desc, count, status, action, stableHead, cards, children }: SectionProps) {
   const dialog = useContext(DialogContext);
   const inset = title !== undefined || !!action;
   const hasContent = children !== null && children !== undefined && children !== false;
@@ -151,13 +153,13 @@ export function Section({ title, desc, count, status, action, cards, children }:
   // only the rows; a dialog keeps its head inside the block
   if (!dialog) return (
     <section className="flex flex-col gap-(--group-head-gap)">
-      <ListHead title={title} desc={desc} count={count} status={status} action={action} outside />
+      <ListHead title={title} desc={desc} count={count} status={status} action={action} stableHead={stableHead} outside />
       {hasContent && <Surface><InsetGroupContext.Provider value={true}>{content}</InsetGroupContext.Provider></Surface>}
     </section>
   );
   return (
     <Surface>
-      <ListHead title={title} desc={desc} count={count} status={status} action={action} />
+      <ListHead title={title} desc={desc} count={count} status={status} action={action} stableHead={stableHead} />
       {hasContent && <InsetGroupContext.Provider value={true}>
         <div className={topRule}>{content}</div>
       </InsetGroupContext.Provider>}
@@ -170,9 +172,9 @@ export function Section({ title, desc, count, status, action, cards, children }:
 // on every setting row (studied 2026-10-26)
 // `outside`: a page's group name above its card, no row height of its own; the name and the action's words sit the same
 // small step in from the card's two outer edges
-export function ListHead({ title, desc, count, status, action, outside }: Pick<SectionProps, 'title' | 'desc' | 'count' | 'status' | 'action'> & { outside?: boolean }) {
+export function ListHead({ title, desc, count, status, action, stableHead, outside }: Pick<SectionProps, 'title' | 'desc' | 'count' | 'status' | 'action' | 'stableHead'> & { outside?: boolean }) {
   return (
-    <div className={cn(outside ? 'flex flex-wrap items-center gap-gap px-(--group-head-inset)' : cn(settingRow, 'flex flex-wrap items-center gap-gap'))} data-detail={!!desc || undefined}>
+    <div className={cn('flex items-center gap-gap', stableHead ? 'min-h-ctl-sm' : 'flex-wrap', outside ? 'px-(--group-head-inset)' : settingRow)} data-detail={!!desc || undefined}>
       <div className={cn(stack, 'flex-[1_1_var(--setting-header-copy)]')}>
         <h3 className="m-0 flex items-baseline gap-2 text-2 font-medium text-fg-1">
           <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>

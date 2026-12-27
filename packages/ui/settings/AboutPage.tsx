@@ -72,7 +72,7 @@ function VersionCard({ state, on }: { state: UpdateState; on: UpdateHandlers }) 
   }
   const error = state.phase === 'failed' ? state.error : undefined;
   const head = (
-    <span className="flex min-w-0 items-baseline gap-2">
+    <span className="flex min-w-0 items-baseline gap-2" title={status}>
       <span className="shrink-0">{t('settings.update.version', { version: state.current })}</span>
       {status && (error ? <>
         <span className="shrink-0 text-3 font-normal text-fg-3">{status}</span>
@@ -83,7 +83,7 @@ function VersionCard({ state, on }: { state: UpdateState; on: UpdateHandlers }) 
     </span>
   );
   return (
-    <Section title={head} action={action}>
+    <Section title={head} action={action} stableHead>
       <Field label={t('settings.update.auto')} desc={reason && canCheck ? reason : t('settings.update.auto.desc')} disabled={!!manual}>
         <Switch checked={state.auto} disabled={!!manual} onChange={on.setAuto} label={t('settings.update.auto')} />
       </Field>
