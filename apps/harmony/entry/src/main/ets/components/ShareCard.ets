@@ -2,9 +2,11 @@ import { image } from '@kit.ImageKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
-import { Block, TurnX } from '../wire/Blocks';
+import { Block, ImageRef, TurnX } from '../wire/Blocks';
 import { splitCodexBlocks } from '../logic/Folding';
+import { MdBlock, MdInline, parseMarkdownCached, parseMarkdownSlice } from '../logic/Markdown';
 import { ModelCatalog, vendorBrand } from '../logic/ModelCatalog';
+import { ChatImages, markdownPhoto, Photo } from '../store/ChatImages';
 import { t } from '../store/L10n';
 import { AgentMark, Lucide } from './Glyphs';
 import { InlineText, Prose, ProseSelection } from './Prose';
@@ -81,9 +83,57 @@ class ShareTokens {
   /** The light sheet's lift off the frame; `share_lift` is clear in the dark table */
   static readonly liftRadius: number = 20;
   static readonly liftY: number = 8;
-  /** Before the snapshot is taken: the card's first layout */
-  static readonly settleMs: number = 300;
+  /** Fallback settle when an uncached remote image needs asynchronous decoding */
+  static readonly remoteSettleMs: number = 150;
   static readonly pngQuality: number = 100;
+}
+
+interface SnapshotError {
+  code?: number;
+}
+
+function collectInlinePhotos(inlines: MdInline[], refs: ImageRef[], out: Photo[], seen: Set<string>): void {
+  for (const item of inlines) {
+    if (item.kind === 'image' && item.url.length > 0) {
+      const photo = markdownPhoto(item.url, refs);
+      const key = photo.key();
+      if (key.length > 0 && !seen.has(key)) {
+        seen.add(key);
+        out.push(photo);
+      }
+    } else if (item.children.length > 0) {
+      collectInlinePhotos(item.children, refs, out, seen);
+    }
+  }
+}
+
+function collectBlockPhotos(blocks: MdBlock[], refs: ImageRef[], out: Photo[], seen: Set<string>): void {
+  for (const b of blocks) {
+    if (b.inlines.length > 0) collectInlinePhotos(b.inlines, refs, out, seen);
+    if (b.kind === 'list') {
+      for (const item of b.items) collectBlockPhotos(item, refs, out, seen);
+    } else if (b.kind === 'quote') {
+      collectBlockPhotos(b.blocks, refs, out, seen);
+    } else if (b.kind === 'slice' && b.slice !== undefined) {
+      collectBlockPhotos(parseMarkdownSlice(b.slice), refs, out, seen);
+    } else if (b.kind === 'table') {
+      for (const cell of b.header) collectInlinePhotos(cell, refs, out, seen);
+      for (const row of b.rows) {
+        for (const cell of row) collectInlinePhotos(cell, refs, out, seen);
+      }
+    }
+  }
+}
+
+function sharePhotos(blocks: Block[]): Photo[] {
+  const out: Photo[] = [];
+  const seen = new Set<string>();
+  for (const b of blocks) {
+    const md = b.markdown ?? '';
+    if (!md.includes('![') && !md.toLowerCase().includes('<img')) continue;
+    collectBlockPhotos(parseMarkdownCached(md), b.images ?? [], out, seen);
+  }
+  return out;
 }
 
 /** What the off-screen builder draws */
@@ -93,6 +143,8 @@ export class SharePayload {
   selection: ProseSelection | undefined = undefined;
   /** The thread's width, vp */
   cardWidth: number = 0;
+  /** Session image cache so off-screen builders read preloaded photos synchronously */
+  images: ChatImages | undefined = undefined;
 }
 
 /**
@@ -102,12 +154,20 @@ export class SharePayload {
 @ComponentV2
 export struct ShareCard {
   @Param payload: SharePayload = new SharePayload();
+  @Provider('shareSnapshot') shareSnapshot: boolean = true;
+  @Provider('chatImages') chatImages: ChatImages = new ChatImages();
+
+  aboutToAppear(): void {
+    if (this.payload.images !== undefined) {
+      this.chatImages = this.payload.images;
+    }
+  }
 
   build() {
     Column() {
       Column({ space: Metrics.gap }) {
         ForEach(this.payload.blocks, (b: Block) => {
-          Prose({ markdown: b.markdown ?? '' })
+          Prose({ markdown: b.markdown ?? '', imageRefs: b.images ?? [] })
         }, (b: Block, i: number) => `${i}`)
         if (this.payload.selection !== undefined) {
           InlineText({
@@ -175,11 +235,28 @@ function shareCardBuilder(payload: SharePayload) {
 
 /** The card as a picture; undefined where nothing can draw it (the Previewer) */
 export async function captureShare(ui: UIContext, payload: SharePayload): Promise<image.PixelMap | undefined> {
+  const photos: Photo[] = payload.selection === undefined ? sharePhotos(payload.blocks) : [];
+  if (photos.length > 0 && payload.images !== undefined) {
+    await payload.images.preload(photos);
+  }
+  const hasRemoteImage: boolean = photos.some((p: Photo): boolean => !p.blob && /^https?:/i.test(p.uri));
+  const snapshot = ui.getComponentSnapshot();
   try {
-    return await ui.getComponentSnapshot().createFromBuilder(() => {
-      shareCardBuilder(payload)
-    }, ShareTokens.settleMs, true);
+    // Text, code and cached local images render synchronously on frame 0 (`syncLoad(true)`), so no 300 ms wait is needed.
+    return await snapshot.createFromBuilder(() => {
+      shareCardBuilder(payload);
+    }, hasRemoteImage ? ShareTokens.remoteSettleMs : 0, true);
   } catch (e) {
+    const code = (e as SnapshotError | undefined)?.code;
+    if (code === 160001 && !hasRemoteImage) {
+      try {
+        return await snapshot.createFromBuilder(() => {
+          shareCardBuilder(payload);
+        }, ShareTokens.remoteSettleMs, true);
+      } catch (_) {
+        return undefined;
+      }
+    }
     return undefined;
   }
 }

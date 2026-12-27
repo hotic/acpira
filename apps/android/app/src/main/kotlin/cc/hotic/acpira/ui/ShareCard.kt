@@ -17,6 +17,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,9 +38,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import cc.hotic.acpira.design.IconStore
 import cc.hotic.acpira.design.LocalDark
+import cc.hotic.acpira.design.MermaidWebMetrics
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.Swatch
@@ -47,8 +50,13 @@ import cc.hotic.acpira.design.Swatches
 import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.design.WebMetrics
 import cc.hotic.acpira.design.WebType
-import cc.hotic.acpira.logic.ModelCatalog
+import cc.hotic.acpira.logic.CodeTheme
 import cc.hotic.acpira.logic.CodexSplit
+import cc.hotic.acpira.logic.Markdown
+import cc.hotic.acpira.logic.MdBlock
+import cc.hotic.acpira.logic.ModelCatalog
+import cc.hotic.acpira.logic.SyntaxHighlighter
+import cc.hotic.acpira.logic.fenceLanguage
 import cc.hotic.acpira.logic.isFusion
 import cc.hotic.acpira.logic.splitCodexBlocks
 import cc.hotic.acpira.model.AgentTurn
@@ -59,10 +67,19 @@ import cc.hotic.acpira.model.ToolCallBlock
 import cc.hotic.acpira.model.TurnSettings
 import cc.hotic.acpira.model.TurnUsage
 import cc.hotic.acpira.store.DecodedImage
+import cc.hotic.acpira.store.MediaLoader
+import cc.hotic.acpira.store.MediaSource
 import cc.hotic.acpira.store.isImageResult
 import cc.hotic.acpira.store.toolImages
+import cc.hotic.acpira.ui.prose.FlowChart
 import cc.hotic.acpira.ui.prose.LocalCodeFill
-import kotlinx.coroutines.delay
+import cc.hotic.acpira.ui.prose.MermaidLayout
+import cc.hotic.acpira.ui.prose.MermaidRenderer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
 // apps/ios Transcript/ShareCard.swift (SharePreview.tsx ShareCard and shareCapture.ts): a reply as a watermarked
@@ -122,9 +139,100 @@ class ShareContent private constructor(
   constructor(selection: AnnotatedString) : this(emptyList(), emptyList(), selection)
 
   val isEmpty: Boolean get() = selection == null && images.isEmpty() && reply.none { it.markdown.isNotBlank() }
+
+  /** Only the images that this screenshot actually renders, in reading order without duplicates. */
+  fun mediaSources(session: String?): List<MediaSource> {
+    val out = ArrayList<MediaSource>()
+    val seen = HashSet<MediaSource>()
+    fun add(source: MediaSource?) {
+      if (source != null && seen.add(source)) out += source
+    }
+    for (call in images) {
+      for (image in toolImages(call)) add(MediaSource.agentImage(image.blob, image.uri, session))
+    }
+    for (block in reply) {
+      for ((src, _) in MediaLoader.markdownImages(block.markdown)) {
+        add(MediaSource.markdown(src, block.images, session))
+      }
+    }
+    return out
+  }
 }
 
-private object ShareTokens {
+/**
+ * Pre-warms every asynchronous dependency of [content] before mounting [ShareCapture] (exact image set, uncached
+ * Shiki code blocks, and non-flowchart Mermaid diagrams) so the off-screen card paints completely on its first frame.
+ */
+suspend fun prepareShareContent(
+  context: Context,
+  content: ShareContent,
+  session: String?,
+  loader: MediaLoader,
+  dark: Boolean,
+  density: Float,
+) {
+  val sources = content.mediaSources(session)
+  val codeJobs = ArrayList<Pair<String, String>>()
+  val mermaidJobs = ArrayList<String>()
+  val seenCode = HashSet<String>()
+  val seenMermaid = HashSet<String>()
+  val theme = CodeTheme.of(dark)
+  val mermaidScale = maxOf(density, MermaidWebMetrics.minScale)
+
+  if (content.reply.isNotEmpty()) {
+    SyntaxHighlighter.attach(context)
+    fun scan(blocks: List<MdBlock>) {
+      for (block in blocks) {
+        when (block) {
+          is MdBlock.Code -> {
+            if (block.isMermaid) {
+              val nativeOk = runCatching { FlowChart.parse(block.text)?.let { MermaidLayout(it) } }.getOrNull() != null
+              if (!nativeOk && MermaidRenderer.cached(block.text, dark, mermaidScale) == null && seenMermaid.add(block.text)) {
+                mermaidJobs += block.text
+              }
+            } else {
+              val lang = fenceLanguage(block.lang)
+              if (lang != null && block.text.length <= SyntaxHighlighter.HIGHLIGHT_MAX_CHARS &&
+                SyntaxHighlighter.cached(block.text, lang, theme) == null &&
+                seenCode.add("$lang\u0000${block.text}")
+              ) {
+                codeJobs += block.text to lang
+              }
+            }
+          }
+          is MdBlock.ListBlock -> for (item in block.items) scan(item)
+          is MdBlock.Quote -> scan(block.blocks)
+          is MdBlock.Slice -> scan(block.blocks())
+          else -> {}
+        }
+      }
+    }
+    for (block in content.reply) {
+      if (block.markdown.isNotBlank()) scan(Markdown.parseCached(block.markdown.trim('\n')))
+    }
+  }
+
+  if (sources.isEmpty() && codeJobs.isEmpty() && mermaidJobs.isEmpty()) return
+  coroutineScope {
+    if (sources.isNotEmpty()) launch { loader.preload(sources) }
+    if (codeJobs.isNotEmpty()) {
+      launch {
+        for ((text, lang) in codeJobs) {
+          runCatching { SyntaxHighlighter.tokenize(text, lang, theme) }
+        }
+      }
+    }
+    if (mermaidJobs.isNotEmpty()) {
+      launch {
+        for (source in mermaidJobs) {
+          runCatching { MermaidRenderer.picture(context, source, dark, mermaidScale) }
+        }
+      }
+    }
+  }
+}
+
+internal object ShareTokens {
   // .acp-share-card: the frame a step under the page, the sheet the lightest tone, code sunk into the sheet
   val frame = Swatch(mix(Swatches.bg0.dark, Color.Black, 0.96f), mix(Color.White, Color.Black, 0.94f))
   val sheet = Swatch(mix(Swatches.bg0.dark, Color.White, 0.99f), Color.White)
@@ -136,10 +244,19 @@ private object ShareTokens {
   const val glow = 0.09f
   const val glowReach = 0.48f
   const val watermark = 0.85f
-  /** shareCapture.ts MAX_CANVAS_PIXELS */
+  /** shareCapture.ts MAX_CANVAS_PIXELS and MAX_CANVAS_SIDE */
   const val maxPixels = 16_000_000f
-  /** Before the picture is taken: images decode and code colours land in the card's first frames */
-  const val settleMs = 300L
+  const val maxSide = 16_384f
+
+  /** Bounds the off-screen layer size before recording so huge replies stay within pixel and texture limits. */
+  fun captureTarget(width: Float, height: Float): Pair<IntSize, Float> {
+    if (width <= 0f || height <= 0f) return IntSize(1, 1) to 1f
+    val pixels = width * height
+    val areaCap = if (pixels > maxPixels) sqrt(maxPixels / pixels) else 1f
+    val sideCap = minOf(maxSide / width, maxSide / height)
+    val k = minOf(1f, areaCap, sideCap)
+    return IntSize(maxOf(1, (width * k).toInt()), maxOf(1, (height * k).toInt())) to k
+  }
 
   /** `color-mix(in srgb, a p, b)` */
   private fun mix(a: Color, b: Color, p: Float) =
@@ -209,19 +326,32 @@ fun ShareCard(meta: ShareMeta, content: ShareContent, modifier: Modifier = Modif
 }
 
 /**
- * Lays [content] out [widthPx] wide and as tall as it asks, takes no room itself, and hands back its picture once the
- * card has settled. The card is recorded into a layer of its own, which stays in the frame so its children's layers
- * keep their content (android.md), under a clip that leaves nothing of it on screen
+ * Lays [content] out [widthPx] wide and as tall as it asks, takes no room itself, and hands back its picture as soon
+ * as the first recorded draw commits. Budget-caps the recording size before allocating GPU pixels and copies to an
+ * ARGB_8888 software bitmap off the UI thread.
  */
 @Composable
 fun ShareCapture(widthPx: Int, onDone: (DecodedImage?) -> Unit, content: @Composable () -> Unit) {
   val layer = rememberGraphicsLayer()
   val done = rememberUpdatedState(onDone)
+  val drawn = remember(layer) { CompletableDeferred<Unit>() }
   Layout(
     content = {
       Box(Modifier.drawWithContent {
-        layer.record { this@drawWithContent.drawContent() }
-        drawLayer(layer)
+        val w = size.width
+        val h = size.height
+        if (w > 0f && h > 0f) {
+          val (target, k) = ShareTokens.captureTarget(w, h)
+          layer.record(size = target) {
+            if (k < 1f) {
+              scale(k, k, Offset.Zero) { this@drawWithContent.drawContent() }
+            } else {
+              this@drawWithContent.drawContent()
+            }
+          }
+          drawLayer(layer)
+          drawn.complete(Unit)
+        }
       }) { content() }
     },
     modifier = Modifier.clipToBounds(),
@@ -230,13 +360,23 @@ fun ShareCapture(widthPx: Int, onDone: (DecodedImage?) -> Unit, content: @Compos
     layout(0, 0) { card.place(0, 0) }
   }
   LaunchedEffect(layer) {
-    delay(ShareTokens.settleMs)
     val picture = runCatching {
-      // A software copy: the Lightbox zooms it and the share sheet compresses it
-      val drawn = layer.toImageBitmap().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
-      val pixels = drawn.width.toFloat() * drawn.height
-      if (pixels <= ShareTokens.maxPixels) drawn
-      else sqrt(ShareTokens.maxPixels / pixels).let { k -> Bitmap.createScaledBitmap(drawn, (drawn.width * k).toInt(), (drawn.height * k).toInt(), true) }
+      drawn.await()
+      // Wait one vsync so the recorded display list commits before reading back pixels.
+      withFrameNanos { }
+      val imageBitmap = layer.toImageBitmap()
+      withContext(Dispatchers.Default) {
+        // A software copy: the Lightbox zooms it and the share sheet compresses it
+        val copied = imageBitmap.asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
+        val pixels = copied.width.toFloat() * copied.height
+        if (pixels <= ShareTokens.maxPixels) copied
+        else {
+          val k = sqrt(ShareTokens.maxPixels / pixels)
+          val scaled = Bitmap.createScaledBitmap(copied, maxOf(1, (copied.width * k).toInt()), maxOf(1, (copied.height * k).toInt()), true)
+          if (scaled !== copied) copied.recycle()
+          scaled
+        }
+      }
     }.getOrNull()
     done.value(picture?.let { DecodedImage(it) })
   }

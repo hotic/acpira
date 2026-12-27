@@ -375,7 +375,40 @@ final class MediaLoader {
   /// Every image a session shows, loaded before a still render or a launch-time Lightbox (tasks do not run in
   /// `ImageRenderer`); failures are left to the views
   func preload(_ view: SessionView) async {
-    for source in Self.sources(in: view) { _ = try? await image(source) }
+    await preload(Self.sources(in: view))
+  }
+
+  /// Preloads `sources` with bounded concurrency so screenshot capture waits only for the images it actually draws.
+  /// Immutable sources already in cache return immediately; mutable host files still re-verify against the engine.
+  func preload(_ sources: [MediaSource], concurrency: Int = 4) async {
+    var seen: Set<MediaSource> = []
+    var pending: [MediaSource] = []
+    pending.reserveCapacity(sources.count)
+    for source in sources where seen.insert(source).inserted {
+      let refreshable: Bool = switch source { case .file, .svgFile: true; default: false }
+      if refreshable || peek(source) == nil { pending.append(source) }
+    }
+    guard !pending.isEmpty else { return }
+    if pending.count == 1 {
+      _ = try? await image(pending[0])
+      return
+    }
+    let limit = min(max(1, concurrency), pending.count)
+    await withTaskGroup(of: Void.self) { group in
+      var next = 0
+      for _ in 0..<limit {
+        let source = pending[next]
+        next += 1
+        group.addTask { _ = try? await self.image(source) }
+      }
+      while await group.next() != nil {
+        if next < pending.count {
+          let source = pending[next]
+          next += 1
+          group.addTask { _ = try? await self.image(source) }
+        }
+      }
+    }
   }
 
   /// The image sources in reading order: prompt attachments, agent images, tool images, Markdown images, then the queue

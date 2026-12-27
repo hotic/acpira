@@ -13,6 +13,7 @@ struct PhotoSurface {
   @Param full: boolean = false;
   @Param tile: boolean = false;
   @Param limit: number = WebMetrics.agentImage;
+  @Param syncLoad: boolean = false;
   @Event failed: () => void = () => {};
   @Event measured: (width: number, height: number) => void = () => {};
 
@@ -92,6 +93,7 @@ struct PhotoSurface {
 
   build() {
     Image(this.frame ?? this.picture.src)
+      .syncLoad(this.syncLoad)
       .interpolation(imageRendering.interpolation)
       .objectFit(this.tile ? ImageFit.Cover : ImageFit.Contain)
       .sourceSize(this.decodeSize())
@@ -237,6 +239,7 @@ export struct PhotoGallery {
 @ComponentV2
 export struct ChatImage {
   @Consumer('chatImages') images: ChatImages = new ChatImages();
+  @Consumer('shareSnapshot') shareSnapshot: boolean = false;
   @Param uri: string = '';
   @Param blob: string = '';
   @Param mime: string = '';
@@ -251,6 +254,11 @@ export struct ChatImage {
   private start: number = 0;
 
   aboutToAppear(): void {
+    const cached = this.images.peek(new Photo(this.uri, this.blob, this.mime));
+    if (cached !== undefined) {
+      this.picture = cached;
+      return;
+    }
     this.load();
   }
 
@@ -282,7 +290,7 @@ export struct ChatImage {
   build() {
     if (this.picture !== undefined) {
       PhotoSurface({
-        picture: this.picture, limit: this.limit, tile: this.tile,
+        picture: this.picture, limit: this.limit, tile: this.tile, syncLoad: this.shareSnapshot,
         failed: () => { this.picture = undefined; },
         measured: (w: number, h: number) => { if (this.picture) this.picture = measuredPhoto(this.picture, w, h); }
       })

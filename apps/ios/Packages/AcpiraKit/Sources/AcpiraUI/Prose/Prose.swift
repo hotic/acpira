@@ -603,6 +603,7 @@ struct ProseList: View {
   let style: ProseStyle
   /// Streaming fade signal handed to each item's blocks so an item finishes fading after the next item starts
   var fade: StreamFadeSignal?
+  @Environment(\.tableViewport) private var tableViewport
   @State private var shown = ProseCap.page
 
   var body: some View {
@@ -620,6 +621,7 @@ struct ProseList: View {
                 .padding(.top, i > 0 && nestedList ? Metrics.s2 - Metrics.gapHalf : 0)
             }
           }
+          .environment(\.tableViewport, tableViewport.map { max(0, $0 - style.listIndent) })
           .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
@@ -685,6 +687,7 @@ struct ProseQuote: View {
   let style: ProseStyle
   var fade: StreamFadeSignal?
   var alert: MDAlert? = nil
+  @Environment(\.tableViewport) private var tableViewport
 
   var body: some View {
     var bodyStyle = style
@@ -704,6 +707,7 @@ struct ProseQuote: View {
       }
     }
     .environment(\.insideQuotedBlock, true)
+    .environment(\.tableViewport, tableViewport.map { max(0, $0 - Metrics.pad * 2) })
     .padding(.vertical, Metrics.gap)
     .padding(.horizontal, Metrics.pad)
     .background(alignment: .leading) {
@@ -790,17 +794,24 @@ struct CodeSurface: View {
 
 // MARK: - Table
 
+extension EnvironmentValues {
+  /// Explicit inner width for `ProseTable` inside off-screen containers (`ShareCard`) so tables settle on pass 1.
+  @Entry var tableViewport: CGFloat? = nil
+}
+
 struct ProseTable: View {
   let align: [MDAlign]
   let header: [[MDInline]]
   let rows: [[[MDInline]]]
   let style: ProseStyle
   @Environment(\.room) private var room
+  @Environment(\.tableViewport) private var tableViewport
   @State private var width: CGFloat = 0
   @State private var shown = ProseCap.page
 
   /// Seed the scrollport's width from the known reading column so top-level tables lay out in one pass instead of two
   private var seededWidth: CGFloat {
+    if let tableViewport, tableViewport > 0 { return tableViewport }
     guard room.size.width > 0 else { return 0 }
     return max(0, min(room.size.width, Metrics.contentW) - (Metrics.threadInset + Metrics.pad + Metrics.hairline) * 2)
   }

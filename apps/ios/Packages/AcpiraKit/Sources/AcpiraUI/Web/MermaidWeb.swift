@@ -67,6 +67,11 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
   </script></body></html>
   """
 
+  /// Returns an already-rendered diagram immediately so scrolled-back rows and snapshots paint on frame 1.
+  func cached(_ source: String, dark: Bool, scale: CGFloat) -> MermaidPicture? {
+    cache["\(dark ? 1 : 0)\u{1}\(scale)\u{1}\(source)"]
+  }
+
   func picture(_ source: String, dark: Bool, scale: CGFloat) async throws -> MermaidPicture {
     let key = "\(dark ? 1 : 0)\u{1}\(scale)\u{1}\(source)"
     if let hit = cache[key] { return hit }
@@ -139,15 +144,20 @@ struct MermaidWebBlock: View {
   let source: String
   @Environment(\.colorScheme) private var scheme
   @Environment(\.displayScale) private var displayScale
+  @Environment(\.snapshot) private var snapshot
   @State private var picture: MermaidPicture?
 
   var body: some View {
+    #if canImport(UIKit)
+    let resolvedScale = max(displayScale, 2)
+    let shown = picture ?? MermaidRenderer.shared.cached(source, dark: scheme == .dark, scale: resolvedScale)
+    #endif
     Group {
       #if canImport(UIKit)
-      if let picture {
-        Image(uiImage: picture.image).resizable()
-          .aspectRatio(picture.size.width / max(picture.size.height, 1), contentMode: .fit)
-          .frame(maxWidth: picture.size.width)
+      if let shown {
+        Image(uiImage: shown.image).resizable()
+          .aspectRatio(shown.size.width / max(shown.size.height, 1), contentMode: .fit)
+          .frame(maxWidth: shown.size.width)
           .frame(maxWidth: .infinity)
           .accessibilityHidden(true)
       } else {
@@ -159,12 +169,18 @@ struct MermaidWebBlock: View {
     }
     .task(id: "\(scheme == .dark)\u{1}\(source)") {
       #if canImport(UIKit)
+      guard !snapshot else { return }
+      let targetScale = max(displayScale, 2)
+      if let hit = MermaidRenderer.shared.cached(source, dark: scheme == .dark, scale: targetScale) {
+        picture = hit
+        return
+      }
       // MermaidBlock.tsx waits before its first try, so a fence still streaming is not rendered at every chunk
       try? await Task.sleep(for: .milliseconds(200))
       guard !Task.isCancelled else { return }
       // A source mermaid cannot read keeps what was there: the code, or the picture of the fence before its last chunk
       do {
-        picture = try await MermaidRenderer.shared.picture(source, dark: scheme == .dark, scale: max(displayScale, 2))
+        picture = try await MermaidRenderer.shared.picture(source, dark: scheme == .dark, scale: targetScale)
       } catch {
         MermaidRenderer.log.notice("mermaid: \(String(describing: error), privacy: .public)")
       }

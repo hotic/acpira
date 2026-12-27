@@ -130,6 +130,47 @@ export class ChatImages {
     if (message.seq !== undefined) this.stages.get(message.seq)?.(message.blob);
   }
 
+  /** Returns a cached or web-URL photo synchronously so first-frame and snapshot views skip placeholders. */
+  peek(photo: Photo): LoadedPhoto | undefined {
+    if (!photo.blob && /^https?:/i.test(photo.uri)) {
+      const result = new LoadedPhoto();
+      result.src = photo.uri;
+      result.animated = /\.gif([?#]|$)/i.test(photo.uri);
+      return result;
+    }
+    const session = this.host?.view?.id;
+    if (!session) return undefined;
+    const id = photo.blob || photo.uri;
+    if (!id) return undefined;
+    return this.cache.get(session + ':' + id);
+  }
+
+  /** Preloads the photos a screenshot card actually shows with bounded concurrency before off-screen capture. */
+  async preload(photos: Photo[], concurrency: number = 4): Promise<void> {
+    const pending: Photo[] = [];
+    const seen = new Set<string>();
+    for (const photo of photos) {
+      const key = photo.key();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (this.peek(photo) !== undefined) continue;
+      pending.push(photo);
+    }
+    if (pending.length === 0) return;
+    let cursor = 0;
+    const limit = Math.min(Math.max(1, concurrency), pending.length);
+    const workers: Promise<void>[] = [];
+    for (let i = 0; i < limit; i++) {
+      workers.push((async (): Promise<void> => {
+        while (cursor < pending.length) {
+          const next = pending[cursor++];
+          try { await this.load(next); } catch (_) {}
+        }
+      })());
+    }
+    await Promise.all(workers);
+  }
+
   private stage(sessionId: string, path: string): Promise<string> {
     return new Promise<string>((resolve, reject) => {
       const seq = ++this.seq;

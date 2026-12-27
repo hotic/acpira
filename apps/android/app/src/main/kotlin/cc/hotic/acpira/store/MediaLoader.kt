@@ -21,6 +21,10 @@ import cc.hotic.acpira.sync.BlobNames
 import cc.hotic.acpira.sync.HttpBlobs
 import cc.hotic.acpira.sync.MediaCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -275,8 +279,27 @@ class MediaLoader(
   suspend fun bytes(session: String, blob: String): ByteArray = fetch(session, blob)
 
   /** Every image a session shows, loaded before a launch-time Lightbox; failures are left to the views */
-  suspend fun preload(view: SessionView) {
-    for (source in sources(view)) runCatching { image(source) }
+  suspend fun preload(view: SessionView) = preload(sources(view))
+
+  /**
+   * Preloads [sources] with bounded concurrency so screenshot capture waits only for the images it actually draws.
+   * Immutable sources already in cache return immediately; mutable host files still re-verify against the engine.
+   */
+  suspend fun preload(sources: Collection<MediaSource>, concurrency: Int = 4) {
+    val pending = LinkedHashSet(sources).filter { source ->
+      source is MediaSource.HostFile || source is MediaSource.SvgFile || peek(source) == null
+    }
+    if (pending.isEmpty()) return
+    if (pending.size == 1) {
+      runCatching { image(pending[0]) }
+      return
+    }
+    val sem = Semaphore(max(1, concurrency))
+    coroutineScope {
+      for (source in pending) {
+        launch { sem.withPermit { runCatching { image(source) } } }
+      }
+    }
   }
 
   companion object {
