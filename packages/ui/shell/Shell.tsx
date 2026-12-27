@@ -762,7 +762,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
     blobUrl,
   }), [p.activeSessionId, subagentStore, on.observeSubagent, on.unobserveSubagent, onPermission, on.diffSource, on.stopCommand, p.canStopCommands, localSshFolder, blobUrl]);
   const { sharePayload, setSharePayload, shareSelection, turnActions } = useShellSharing(
-    p, held.turns, isPluginView, startAgents, activeInBranch, side.create, side.mainTurnStart,
+    p, held.turns, isPluginView, startAgents, activeInBranch, side.mainTurnStart,
   );
 
   const openGraph = useCallback(() => setGraphOpen(true), []);

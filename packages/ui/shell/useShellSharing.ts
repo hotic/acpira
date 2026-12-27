@@ -34,7 +34,6 @@ export function useShellSharing(
   isPluginView: boolean,
   forkAgents?: AgentInfo[],
   inBranch = false,
-  sideFork?: (agent: AgentId, turnIndex: number) => void,
   turnStart?: (turn: AgentTurn, turnIndex: number, reply: string) => ReactNode,
 ) {
   const { on } = p;
@@ -89,13 +88,11 @@ export function useShellSharing(
     get inBranch() { return turnActionsLive.current.inBranch; },
     agentId: p.agent.id,
     start: turnStart,
-    fork: !isPluginView && (on.forkSession || sideFork)
-      ? (turnIndex: number, agent: AgentId, branch?: boolean) => {
-        if (branch && sideFork) sideFork(agent, turnIndex);
-        else on.forkSession?.(p.activeSessionId!, turnIndex, agent === p.agent.id ? undefined : agent, branch);
-      } : undefined,
+    fork: !isPluginView && on.forkSession
+      ? (turnIndex: number, agent: AgentId, branch?: boolean) => on.forkSession!(p.activeSessionId!, turnIndex, agent === p.agent.id ? undefined : agent, branch)
+      : undefined,
     copyLink: !isPluginView ? turnLink : undefined,
     share: shareTurn,
-  } : undefined, [isPluginView, p.activeSessionId, p.agent.id, on.forkSession, sideFork, turnStart, turnLink, shareTurn]);
+  } : undefined, [isPluginView, p.activeSessionId, p.agent.id, on.forkSession, turnStart, turnLink, shareTurn]);
   return { sharePayload, setSharePayload, shareSelection, turnActions };
 }
