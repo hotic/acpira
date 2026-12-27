@@ -475,7 +475,7 @@ impl App {
         main.post(json!({ "type": "showSession", "id": parent_id }));
       }
       if has_draft {
-        main.post(json!({ "type": "focusComposer" }));
+        main.post(json!({ "type": "focusComposer", "session": parent_id }));
       }
       main.reveal();
     }

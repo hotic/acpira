@@ -51,6 +51,8 @@ export interface SideView {
   pending?: { id: string; text: string; attachments: Draft[] };
   // First prompt sent before the backend session id lands: flushed as soon as the initial snapshot arrives.
   queuedSend?: { text: string; attachments: Draft[]; steer?: boolean };
+  // Window was hidden while `queuedSend` was still waiting for the backend id; close the subscription once sent.
+  closeAfterSend?: boolean;
   // Exact screen-relative rect and token when re-docking from a standalone desktop OS window.
   dockRect?: SideDockRect;
   error?: string;
@@ -79,6 +81,7 @@ export class SideChatClient {
   private keyListeners = new Map<string, Set<() => void>>();
   private metaListeners = new Map<string, Set<() => void>>();
   private itemListeners = new Map<string, Set<() => void>>();
+  private handoffWaiters = new Map<string, (error?: string) => void>();
   private serial = 0;
   private paceMs = 0;
   private covered = false;
@@ -274,6 +277,11 @@ export class SideChatClient {
   }
   close(item: SideView, discardEmpty = false) {
     this.bufferedText.delete(item.key);
+    if (!discardEmpty && item.queuedSend && !item.id) {
+      // Keep the subscription alive in the background until the backend id lands and flushes the first prompt.
+      this.publish(this.items.map(i => i === item ? { ...i, visible: false, closeAfterSend: true } : i));
+      return;
+    }
     if (discardEmpty) {
       dropDraft(item.layout);
       if (item.id) dropDraft(item.id);
@@ -284,9 +292,28 @@ export class SideChatClient {
   closeParent(parent: string) {
     const owned = this.items.filter(i => i.parent === parent);
     if (!owned.length) return;
-    for (const item of owned) this.bufferedText.delete(item.key);
-    this.publish(this.items.filter(i => i.parent !== parent));
-    for (const item of owned) this.send(item, { action: 'close' });
+    const deferred = new Set<string>();
+    const toClose: { item: SideView; discardEmpty: boolean }[] = [];
+    for (const item of owned) {
+      this.bufferedText.delete(item.key);
+      if (item.queuedSend && !item.id) {
+        deferred.add(item.key);
+        continue;
+      }
+      const discardEmpty = isUnpromptedDraft(item);
+      if (discardEmpty) {
+        dropDraft(item.layout);
+        if (item.id) dropDraft(item.id);
+      }
+      toClose.push({ item, discardEmpty });
+    }
+    const next = this.items
+      .filter(i => i.parent !== parent || deferred.has(i.key))
+      .map(i => deferred.has(i.key) ? { ...i, visible: false, closeAfterSend: true } : i);
+    this.publish(next);
+    for (const { item, discardEmpty } of toClose) {
+      this.send(item, discardEmpty ? { action: 'close', discardEmpty: true } : { action: 'close' });
+    }
   }
   prompt(idOrLayout: string, text: string, attachments: Draft[], steer?: boolean) {
     const item = this.items.find(i => i.id === idOrLayout || i.layout === idOrLayout || i.key === idOrLayout);
@@ -315,12 +342,34 @@ export class SideChatClient {
     writeMainComposer(pending.text, false, item.id ?? item.layout, pending.attachments);
     this.publish(this.items.map(i => i === item ? { ...i, pending: undefined, queuedSend: undefined } : i));
   }
-  handoff(item: Pick<SideView, 'key' | 'parent' | 'id'>, turnIndex: number, text: string) {
-    if (item.id) this.send(item, { action: 'handoff', id: item.id, turnIndex, text });
+  handoff(item: Pick<SideView, 'key' | 'parent' | 'id'>, turnIndex: number, text: string, targetParent = item.parent) {
+    if (item.id) this.post({ type: 'sideChat', requestId: item.key, sessionId: targetParent, op: { action: 'handoff', id: item.id, turnIndex, text } });
+  }
+  // Handoff triggered while viewing a child session in the main window: tracks the engine's ack/error by requestId.
+  handoffDirect(targetParent: string, id: string, turnIndex: number, text: string, onResult: (error?: string) => void): string {
+    const requestId = `main:${crypto.randomUUID()}`;
+    this.handoffWaiters.set(requestId, onResult);
+    this.post({ type: 'sideChat', requestId, sessionId: targetParent, op: { action: 'handoff', id, turnIndex, text } });
+    return requestId;
+  }
+  cancelHandoff(requestId: string) {
+    this.handoffWaiters.delete(requestId);
   }
   receive(m: Extract<HostMsg, { type: 'sideChat' }>) {
+    const waiter = this.handoffWaiters.get(m.requestId);
+    if (waiter) {
+      this.handoffWaiters.delete(m.requestId);
+      waiter(m.error);
+      return;
+    }
     const item = this.items.find(i => i.key === m.requestId);
     if (!item) return;
+    if (item.closeAfterSend && m.error && !m.session && !m.patch) {
+      if (item.queuedSend) writeMainComposer(item.queuedSend.text, false, item.id ?? item.layout, item.queuedSend.attachments);
+      this.bufferedText.delete(item.key);
+      this.publish(this.items.filter(i => i.key !== item.key));
+      return;
+    }
     const base = item.view;
     let view = m.session ? adopt(base, m.session) : base;
     if (m.patch) {
@@ -348,9 +397,15 @@ export class SideChatClient {
     if (view && queuedSend) {
       this.post({ type: 'send', sessionId: view.id, text: queuedSend.text, attachments: queuedSend.attachments, steer: queuedSend.steer });
       queuedSend = undefined;
+      if (item.closeAfterSend) {
+        this.bufferedText.delete(item.key);
+        this.publish(this.items.filter(i => i.key !== item.key));
+        this.send(item, { action: 'close' });
+        return;
+      }
     }
     // Show as soon as the window is created or has a view (including `starting`), never blocking on slow CLIs.
-    const visible = item.visible || !!m.error || !!view;
+    const visible = item.closeAfterSend ? false : (item.visible || !!m.error || !!view);
     let pending = item.pending;
     if (pending && view) {
       const accepted = view.running || !!view.queued?.length

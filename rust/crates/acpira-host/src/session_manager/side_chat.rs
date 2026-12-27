@@ -112,8 +112,7 @@ impl SessionManager {
     ensure!(!owner.state.lock().is_side, "{}", t("host.forkStale"));
     let owner_active = owner.active_id();
     if let SideChatOp::Handoff { id, turn_index, text } = op {
-      let in_overlay = owner_active.as_deref() == Some(parent)
-        && owner.state.lock().side_views.get(key).and_then(|v| v.active_id()).as_deref() == Some(id.as_str());
+      let in_overlay = owner.state.lock().side_views.get(key).and_then(|v| v.active_id()).as_deref() == Some(id.as_str());
       let in_standalone = owner_active.as_deref() == Some(id.as_str());
       ensure!(in_overlay || in_standalone, "{}", t("host.forkStale"));
       let child = self.live(&id).ok_or_else(|| anyhow!(t("host.forkStale")))?;
@@ -128,9 +127,14 @@ impl SessionManager {
         ensure!(reply.stop.is_some() && !text.trim().is_empty(), "{}", t("host.forkRunning"));
         reply.started_at.unwrap_or_default()
       };
+      let ack = || {
+        owner.emit(HostMsg::SideChat { request_id: key.to_owned(), session: None, patch: None, error: None });
+      };
       if let Some(main) = self.live(parent) {
         main.sent_by(&owner.sent_from());
-        return main.accept_side_result(&id, turn_index, started, text).await;
+        main.accept_side_result(&id, turn_index, started, text).await?;
+        ack();
+        return Ok(());
       }
       if self.state.lock().remote.contains_key(parent) {
         let forwarded = WebviewMsg::Send {
@@ -140,7 +144,9 @@ impl SessionManager {
           steer: Some(true),
           client_id: None,
         };
-        return self.forward(parent, &forwarded, &owner.sent_from()).await;
+        self.forward(parent, &forwarded, &owner.sent_from()).await?;
+        ack();
+        return Ok(());
       }
       // Wake a closed local parent session when handing off from a child opened directly in the main view.
       if self.sessions().iter().any(|s| s.id == parent) {
@@ -151,7 +157,9 @@ impl SessionManager {
         self.detach(&tmp);
         if let Some(main) = self.live(parent) {
           main.sent_by(&owner.sent_from());
-          return main.accept_side_result(&id, turn_index, started, text).await;
+          main.accept_side_result(&id, turn_index, started, text).await?;
+          ack();
+          return Ok(());
         }
         if self.state.lock().remote.contains_key(parent) {
           let forwarded = WebviewMsg::Send {
@@ -161,7 +169,9 @@ impl SessionManager {
             steer: Some(true),
             client_id: None,
           };
-          return self.forward(parent, &forwarded, &owner.sent_from()).await;
+          self.forward(parent, &forwarded, &owner.sent_from()).await?;
+          ack();
+          return Ok(());
         }
       }
       return Err(anyhow!(t("host.sessionBusyElsewhere")));
@@ -205,17 +215,33 @@ impl SessionManager {
 
     ensure!(owner_active.as_deref() == Some(parent), "{}", t("host.forkStale"));
     if let SideChatOp::Open { id } = &op {
-      ensure!(
-        self.sessions().iter().any(|s| s.id == *id && (s.side_chat_of.as_deref() == Some(parent) || s.branch_of.as_deref() == Some(parent))),
-        "{}",
-        t("host.forkStale")
-      );
+      let summary_match = self
+        .sessions()
+        .iter()
+        .any(|s| s.id == *id && (s.side_chat_of.as_deref() == Some(parent) || s.branch_of.as_deref() == Some(parent)));
+      let direct_match = if summary_match {
+        true
+      } else if let Some(live) = self.live(id) {
+        live.core.lock().lineage.forked_from.as_ref().is_some_and(|f| f.session_id == parent)
+      } else {
+        self.deps.store.load(id).await.and_then(|r| r.forked_from).is_some_and(|f| f.session_id == parent)
+      };
+      ensure!(direct_match, "{}", t("host.forkStale"));
     }
     if let SideChatOp::Create { agent, .. } = &op {
       ensure!(!(self.deps.agent_prefs)().disabled.contains(agent), "{}", t("settings.mcp.disabled"));
     }
-    let parent_source = if matches!(op, SideChatOp::Create { .. }) {
-      Some(self.load_side_parent(parent).await?)
+    // Validate the fork turn before registering a new side view so an invalid turn_index cannot leak a subscription.
+    let prepared_create = if let SideChatOp::Create { ref agent, blank, turn_index } = op {
+      let (source, running) = self.load_side_parent(parent).await?;
+      let at = if blank || turn_index == Some(-1) {
+        None
+      } else if let Some(idx) = turn_index {
+        Some(super::fork::resolve_fork_turn(&source.turns, running, Some(idx))?)
+      } else {
+        super::fork::last_forkable_turn(&source.turns, running)
+      };
+      Some((source, running, at, agent.clone()))
     } else {
       None
     };
@@ -253,16 +279,9 @@ impl SessionManager {
       state.side_views.insert(key.to_owned(), side.clone());
     }
     let result = match op {
-      SideChatOp::Create { agent, blank, turn_index } => {
-        let Some((source, running)) = parent_source else {
+      SideChatOp::Create { .. } => {
+        let Some((source, running, at, agent)) = prepared_create else {
           return Err(anyhow!(t("host.forkStale")));
-        };
-        let at = if blank || turn_index == Some(-1) {
-          None
-        } else if let Some(idx) = turn_index {
-          Some(super::fork::resolve_fork_turn(&source.turns, running, Some(idx))?)
-        } else {
-          super::fork::last_forkable_turn(&source.turns, running)
         };
         let options = super::fork::ForkOptions {
           turn_index: Some(at.map_or(-1, |i| i as i64)),

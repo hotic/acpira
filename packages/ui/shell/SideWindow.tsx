@@ -89,6 +89,7 @@ export interface SideHost {
   blobBase: ShellProps['blobBase'];
   on: ShellProps['on'];
   onOpenMain?: (id: string) => void;
+  resolveHandoffParent?: (directParentId: string | undefined, fallbackParent: string) => string;
 }
 
 type Props = {
@@ -182,23 +183,29 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
     layer.current?.querySelector('textarea')?.focus({ preventScroll: true });
   }, [item.layout, item.focus]);
   const { parent, key } = item;
+  const handoffParent = host.resolveHandoffParent?.(view?.forkedFrom?.sessionId, parent) ?? parent;
+  const handoffParentRef = useRef(handoffParent);
+  handoffParentRef.current = handoffParent;
   const sideHandoffModeRef = useRef(host.sideHandoffMode);
   sideHandoffModeRef.current = host.sideHandoffMode;
   const delivery = useCallback((index: number, turn: AgentTurn, text: string) => {
+    if (handoffParent !== parent) return { pending: undefined, done: false };
     const key = 'side:' + id + ':' + index + ':' + (turn.startedAt ?? 0) + ':';
     const pending = host.sideHandoffs?.find(i => i.startsWith(key));
     return { pending, done: !!sent.get(key)?.has(text) };
-  }, [id, host.sideHandoffs, sent]);
+  }, [id, parent, handoffParent, host.sideHandoffs, sent]);
   const performHandoff = useCallback((index: number, text: string, altKey: boolean) => {
     if (!id) return;
+    const targetParent = handoffParentRef.current;
     const mode = resolveHandoffMode(sideHandoffModeRef.current, altKey);
     if (mode === 'composer') {
-      const draft = buildSideHandoffDraft({ sessionId: id, title: itemRef.current.view?.title, turnIndex: index, text });
-      appendSessionDraft(parent, draft, sameSideHandoffDraft, false);
+      const curView = itemRef.current.view;
+      const draft = buildSideHandoffDraft({ sessionId: id, title: curView?.title, turnIndex: index, turns: curView?.turns, earlier: curView?.earlier, text });
+      appendSessionDraft(targetParent, draft, sameSideHandoffDraft, false);
       setInsertedKey(`${index}:${text}`);
       return;
     }
-    client.handoff({ parent, key, id }, index, text);
+    client.handoff({ parent, key, id }, index, text, targetParent);
   }, [id, parent, key, client]);
   const handoff = useCallback((turn: AgentTurn, index: number, text: string) => {
     if (!id || !text || !turn.stop || ['error', 'cancelled'].includes(turn.stop)) return;
@@ -262,8 +269,7 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
     draftBoxRef.current = undefined;
     if (!prev || !frame || !area) return;
     const dock = frame.querySelector<HTMLElement>('[data-editor]');
-    const titleEl = frame.querySelector<HTMLElement>('.st-title');
-    const inset = (titleEl ? parseFloat(getComputedStyle(titleEl).paddingRight) : 0) || 0;
+    const inset = parseFloat(getComputedStyle(frame).getPropertyValue('--side-inset')) || 0;
     const areaBox = area.getBoundingClientRect();
     const currentPlace = placeRef.current;
     // A dragged or resized draft carries a top-anchored point. Re-anchor it on the draft's bottom edge
@@ -477,14 +483,6 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
       } : undefined, token);
     };
   }, [host.desktop, id, parent, popoutToken]);
-  const detach = useMemo(() => {
-    if (!id || empty || !host.on.detachBranch) return undefined;
-    return () => {
-      if (popoutToken) return;
-      client.close(itemRef.current, false);
-      host.on.detachBranch!(id, true);
-    };
-  }, [id, empty, popoutToken, client, host.on]);
   const openMain = useMemo(() => {
     if (!id || !host.onOpenMain) return undefined;
     return () => {
@@ -497,7 +495,7 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
     const discardEmpty = draftRef.current && !cur.pending && !cur.view?.queued?.length && !(cur.view?.turns.length && cur.view.turns.length > offsetOf(cur.view) - (cur.view.earlier?.turns ?? 0));
     client.close(cur, discardEmpty);
   }, [client]);
-  const titlePlace = useMemo<Place>(() => ({ ...place, fold, detach, openMain, popout, popoutBusy: !!popoutToken }), [place, fold, detach, openMain, popout, popoutToken]);
+  const titlePlace = useMemo<Place>(() => ({ ...place, fold, openMain, popout, popoutBusy: !!popoutToken }), [place, fold, openMain, popout, popoutToken]);
   const style = useMemo(() => paneStyle(place),
     [place.level, place.slot, place.point?.x, place.point?.y, place.point?.width, place.point?.height]);
   const onPointerDownCapture = useCallback(() => { cancelUnfold(); raise(); }, [cancelUnfold, raise]);

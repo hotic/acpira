@@ -12,6 +12,7 @@ import type { ShellProps } from './ShellProps';
 import type { ShellHandlers } from '../chat/shellHandlers';
 import type { QuoteAction } from '../chat/QuoteToolbar';
 import { appendSessionDraft, dropDraft } from '../chat/useComposerDraft';
+import { pushShellToast } from '../desktop';
 import { buildSideHandoffDraft, handoffButtonHint, resolveHandoffMode, sameSideHandoffDraft } from '../chat/side/handoff';
 import { ChatList } from '../chat/side/List';
 import { AgentPicker, ShareExcerpt } from '../chat/side/Selection';
@@ -109,15 +110,25 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
   forkedFromRef.current = p.forkedFrom;
   const turnsRef = useRef(p.turns);
   turnsRef.current = p.turns;
+  const earlierRef = useRef(p.earlier);
+  earlierRef.current = p.earlier;
   const baseRef = useRef(p.earlier?.turns ?? 0);
   baseRef.current = p.earlier?.turns ?? 0;
   const pendingOpenRef = useRef<{ parentId: string; id: string } | undefined>(undefined);
-  // Open a pending float-back once the parent session becomes active in the main window.
+  const pendingCreateRef = useRef<{ parentId: string; agent: string } | undefined>(undefined);
+  // Open a pending float-back or deferred sub-session creation once the target parent session becomes active.
   useEffect(() => {
-    const req = pendingOpenRef.current;
-    if (!req || !active || !client || parent !== req.parentId) return;
-    pendingOpenRef.current = undefined;
-    client.open(parent, req.id);
+    if (!active || !client || !parent) return;
+    const openReq = pendingOpenRef.current;
+    if (openReq && parent === openReq.parentId) {
+      pendingOpenRef.current = undefined;
+      client.open(parent, openReq.id);
+    }
+    const createReq = pendingCreateRef.current;
+    if (createReq && parent === createReq.parentId) {
+      pendingCreateRef.current = undefined;
+      client.create(parent, createReq.agent);
+    }
   }, [active, client, parent]);
   const showSide = useCallback((id: string) => {
     if (client && parentRef.current) client.open(parentRef.current, id);
@@ -125,6 +136,19 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
   const createSide = useCallback((agent: string, turnIndex?: number) => {
     if (client && parentRef.current) client.create(parentRef.current, agent, undefined, turnIndex);
   }, [client]);
+  const createForSession = useCallback((targetParentId: string, agent: string) => {
+    if (!client) return;
+    if (targetParentId === parentRef.current) {
+      client.create(targetParentId, agent);
+      return;
+    }
+    pendingCreateRef.current = { parentId: targetParentId, agent };
+    on.selectSession(targetParentId);
+  }, [client, on.selectSession]);
+  const resolveHandoffParent = useCallback((directParentId: string | undefined, fallbackParent: string) => {
+    if (directParentId && sessionsRef.current.some(s => s.id === directParentId)) return directParentId;
+    return fallbackParent;
+  }, []);
   const openInMain = useCallback((id: string) => {
     if (!client) return;
     const item = client.snapshot().find(i => i.id === id);
@@ -168,7 +192,17 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
   );
   // Track handoffs sent while viewing a child branch in the main window (matching StandaloneSideShell).
   const [mainDelivered, setMainDelivered] = useState<Set<string>>(() => new Set());
-  useEffect(() => { setMainDelivered(new Set()); }, [parent]);
+  const [mainPending, setMainPending] = useState<Set<string>>(() => new Set());
+  const mainWaitersRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    setMainDelivered(new Set());
+    setMainPending(new Set());
+  }, [parent]);
+  useEffect(() => () => {
+    if (!client) return;
+    for (const rid of mainWaitersRef.current) client.cancelHandoff(rid);
+    mainWaitersRef.current.clear();
+  }, [client]);
   const mainDeliveredRef = useRef(mainDelivered);
   mainDeliveredRef.current = mainDelivered;
   const sideHandoffModeRef = useRef(p.sideHandoffMode);
@@ -181,15 +215,24 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
     if (!client || !id || !targetParent) return;
     const mode = resolveHandoffMode(sideHandoffModeRef.current, altKey);
     if (mode === 'composer') {
-      const draft = buildSideHandoffDraft({ sessionId: id, title: titleRef.current, turnIndex, text });
+      const draft = buildSideHandoffDraft({ sessionId: id, title: titleRef.current, turnIndex, turns: turnsRef.current, earlier: earlierRef.current, text });
       appendSessionDraft(targetParent, draft, sameSideHandoffDraft, true);
       on.selectSession(targetParent);
       return;
     }
     const key = `${turnIndex}:${text}`;
-    setMainDelivered(prev => new Set(prev).add(key));
-    client.post({ type: 'sideChat', sessionId: targetParent, requestId: 'main', op: { action: 'handoff', id, turnIndex, text } });
-    on.selectSession(targetParent);
+    setMainPending(prev => new Set(prev).add(key));
+    const reqId = client.handoffDirect(targetParent, id, turnIndex, text, error => {
+      mainWaitersRef.current.delete(reqId);
+      setMainPending(prev => { const next = new Set(prev); next.delete(key); return next; });
+      if (error) {
+        pushShellToast({ type: 'toast', level: 'error', text: error });
+        return;
+      }
+      setMainDelivered(prev => new Set(prev).add(key));
+      on.selectSession(targetParent);
+    });
+    mainWaitersRef.current.add(reqId);
   }, [client, on.selectSession]);
   const forkCut = p.forkedFrom?.turnIndex ?? -1;
   const forkCutRef = useRef(forkCut);
@@ -198,18 +241,20 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
     if (!activeFloatParent || !parent) return undefined;
     return (turn: AgentTurn, index: number, text: string) => {
       if (!text || index <= forkCut || !turn.stop || ['error', 'cancelled'].includes(turn.stop)) return null;
-      const done = mainDelivered.has(`${index}:${text}`) && p.sideHandoffMode !== 'composer';
+      const key = `${index}:${text}`;
+      const busy = mainPending.has(key);
+      const done = mainDelivered.has(key) && p.sideHandoffMode !== 'composer';
       const Icon = done ? Check : CornerUpLeft;
       const label = done ? t('sideChat.sent') : handoffButtonHint(p.sideHandoffMode);
       return <span className="inline-flex" title={done ? label : undefined}>
         <IconButton size="sm" data-action="hand-off" data-delivery={done ? 'sent' : 'ready'}
-          disabled={done} title={label} aria-label={label}
+          disabled={done || busy} title={label} aria-label={label}
           onClick={e => sendMainHandoff(index, text, e.altKey)}>
           <Icon strokeWidth={1.5} />
         </IconButton>
       </span>;
     };
-  }, [activeFloatParent, parent, forkCut, mainDelivered, p.sideHandoffMode, sendMainHandoff]);
+  }, [activeFloatParent, parent, forkCut, mainDelivered, mainPending, p.sideHandoffMode, sendMainHandoff]);
   const detachSide = useCallback((id: string) => {
     if (!client || !on.detachBranch) return;
     const item = client.snapshot().find(i => i.id === id);
@@ -248,7 +293,8 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
     blobBase: p.blobBase,
     on: p.on,
     onOpenMain: openInMain,
-  }), [p.host, p.desktop, p.theme, p.appearance.motion, p.appearance.composer, fontSizes, stableAgents, targets, p.accounts, p.hidden, p.personas, sideHandoffs, p.sideHandoffMode, p.steerQueued, p.blobBase, p.on, openInMain]);
+    resolveHandoffParent,
+  }), [p.host, p.desktop, p.theme, p.appearance.motion, p.appearance.composer, fontSizes, stableAgents, targets, p.accounts, p.hidden, p.personas, sideHandoffs, p.sideHandoffMode, p.steerQueued, p.blobBase, p.on, openInMain, resolveHandoffParent]);
   const results = useStableList(useMemo(() => active ? receipts(p.turns) : [], [active, p.turns]));
   const sent = useMemo(() => delivered(results), [results]);
   const entry = useMemo(() => (active && showListEntry && entries.length
@@ -274,7 +320,7 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
     ? <SideWindows key={parent} parent={parent} client={client} host={host} sent={sent} viewHidden={!!p.viewHidden} />
     : null), [active, client, parent, host, sent, p.viewHidden]);
   if (!active) return { sessions };
-  return { sessions, sources, entry, extra, windows, floatingIds, create: createSide, floatSession, floatActive, mainTurnStart };
+  return { sessions, sources, entry, extra, windows, floatingIds, create: createSide, createForSession, floatSession, floatActive, mainTurnStart };
 }
 
 const SideWindowSlot = memo(function SideWindowSlot({ itemKey, layoutKey, client, panes, host, sent, stage }: {

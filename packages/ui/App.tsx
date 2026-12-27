@@ -217,7 +217,7 @@ export function App() {
   useEffect(() => setAgentMarks(agents), [agents]);
   const [hidden, setHidden] = useState<HiddenMap>({});
   const [view, setView] = useState<'chat' | 'settings'>('chat');
-  const [standaloneHandoffError, setStandaloneHandoffError] = useState<string>();
+  const [standaloneHandoffResult, setStandaloneHandoffResult] = useState<{ requestId: string; error?: string }>();
   const pendingDockSideRef = useRef<{ parentId: string; sessionId: string; dock?: SideDockRect } | undefined>(undefined);
   const lastView = useRef(view);
   const [session, setSession] = useState<SessionView>();
@@ -548,7 +548,7 @@ export function App() {
         case 'hidden': setHidden(m.hidden); break;
         // Keep unchanged turns / blocks by reference so memoized history skips re-rendering during streaming
         case 'sideChat':
-          if (standaloneSide && m.requestId === 'standalone' && m.error) setStandaloneHandoffError(m.error);
+          if (standaloneSide && (m.requestId === 'standalone' || m.requestId.startsWith('standalone:'))) setStandaloneHandoffResult({ requestId: m.requestId, error: m.error });
           else sideChats.receive(m);
           break;
         case 'session': {
@@ -724,7 +724,7 @@ export function App() {
         }
         case 'chime': playChime(); break;
         case 'probeUrl': { const { id, url } = m; void probeUrl(url).then(r => post({ type: 'probeResult', id, ...r })); break; }
-        case 'focusComposer': setView('chat'); focusMainComposer(); break;
+        case 'focusComposer': setView('chat'); focusMainComposer(m.session); break;
         case 'showSession': {
           restoreStashedDraft(m.id);
           if (m.detach) { setLinkTarget(makeSessionLinkTarget(m.id, m, () => ++linkSeq.current)); detachBranch(m.id, true); }
@@ -1102,8 +1102,8 @@ export function App() {
             queued={session?.queued} canStopCommands={session?.canStopCommands} forkedFrom={session?.forkedFrom}
             controls={session?.controls ?? EMPTY_CONTROLS} commands={session?.commands}
             steerQueued={settings.steerQueued && !!session?.canSteer} sideHandoffMode={settings.sideHandoffMode} personas={personas}
-            activeSessionId={session?.id} cwd={session?.cwd} blobBase={init.blobBase}
-            subagents={session?.subagents} on={on} session={session} post={post} handoffError={standaloneHandoffError}
+            activeSessionId={session?.id} sessions={sessions} cwd={session?.cwd} blobBase={init.blobBase}
+            subagents={session?.subagents} on={on} session={session} post={post} handoffResult={standaloneHandoffResult}
           />
         </Suspense>
       </LocaleContext.Provider>

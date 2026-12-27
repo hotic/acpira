@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Draft } from '@acpira/shared/transcript';
 import type { PromptCommand } from './slashCommands';
+import { sameSideHandoffDraft } from './side/handoff';
+
+function mergeDraftAttachments(cur: Draft[], incoming: Draft[], replace: boolean): Draft[] {
+  if (replace) return [...incoming];
+  const next = [...cur];
+  for (const d of incoming) {
+    if (next.some(x => sameSideHandoffDraft(x, d))) continue;
+    next.push(d);
+  }
+  return next;
+}
 
 // Unsent drafts by session id. Each session has its own composer state: switching away parks what was typed / pasted here, switching back
 // restores it, and a draft never leaks into another session's field. Webview memory only — a window reload starts clean
@@ -16,6 +27,7 @@ let sink: Sink | undefined;
 const windows = new Map<string, Sink>();
 const pending: Update[] = [];
 let pendingFocus = false;
+let pendingFocusSession: string | undefined;
 
 export function updateMainComposer(update: Update, focus = false, session?: string) {
   if (session) {
@@ -28,7 +40,13 @@ export function updateMainComposer(update: Update, focus = false, session?: stri
   if (focus) sink.focus();
 }
 
-export function focusMainComposer() {
+export function focusMainComposer(session?: string) {
+  if (session) {
+    if (sink?.key === session) { pendingFocusSession = undefined; sink.focus(); }
+    else pendingFocusSession = session;
+    return;
+  }
+  pendingFocusSession = undefined;
   if (sink) sink.focus();
   else pendingFocus = true;
 }
@@ -47,13 +65,13 @@ export function writeMainComposer(text: string, replace: boolean, session?: stri
     const target = windows.get(session) ?? (sink?.key === session ? sink : undefined);
     if (target) {
       if (text || replace) target.write?.(text, replace);
-      if (applyAttachments) target.update(cur => (replace ? [...attachments!] : [...cur, ...attachments!]));
+      if (applyAttachments) target.update(cur => mergeDraftAttachments(cur, attachments!, replace));
       return;
     }
     const prev = DRAFTS.get(session);
     const nextText = replace ? text : `${prev?.text ?? ''}${text}`;
     const nextDrafts = applyAttachments
-      ? (replace ? [...attachments!] : [...(prev?.drafts ?? []), ...attachments!])
+      ? mergeDraftAttachments(prev?.drafts ?? [], attachments!, replace)
       : (prev?.drafts ?? []);
     if (nextText || nextDrafts.length || prev?.command) DRAFTS.set(session, { ...prev, text: nextText, drafts: nextDrafts });
     else DRAFTS.delete(session);
@@ -61,11 +79,11 @@ export function writeMainComposer(text: string, replace: boolean, session?: stri
   }
   if (!document.hasFocus()) return;
   if (text || replace) sink?.write?.(text, replace);
-  if (applyAttachments) sink?.update(cur => (replace ? [...attachments!] : [...cur, ...attachments!]));
+  if (applyAttachments) sink?.update(cur => mergeDraftAttachments(cur, attachments!, replace));
 }
 
 // Append a single attachment draft to a session's composer (live or off-screen) with caller-supplied dedupe,
-// optionally focusing the main composer when switching straight to that session.
+// optionally focusing the main composer once that session becomes active.
 export function appendSessionDraft(session: string, draft: Draft, isSame?: (a: Draft, b: Draft) => boolean, focus = false) {
   const target = windows.get(session) ?? (sink?.key === session ? sink : undefined);
   if (target) {
@@ -77,7 +95,7 @@ export function appendSessionDraft(session: string, draft: Draft, isSame?: (a: D
   const existing = prev?.drafts ?? [];
   const nextDrafts = isSame && existing.some(x => isSame(x, draft)) ? existing : [...existing, draft];
   DRAFTS.set(session, { ...prev, text: prev?.text ?? '', drafts: nextDrafts });
-  if (focus) focusMainComposer();
+  if (focus) focusMainComposer(session);
 }
 
 // A draft command's text that came back after its composer went (the user switched sessions): parked as that
@@ -151,7 +169,11 @@ export function useComposerDraft(draftKey?: string, editText?: string, main?: { 
     }
     sink = own;
     for (const u of pending.splice(0)) setDrafts(u);
-    if (pendingFocus) { pendingFocus = false; focus(); }
+    if (pendingFocus || (pendingFocusSession && pendingFocusSession === draftKey)) {
+      pendingFocus = false;
+      pendingFocusSession = undefined;
+      focus();
+    }
     return () => { if (sink === own) sink = undefined; };
   }, [isMain, floating, focus, empty, write, draftKey, setDrafts]);
   return { text: current.text, setText, drafts: current.drafts, setDrafts, command: current.command, setCommand };

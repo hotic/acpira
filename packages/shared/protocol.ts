@@ -414,8 +414,8 @@ export type HostMsg =
   | { type: 'addContext'; source: ContextSource; items: ContextItem[] }
   // The shell brings a session up in this page (a session link opened from outside, a notification's Open button): the page
   // selects it and leaves the settings page if it is there. Never sent by the sidecar
-  // The shell asks the page to leave settings if needed and focus the main composer (IDE host focus-toggle shortcut)
-  | { type: 'focusComposer' }
+  // The shell asks the page to leave settings if needed and focus the main composer (optionally once `session` becomes active)
+  | { type: 'focusComposer'; session?: string }
   | { type: 'showSession'; id: string; detach?: boolean; turn?: number; to?: number; text?: string; end?: string }
   | { type: 'editTurnResult'; requestId: string; error?: string }
   // Completion belongs to this delete request; only the engine holding its undo may offer Restore.

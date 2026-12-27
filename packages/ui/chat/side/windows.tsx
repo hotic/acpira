@@ -1,7 +1,6 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import { t, useLocale } from '../../i18n';
 import { IconButton } from '../../ui/Button';
-import { BranchDetachIcon } from '../BranchDetachIcon';
 
 // Optical-weight-balanced 24-unit header icons: the closed frame in PopoutDockIcon is inset to 16×16 so it matches
 // the open diagonal arrows (15×15) and the enlarged close cross (14×14, up from Lucide X's visually small 12×12).
@@ -57,7 +56,6 @@ export type Place = LayoutSlice & {
   title: string;
   position: (p: Point) => void;
   fold: () => void;
-  detach?: () => void;
   openMain?: () => void;
   popout?: () => void;
   popoutBusy?: boolean;
@@ -281,12 +279,6 @@ export const FloatingTitle = memo(function FloatingTitle({ place, leading }: { p
       </div>
     </div>
     <div className="flex shrink-0 items-center gap-1">
-      {place.detach && (
-        <IconButton size="sm" className="size-send" data-action="detach"
-          disabled={place.popoutBusy} aria-label={t('session.detachBranch')} title={t('session.detachBranch')} onClick={place.detach}>
-          <BranchDetachIcon />
-        </IconButton>
-      )}
       {place.openMain && (
         <IconButton size="sm" className="size-send" data-action="open-main"
           disabled={place.popoutBusy} aria-label={t('sideChat.openMain')} title={t('sideChat.openMain')} onClick={place.openMain}>

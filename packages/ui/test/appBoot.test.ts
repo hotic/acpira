@@ -250,7 +250,7 @@ describe('App boot lifecycle', () => {
     }
   });
 
-  it('boots standalone side-chat window mode when host is side before importing App', async () => {
+  it.each(['draft', 'conversation'])('docks a standalone %s back to its direct parent', async kind => {
     const sent: WebviewMsg[] = [];
     installBrowserShims(sent, { host: 'side', shell: 'desktop', platform: 'mac' });
 
@@ -260,20 +260,24 @@ describe('App boot lifecycle', () => {
     const errors: PageError[] = [];
     const root = createRoot(container);
 
-    const sideSession: SessionView = {
-      ...makeSession('side-standalone', 'Detached Side Chat', [
+    const sideSession = makeSession('side-standalone', 'Detached Side Chat', []);
+    if (kind === 'conversation') {
+      sideSession.forkedFrom = { sessionId: 's-1', turnIndex: 1 };
+      sideSession.earlier = { turns: 2, blocks: 0 };
+      sideSession.turns = [
         { role: 'user', id: 'su-1', text: 'Side prompt' },
         { role: 'agent', blocks: [{ type: 'text', markdown: 'Side reply' }], stop: 'end_turn' },
-      ]),
-      forkedFrom: { sessionId: 's-1', turnIndex: -1 },
-    };
+      ];
+    }
+    const init = makeInit(sideSession);
+    if (kind === 'draft') init.sessions = [{ ...makeSummary(sideSession, 's-1'), branchOf: 'root' }];
 
     try {
       await act(async () => {
         root.render(createElement(RootBoundary, { report: e => errors.push(e) }, createElement(App)));
       });
       await act(async () => {
-        dispatchHost({ type: 'init', state: makeInit(sideSession) });
+        dispatchHost({ type: 'init', state: init });
       });
       await vi.waitFor(() => {
         expect(container.querySelector('.st-standalone')).not.toBeNull();
@@ -282,6 +286,10 @@ describe('App boot lifecycle', () => {
       expect(errors).toEqual([]);
       expect(container.querySelector('[data-root-error]')).toBeNull();
       expect(container.querySelector('textarea')).not.toBeNull();
+      const dock = container.querySelector<HTMLButtonElement>('[data-action="dock"]');
+      expect(dock).not.toBeNull();
+      await act(async () => { dock!.click(); });
+      expect(sent).toContainEqual(expect.objectContaining({ type: 'dockSideChat', sessionId: sideSession.id, parentId: 's-1' }));
     } finally {
       await act(async () => { root.unmount(); });
     }

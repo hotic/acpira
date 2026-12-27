@@ -592,11 +592,13 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const openSession = useCallback((id: string, locator?: SessionLocator) => { on.selectSession(id, locator); closeDrawer(); }, [on.selectSession, closeDrawer]);
   const forkFromList = useMemo(
     () => (on.forkSession ? (id: string, agent?: AgentId, branch?: boolean) => {
-      if (branch && id === p.activeSessionId && side.create) side.create(agent ?? p.agent.id);
-      else on.forkSession!(id, undefined, agent, branch);
+      if (branch && side.createForSession) {
+        const fallbackAgent = p.sessions.find(s => s.id === id)?.agent ?? p.agent.id;
+        side.createForSession(id, agent ?? fallbackAgent);
+      } else on.forkSession!(id, undefined, agent, branch);
       closeDrawer();
     } : undefined),
-    [on.forkSession, p.activeSessionId, p.agent.id, side.create, closeDrawer],
+    [on.forkSession, p.sessions, p.agent.id, side.createForSession, closeDrawer],
   );
   const floatFromList = useMemo(
     () => (side.floatSession ? (id: string) => { side.floatSession!(id); closeDrawer(); } : undefined),
@@ -940,7 +942,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               onNewIn={desktop ? newHere : undefined}
               pluginView={p.pluginView}
               onFloatSideChat={side.floatActive}
-              onForkSideChat={side.create}
+              onForkSideChat={side.createForSession ? (a, sid) => (sid ? side.createForSession!(sid, a) : side.create?.(a)) : side.create}
               onFloatSession={side.floatSession}
               floatingSideIds={side.floatingIds}
             />

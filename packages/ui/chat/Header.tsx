@@ -80,8 +80,8 @@ export interface HeaderProps {
   pluginView?: PluginSessionView;
   // Active session is a child branch / side chat with a live parent: offers one-click conversion back to a floating side window
   onFloatSideChat?: () => void;
-  // Open a new side chat over the active session from the header "…" Fork -> Side chat menu
-  onForkSideChat?: (agent: AgentId) => void;
+  // Open a new sub-session floating window (optionally for a specific parent id from the history popover)
+  onForkSideChat?: (agent: AgentId, sessionId?: string) => void;
   // History popover session list: float any branch row or show which children are currently open in floating panes
   onFloatSession?: (id: string) => void;
   floatingSideIds?: ReadonlySet<string>;
@@ -279,7 +279,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, act
           <Popover.Portal><Popover.Positioner side="bottom" align="end" width="xl"><Popover.Popup initialFocus={interaction => interaction === 'keyboard'}>
             <SessionList sessions={sessions} agents={agents} forkAgentsFor={forkAgentsFor} activeId={activeSessionId} workspace={workspace} scope={sessionScope}
               onSelect={id => { on.selectSession(id); setHistoryOpen(false); }}
-              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onFork={on.forkSession ? (id, a, b) => { if (b && id === activeSessionId && onForkSideChat) onForkSideChat(a ?? agent.id); else on.forkSession!(id, undefined, a, b); setHistoryOpen(false); } : undefined} onDetachBranch={on.detachBranch ? id => on.detachBranch!(id) : undefined} onFloatSideChat={onFloatSession ? id => { onFloatSession(id); setHistoryOpen(false); } : undefined} floatingSideIds={floatingSideIds} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession} onTakeOverLocal={on.takeOverLocal}
+              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onFork={on.forkSession ? (id, a, b) => { if (b && onForkSideChat) onForkSideChat(a ?? sessions.find(s => s.id === id)?.agent ?? agent.id, id); else on.forkSession!(id, undefined, a, b); setHistoryOpen(false); } : undefined} onDetachBranch={on.detachBranch ? id => on.detachBranch!(id) : undefined} onFloatSideChat={onFloatSession ? id => { onFloatSession(id); setHistoryOpen(false); } : undefined} floatingSideIds={floatingSideIds} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession} onTakeOverLocal={on.takeOverLocal}
               activeAgent={agent.id} nativeSessions={nativeSessions} onListNative={on.listNativeSessions} onImportNative={on.importNativeSession}
               onSearch={on.searchSessions}
               categories={categories} onFile={on.setSessionCategory} onCategoryOp={on.categoryOp} onMarkAllRead={on.markAllRead}

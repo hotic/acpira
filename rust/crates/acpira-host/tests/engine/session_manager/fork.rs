@@ -825,18 +825,40 @@ async fn side_chat_respects_explicit_turn_index_and_unifies_sub_branch_open_and_
   m.handle(json!({ "type": "send", "sessionId": branch_id, "text": "branch discovery" })).await;
   let handoff_turn = turns_len(m.view_of(&branch_id)) - 1;
 
-  // Hand off directly while viewing the sub-branch in main view (in_standalone path).
+  // Hand off directly while viewing the sub-branch in main view (in_standalone path) and verify ack.
   m.handle(json!({
     "type": "sideChat",
-    "requestId": "main",
+    "requestId": "main:ack-check",
     "sessionId": parent,
     "op": { "action": "handoff", "id": branch_id, "turnIndex": handoff_turn, "text": "branch conclusion" }
   })).await;
+  until(|| m.events.lock().unwrap().iter().any(|e| e["type"] == "sideChat" && e["requestId"] == "main:ack-check" && e.get("error").is_none()), 3000).await;
+
+  // Nested sub-branch (parent -> branch_id -> grandchild): direct parent `branch_id` can open grandchild as a floating view.
+  m.handle(json!({ "type": "forkSession", "sessionId": branch_id, "turnIndex": handoff_turn, "branch": true })).await;
+  let grandchild_id = m.active_id().unwrap();
+  m.handle(json!({ "type": "selectSession", "id": branch_id })).await;
+  m.handle(json!({
+    "type": "sideChat",
+    "requestId": "open-grandchild",
+    "sessionId": branch_id,
+    "op": { "action": "open", "id": grandchild_id }
+  })).await;
+  until(|| m.events.lock().unwrap().iter().any(|e| e["type"] == "sideChat" && e["requestId"] == "open-grandchild" && e["session"]["id"] == grandchild_id), 3000).await;
 
   // Switch back to parent and open the legacy sub-branch as a floating side window.
   m.handle(json!({ "type": "selectSession", "id": parent })).await;
   until(|| turns_len(m.active()) >= 6 && !m.active().unwrap()["running"].as_bool().unwrap_or(false), 5000).await;
   assert!(m.active().unwrap()["turns"][4]["text"].as_str().unwrap_or("").contains("branch conclusion"));
+
+  // Invalid turnIndex returns an error without leaking a side subscription.
+  m.handle(json!({
+    "type": "sideChat",
+    "requestId": "bad-turn",
+    "sessionId": parent,
+    "op": { "action": "create", "agent": "fake", "turnIndex": 999 }
+  })).await;
+  until(|| m.events.lock().unwrap().iter().any(|e| e["type"] == "sideChat" && e["requestId"] == "bad-turn" && e["error"].is_string()), 3000).await;
 
   m.handle(json!({
     "type": "sideChat",

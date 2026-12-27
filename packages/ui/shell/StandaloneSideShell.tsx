@@ -4,11 +4,10 @@ import type { WebviewMsg } from '@acpira/shared/protocol';
 import type { AgentTurn, QuestionBlock, SessionView, Turn } from '@acpira/shared/transcript';
 import { AppearanceContext, appearanceDataAttrs } from '../appearance';
 import { lookAttrs } from '../look';
-import { DesktopContext, desktopOS, pageCaption, pendingPopoutPrepare, postDetachSideChat, postDockSideChat, postGrowSideChat, postHandoffSideChat, postSideChatHandoffReady, postWindowControl, subscribeSideChatHandoff, useShellCommands, useWindowLights, useWindowPinned } from '../desktop';
+import { DesktopContext, desktopOS, pageCaption, pendingPopoutPrepare, postDockSideChat, postGrowSideChat, postHandoffSideChat, postSideChatHandoffReady, postWindowControl, subscribeSideChatHandoff, useShellCommands, useWindowLights, useWindowPinned } from '../desktop';
 import { t, useLocale } from '../i18n';
 import { AsyncTaskStopContext, BlobUrlContext, CommandStopContext, DiffSourceContext, FileStagerContext, OpenBlobContext, OpenToolFileContext } from '../markdown/fileLinks';
 import { IconButton } from '../ui/Button';
-import { BranchDetachIcon } from '../chat/BranchDetachIcon';
 import { cn } from '../ui/cn';
 import { DockStack } from '../ui/DockStack';
 import { ShellLayerContext } from '../ui/Overlay';
@@ -41,10 +40,10 @@ export interface StandaloneSideShellProps extends Pick<ShellProps,
   'appearance' | 'theme' | 'look' | 'agent' | 'agents' | 'accounts' | 'accountId' | 'hidden'
   | 'title' | 'status' | 'error' | 'errorNote' | 'authMethods' | 'turns' | 'earlier'
   | 'running' | 'queued' | 'canStopCommands' | 'forkedFrom' | 'controls' | 'commands'
-  | 'steerQueued' | 'sideHandoffMode' | 'personas' | 'activeSessionId' | 'cwd' | 'blobBase' | 'subagents' | 'on'> {
+  | 'steerQueued' | 'sideHandoffMode' | 'personas' | 'activeSessionId' | 'sessions' | 'cwd' | 'blobBase' | 'subagents' | 'on'> {
   session?: SessionView;
   post: (m: WebviewMsg) => void;
-  handoffError?: string;
+  handoffResult?: { requestId: string; error?: string };
 }
 
 // Standalone native OS window for a detached side chat: keeps only the side chat's own thread,
@@ -62,6 +61,8 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
 
   const [notice, setNotice] = useState('');
   const [delivered, setDelivered] = useState<Set<string>>(() => new Set());
+  const [pendingHandoff, setPendingHandoff] = useState<Set<string>>(() => new Set());
+  const inflightRef = useRef(new Map<string, { key: string; id: string; parentId: string }>());
   const [insertedKey, setInsertedKey] = useState<string>();
   const [popoutToken, setPopoutToken] = useState<string | undefined>(() => pendingPopoutPrepare()?.token);
   const [handoffPhase, setHandoffPhase] = useState<'popout-prepare' | 'popout' | undefined>(() => pendingPopoutPrepare() ? 'popout-prepare' : undefined);
@@ -84,9 +85,22 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
     }
   }), []);
   useEffect(() => {
-    if (!p.handoffError) return;
-    setNotice(p.handoffError);
-  }, [p.handoffError]);
+    const res = p.handoffResult;
+    if (!res) return;
+    const entry = inflightRef.current.get(res.requestId);
+    if (!entry) {
+      if (res.error) setNotice(res.error);
+      return;
+    }
+    inflightRef.current.delete(res.requestId);
+    setPendingHandoff(prev => { const next = new Set(prev); next.delete(entry.key); return next; });
+    if (res.error) {
+      setNotice(res.error);
+      return;
+    }
+    setDelivered(prev => new Set(prev).add(entry.key));
+    postHandoffSideChat(entry.id, entry.parentId);
+  }, [p.handoffResult]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(''), 3800);
@@ -99,7 +113,12 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
   }, [insertedKey]);
 
   const id = p.activeSessionId;
-  const parentId = p.forkedFrom?.sessionId;
+  // Without copied turns the view omits forkedFrom, but the list still names the direct parent.
+  const parentId = useMemo(() => {
+    if (p.forkedFrom) return p.forkedFrom.sessionId;
+    const summary = p.sessions.find(s => s.id === id);
+    return summary?.sideChatOf ?? summary?.branchOf;
+  }, [id, p.forkedFrom, p.sessions]);
   const base = p.earlier?.turns ?? 0;
   const start = offsetOf(p.session);
   const turns = useMemo(() => start === base ? p.turns : p.turns.slice(start - base), [p.turns, start, base]);
@@ -154,35 +173,40 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
   sideHandoffModeRef.current = p.sideHandoffMode;
   const titleRef = useRef(p.title);
   titleRef.current = p.title;
+  const earlierRef = useRef(p.earlier);
+  earlierRef.current = p.earlier;
   const sendHandoff = useCallback((turnIndex: number, text: string, altKey = false) => {
     if (!id || !parentId) return;
     const mode = resolveHandoffMode(sideHandoffModeRef.current, altKey);
     if (mode === 'composer') {
-      const draft = buildSideHandoffDraft({ sessionId: id, title: titleRef.current, turnIndex, text });
+      const draft = buildSideHandoffDraft({ sessionId: id, title: titleRef.current, turnIndex, turns: turnsRef.current, earlier: earlierRef.current, text });
       postHandoffSideChat(id, parentId, draft);
       setInsertedKey(`${turnIndex}:${text}`);
       return;
     }
     const key = `${turnIndex}:${text}`;
-    setDelivered(prev => new Set(prev).add(key));
-    post({ type: 'sideChat', sessionId: parentId, requestId: 'standalone', op: { action: 'handoff', id, turnIndex, text } });
-    postHandoffSideChat(id, parentId);
+    const requestId = `standalone:${crypto.randomUUID()}`;
+    inflightRef.current.set(requestId, { key, id, parentId });
+    setPendingHandoff(prev => new Set(prev).add(key));
+    post({ type: 'sideChat', sessionId: parentId, requestId, op: { action: 'handoff', id, turnIndex, text } });
   }, [id, parentId, post]);
 
   const handoff = useCallback((turn: AgentTurn, index: number, text: string) => {
     if (!id || !parentId || !text || !turn.stop || ['error', 'cancelled'].includes(turn.stop)) return;
-    const justInserted = insertedKey === `${index}:${text}`;
-    const sendDone = delivered.has(`${index}:${text}`) && p.sideHandoffMode !== 'composer';
+    const key = `${index}:${text}`;
+    const justInserted = insertedKey === key;
+    const busy = pendingHandoff.has(key);
+    const sendDone = delivered.has(key) && p.sideHandoffMode !== 'composer';
     const Icon = (justInserted || sendDone) ? Check : CornerUpLeft;
     const label = justInserted ? t('sideChat.inserted') : sendDone ? t('sideChat.sent') : handoffButtonHint(p.sideHandoffMode);
     return <span className="inline-flex" title={sendDone ? label : undefined}>
       <IconButton size="sm" data-action="hand-off" data-delivery={(justInserted || sendDone) ? 'sent' : 'ready'}
-        disabled={sendDone} title={label} aria-label={label}
+        disabled={sendDone || busy} title={label} aria-label={label}
         onClick={e => sendHandoff(index, text, e.altKey)}>
         <Icon strokeWidth={1.5} />
       </IconButton>
     </span>;
-  }, [id, parentId, delivered, insertedKey, p.sideHandoffMode, sendHandoff]);
+  }, [id, parentId, delivered, pendingHandoff, insertedKey, p.sideHandoffMode, sendHandoff]);
   const actions = useMemo(() => id ? { sessionId: id, controls: p.controls, start: handoff } : undefined, [id, p.controls, handoff]);
 
   const bound = useMemo<ComposerHandlers>(() => ({
@@ -222,6 +246,9 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
   const fontSizes = p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`;
   const headerTitle = !empty ? p.title : '';
   const pinLabel = t(pinned ? 'sideChat.unpin' : 'sideChat.pin');
+  const windowAction = pageCaption
+    ? 'h-hdr w-(--caption-w) rounded-none text-fg-1 hover:bg-fg-1/9 active:bg-fg-1/6'
+    : 'size-send';
 
   return (
     <AppearanceContext.Provider value={p.appearance}>
@@ -255,25 +282,16 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
                 ? <StartingTitle status={p.status} agent={p.agent} fallback={t('sideChat.newBranch')} />
                 : headerTitle && <h2 className="m-0 truncate text-2 font-medium text-fg-strong">{headerTitle}</h2>}
             </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {id && parentId && !empty && (
-                <IconButton size="sm" className="size-send" data-action="detach"
-                  disabled={!!dockToken} aria-label={t('session.detachBranch')} title={t('session.detachBranch')}
-                  onClick={() => {
-                    stashDraft(id, false);
-                    postDetachSideChat(id, parentId);
-                  }}>
-                  <BranchDetachIcon />
-                </IconButton>
-              )}
-              <IconButton size="sm" className={cn('size-send', pinned && 'bg-active text-fg-strong')}
+            <div className={cn('flex shrink-0 items-center', !pageCaption && 'gap-1')}>
+              <IconButton size="sm" className={cn(windowAction, pinned && 'bg-active text-fg-strong')}
                 data-action="pin" data-pinned={pinned || undefined} aria-pressed={pinned} aria-label={pinLabel} title={pinLabel}
                 onClick={() => postWindowControl(pinned ? 'unpin' : 'pin')}>
                 <Pin strokeWidth={1.5} fill={pinned ? 'currentColor' : 'none'}
                   className={cn('transition-transform duration-150', pinned ? 'rotate-0' : 'rotate-45')} />
               </IconButton>
               {id && parentId && (
-                <IconButton size="sm" className="size-send" data-action="dock" data-waiting={dockToken ? '' : undefined}
+                <IconButton size="sm" className={cn(windowAction, pageCaption && '[&_svg]:size-icon-ctl')}
+                  data-action="dock" data-waiting={dockToken ? '' : undefined}
                   disabled={!!dockToken} aria-label={t('sideChat.dock')} title={t('sideChat.dock')}
                   onClick={() => {
                     const tok = crypto.randomUUID();

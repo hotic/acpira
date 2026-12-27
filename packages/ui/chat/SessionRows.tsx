@@ -206,7 +206,10 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
   const details = <>
     {project && <span className="max-w-project truncate text-fg-3/70" title={s.cwd}>{project}</span>}
     {model && <span className="max-w-project truncate text-fg-3/70">{model}</span>}
-    {floatingSide && <PictureInPicture2 data-floating-mark className="size-3 shrink-0 text-fg-2" strokeWidth={1.5} aria-hidden />}
+    {floatingSide && <>
+      <PictureInPicture2 data-floating-mark className="size-3 shrink-0 text-fg-2" strokeWidth={1.5} aria-hidden />
+      <span className="sr-only">{t('sideChat.floatingOpen')}</span>
+    </>}
     {showCount && branchState
       ? <StateMark {...branchState} />
       : s.state && <StateMark state={s.state} unread={s.unread} wakeAt={s.wakeAt} />}

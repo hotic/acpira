@@ -1,5 +1,6 @@
 import type { SideHandoffMode } from '@acpira/shared/settings';
-import type { Draft } from '@acpira/shared/transcript';
+import { roundOfTurn, sessionLink } from '@acpira/shared/sessionLinks';
+import type { Draft, Turn, ViewEarlier } from '@acpira/shared/transcript';
 import { macOS } from '../../desktop';
 import { t } from '../../i18n';
 
@@ -24,16 +25,20 @@ export function handoffButtonHint(mode: SideHandoffMode | undefined): string {
   return `${primary} (${alt})`;
 }
 
-// Package a side-chat reply or excerpt as a pasted-text attachment chip carrying its source session link,
+// Package a side-chat reply or excerpt as a pasted-text attachment chip carrying its canonical `?turn=` session link,
 // so the parent composer displays a clean previewable block instead of dumping raw prose into the textarea.
 export function buildSideHandoffDraft(opts: {
   sessionId: string;
   title?: string;
   turnIndex: number;
+  turns?: readonly Turn[];
+  earlier?: ViewEarlier;
   text: string;
 }): Draft {
   const cleanTitle = opts.title?.trim();
   const name = cleanTitle || t('sideChat.from');
+  const round = opts.turns ? roundOfTurn(opts.turns, opts.turnIndex, opts.earlier) : undefined;
+  const uri = sessionLink(opts.sessionId, undefined, round !== undefined ? { turn: round } : undefined);
   return {
     kind: 'text',
     name,
@@ -41,7 +46,7 @@ export function buildSideHandoffDraft(opts: {
     context: {
       sourceId: SIDE_HANDOFF_SOURCE_ID,
       sourceName: t('sideChat.from'),
-      uri: `acpira://session/${opts.sessionId}#turn=${opts.turnIndex}`,
+      uri,
     },
   };
 }

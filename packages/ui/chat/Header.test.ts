@@ -150,7 +150,7 @@ describe('Header SessionMenu detachBranch', () => {
 
     const child = renderHeader({ cwd: '/Users/dev/acpira', remoteAuth: false, onFloatSideChat: vi.fn() });
     expect(child).toContain('data-part="header-float-side"');
-    expect(child).toContain('Open as side chat');
+    expect(child).toContain('Open as floating window');
 
     const plugin = renderHeader({
       cwd: '/Users/dev/acpira',

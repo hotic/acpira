@@ -366,25 +366,80 @@ describe('instant side-chat draft & agent switch', () => {
     expect(resolveHandoffMode('composer', true)).toBe('send');
 
     const parent = 'parent-handoff-test';
+    const sampleTurns: Turn[] = [
+      { role: 'user', text: 'q1' },
+      { role: 'agent', blocks: [{ type: 'text', markdown: 'a1' }] },
+      { role: 'user', text: 'q2' },
+      { role: 'agent', blocks: [{ type: 'text', markdown: 'a2' }] },
+    ];
     try {
-      const draft = buildSideHandoffDraft({ sessionId: 'side-9', title: 'Cache invalidation', turnIndex: 4, text: 'Use epoch versioning.' });
+      const draft = buildSideHandoffDraft({ sessionId: 'side-9', title: 'Cache invalidation', turnIndex: 1, turns: sampleTurns, text: 'Use epoch versioning.' });
       expect(draft).toMatchObject({
         kind: 'text',
         name: 'Cache invalidation',
         text: 'Use epoch versioning.',
         context: {
           sourceId: SIDE_HANDOFF_SOURCE_ID,
-          uri: 'acpira://session/side-9#turn=4',
+          uri: 'acpira://session/side-9?turn=1',
         },
       });
       appendSessionDraft(parent, draft, sameSideHandoffDraft);
       appendSessionDraft(parent, draft, sameSideHandoffDraft);
+      // Cross-window pluginComposer path (`writeMainComposer`) also dedupes identical side-handoff chips.
+      writeMainComposer('', false, parent, [draft]);
       expect(parkedDraft(parent)?.drafts).toHaveLength(1);
-      const second = buildSideHandoffDraft({ sessionId: 'side-9', title: 'Cache invalidation', turnIndex: 6, text: 'Add a regression test.' });
+      const second = buildSideHandoffDraft({ sessionId: 'side-9', title: 'Cache invalidation', turnIndex: 3, turns: sampleTurns, text: 'Add a regression test.' });
+      expect(second.kind === 'text' ? second.context?.uri : '').toBe('acpira://session/side-9?turn=2');
       appendSessionDraft(parent, second, sameSideHandoffDraft);
       expect(parkedDraft(parent)?.drafts).toHaveLength(2);
     } finally {
       dropDraft(parent);
+    }
+  });
+
+  it('delivers the first prompt before closing when hidden right after sending, and routes direct handoff ack/error', () => {
+    const sent: WebviewMsg[] = [];
+    const client = new SideChatClient(msg => sent.push(msg));
+    try {
+      client.create('main', 'codex');
+      const created = client.snapshot()[0]!;
+      client.prompt(created.layout, 'quick question', []);
+      // Hide immediately before the backend session id arrives.
+      client.close(client.snapshot()[0]!, false);
+      expect(client.visibleKeys('main')).toEqual([]);
+      expect(sent.some(m => m.type === 'sideChat' && m.op.action === 'close')).toBe(false);
+
+      // Once the initial snapshot lands, queuedSend must flush before closing the subscription.
+      client.receive({ type: 'sideChat', requestId: created.key, session: { ...view(1), id: 'side-fast', agent: 'codex' } });
+      expect(sent.slice(-2)).toMatchObject([
+        { type: 'send', sessionId: 'side-fast', text: 'quick question' },
+        { type: 'sideChat', requestId: created.key, op: { action: 'close' } },
+      ]);
+      expect(client.snapshot()).toEqual([]);
+
+      // Direct handoff routes both ack (error undefined) and error callbacks cleanly.
+      const outcomes: (string | undefined)[] = [];
+      const okReq = client.handoffDirect('main', 'side-fast', 2, 'answer', err => outcomes.push(err));
+      client.receive({ type: 'sideChat', requestId: okReq });
+      const errReq = client.handoffDirect('main', 'side-fast', 2, 'answer', err => outcomes.push(err));
+      client.receive({ type: 'sideChat', requestId: errReq, error: 'Parent busy' });
+      expect(outcomes).toEqual([undefined, 'Parent busy']);
+
+      // Leaving the parent discards unprompted empty drafts.
+      client.create('main', 'codex');
+      const draftItem = client.snapshot()[0]!;
+      client.receive({
+        type: 'sideChat',
+        requestId: draftItem.key,
+        session: { ...view(1, []), id: 'side-empty', earlier: { turns: 2, blocks: 0 }, forkedFrom: { sessionId: 'main', turnIndex: 1 } },
+      });
+      client.closeParent('main');
+      expect(sent.at(-1)).toMatchObject({ type: 'sideChat', requestId: draftItem.key, op: { action: 'close', discardEmpty: true } });
+    } finally {
+      for (const item of client.snapshot()) {
+        dropDraft(item.layout);
+        if (item.id) dropDraft(item.id);
+      }
     }
   });
 });
