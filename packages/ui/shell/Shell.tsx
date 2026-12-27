@@ -759,8 +759,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
     localSsh: localSshFolder,
     blobUrl,
   }), [p.activeSessionId, subagentStore, on.observeSubagent, on.unobserveSubagent, onPermission, on.diffSource, on.stopCommand, p.canStopCommands, localSshFolder, blobUrl]);
-  const { sharePayload, setSharePayload, shareSelection, copySelectionLink, turnActions } = useShellSharing(
-    p, held.turns, isPluginView, startAgents, activeInBranch, copied, side.create, side.mainTurnStart,
+  const { sharePayload, setSharePayload, shareSelection, turnActions } = useShellSharing(
+    p, held.turns, isPluginView, startAgents, activeInBranch, side.create, side.mainTurnStart,
   );
 
   const openGraph = useCallback(() => setGraphOpen(true), []);
@@ -962,7 +962,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                       onClose={() => setChatFind(undefined)}
                     />
                   )}
-                  <QuoteToolbar root={threadContent} session={p.activeSessionId} onShare={shareSelection} onCopyLink={!isPluginView && p.activeSessionId ? copySelectionLink : undefined} extra={side.extra} />
+                  <QuoteToolbar root={threadContent} session={p.activeSessionId} onShare={shareSelection} extra={side.extra} />
                   <PlanDocumentContext.Provider value={planDoc}>
                     <HistoryContext.Provider value={history}>
                     <HistoryComposerContext.Provider value={history?.editing !== undefined ? composerProps : undefined}>

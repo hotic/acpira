@@ -1,5 +1,5 @@
 import { Fragment, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { ImageIcon, Link2, MessageSquarePlus } from 'lucide-react';
+import { ImageIcon, MessageSquarePlus } from 'lucide-react';
 import type { Draft } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
 import { usePluginPieces } from '../pluginSlots';
@@ -56,9 +56,8 @@ function pickIn(root: HTMLElement | null): Picked | undefined {
 // page's selection, so the bar hands the selected text to the plugin's runtime method
 export type QuoteAction = Picked & { index?: number; button: string; divider: string; close: () => void };
 
-export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare, onCopyLink, extra, floating }: {
+export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare, extra, floating }: {
   root: RefObject<HTMLElement | null>; session?: string; onShare?: (range: Range) => void;
-  onCopyLink?: (range: Range, text: string) => void;
   floating?: boolean;
   extra?: (selection: QuoteAction) => React.ReactNode;
 }) {
@@ -227,14 +226,6 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare,
     close();
     onShare(selectedRange);
   };
-  const copyLink = () => {
-    if (!picked || !onCopyLink) return;
-    const selectedRange = picked.range.cloneRange();
-    const text = picked.text;
-    document.getSelection()?.removeAllRanges();
-    close();
-    onCopyLink(selectedRange, text);
-  };
   // The bar stays up, the button pulsing, until the plugin answers; then it goes with the selection, unless another
   // selection has taken the bar meanwhile
   const act = async (key: string, piece: (typeof actions)[number]) => {
@@ -304,21 +295,6 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare,
                             className={BAR_BUTTON}>
                             <ImageIcon strokeWidth={1.5} />
                             {t('turn.share')}
-                          </button>
-                        </>
-                      )}
-                      {onCopyLink && (
-                        <>
-                          <span className={BAR_RULE} aria-hidden />
-                          <button type="button"
-                            data-part="quote-link"
-                            title={t('turn.copyLink')}
-                            aria-label={t('turn.copyLink')}
-                            onMouseDown={e => e.preventDefault()}
-                            onClick={copyLink}
-                            className={BAR_BUTTON}>
-                            <Link2 strokeWidth={1.5} />
-                            {t('session.copy.link')}
                           </button>
                         </>
                       )}
