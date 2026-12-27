@@ -168,13 +168,14 @@ function Pane({ label, count, open, onToggle, actions, children, grow, ruled, sa
   children?: ReactNode; grow?: boolean; ruled?: boolean; sash?: ReactNode;
   paneRef?: RefObject<HTMLDivElement | null>; paneStyle?: CSSProperties; graphFixed?: boolean;
 }) {
+  // The first pane gets its top spacing from the tree or the explorer divider.
   const separated = !!sash || !!ruled;
   return (
     <>
       {sash ?? (ruled && <div role="presentation" className="scm-pane-sash" />)}
       <div ref={paneRef} style={paneStyle} data-scm-graph-pane={graphFixed && open && !grow ? '' : undefined}
         className={cn('flex flex-col', open && grow && 'flex-1')}>
-        <div className={cn('group/section flex shrink-0 items-center text-3', SIDES, separated && 'pt-gap-half', !open && 'pb-gap-half')} data-section>
+        <div className={cn('group/section flex shrink-0 items-center text-2', SIDES, separated && 'pt-gap-half', open && !separated ? 'pb-0.5' : 'pb-gap-half')} data-section>
           <button type="button" aria-expanded={open} onClick={onToggle} className="flex h-row min-w-0 shrink items-center gap-1 font-medium text-fg-2 transition-colors hover:text-fg-1 focus-visible:text-fg-1">
             <span className="truncate">{label}</span>
             {count !== undefined && count > 0 && <span className="shrink-0 font-normal text-fg-3 tabular-nums">{count}</span>}
@@ -1023,7 +1024,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
       {/* Keep repositories together. Only the whole tab scrolls if the panes no longer fit. */}
       {!!repos?.length && (
         <Pane paneRef={reposPaneRef} label={t('scm.repos')} count={repos.length > 1 ? repos.length : undefined} open={fold.repos} onToggle={() => flip('repos')}>
-          <div role="tree" aria-label={t('scm.repos')} className="pt-1 pb-gap-half">
+          <div role="tree" aria-label={t('scm.repos')} className="pb-chip-gap">
             {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} act={act} onPull={pullRepo} onSync={syncRepo} terminal={terminal} here={busyOps.get(r.dir)} doneHere={doneOps.get(r.dir)} />)}
           </div>
         </Pane>
@@ -1039,7 +1040,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
               <span className={cn('inline-flex items-center justify-center', refreshing && 'animate-spin live-spin')}><RotateCw strokeWidth={1.5} /></span>
             </IconButton>
           </>}>
-          <div className="flex shrink-0 flex-col gap-chip-gap pt-1 pb-gap-half">
+          <div className="flex shrink-0 flex-col gap-chip-gap pb-gap-half">
             <div className="flex min-h-ctl items-start rounded-md border border-line bg-chip transition-colors focus-within:border-line-strong">
               {/* Keep the empty field one line at any width; only the draft can grow it. */}
               <textarea ref={inputRef} value={text} readOnly={generating || committing} onChange={e => write(e.target.value)} rows={1} spellCheck={false}

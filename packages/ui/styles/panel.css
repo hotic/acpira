@@ -47,12 +47,11 @@
 .acp-shell[data-desktop]:not([data-layout="files"]):has(> [data-panel-toggle]):not(:has(> [data-tool-panel-wrap][data-shown])):not([data-subagent-docked]) [data-sheet-header] {
   --sheet-trail: calc(var(--line-end) + var(--ctl) + var(--line-step) + var(--caps-w, 0px));
 }
-/* The shared explorer (FileTree + ScmTab) and file viewer in the conversation layout's tool panel share the panel's
-   outer keylines so the filter, SCM rows, viewer bar actions and the pinned panel toggle all end on one vertical line.
-   When the explorer sits side-by-side on the right (`data-split-nav`), the viewer ends at the inner divider instead. */
+/* Files and SCM use equal margins inside the conversation layout's explorer. The viewer keeps the window inset
+   beside the pinned panel toggle, except when it ends at the split divider. */
 .acp-shell[data-desktop] [data-tool-panel] {
   --tree-lead: var(--start-x);
-  --tree-trail: calc(var(--start-x) + var(--sheet-inset));
+  --tree-trail: var(--tree-lead);
   --tree-top: var(--gap);
   --viewer-lead: var(--start-x);
   --viewer-trail: calc(var(--start-x) + var(--sheet-inset));
