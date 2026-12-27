@@ -11,6 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.2.7] - 2026-12-28
+
+### Added
+
+- Remote SSH side chats: open floating and standalone side chats for sessions on connected SSH hosts that advertise the `sideChat` capability, reusing the host's agents, accounts, and shared peer view while scoping branch floating to the same host.
+- Mobile sub-session handoff and turn links (iOS, Android, and HarmonyOS): hand off sub-session replies or selected excerpts back to the parent session, fork a sub-session from a selected excerpt, copy reply links, scroll `acpira://session` links directly to the referenced turn, and open external session links on HarmonyOS.
+- Rich mobile share cards (iOS, Android, and HarmonyOS): render chat images (preloading up to four at a time, with synchronous cached image loads on HarmonyOS), tables fitted to the card width, and cached Mermaid diagrams in captured share cards.
+
+### Changed
+
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Desktop and IDE UI: loads the share preview dialog together with its capture chunk before mounting and sizes canvas share previews by their pixel dimensions when zooming in the lightbox; limits the top thread-fade seam patch to macOS WebKit so Chromium views keep the full header rule visible; keeps the Settings → About auto-download row stationary while update status text or header actions change; and centers the Ant Group brand mark on the 24-unit grid across desktop, IDE, iOS, Android, and HarmonyOS.
+
 ## [2.2.6] - 2026-12-27
 
 ### Added
