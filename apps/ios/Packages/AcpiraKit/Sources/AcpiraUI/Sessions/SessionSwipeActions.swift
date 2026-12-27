@@ -29,6 +29,9 @@ struct SessionSwipeActions: ViewModifier {
       .overlay(alignment: offset > 0 ? .leading : .trailing) {
         if offset != 0 { action(leading: offset > 0) }
       }
+      // Moving text, the action and their hit areas stop at the fixed branch gutter.
+      .clipped()
+      .contentShape(Rectangle())
       .gesture(SwipePan(began: began, changed: changed, ended: ended))
       .onChange(of: open) { _, now in
         if now != id && offset != 0 { withAnimation(Motion.swipe) { offset = 0 } }

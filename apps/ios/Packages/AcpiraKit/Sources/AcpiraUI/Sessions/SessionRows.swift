@@ -252,6 +252,7 @@ struct SessionRow<Items: View>: View {
   var branchLine: BranchLine? = nil
   /// A root folds from its agent mark or trailing metadata. Only the title area opens the chat.
   var branchRoot: BranchRootMeta? = nil
+  let swipe: SessionSwipeActions
   var onToggleBranch: (String) -> Void
   /// A search's content hit: the text around the match, a line of its own under the place
   var snippet: String?
@@ -268,12 +269,11 @@ struct SessionRow<Items: View>: View {
 
   var body: some View {
     let minH = place == nil && snippet == nil ? Metrics.sheetRow : Metrics.sessionRow
-    let rowLeading = (nested ? Metrics.nest : 0) + (branchLine != nil ? Metrics.lead : 0)
+    let leading = Metrics.pad + (nested ? Metrics.nest : 0)
     Group {
       if let root = branchRoot {
         let toggle = { onToggleBranch(session.id) }
         let label = root.folded ? t("session.showMore", ["n": String(root.count)]) : t("session.showLess")
-        let leading = Metrics.pad + rowLeading
         let hasState = session.state != nil && session.state != .unknown
         let stateWidth = hasState ? Metrics.stateSlot + (time == nil ? 0 : Metrics.s2) : 0
         HStack(spacing: 0) {
@@ -302,55 +302,49 @@ struct SessionRow<Items: View>: View {
           }
           .accessibilityLabel(Text(web: label))
 
-          Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: Metrics.s0_5) {
-              title
-              subtitles
+          // The parent mark and stem share the fixed column with the children's fold targets.
+          HStack(spacing: 0) {
+            Button(action: onSelect) {
+              VStack(alignment: .leading, spacing: Metrics.s0_5) {
+                title
+                subtitles
+              }
+              .frame(maxWidth: .infinity, minHeight: minH, alignment: .leading)
+              .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, minHeight: minH, alignment: .leading)
-            .contentShape(Rectangle())
-          }
 
-          // Keep the former chevron and the space beside the count inside the same full-height target.
-          Button(action: toggle) {
-            HStack(spacing: Metrics.s2) {
-              if root.folded, let mark = root.mark {
-                StateMark(state: mark.state, unread: mark.unread, sending: mark.sending)
-              } else if let state = session.state, state != .unknown {
-                StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
-              }
-              if root.folded {
-                HStack(spacing: 3) {
-                  Icon(.gitBranch, size: 11)
-                  Text(verbatim: "\(root.count)").textStyle(TypeScale.text3).monospacedDigit()
+            // Keep the former chevron and the space beside the count inside the same full-height target.
+            Button(action: toggle) {
+              HStack(spacing: Metrics.s2) {
+                if root.folded, let mark = root.mark {
+                  StateMark(state: mark.state, unread: mark.unread, sending: mark.sending)
+                } else if let state = session.state, state != .unknown {
+                  StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
                 }
-                .foregroundStyle(Palette.fg2)
-                .padding(.horizontal, Metrics.s1_5)
-                .frame(minHeight: 22)
-                .background(RoundedRectangle(cornerRadius: Metrics.rSm, style: .continuous).fill(Palette.chip))
+                if root.folded {
+                  HStack(spacing: 3) {
+                    Icon(.gitBranch, size: 11)
+                    Text(verbatim: "\(root.count)").textStyle(TypeScale.text3).monospacedDigit()
+                  }
+                  .foregroundStyle(Palette.fg2)
+                  .padding(.horizontal, Metrics.s1_5)
+                  .frame(minHeight: 22)
+                  .background(RoundedRectangle(cornerRadius: Metrics.rSm, style: .continuous).fill(Palette.chip))
+                }
+                if let time { SessionTimeLabel(text: time) }
               }
-              if let time { SessionTimeLabel(text: time) }
+              .fixedSize(horizontal: true, vertical: false)
+              .padding(.leading, root.folded ? Metrics.pad : Metrics.barCtl - stateWidth)
+              .padding(.trailing, Metrics.pad)
+              .frame(minHeight: minH)
+              .contentShape(Rectangle())
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.leading, root.folded ? Metrics.pad : Metrics.barCtl - stateWidth)
-            .padding(.trailing, Metrics.pad)
-            .frame(minHeight: minH)
-            .contentShape(Rectangle())
+            .accessibilityLabel(Text(web: label), isEnabled: time == nil && !hasState && !root.folded)
+            .accessibilityHint(Text(web: label))
           }
-          .accessibilityLabel(Text(web: label), isEnabled: time == nil && !hasState && !root.folded)
-          .accessibilityHint(Text(web: label))
+          .modifier(swipe)
         }
         .buttonStyle(.plain)
-        .background {
-          if active {
-            if inSidebar {
-              RoundedRectangle(cornerRadius: Metrics.rLg, style: .continuous).fill(Palette.active)
-                .padding(.horizontal, Metrics.s2)
-            } else {
-              Palette.active
-            }
-          }
-        }
         .overlay(alignment: .bottom) {
           if divider {
             Rectangle().fill(Palette.line).frame(height: Metrics.hairline)
@@ -378,8 +372,8 @@ struct SessionRow<Items: View>: View {
               subtitles
             }
           }
-          .padding(.leading, rowLeading)
-          .padding(.horizontal, Metrics.pad)
+          .padding(.leading, branchLine == nil ? leading : 0)
+          .padding(.trailing, Metrics.pad)
           .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
           .frame(minHeight: minH)
           .overlay(alignment: .bottom) {
@@ -391,11 +385,23 @@ struct SessionRow<Items: View>: View {
           }
           .contentShape(Rectangle())
         }
-        .buttonStyle(ListRowStyle(active: active))
+        .buttonStyle(ListRowStyle(active: false))
+        .modifier(swipe)
+        .padding(.leading, branchLine == nil ? 0 : leading + Metrics.lead)
         .overlay(alignment: .leading) {
           if let line = branchLine {
             ForkBranchGuide(line: line, nested: nested, onFold: onToggleBranch)
           }
+        }
+      }
+    }
+    .background {
+      if active {
+        if inSidebar {
+          RoundedRectangle(cornerRadius: Metrics.rLg, style: .continuous).fill(Palette.active)
+            .padding(.horizontal, Metrics.s2)
+        } else {
+          Palette.active
         }
       }
     }

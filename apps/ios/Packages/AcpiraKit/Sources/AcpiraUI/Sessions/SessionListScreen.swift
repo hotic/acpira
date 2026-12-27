@@ -560,6 +560,8 @@ struct SessionListScreen: View {
                    branchLine: BranchLine? = nil, branchRoot: BranchRootMeta? = nil, snippet: String? = nil, terms: [String] = [], projects: [String]) -> some View {
     SessionRow(session: s, agentName: model.agent(s.agent).name, place: place, time: time, divider: divider,
                nested: nested, branchLine: branchLine, branchRoot: branchRoot,
+               swipe: SessionSwipeActions(id: s.id, open: $swiped, pinned: s.pinned == true, onPin: { model.togglePin(s.id) },
+                                          onDelete: { withAnimation(Motion.ease) { model.delete(s.id) } }),
                onToggleBranch: toggleBranchFold,
                snippet: snippet, terms: terms,
                exact: filters.matchCase == true, markTitle: filters.source == nil,
@@ -594,9 +596,6 @@ struct SessionListScreen: View {
         move: { model.move(s.id, to: $0) },
         addFolder: { movingTo = s }))
     }
-    // Deleted at once, as on the desktop: the toast's undo brings it back
-    .modifier(SessionSwipeActions(id: s.id, open: $swiped, pinned: s.pinned == true, onPin: { model.togglePin(s.id) },
-                                  onDelete: { withAnimation(Motion.ease) { model.delete(s.id) } }))
     // By project a session drags onto another project; pinned ones stay put, as on the desktop (sessionTree.ts draggable)
     .listDrag(filing && s.pinned != true ? .session(s.id) : nil, onStart: { held = $0 }) {
       ListDragPreview(title: s.title) { VendorMark(brand: s.agent, name: model.agent(s.agent).name, size: Metrics.rowMark, fit: true) }
