@@ -5,10 +5,11 @@
 <p align="center"><strong>A native workbench for coding agents.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/hotic/acpira/releases/latest"><img src="https://img.shields.io/github/v/release/hotic/acpira?label=Release&amp;color=2F81F7" alt="Release"></a>
-  <a href="https://testflight.apple.com/join/8Jt98JRD"><img src="https://img.shields.io/badge/iOS-TestFlight-007AFF" alt="iOS: TestFlight"></a>
-  <a href="https://github.com/hotic/acpira/releases/latest"><img src="https://img.shields.io/badge/Android-APK-3DDC84" alt="Android: APK"></a>
-  <a href="https://plugins.jetbrains.com/plugin/34192-acpira"><img src="https://img.shields.io/jetbrains/plugin/v/34192?label=JetBrains&amp;color=FE315D" alt="JetBrains Plugin"></a>
+  <a href="https://github.com/hotic/acpira/releases/latest"><img src="media/readme/badges/release.svg" height="20" alt="Release"></a>
+  <a href="https://github.com/hotic/acpira/releases/latest"><img src="media/readme/badges/android.svg" height="20" alt="Android: APK"></a>
+  <a href="https://testflight.apple.com/join/8Jt98JRD"><img src="media/readme/badges/testflight.svg" height="20" alt="iOS: TestFlight"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=hotic.acpira"><img src="media/readme/badges/vscode.svg" height="20" alt="VS Code Marketplace"></a>
+  <a href="https://plugins.jetbrains.com/plugin/34192-acpira"><img src="media/readme/badges/jetbrains.svg" height="20" alt="JetBrains Plugin"></a>
 </p>
 
 Acpira is built on [ACP](https://agentclientprotocol.com) with a Rust core. It runs Claude Code and Codex on your own login and their own harness, or its built-in agent on any model API. The same engine powers a native desktop app, extensions for VS Code, Cursor, and IntelliJ IDEA, and paired phone apps for iPhone and Android.

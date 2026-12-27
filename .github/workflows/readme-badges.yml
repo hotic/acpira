@@ -1,0 +1,38 @@
+name: Refresh README badges
+
+on:
+  release:
+    types: [published]
+  schedule:
+    # The Marketplace can approve a version after the GitHub release.
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: readme-badges
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.repository == 'hotic/acpira'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Render published versions
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y librsvg2-bin
+          npm install --prefix "$RUNNER_TEMP/badges" --ignore-scripts --no-audit --no-fund badge-maker@6.0.0
+          PATH="$RUNNER_TEMP/badges/node_modules/.bin:$PATH" python3 scripts/release/refresh-readme-badges.py
+      - name: Save changed badges
+        run: |
+          git add -- media/readme/badges/{release,vscode,jetbrains}.{svg,png}
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'docs(readme): refresh version badges'
+          git push

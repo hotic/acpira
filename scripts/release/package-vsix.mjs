@@ -50,6 +50,13 @@ try {
     mkdirSync(dirname(join(stage, f)), { recursive: true });
     copyFileSync(from, join(stage, f));
   }
+  // Marketplace restricts SVG hosts. Only its README uses the 3x raster copies at the SVGs' display width.
+  const readme = join(stage, 'README.md');
+  writeFileSync(readme, readFileSync(readme, 'utf8').replace(/src="(media\/readme\/badges\/[a-z]+)\.svg"/g, (_, base) => {
+    const png = readFileSync(join(root, `${base}.png`));
+    const width = Math.round(20 * png.readUInt32BE(16) / png.readUInt32BE(20));
+    return `src="${base}.png" width="${width}"`;
+  }));
   // The shipped manifest leaves out the workspace's build scripts and `workspace:` / `catalog:` dependencies, which only
   // mean something inside this repository
   const manifest = JSON.parse(readFileSync(join(stage, 'package.json'), 'utf8'));
