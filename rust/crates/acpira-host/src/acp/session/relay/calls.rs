@@ -478,19 +478,46 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     } else {
       None
     };
-    let mut brief = self
-      .relay_before(BeforeRelay {
-        caller: caller.as_deref(),
-        depth,
-        round,
-        persona: &persona,
-        mode,
-        prompt: &prompt,
-        changes: handoff.is_some(),
-        user_request_explicit: args.user_request,
-        user_request_preview: candidate_user_request.as_ref().map(|u| u.text.as_str()),
-      })
-      .await?;
+    // Capture an active calling parent round and its cancel token before awaiting hooks so stopping the parent aborts
+    // the wait and prevents admitting a child after the parent stopped or changed state
+    let caller_guard = {
+      let c = self.core.lock();
+      if c.relays.closed {
+        return Err(anyhow!("This Acpira session is closing."));
+      }
+      match caller.as_deref() {
+        Some(th) => match c.tree.relay_latest(th) {
+          Some(cur) if cur.state == SubagentState::Cancelled || c.tree.relay_cancel_requested(&cur.node) => {
+            return Err(anyhow!("The calling subagent round was stopped."));
+          }
+          Some(cur) if cur.state == SubagentState::Running => {
+            let cancel = c.relays.cancels.get(&cur.node).cloned();
+            Some((cur.node, cancel))
+          }
+          _ => None,
+        },
+        None => None,
+      }
+    };
+    let before_fut = self.relay_before(BeforeRelay {
+      caller: caller.as_deref(),
+      depth,
+      round,
+      persona: &persona,
+      mode,
+      prompt: &prompt,
+      changes: handoff.is_some(),
+      user_request_explicit: args.user_request,
+      user_request_preview: candidate_user_request.as_ref().map(|u| u.text.as_str()),
+    });
+    let mut brief = match caller_guard.as_ref().and_then(|(_, c)| c.as_ref()) {
+      Some(parent_cancel) => tokio::select! {
+        biased;
+        _ = parent_cancel.cancelled() => return Err(anyhow!("The calling subagent round was stopped.")),
+        res = before_fut => res?,
+      },
+      None => before_fut.await?,
+    };
     let title = args.title.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(|x| clip(x, TITLE_MAX)).unwrap_or_else(|| clip(&brief.prompt, TITLE_MAX));
     let user_request = candidate_user_request.filter(|_| brief.user_request);
     let (tx, rx) = watch::channel::<RoundEnd>(None);
@@ -501,6 +528,14 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       let mut c = self.core.lock();
       if c.relays.closed {
         return Err(anyhow!("This Acpira session is closing."));
+      }
+      if let Some((caller_node, _)) = &caller_guard {
+        let still_running = caller.as_deref().and_then(|th| c.tree.relay_latest(th)).is_some_and(|cur| {
+          cur.node == *caller_node && cur.state == SubagentState::Running && !c.tree.relay_cancel_requested(&cur.node)
+        });
+        if !still_running {
+          return Err(anyhow!("The calling subagent round was stopped."));
+        }
       }
       if let (Some(th), Some(RelayRound { node: was, .. })) = (&thread, &latest) {
         let now = c.tree.relay_latest(th);

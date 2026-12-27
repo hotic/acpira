@@ -64,16 +64,17 @@ fn escape_attr(s: &str) -> String {
     .collect()
 }
 
-/// Extract the parent session's latest non-automatic user turn for round-1 intent passthrough
+/// Extract the parent session's latest non-automatic user turn (plus any subsequent steered user follow-ups on the
+/// active turn) for round-1 intent passthrough
 pub(super) fn latest_user_request(turns: &[Turn], session_id: &str, caller: String) -> Option<UserRequestContext> {
   let mut counter = TurnCounter::default();
-  let mut latest: Option<(u32, &acpira_shared::transcript::UserTurn)> = None;
-  for t in turns {
+  let mut latest: Option<(usize, u32, &acpira_shared::transcript::UserTurn)> = None;
+  for (idx, t) in turns.iter().enumerate() {
     match t {
       Turn::User(u) => {
         let n = counter.user(u.auto == Some(true));
         if u.auto != Some(true) {
-          latest = Some((n, u));
+          latest = Some((idx, n, u));
         }
       }
       Turn::Agent(_) => {
@@ -81,20 +82,43 @@ pub(super) fn latest_user_request(turns: &[Turn], session_id: &str, caller: Stri
       }
     }
   }
-  let (turn, user) = latest?;
-  let raw = user.text.trim();
-  let attachments: Vec<String> = user
-    .attachments
-    .iter()
-    .flatten()
-    .filter_map(|a| match a {
-      acpira_shared::transcript::Attachment::Image { name, .. } => Some(name.clone().unwrap_or_else(|| "image".into())),
-      other => other.label(),
-    })
-    .collect();
-  if raw.is_empty() && attachments.is_empty() {
+  let (user_idx, turn, user) = latest?;
+  let mut parts: Vec<&str> = Vec::new();
+  let first = user.text.trim();
+  if !first.is_empty() {
+    parts.push(first);
+  }
+  let mut attachments: Vec<String> = Vec::new();
+  let mut collect_attachments = |list: Option<&[acpira_shared::transcript::Attachment]>| {
+    for a in list.into_iter().flatten() {
+      if let Some(label) = match a {
+        acpira_shared::transcript::Attachment::Image { name, .. } => Some(name.clone().unwrap_or_else(|| "image".into())),
+        other => other.label(),
+      } {
+        attachments.push(label);
+      }
+    }
+  };
+  collect_attachments(user.attachments.as_deref());
+  // Mid-turn steers live as `AgentBlock::Steer` inside the following agent turn(s): append them chronologically so
+  // user scope clarifications sent during the turn are never dropped
+  for t in &turns[user_idx + 1..] {
+    if let Turn::Agent(a) = t {
+      for b in &a.blocks {
+        if let acpira_shared::transcript::AgentBlock::Steer(s) = b {
+          let steered = s.text.trim();
+          if !steered.is_empty() {
+            parts.push(steered);
+          }
+          collect_attachments(s.attachments.as_deref());
+        }
+      }
+    }
+  }
+  if parts.is_empty() && attachments.is_empty() {
     return None;
   }
+  let raw = parts.join("\n\n");
   let session_link = format!("acpira://session/{session_id}");
   let chars: Vec<char> = raw.chars().collect();
   let text = if chars.len() > USER_REQUEST_MAX_CHARS {
@@ -102,7 +126,7 @@ pub(super) fn latest_user_request(turns: &[Turn], session_id: &str, caller: Stri
     let tail: String = chars[chars.len() - USER_REQUEST_TAIL_CHARS..].iter().collect();
     format!("{head}\n… (middle truncated; use read_session on {session_link} with from={turn} to={turn} for the full turn) …\n{tail}")
   } else {
-    raw.to_owned()
+    raw
   };
   Some(UserRequestContext { session_link, turn, caller, text, attachments })
 }
@@ -587,6 +611,25 @@ mod tests {
     assert!(ctx.text.starts_with("START_GOAL"), "{}", ctx.text);
     assert!(ctx.text.ends_with("END_CONSTRAINT_DO_NOT_DEPLOY"), "{}", ctx.text);
     assert!(ctx.text.contains("from=2 to=2"), "{}", ctx.text);
+  }
+
+  #[test]
+  fn latest_user_request_includes_mid_turn_steers_in_chronological_order() {
+    let turns = vec![
+      Turn::User(UserTurn { text: "Refactor the auth layer.".into(), ..Default::default() }),
+      Turn::Agent(acpira_shared::transcript::AgentTurn {
+        blocks: vec![acpira_shared::transcript::AgentBlock::Steer(acpira_shared::transcript::SteerBlock {
+          id: "s1".into(),
+          text: "Do not touch database migrations.".into(),
+          attachments: Some(vec![Attachment::Image { blob: None, mime_type: "image/png".into(), name: Some("schema.png".into()) }]),
+        })],
+        ..Default::default()
+      }),
+    ];
+    let ctx = latest_user_request(&turns, "sess-steer", "Antigravity".into()).expect("user request with steer");
+    assert_eq!(ctx.turn, 1);
+    assert_eq!(ctx.text, "Refactor the auth layer.\n\nDo not touch database migrations.");
+    assert_eq!(ctx.attachments, vec!["schema.png"]);
   }
 
   #[test]

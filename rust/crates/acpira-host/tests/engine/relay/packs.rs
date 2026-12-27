@@ -630,3 +630,74 @@ async fn an_after_relay_correction_takes_guidance_and_stop_on_the_original_node(
   assert_eq!(nodes(&s).len(), 1);
   rt.stop_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_parent_relay_while_child_before_relay_waits_never_starts_the_child() {
+  let fake = fake_or_skip!();
+  let Some((_keep, root)) = repo() else { return };
+  let log = root.join(".git/child-prompts.jsonl");
+  std::fs::create_dir_all(root.join(".agents")).unwrap();
+  std::fs::write(
+    root.join(".agents/slow-nested.cjs"),
+    r#"const p = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+if (p.depth > 0) setTimeout(() => process.exit(0), 2000);"#,
+  ).unwrap();
+  std::fs::write(root.join(".agents/hooks.json"), json!({ "beforeRelay": "node .agents/slow-nested.cjs" }).to_string()).unwrap();
+
+  let h = Harness::new(&fake, json!({ "env": { "FAKE_PROMPT_LOG": log } }));
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session(&root.to_string_lossy()));
+  s.start().await;
+
+  // Start a slow parent relay on depth 0
+  let (_, sent) = last_text(&run(&s, &roster, 0, send_off("fake-worker", "relay: slow")).await);
+  let parent_thread = thread_of(&sent);
+  until(|| nodes(&s).iter().any(|n| n["harness"]["thread"] == parent_thread && n["harness"]["sessionId"].is_string()), 8000).await;
+  let parent_node = nodes(&s).into_iter().find(|n| n["harness"]["thread"] == parent_thread).unwrap()["id"].as_str().unwrap().to_owned();
+
+  // Launch a nested child delegation whose `beforeRelay` blocks for 2 s, then cancel the parent immediately
+  let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+  tokio::spawn(s.0.clone().relay_ask(roster.clone(), Some(parent_thread.clone()), 1, send_off("fake-review", "relay: echo never-runs"), tx));
+  tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+  s.cancel_subagent(&parent_node).await;
+
+  let mut replies = vec![];
+  while let Some(r) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("cancelled nested reply") {
+    replies.push(r);
+  }
+  let (ok, reply) = last_text(&replies);
+  assert!(!ok && reply.contains("stopped"), "{reply}");
+  assert_eq!(nodes(&s).len(), 1, "cancelled parent must not admit a nested child node");
+  let prompts = std::fs::read_to_string(&log).unwrap_or_default();
+  assert!(!prompts.contains("never-runs"), "child CLI must never receive a prompt: {prompts}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_ask_verdict_cannot_relax_a_consult_child_mode_switch_denial() {
+  use crate::acp_session::plugin_runtime::plugin;
+
+  let fake = fake_or_skip!();
+  let root = tempfile::tempdir().unwrap();
+  let ask_plugin = r#"
+import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === 'initialize' ? { protocolVersion: 1 } : { decision: 'ask' };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+});
+"#;
+  let mut h = Harness::new(&fake, json!({}));
+  let rt = plugin(h.dir.path(), "asker", ask_plugin, &[], &["permission.before"]).await;
+  h.deps.plugin_runtime = Some(rt.clone());
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session(&root.path().to_string_lossy()));
+  s.start().await;
+
+  // `fake-review` runs in `consult` (read-only) mode: even with a plugin answering `{ decision: "ask" }`,
+  // ExitPlanMode (`relay: leaveplan`) must still be rejected without opening a permission card
+  let (ok, text) = last_text(&run(&s, &roster, 0, ask("fake-review", "relay: leaveplan")).await);
+  assert!(ok && text.contains("leave=no"), "{text}");
+  assert!(nodes(&s)[0]["permissions"].as_array().is_none_or(Vec::is_empty), "{:?}", nodes(&s)[0]);
+  rt.stop_all().await;
+}

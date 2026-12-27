@@ -142,7 +142,7 @@ Call it when the user names one with @name (those names are these agents, not yo
 directly without listing or searching for agents), when the user asks you to hand work to another agent or has set one up \
 for you (a sidekick), or when your current mode makes you lead a team. Otherwise do the work yourself, even when an agent \
 below looks suited to it. To ask several agents, make one call per agent in the same message; they run in parallel.\n\n\
-It cannot see this conversation unless `user_request` is set, and reads files and runs commands itself, so tailor the prompt to the agent's collaboration style:\n\
+It cannot see this conversation unless `user_request` is attached (explicitly, by persona setting, or by host routing on round 1; pass `user_request: false` to omit), and reads files and runs commands itself, so tailor the prompt to the agent's collaboration style:\n\
 - `peer` (autonomous frontier agent): state the goal, real hard constraints (with why), verification criteria, file paths, and what its reply should contain. Do not micromanage step-by-step plans, invent function signatures, or freeze unverified constants — leave design and problem-solving variables open for it to verify and solve.\n\
 - `guided` (faster/smaller worker): narrow the scope and give explicit steps, target interfaces or output format, and exact verification commands.\n\
 - `reviewer` (or any review task): give the original requirement and where the change is (or `changes: true`), not your own account of it, so the reviewer judges the change itself.\n\
