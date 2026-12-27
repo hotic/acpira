@@ -1,5 +1,5 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { CornerUpLeft, FileText, FileVideo, Folder, Image as ImageIcon, MessageSquareText, SquareDashedMousePointer, TextSelect, X } from 'lucide-react';
+import { useContext, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { ArrowUpToLine, CornerUpLeft, FileText, FileVideo, Folder, Image as ImageIcon, MessageSquareText, SquareDashedMousePointer, SquareSlash, TextSelect, X } from 'lucide-react';
 import type { Attachment, Draft } from '@acpira/shared/transcript';
 import { attachmentLabel, imageMimeOf } from '@acpira/shared/attachments';
 import { parseSessionLink, sessionIdOfLink, type SessionLocator } from '@acpira/shared/sessionLinks';
@@ -16,6 +16,8 @@ import { TextPeek } from './TextPeek';
 import { isFolderUri } from './drafts';
 import { BlobUrlContext, FileStagerContext, OpenBlobContext, OpenSessionContext, OpenToolFileContext, parseFileLink, type FileStager } from '../markdown/fileLinks';
 import { QuoteChip } from './Quotes';
+import { REF_DRAG_MIME, endRefDrag, getActiveRefDrag, startTrayDrag, startTraySkillDrag, useActiveRefDrag } from './inlineDrag';
+import { draftToken } from './inlineRefs';
 
 // An image open in the Lightbox: the source to show, the name for labels, and what its right-click menu needs
 // (the MIME type for Copy image, an editor opener when the pixels are a stored blob)
@@ -81,7 +83,7 @@ function readBlobText(url: string): Promise<string> {
 }
 
 // Shared open-a-text-attachment state for the chip rows below: `open` takes a draft's in-memory text, `openBlob` fetches a staged one
-function useTextPeek() {
+export function useTextPeek() {
   const [peek, setPeek] = useState<Peek | null>(null);
   const open = (name: string, text: string, comment?: string) => setPeek({ name, text, comment });
   const openBlob = (name: string, url: string, comment?: string) => {
@@ -99,7 +101,7 @@ function useTextPeek() {
 // What a chip click does, by kind: a text draft shows its in-memory text, a staged text blob is fetched into the peek,
 // a file opens in the editor (`openFile` only exists inside the thread context, so composer's file chips stay inert on their own).
 // Images never come through here — they keep the Lightbox on `onPreview`
-function openFor(a: Draft | Attachment, ctx: {
+export function openFor(a: Draft | Attachment, ctx: {
   blobUrl?: (blob: string) => string;
   openFile?: (path: string, line?: number) => void;
   openSession?: (id: string, locator?: SessionLocator) => void;
@@ -237,13 +239,25 @@ function VideoPeek({ name, source, onClose }: { name: string; source: VideoSourc
 // Composer images use individual thumbnails; other attachments keep compact file labels.
 // An inline editor's retained attachments (`before`) share this one wrapping row, so a newly pasted image lands beside them instead of on a second row.
 // Quotes from the transcript lead the row as one annotations chip; its corner button drops them all, the card edits or removes one
-export function DraftChips({ drafts, before, beforePill, onRemove, onUpdate, className }: {
+export function DraftChips({
+  drafts, skills, before, beforePill, onRemove, onUpdate, onMoveToInline, onDropFromInline,
+  onRemoveSkill, onMoveSkillToInline, onDropSkillFromInline, className,
+}: {
   drafts: Draft[];
+  // Slash skills staged in the top tray (draggable inline into text, prefixed on send if left staged)
+  skills?: string[];
   before?: ReactNode;
   // Whether `before` leads with a rounded pill (so retained attachments keep the same --spacing-draft-chip alignment)
   beforePill?: boolean;
   onRemove?: (indices: number[]) => void;
   onUpdate?: (index: number, draft: Draft) => void;
+  // Move a staged top-tray draft inline into the composer text at the caret
+  onMoveToInline?: (index: number) => void;
+  // Receive an inline pill dragged upward onto the top tray
+  onDropFromInline?: (span: { start: number; end: number; token: string }, draft?: Draft) => void;
+  onRemoveSkill?: (index: number) => void;
+  onMoveSkillToInline?: (index: number) => void;
+  onDropSkillFromInline?: (span: { start: number; end: number; token: string }, name: string) => void;
   // Replaces the composer's padding (a question card passes p-0 to align with its own px-card-pad; inline editors pass
   // pt-gap to match UserMessage's py-gap while keeping px-draft-chip / px-pad). Pill-led rows align with leading
   // /command and @summon pills (--pad - --mark-overhang) while image-led rows stay on the --pad content spine
@@ -251,40 +265,159 @@ export function DraftChips({ drafts, before, beforePill, onRemove, onUpdate, cla
 }) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [video, setVideo] = useState<DraftVideo>();
+  const [dropOver, setDropOver] = useState(false);
   const peek = useTextPeek();
   const openFile = useContext(OpenToolFileContext);
   const openSession = useContext(OpenSessionContext);
   const loadAttachment = useContext(FileStagerContext)?.loadAttachment;
   const blobUrl = useContext(BlobUrlContext);
+  const activeDrag = useActiveRefDrag();
+  const receivingSkill = activeDrag?.from === 'inlineSkill' && !!onDropSkillFromInline;
+  const receivingRef = activeDrag?.from === 'inline' && !!onDropFromInline;
+  const receivingInline = receivingRef || receivingSkill;
   if (video && !drafts.includes(video.draft)) setVideo(undefined);
-  if (!drafts.length && !before) return null;
+  if (!receivingInline && dropOver) setDropOver(false);
+  if (!drafts.length && !skills?.length && !before && !receivingInline) return null;
   const { quotes, named } = split(drafts);
-  const pillLead = before ? !!beforePill : (quotes.length > 0 || (named.length > 0 && !isImage(named[0]!.item)));
+  const pillLead = before ? !!beforePill : (quotes.length > 0 || !!skills?.length || (named.length > 0 && !isImage(named[0]!.item)) || receivingInline);
+  const startDrag = (index: number, draft: Draft, e: DragEvent) => {
+    startTrayDrag(index, draft);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(REF_DRAG_MIME, JSON.stringify({ from: 'tray', index }));
+    e.dataTransfer.setData('text/plain', draftToken(draft));
+  };
+  const startSkillDrag = (index: number, name: string, e: DragEvent) => {
+    startTraySkillDrag(index, name);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(REF_DRAG_MIME, JSON.stringify({ from: 'traySkill', index, name }));
+    e.dataTransfer.setData('text/plain', `/${name}`);
+  };
+  const onTrayDragOver = (e: DragEvent) => {
+    const drag = getActiveRefDrag();
+    const ok = (drag?.from === 'inline' && !!onDropFromInline) || (drag?.from === 'inlineSkill' && !!onDropSkillFromInline);
+    if (!ok) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    setDropOver(true);
+  };
+  const onTrayDragLeave = (e: DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropOver(false);
+  };
+  const onTrayDrop = (e: DragEvent) => {
+    const drag = getActiveRefDrag();
+    if (!drag) return;
+    if (drag.from === 'inline' && onDropFromInline) {
+      e.preventDefault();
+      e.stopPropagation();
+      setDropOver(false);
+      endRefDrag();
+      onDropFromInline(drag.span, drag.draft);
+    } else if (drag.from === 'inlineSkill' && onDropSkillFromInline) {
+      e.preventDefault();
+      e.stopPropagation();
+      setDropOver(false);
+      endRefDrag();
+      onDropSkillFromInline(drag.span, drag.name);
+    }
+  };
   return (
-    <div className={cn('flex flex-wrap items-start gap-chip-gap', pillLead ? 'px-draft-chip pt-draft-chip' : 'px-pad pt-3', className)}>
+    <div
+      onDragOver={onTrayDragOver}
+      onDragLeave={onTrayDragLeave}
+      onDrop={onTrayDrop}
+      className={cn(
+        'flex flex-wrap items-start gap-chip-gap transition-colors',
+        pillLead ? 'px-draft-chip pt-draft-chip' : 'px-pad pt-3',
+        receivingInline && 'rounded-t-lg pb-1',
+        dropOver && (receivingSkill ? 'bg-command/10' : 'bg-reference/10'),
+        className,
+      )}
+    >
       {before}
       {quotes.length > 0 && (
-        <Removable label={t('quote.removeAll')} onRemove={onRemove ? () => onRemove(quotes.map(q => q.index)) : undefined}>
-          <QuoteChip quotes={quotes.map(q => q.item)}
-            onEdit={onUpdate && ((i, comment) => { const q = quotes[i]!; onUpdate(q.index, { ...q.item, comment: comment || undefined }); })}
-            onRemove={onRemove && (i => onRemove([quotes[i]!.index]))} />
+        <Removable
+          label={t('quote.removeAll')}
+          onRemove={onRemove ? () => onRemove(quotes.map(q => q.index)) : undefined}
+          onInsert={onMoveToInline && quotes.length === 1 ? () => onMoveToInline(quotes[0]!.index) : undefined}
+        >
+          <span
+            draggable={!!onMoveToInline && quotes.length === 1}
+            onDragStart={onMoveToInline && quotes.length === 1 ? e => startDrag(quotes[0]!.index, quotes[0]!.item, e) : undefined}
+            onDragEnd={endRefDrag}
+            className={cn(
+              'tray-drag-chip inline-flex max-w-full min-w-0 transition-opacity',
+              onMoveToInline && quotes.length === 1 && 'cursor-grab active:cursor-grabbing',
+              activeDrag?.from === 'tray' && activeDrag.index === quotes[0]!.index && 'opacity-40',
+            )}
+          >
+            <QuoteChip quotes={quotes.map(q => q.item)}
+              onInsertInline={onMoveToInline && (i => onMoveToInline(quotes[i]!.index))}
+              onEdit={onUpdate && ((i, comment) => { const q = quotes[i]!; onUpdate(q.index, { ...q.item, comment: comment || undefined }); })}
+              onRemove={onRemove && (i => onRemove([quotes[i]!.index]))} />
+          </span>
         </Removable>
       )}
+      {skills?.map((name, i) => (
+        <Removable
+          key={`skill:${name}:${i}`}
+          label={t('common.removeNamed', { name: `/${name}` })}
+          onRemove={onRemoveSkill ? () => onRemoveSkill(i) : undefined}
+          onInsert={onMoveSkillToInline ? () => onMoveSkillToInline(i) : undefined}
+        >
+          <span
+            draggable={!!onMoveSkillToInline}
+            onDragStart={onMoveSkillToInline ? e => startSkillDrag(i, name, e) : undefined}
+            onDragEnd={endRefDrag}
+            title={`/${name}`}
+            className={cn(
+              'tray-drag-chip inline-flex h-ctl-sm max-w-full min-w-0 shrink-0 items-center gap-1 rounded-sm bg-command/15 px-2 font-mono text-3 font-medium text-command transition-[background-color,opacity] hover:bg-command/25',
+              onMoveSkillToInline && 'cursor-grab active:cursor-grabbing',
+              activeDrag?.from === 'traySkill' && activeDrag.index === i && 'opacity-40',
+            )}
+          >
+            <SquareSlash className="size-icon shrink-0" strokeWidth={1.5} />
+            <span className="truncate">/{name}</span>
+          </span>
+        </Removable>
+      ))}
       {named.map(({ item: d, index: i }) => {
         const playable = draftVideo(d, loadAttachment, blobUrl);
-        return <Removable key={chipKey(d, i)} label={t('common.removeNamed', { name: attachmentLabel(d) ?? t('common.image') })} onRemove={onRemove ? () => onRemove([i]) : undefined}>
-          <AttachmentTag
-            thumbnail
-            name={attachmentLabel(d)}
-            image={isImage(d)}
-            icon={playable ? <FileVideo strokeWidth={1.5} /> : chipIcon(d)}
-            title={chipTitle(d)}
-            src={d.kind === 'image' ? `data:${d.mimeType};base64,${d.data}` : undefined}
-            onPreview={src => setPreview(previewOf(d, src))}
-            onOpen={playable ? () => setVideo(playable) : openFor(d, { openFile, openSession, peek })}
-          />
-        </Removable>;
+        return (
+          <Removable
+            key={chipKey(d, i)}
+            label={t('common.removeNamed', { name: attachmentLabel(d) ?? t('common.image') })}
+            onRemove={onRemove ? () => onRemove([i]) : undefined}
+            onInsert={onMoveToInline ? () => onMoveToInline(i) : undefined}
+          >
+            <AttachmentTag
+              thumbnail
+              draggable={!!onMoveToInline}
+              dragging={activeDrag?.from === 'tray' && activeDrag.index === i}
+              onDragStart={onMoveToInline ? e => startDrag(i, d, e) : undefined}
+              onDragEnd={onMoveToInline ? endRefDrag : undefined}
+              name={attachmentLabel(d)}
+              image={isImage(d)}
+              icon={playable ? <FileVideo strokeWidth={1.5} /> : chipIcon(d)}
+              title={chipTitle(d)}
+              src={d.kind === 'image' ? `data:${d.mimeType};base64,${d.data}` : undefined}
+              onPreview={src => setPreview(previewOf(d, src))}
+              onOpen={playable ? () => setVideo(playable) : openFor(d, { openFile, openSession, peek })}
+            />
+          </Removable>
+        );
       })}
+      {receivingInline && (
+        <span className={cn(
+          'inline-flex h-ctl-sm items-center gap-1 rounded-sm border border-dashed px-2 text-3 transition-colors',
+          dropOver
+            ? (receivingSkill ? 'border-command bg-command/15 text-command' : 'border-reference bg-reference/15 text-reference')
+            : 'border-line-strong text-fg-3',
+        )}>
+          <ArrowUpToLine className="size-icon shrink-0" strokeWidth={1.5} />
+          <span>{t('mention.dropToTray')}</span>
+        </span>
+      )}
       {preview && <Lightbox {...preview} onClose={() => setPreview(null)} />}
       {video && <VideoPeek name={video.draft.name} source={video.source} onClose={() => setVideo(undefined)} />}
       {peek.card}
@@ -386,7 +519,7 @@ export function EditAttachments({ attachments, retained, blobUrl, disabled, onRe
   );
 }
 
-function AttachmentTag({ name = 'image.png', src, mimeType, image, icon, title, thumbnail, onPreview, onOpen }: {
+function AttachmentTag({ name = 'image.png', src, mimeType, image, icon, title, thumbnail, draggable, dragging, onDragStart, onDragEnd, onPreview, onOpen }: {
   name?: string;
   src?: string;
   mimeType?: string;
@@ -395,6 +528,10 @@ function AttachmentTag({ name = 'image.png', src, mimeType, image, icon, title, 
   icon?: ReactNode;
   title?: string;
   thumbnail?: boolean;
+  draggable?: boolean;
+  dragging?: boolean;
+  onDragStart?: (e: DragEvent<HTMLElement>) => void;
+  onDragEnd?: () => void;
   onPreview?: (src: string) => void;
   onOpen?: () => void;
 }) {
@@ -405,19 +542,24 @@ function AttachmentTag({ name = 'image.png', src, mimeType, image, icon, title, 
       type={click ? 'button' : undefined}
       title={title ?? name}
       aria-label={src ? t('common.previewImage', { name }) : click ? t('attach.view', { name }) : undefined}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
       onClick={click}
       className={cn(
-        'inline-flex max-w-full min-w-0 shrink-0 items-center rounded-sm bg-chip text-fg-2 [&_svg]:size-icon [&_svg]:shrink-0 [&_svg]:text-fg-3',
+        'inline-flex max-w-full min-w-0 shrink-0 items-center rounded-sm bg-chip text-fg-2 transition-opacity [&_svg]:size-icon [&_svg]:shrink-0 [&_svg]:text-fg-3',
+        draggable && 'tray-drag-chip',
+        dragging && 'opacity-40',
         // `relative`: a GIF thumbnail's video covers the image (AnimatedImage)
         thumbnail && image ? 'relative size-thumb justify-center overflow-hidden' : 'h-ctl-sm gap-1 px-2 text-3 font-medium',
         click && 'outline-none hover:bg-chip-hover focus-visible:ring-1 focus-visible:ring-focus active:bg-active',
-        src ? 'cursor-zoom-in' : click && 'cursor-pointer',
+        draggable ? 'cursor-grab active:cursor-grabbing' : src ? 'cursor-zoom-in' : click && 'cursor-pointer',
       )}
     >
       {src
         ? thumbnail && image
-          ? <AnimatedImage src={src} mimeType={mimeType} alt="" fit="cover" className="size-full object-cover" />
-          : <img src={src} alt="" className="size-icon-ctl shrink-0 rounded-xs object-cover" />
+          ? <AnimatedImage src={src} mimeType={mimeType} alt="" fit="cover" draggable={false} className="size-full object-cover" />
+          : <img src={src} alt="" draggable={false} className="size-icon-ctl shrink-0 rounded-xs object-cover" />
         : image ? <ImageIcon strokeWidth={1.5} /> : icon ?? <FileText strokeWidth={1.5} />}
       {!(thumbnail && image) && <span className="truncate">{name}</span>}
     </Tag>

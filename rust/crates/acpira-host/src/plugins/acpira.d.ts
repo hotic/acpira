@@ -191,6 +191,26 @@ declare module '@acpira/plugin' {
     attachments?: Attachment[];
   }
 
+  export interface PluginMentionItem {
+    id: string;
+    label: string;
+    detail?: string;
+    preview?: string;
+    icon?: string;
+    draft?: Attachment;
+  }
+
+  export interface PluginMentionSource {
+    id: string;
+    label: string;
+    description?: string;
+    icon?: string;
+    aliases?: string[];
+    items?: PluginMentionItem[];
+    searchMethod?: string;
+    resolveMethod?: string;
+  }
+
   // Another plugin's methods: `client.rate({ from: 'EUR' })` calls its `rate` method
   export type Client = Record<string, <T = any>(params?: unknown) => Promise<T>>;
 
@@ -234,6 +254,8 @@ declare module '@acpira/plugin' {
     };
     // Native workspace rows in the session list; each call replaces this plugin's list
     rows: { set(groups: PluginRowGroup[]): Promise<{ rows: number }> };
+    // Live `@` mention sources in the composer picker; each call replaces this plugin's list
+    mentions: { set(sources: PluginMentionSource[]): Promise<{ sources: number }> };
     // Memory-only hosted views (`plugin:<plugin>:<id>`) rendered with Acpira's thread and gate or composer
     view: {
       set(view: PluginViewSet): Promise<{ session: string; rev: number }>;
@@ -378,10 +400,17 @@ declare module '@acpira/plugin' {
   // A command menu's state: each radio group's pick (by group name) and each toggle (by its id)
   export type MenuPicks = Record<string, string | boolean>;
 
+  export interface TextContext {
+    sourceId: string;
+    sourceName: string;
+    uri?: string;
+    comment?: string;
+  }
+
   // One of the draft's attachments, as the composer holds it: a pasted image is base64 `data`
   export type Attachment =
     | { kind: 'image'; mimeType: string; data: string; name?: string }
-    | { kind: 'text'; name: string; text: string }
+    | { kind: 'text'; name: string; text: string; context?: TextContext }
     | { kind: 'file'; uri: string; name: string }
     | { kind: 'selection'; uri: string; name: string; startLine: number; endLine: number; text: string }
     | { kind: 'quote'; text: string; comment?: string };

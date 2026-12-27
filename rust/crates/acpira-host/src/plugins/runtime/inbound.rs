@@ -134,6 +134,15 @@ impl Inbound for PluginInbound {
             .map_err(|e| RpcError::new(-32602, e))
         }
       },
+      // Live `@` mention sources surfaced in the composer picker (`plugins/mentions.rs`)
+      "mentions/set" => match (params.get("sources").and_then(Value::as_array), self.runtimes.upgrade()) {
+        (None, _) => Err(RpcError::new(-32602, "`sources` must be an array")),
+        (_, None) => Err(RpcError::new(-32000, "the engine is closing")),
+        (Some(sources), Some(rt)) => rt
+          .set_live_mentions(&self.id, &self.want.hash, sources)
+          .map(|n| json!({ "sources": n }))
+          .map_err(|e| RpcError::new(-32602, e)),
+      },
       // Hosted virtual session view rendered by the native transcript and composer (`plugins/surfaces.rs`)
       "view/set" => match self.runtimes.upgrade() {
         None => Err(RpcError::new(-32000, "the engine is closing")),

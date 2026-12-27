@@ -114,6 +114,8 @@
   --command: #6ea8fe;
   /* @ summon pills (a subagent persona named in the prompt): one colour, distinct from the command blue */
   --summon: #d2a8ff;
+  /* @ inline reference pills (files, selections, quotes, plugin mentions): distinct from command blue and summon purple */
+  --reference: #56d3b4;
   /* Command / summon pills: the background's reach past the text, the gap it always leaves to a neighbour, and the width
      one whitespace character is counted as. 2px overhang fits inside one ASCII space (0.25em - 1px ≈ 2.25px at 13px),
      so a lone @Sol and `@Sol text` keep the exact same pill padding without shrinking when typing after the mark */
@@ -383,6 +385,7 @@
   --brand-fg: #ffffff;
   --command: #2f6fe0;
   --summon: #8250df;
+  --reference: #0f8a6c;
   --agent-devin: #2f6fe0;
   --agent-devin-fg: #ffffff;
   --agent-grok: #1a1a1a;
@@ -559,6 +562,7 @@
   --color-accent: var(--accent);
   --color-command: var(--command);
   --color-summon: var(--summon);
+  --color-reference: var(--reference);
   --color-accent-fg: var(--accent-fg);
   --color-btn-1: var(--btn-1-bg);
   --color-btn-1-fg: var(--btn-1-fg);

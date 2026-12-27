@@ -1,5 +1,5 @@
 import { SideReceipt } from './side/Receipt';
-import { Fragment, createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Fragment, createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode, type RefObject } from 'react';
 import { Check, ChevronRight, Compass, FileText, Hand, Info, ListTodo, MessageCircleQuestion, ShieldAlert, ShieldX, Shrink, TriangleAlert, X } from 'lucide-react';
 import type { AgentBlock, AgentTurn, CompactionBlock, FailureAction, NoticeBlock, PermissionBlock, SlashCommand, SteerBlock, ToolCallBlock, ToolKind, TurnSettings, UserTurn } from '@acpira/shared/transcript';
 import type { SubagentSummary } from '@acpira/shared/subagents';
@@ -7,7 +7,8 @@ import { isSessionTool } from '@acpira/shared/sessionLinks';
 import { useAppearance, type Appearance } from '../appearance';
 import { getLocale, t, useLocale } from '../i18n';
 import { commandSegments } from './PromptInput';
-import { promptMarks } from './slashCommands';
+import { attachmentToClipboardEntry, writeInlineClipboard, type InlineClipboardEntry } from './inlineClipboard';
+import { allPromptMarks, draftIdentity, findInlineRefs, referencedIndices, type UnifiedMark } from './inlineRefs';
 import { absorbedNotices, hasTurnStats, revisedPlanEnd, turnOutcome } from './turnOutcome';
 import { EntranceOnce, Row, RowLabel, RowTarget, RowEntranceContext, RowLeadsContext, EntranceScopeContext, QuietEntranceContext } from '../ui/Row';
 import { Button } from '../ui/Button';
@@ -34,9 +35,10 @@ import { AgentImage } from '../markdown/AgentImage';
 import { FileMenu } from '../markdown/ImageMenu';
 import { Permission } from './Permission';
 import { QuestionRecord } from './Questions';
-import { BlobUrlContext, OpenToolFileContext, WorkflowProgressContext, parseFileLink } from '../markdown/fileLinks';
+import { BlobUrlContext, OpenBlobContext, OpenSessionContext, OpenToolFileContext, WorkflowProgressContext, parseFileLink } from '../markdown/fileLinks';
+import { Lightbox } from '../markdown/Lightbox';
 import { PlanDocument } from './PlanDocument';
-import { attachmentsPillLead, TurnAttachments } from './Attachments';
+import { attachmentsPillLead, openFor, TurnAttachments, useTextPeek } from './Attachments';
 import { clockStart, elapsedDuration, foldActivity, splitCodexBlocks, visibleSteps } from './folding';
 import { GoalRow } from './Goal';
 import { rememberFold, rememberedFold } from './foldMemory';
@@ -76,14 +78,78 @@ export function UserMessage({ turn, blobUrl, onEdit, commands, summons }: {
   const inherited = useContext(PromptMarksContext);
   const { userMessage } = useAppearance();
   const fade = useScrollFade<HTMLDivElement>();
+  const openFile = useContext(OpenToolFileContext);
+  const openBlob = useContext(OpenBlobContext);
+  const openSession = useContext(OpenSessionContext);
+  const peek = useTextPeek();
+  const [lightbox, setLightbox] = useState<{ src: string; name?: string; mimeType?: string; openInEditor?: () => void }>();
   if (turn.auto) return null;
   // The same marks the composer painted while this was being typed; a recorded command keeps its pill
-  // even after the agent stops advertising it
+  // even after the agent stops advertising it. Inline attachment references paint in prose and leave the top row.
   const shown = turn.text.trimEnd();
-  const marks = promptMarks(commands ?? inherited?.commands ?? [], summons ?? inherited?.summons ?? [], shown);
+  const attachments = turn.attachments ?? [];
+  const inlineRefs = findInlineRefs(shown, attachments);
+  const inlineIdx = referencedIndices(shown, attachments);
+  const trayAttachments = inlineIdx.size ? attachments.filter((_, i) => !inlineIdx.has(i)) : attachments;
+  const marks: UnifiedMark[] = allPromptMarks(commands ?? inherited?.commands ?? [], summons ?? inherited?.summons ?? [], inlineRefs, shown);
   if (turn.command && shown.startsWith(`/${turn.command}`) && marks[0]?.start !== 0)
-    marks.unshift({ start: 0, name: turn.command });
-  const pillLead = !!turn.attachments?.length && attachmentsPillLead(turn.attachments);
+    marks.unshift({ start: 0, name: turn.command, kind: 'command' });
+  const pillLead = trayAttachments.length > 0 && attachmentsPillLead(trayAttachments);
+  const refThumb = (mark: UnifiedMark): string | undefined => {
+    const att = mark.refIndex !== undefined ? attachments[mark.refIndex] : undefined;
+    return att?.kind === 'image' && att.blob && blobUrl ? blobUrl(att.blob) : undefined;
+  };
+  const onRefClick = (mark: UnifiedMark) => {
+    const att = mark.refIndex !== undefined ? attachments[mark.refIndex] : undefined;
+    if (!att) return;
+    if (att.kind === 'image') {
+      const src = att.blob && blobUrl ? blobUrl(att.blob) : undefined;
+      if (src) setLightbox({ src, name: att.name, mimeType: att.mimeType, openInEditor: att.blob && openBlob ? () => openBlob(att.blob!) : undefined });
+      return;
+    }
+    if (att.kind === 'quote') {
+      peek.open(t('mention.quoteLabel'), att.text, att.comment);
+      return;
+    }
+    openFor(att, { blobUrl, openFile, openSession, peek })?.();
+  };
+  const onCopyMessage = (e: ClipboardEvent<HTMLDivElement>) => {
+    if (!inlineRefs.length) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const rawRange = sel.getRangeAt(0);
+    if (!e.currentTarget.contains(rawRange.commonAncestorContainer)) return;
+    const range = rawRange.cloneRange();
+    const closestBtn = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest('[data-inline-ref-index]');
+    const startBtn = closestBtn(range.startContainer);
+    const endBtn = closestBtn(range.endContainer);
+    if (startBtn && e.currentTarget.contains(startBtn)) range.setStartBefore(startBtn);
+    if (endBtn && e.currentTarget.contains(endBtn)) range.setEndAfter(endBtn);
+    const frag = range.cloneContents();
+    const buttons = frag.querySelectorAll<HTMLElement>('[data-inline-ref-index]');
+    if (!buttons.length) return;
+    const seen = new Set<string>();
+    const entries: InlineClipboardEntry[] = [];
+    for (const btn of buttons) {
+      const token = btn.getAttribute('data-inline-token') ?? btn.textContent ?? '';
+      const idx = Number(btn.getAttribute('data-inline-ref-index'));
+      const att = Number.isInteger(idx) ? attachments[idx] : undefined;
+      if (att) {
+        const id = draftIdentity(att);
+        if (!seen.has(id)) {
+          seen.add(id);
+          const entry = attachmentToClipboardEntry(att, blobUrl);
+          if (entry) entries.push(entry);
+        }
+      }
+      btn.replaceWith(document.createTextNode(token));
+    }
+    if (!entries.length) return;
+    const plain = frag.textContent ?? '';
+    if (!plain) return;
+    e.preventDefault();
+    writeInlineClipboard(e.clipboardData, plain, entries);
+  };
   return (
     <div className={cn('flex w-full min-w-0 flex-col', userMessage === 'bubble' && 'self-end max-w-[88%]')}>
       <Surface
@@ -120,9 +186,11 @@ export function UserMessage({ turn, blobUrl, onEdit, commands, summons }: {
           (marks.length > 0 || pillLead) && '-mx-mark-overhang px-mark-overhang',
           marks.length > 0 && '-my-0.5 py-0.5',
         )}>
-          {turn.attachments?.length ? <TurnAttachments attachments={turn.attachments} blobUrl={blobUrl} /> : null}
-          {shown && <div className="shrink-0 whitespace-pre-wrap">{marks.length ? commandSegments(shown, marks) : shown}</div>}
+          {trayAttachments.length ? <TurnAttachments attachments={trayAttachments} blobUrl={blobUrl} /> : null}
+          {shown && <div onCopy={inlineRefs.length ? onCopyMessage : undefined} className="shrink-0 whitespace-pre-wrap">{marks.length ? commandSegments(shown, marks, { onRefClick, refThumb }) : shown}</div>}
         </div>
+        {lightbox && <Lightbox {...lightbox} onClose={() => setLightbox(undefined)} />}
+        {peek.card}
       </Surface>
     </div>
   );

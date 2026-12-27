@@ -141,6 +141,7 @@ Draft contract for the engine and `plugin_guide` (`plugins/guide.rs`), pending r
 - Skin reveal (`plugins/skin.ts`) runs only for local clicks; WebKitGTK skips View Transitions (UI-process crashes).
 - `plugin_activate` returns once shown; dynamic checks run plugin code only after confirmation. Failed checks return verbatim output (static inline; dynamic queued to the offering session with stderr tail).
 - Removal keeps snapshots and data; leftovers (`store::leftovers`) under a day old survive pending cards (re-frozen once if cleaned).
+- Mention sources (`ctx.mentions.set`, `mentions.rs`): snapshot-scoped in memory; `searchMethod`/`resolveMethod` must be declared in `runtime.methods`.
 
 ## Provenance
 

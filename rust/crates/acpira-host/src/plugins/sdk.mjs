@@ -217,6 +217,10 @@ export function plugin(options = {}) {
     rows: {
       set: groups => request('rows/set', { groups }),
     },
+    // Live `@` mention sources in the composer picker
+    mentions: {
+      set: sources => request('mentions/set', { sources }),
+    },
     view: {
       set: params => request('view/set', params),
       delete: id => request('view/delete', { id }),
@@ -367,6 +371,7 @@ function context(p, info, signal) {
     schedules: p.schedules,
     ui: p.ui,
     rows: p.rows,
+    mentions: p.mentions,
     view: p.view,
     model: p.model,
     providers: p.providers,

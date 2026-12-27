@@ -520,3 +520,43 @@ pub struct PluginSessionView {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub composer: Option<PluginViewComposer>,
 }
+
+/// One item offered inside a plugin's `@` mention source (`mentions/set` or returned by `searchMethod`).
+/// When `draft` is present, picking the item inserts it immediately; otherwise the page calls `resolveMethod`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginMentionItem {
+  pub id: String,
+  pub label: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub detail: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub preview: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub icon: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub draft: Option<crate::transcript::Draft>,
+}
+
+/// One `@` mention source registered by a resident plugin (`mentions/set`), memory-only per snapshot
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginMentionSource {
+  pub plugin: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub plugin_name: Option<String>,
+  pub id: String,
+  pub label: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub description: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub icon: Option<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub aliases: Vec<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub items: Vec<PluginMentionItem>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub search_method: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub resolve_method: Option<String>,
+}

@@ -1,6 +1,8 @@
 // The plugin page's view and actions (mirror of rust/crates/acpira-shared/src/plugins.rs; the contract is
 // docs/dev/plugins.md): the user's plugins with their state, the built-in tool groups, recent changes and safe mode
 
+import type { Draft } from './transcriptCore';
+
 export type PluginLayer = 'agents' | 'tools' | 'interface' | 'automation';
 export const PLUGIN_LAYERS: readonly PluginLayer[] = ['agents', 'tools', 'interface', 'automation'];
 
@@ -297,4 +299,29 @@ export interface PluginSessionView {
   subtitle?: string;
   gate?: PluginViewGate;
   composer?: PluginViewComposer;
+}
+
+// One item offered inside a plugin's `@` mention source (`mentions/set` or returned by `searchMethod`).
+// When `draft` is present, picking the item inserts it immediately; otherwise the page calls `resolveMethod`.
+export interface PluginMentionItem {
+  id: string;
+  label: string;
+  detail?: string;
+  preview?: string;
+  icon?: string;
+  draft?: Draft;
+}
+
+// One `@` mention source registered by a resident plugin (`mentions/set`), memory-only per snapshot
+export interface PluginMentionSource {
+  plugin: string;
+  pluginName?: string;
+  id: string;
+  label: string;
+  description?: string;
+  icon?: string;
+  aliases?: string[];
+  items?: PluginMentionItem[];
+  searchMethod?: string;
+  resolveMethod?: string;
 }

@@ -271,6 +271,8 @@ pub struct Runtimes {
   live_relays: parking_lot::Mutex<BTreeMap<String, (String, acpira_shared::devices::PluginRelays)>>,
   /// Live native UI surfaces (`rows/set`, `view/set`, `view/delete`), memory-only per snapshot
   surfaces: Arc<crate::plugins::surfaces::PluginSurfaces>,
+  /// Live `@` mention sources (`mentions/set`), memory-only per snapshot
+  mentions: Arc<crate::plugins::mentions::PluginMentions>,
   /// The pages that hear what a process sends them (`ui/post`, `ui/composer`, `rows/set`, `ui/open`): every bridge of this engine
   pages: parking_lot::RwLock<Vec<(u64, PageFn)>>,
   kvs: parking_lot::Mutex<HashMap<String, Arc<Kv>>>,
@@ -318,6 +320,7 @@ impl Runtimes {
       relay_host: Default::default(),
       live_relays: Default::default(),
       surfaces: Default::default(),
+      mentions: Default::default(),
       providers_write: Default::default(),
       pages: Default::default(),
       kvs: Default::default(),
@@ -574,13 +577,49 @@ impl Runtimes {
     Ok(self.surfaces.delete_view(plugin, view_id))
   }
 
-  /// Drop workspace rows and virtual views published by `plugin` (unless replaced by `unless_from` hash)
+  /// All active `@` mention sources across loaded plugins, in plugin load order
+  pub fn plugin_mentions(&self) -> Vec<acpira_shared::plugins::PluginMentionSource> {
+    let order = self.order.read().clone();
+    self.mentions.all_sources(&order)
+  }
+
+  /// Broadcast the current `@` mention sources snapshot to all attached pages
+  pub(crate) fn push_mentions(&self) {
+    let sources = self.plugin_mentions();
+    self.to_pages(acpira_shared::protocol::HostMsg::PluginMentions { sources });
+  }
+
+  /// Replace the `@` mention sources `plugin`'s process of version `hash` publishes (`mentions/set`)
+  pub fn set_live_mentions(&self, plugin: &str, hash: &str, raw: &[Value]) -> Result<usize, String> {
+    if self.draining() {
+      return Err("the engine is draining".into());
+    }
+    let (plugin_name, methods) = {
+      let wanted = self.wanted.lock();
+      let Some(want) = wanted.iter().find(|w| w.id == plugin) else {
+        return Err(format!("plugin {plugin} is not in effect"));
+      };
+      if want.hash != hash {
+        return Err(format!("plugin {plugin}: this version is being replaced"));
+      }
+      (want.name.clone(), want.def.methods.clone())
+    };
+    let sources = crate::plugins::mentions::parse_mention_sources(plugin, &plugin_name, raw, &methods)?;
+    let count = self.mentions.set_sources(plugin, hash, sources);
+    self.push_mentions();
+    Ok(count)
+  }
+
+  /// Drop workspace rows, mention sources and virtual views published by `plugin` (unless replaced by `unless_from` hash)
   pub(crate) fn drop_live_surfaces(&self, plugin: &str, unless_from: Option<&str>) {
     if self.draining() {
       return;
     }
     if self.surfaces.drop_plugin(plugin, unless_from) {
       self.push_rows();
+    }
+    if self.mentions.drop_plugin(plugin, unless_from) {
+      self.push_mentions();
     }
   }
 
@@ -922,6 +961,9 @@ impl Runtimes {
     *self.order.write() = ids;
     if !self.plugin_rows().is_empty() {
       self.push_rows();
+    }
+    if !self.plugin_mentions().is_empty() {
+      self.push_mentions();
     }
   }
 

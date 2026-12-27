@@ -53,7 +53,7 @@ import { receivePluginBackdrop, receivePluginTheme, setPluginsView, useSkin } fr
 import { SkinBackdrop } from './plugins/SkinBackdrop';
 import { safeT, SectionBoundary } from './ui/SectionBoundary';
 import { deliverPluginCalled, deliverPluginPost, setPluginSlots } from './pluginSlots';
-import { setPluginRows } from './plugins/pluginSurfaces';
+import { setPluginMentions, setPluginRows } from './plugins/pluginSurfaces';
 import type { SettingsPage } from './settings/Nav';
 import type { SharedState } from './settings/SharedPage';
 import type { StorageState } from './settings/StoragePage';
@@ -592,6 +592,7 @@ export function App() {
         // Plugins' interface pieces and their frames' traffic (pluginSlots.ts); the tool panel closes tabs of pieces gone
         case 'pluginUi': setPluginSlots(m.slots); panel.syncPlugins(); break;
         case 'pluginRows': setPluginRows(m.groups); break;
+        case 'pluginMentions': setPluginMentions(m.sources); break;
         case 'pluginCalled': deliverPluginCalled(m); break;
         case 'pluginPost': deliverPluginPost(m); break;
         case 'pluginComposer': writeMainComposer(m.text, m.replace, m.session, m.attachments); break;

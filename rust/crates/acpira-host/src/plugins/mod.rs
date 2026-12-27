@@ -9,6 +9,7 @@ pub mod guide;
 pub mod host;
 pub mod manifest;
 pub mod mcp;
+pub mod mentions;
 pub mod run;
 pub mod runtime;
 pub mod schedule;

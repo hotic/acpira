@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { PluginRowGroup } from '@acpira/shared/plugins';
+import type { PluginMentionSource, PluginRowGroup } from '@acpira/shared/plugins';
 import { reuse } from '@acpira/shared/reuse';
 
 // External store for plugin-pushed workspace row groups (`HostMsg::PluginRows`).
@@ -26,6 +26,30 @@ const subscribe = (l: () => void) => {
 
 export function usePluginRows(): PluginRowGroup[] {
   return useSyncExternalStore(subscribe, getPluginRows, getPluginRows);
+}
+
+// External store for plugin-pushed `@` mention sources (`HostMsg::PluginMentions`).
+let mentionSources: PluginMentionSource[] = [];
+const mentionListeners = new Set<() => void>();
+
+export function setPluginMentions(next: PluginMentionSource[]) {
+  const reused = reuse(mentionSources, next);
+  if (reused === mentionSources) return;
+  mentionSources = reused;
+  for (const l of mentionListeners) l();
+}
+
+export function getPluginMentions(): PluginMentionSource[] {
+  return mentionSources;
+}
+
+const subscribeMentions = (l: () => void) => {
+  mentionListeners.add(l);
+  return () => { mentionListeners.delete(l); };
+};
+
+export function usePluginMentions(): PluginMentionSource[] {
+  return useSyncExternalStore(subscribeMentions, getPluginMentions, getPluginMentions);
 }
 
 // Match the engine's `normalize_folder` key so trailing separators never split a project group

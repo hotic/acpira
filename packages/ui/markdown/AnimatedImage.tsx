@@ -10,12 +10,13 @@ const webkit = typeof CSS !== 'undefined' && CSS.supports('-webkit-nbsp-mode', '
 // decoder. The <img> keeps the layout: it swaps to an empty SVG of the GIF's size once the video plays, and the video
 // covers it, so the parent must be the positioning box around exactly the image (`relative`, no padding).
 // Anything else, or any failure on the way, renders the plain <img>.
-export function AnimatedImage({ src, mimeType, alt, className, fit = 'contain' }: {
+export function AnimatedImage({ src, mimeType, alt, className, fit = 'contain', draggable }: {
   src: string;
   mimeType?: string;
   alt: string;
   className?: string;
   fit?: 'contain' | 'cover';
+  draggable?: boolean;
 }) {
   const gif = mimeType === 'image/gif';
   const quiet = useContext(QuietEntranceContext);
@@ -99,7 +100,7 @@ export function AnimatedImage({ src, mimeType, alt, className, fit = 'contain' }
   return (
     <>
       {/* A screenshot shows the GIF itself in place of the empty stand-in and leaves the player out (shareCapture.ts) */}
-      <img ref={image} src={placeholder ?? src} decoding={decoding} data-share-src={placeholder ? src : undefined} alt={alt} className={className} />
+      <img ref={image} src={placeholder ?? src} decoding={decoding} draggable={draggable} data-share-src={placeholder ? src : undefined} alt={alt} className={className} />
       {clip && (
         <video
           ref={video}

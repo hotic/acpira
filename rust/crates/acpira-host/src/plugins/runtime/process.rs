@@ -207,6 +207,9 @@ impl Runtimes {
     if self.surfaces.retain_plugins(&|p| wanted.iter().any(|w| w.id == p)) {
       self.push_rows();
     }
+    if self.mentions.retain_plugins(&|p| wanted.iter().any(|w| w.id == p)) {
+      self.push_mentions();
+    }
     let dropped = {
       let mut live = self.live_providers.write();
       let before = live.len();

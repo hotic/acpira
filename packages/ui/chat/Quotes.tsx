@@ -1,5 +1,5 @@
 import { createContext, useContext, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
-import { Check, MessageSquareText, Pencil, Trash2 } from 'lucide-react';
+import { ArrowDownToLine, Check, MessageSquareText, Pencil, Trash2 } from 'lucide-react';
 import type { Draft } from '@acpira/shared/transcript';
 import { t } from '../i18n';
 import { cn } from '../ui/cn';
@@ -21,10 +21,11 @@ export interface QuoteItem {
 
 // Quotes picked in the transcript collapse into one "N annotations" chip (as Codex shows them); hovering lists each quote with its remark.
 // With handlers the list is editable (composer), without it is a read-only receipt (a sent turn)
-export function QuoteChip({ quotes, onEdit, onRemove }: {
+export function QuoteChip({ quotes, onEdit, onRemove, onInsertInline }: {
   quotes: QuoteItem[];
   onEdit?: (index: number, comment: string) => void;
   onRemove?: (index: number) => void;
+  onInsertInline?: (index: number) => void;
 }) {
   const [open, setOpen] = useState(false);
   // An edit in progress keeps the card open even when the pointer wanders off it
@@ -45,6 +46,7 @@ export function QuoteChip({ quotes, onEdit, onRemove }: {
         <ol className="scroll-none flex max-h-pop flex-col gap-3 overflow-y-auto py-1">
           {quotes.map((q, i) => (
             <QuoteEntry key={i} index={i} quote={q} editing={editing === i}
+              onInsertInline={onInsertInline && (() => { onInsertInline(i); if (quotes.length === 1) setOpen(false); })}
               onStartEdit={onEdit && (() => setEditing(i))}
               onSave={onEdit && (comment => { onEdit(i, comment); setEditing(undefined); })}
               onCancel={() => setEditing(undefined)}
@@ -56,10 +58,11 @@ export function QuoteChip({ quotes, onEdit, onRemove }: {
   );
 }
 
-function QuoteEntry({ index, quote, editing, onStartEdit, onSave, onCancel, onRemove }: {
+function QuoteEntry({ index, quote, editing, onInsertInline, onStartEdit, onSave, onCancel, onRemove }: {
   index: number;
   quote: QuoteItem;
   editing: boolean;
+  onInsertInline?: () => void;
   onStartEdit?: () => void;
   onSave?: (comment: string) => void;
   onCancel: () => void;
@@ -79,8 +82,9 @@ function QuoteEntry({ index, quote, editing, onStartEdit, onSave, onCancel, onRe
               <p className="text-2 whitespace-pre-wrap break-words text-fg-1">{quote.comment}</p>
             </>}
       </div>
-      {(onStartEdit || onRemove) && !editing && (
+      {(onInsertInline || onStartEdit || onRemove) && !editing && (
         <div className="flex shrink-0 items-start gap-0.5 opacity-0 transition-opacity group-hover/quote:opacity-100 group-focus-within/quote:opacity-100">
+          {onInsertInline && <IconButton size="sm" title={t('mention.insertInline')} aria-label={t('mention.insertInline')} onClick={onInsertInline}><ArrowDownToLine /></IconButton>}
           {onStartEdit && <IconButton size="sm" title={t('quote.edit')} aria-label={t('quote.edit')} onClick={onStartEdit}><Pencil /></IconButton>}
           {onRemove && <IconButton size="sm" title={t('quote.remove')} aria-label={t('quote.remove')} onClick={onRemove}><Trash2 /></IconButton>}
         </div>
