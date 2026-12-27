@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { FileText, Layers, Link2, Plus, Trash2, X } from 'lucide-react';
+import { FileText, Layers, Link, Plus, Trash2, X } from 'lucide-react';
 import type { AgentId, AgentInfo } from '@acpira/shared/transcript';
 import type { Choice, PlanItem, PrivateSkill, Reach, ReachState, SharedAction, SharedMcp, SharedPrompt, SharedScope, SharedSkill, SharedView } from '@acpira/shared/sharedConfig';
 import type { MsgKey } from '@acpira/shared/i18n/core';
@@ -132,7 +132,7 @@ function UserCard({ ctx }: { ctx: Ctx }) {
       ? t('settings.shared.user.pending', { n: todo || view.plan.length })
       : view.userLinked ? (view.auto ? t('settings.shared.user.auto') : t('settings.shared.user.done')) : t('settings.shared.user.none');
   const action = !view.overwrite && (view.plan.length > 0
-    ? <SectionAction icon={<Link2 />} disabled={busy} onClick={() => setLinking(true)}>{t('settings.shared.linkN', { n: todo || view.plan.length })}</SectionAction>
+    ? <SectionAction icon={<Link />} disabled={busy} onClick={() => setLinking(true)}>{t('settings.shared.linkN', { n: todo || view.plan.length })}</SectionAction>
     : view.userLinked && <SectionAction icon={<X />} disabled={busy} onClick={() => act({ kind: 'unlink' })}>{t('settings.shared.unlink')}</SectionAction>);
   const turn = (on: boolean) => {
     if (!on) {
@@ -261,7 +261,7 @@ function LinkDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
   };
 
   return (
-    <SettingsDialog wide icon={<Link2 />} title={t('settings.shared.linkN', { n: count })} onClose={onClose}
+    <SettingsDialog wide icon={<Link />} title={t('settings.shared.linkN', { n: count })} onClose={onClose}
       footer={<>
         <FooterNote>{t('settings.shared.plan.backup')}</FooterNote>
         <Button onClick={onClose}>{t('settings.shared.cancel')}</Button>

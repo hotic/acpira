@@ -127,7 +127,6 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case lifeBuoy
   case lightbulb
   case link
-  case link2
   case list
   case listChecks
   case listEnd
@@ -168,6 +167,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case paperclip
   case pause
   case pencil
+  case pictureInPicture2
   case pin
   case pinOff
   case play
@@ -363,7 +363,6 @@ extension LucideIcon {
     case .lifeBuoy: [.circle(cx: 12, cy: 12, r: 10), .path("m4.93 4.93 4.24 4.24"), .path("m14.83 9.17 4.24-4.24"), .path("m14.83 14.83 4.24 4.24"), .path("m9.17 14.83-4.24 4.24"), .circle(cx: 12, cy: 12, r: 4)]
     case .lightbulb: [.path("M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"), .path("M9 18h6"), .path("M10 22h4")]
     case .link: [.path("M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"), .path("M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71")]
-    case .link2: [.path("M9 17H7A5 5 0 0 1 7 7h2"), .path("M15 7h2a5 5 0 1 1 0 10h-2"), .line(x1: 8, y1: 12, x2: 16, y2: 12)]
     case .list: [.path("M3 5h.01"), .path("M3 12h.01"), .path("M3 19h.01"), .path("M8 5h13"), .path("M8 12h13"), .path("M8 19h13")]
     case .listChecks: [.path("M13 5h8"), .path("M13 12h8"), .path("M13 19h8"), .path("m3 17 2 2 4-4"), .path("m3 7 2 2 4-4")]
     case .listEnd: [.path("M16 5H3"), .path("M16 12H3"), .path("M9 19H3"), .path("m16 16-3 3 3 3"), .path("M21 5v12a2 2 0 0 1-2 2h-6")]
@@ -404,6 +403,7 @@ extension LucideIcon {
     case .paperclip: [.path("m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551")]
     case .pause: [.rect(x: 14, y: 3, width: 5, height: 18, rx: 1), .rect(x: 5, y: 3, width: 5, height: 18, rx: 1)]
     case .pencil: [.path("M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"), .path("m15 5 4 4")]
+    case .pictureInPicture2: [.path("M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"), .rect(x: 12, y: 13, width: 10, height: 7, rx: 2)]
     case .pin: [.path("M12 17v5"), .path("M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z")]
     case .pinOff: [.path("M12 17v5"), .path("M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"), .path("m2 2 20 20"), .path("M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11")]
     case .play: [.path("M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z")]

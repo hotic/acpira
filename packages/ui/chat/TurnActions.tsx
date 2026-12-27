@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
-import { ChartNoAxesColumn, Check, ChevronRight, Copy, CornerDownRight, GitBranch, ImageIcon, Link2 } from 'lucide-react';
+import { ChartNoAxesColumn, Check, ChevronRight, Copy, CornerDownRight, GitBranch, ImageIcon, Link } from 'lucide-react';
 import type { AgentTurn, TurnSettings } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
@@ -63,7 +63,7 @@ export const TurnActions = memo(function TurnActions({ turn, turnIndex, settings
       {canCopyLink && (
         <>
           <IconButton size="sm" data-part="turn-link" title={linkLabel} aria-label={linkLabel} onClick={linkState.copy}>
-            {linkState.state === 'copied' ? <Check strokeWidth={1.5} /> : <Link2 strokeWidth={1.5} />}
+            {linkState.state === 'copied' ? <Check strokeWidth={1.5} /> : <Link strokeWidth={1.5} />}
           </IconButton>
           <span className="sr-only" role="status">{linkState.state === 'idle' ? '' : linkLabel}</span>
         </>

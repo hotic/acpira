@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link2, Plus, Server, Unplug, X } from 'lucide-react';
+import { Link, Plus, Server, Unplug, X } from 'lucide-react';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { launchable } from '@acpira/shared/agentOrder';
 import type { SettingsView } from '@acpira/shared/settings';
@@ -188,7 +188,7 @@ function HostDialog({ view, env, projects, agents, settings, on, fresh, onClose 
       <DialogBody className={cn(enter && 'fade-in')}>
         {/* The head's second line is always there (a blank one without facts), so facts arriving never move the card */}
         <Section title={<span className="flex items-center gap-2"><StateDot state={state} /><StableText current={state} items={STATES.map(s => ({ key: s, text: t(STATE_NAME[s]) }))} /></span>} desc={facts || '\u00a0'}
-          action={<SectionAction icon={action === 'connect' ? <Link2 /> : action === 'disconnect' ? <Unplug /> : <X />}
+          action={<SectionAction icon={action === 'connect' ? <Link /> : action === 'disconnect' ? <Unplug /> : <X />}
             onClick={action === 'connect' ? () => reconnect(view) : () => connectionOp({ op: 'disconnect', alias })}>{t(ACTION[action])}</SectionAction>}>
           {/* Folds open as an attempt starts and away once it is over; at rest it shows the steps settled (all done after
               a success), which is what folds away */}
