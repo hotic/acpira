@@ -1,7 +1,7 @@
 import { Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { describe, expect, it } from 'vitest';
 import type { SessionSummary } from '@acpira/shared/transcript';
-import { BRANCH_CAP, cutBranches, flattenForkGroups, groupForkBranches, hasAnyBranchLink, hasLiveBranchRoot, stripForkPrefix } from './forkBranches';
+import { BRANCH_CAP, canFloatBranch, cutBranches, flattenForkGroups, groupForkBranches, hasAnyBranchLink, hasLiveBranchRoot, stripForkPrefix } from './forkBranches';
 import { renderFlatForkGroups, renderForkGroup, renderGroupedCut, type GroupedCutOptions } from './ForkBranchTree';
 import { needsAttention, orderedSessions } from './sessionNav';
 
@@ -31,6 +31,18 @@ const makeCutOpts = (list: SessionSummary[], overrides: Partial<GroupedCutOption
 });
 
 describe('forkBranches', () => {
+  it('floats branches only within the same capable engine, including local-run SSH forks', () => {
+    const host = { cwd: 'ssh://example-host/repo', remoteRun: true, remoteSideChat: true };
+    const parent = item('root', host);
+    const child = item('child', { ...host, branchOf: parent.id });
+    expect(canFloatBranch(child, parent)).toBe(true);
+    expect(canFloatBranch(child, { ...parent, remoteSideChat: undefined })).toBe(false);
+    expect(canFloatBranch(child, { ...parent, cwd: 'ssh://second/repo' })).toBe(false);
+    const local = { ...child, remoteRun: undefined, remoteSideChat: undefined };
+    expect(canFloatBranch(local, parent)).toBe(false);
+    expect(canFloatBranch(local, item('root', { cwd: host.cwd }))).toBe(true);
+  });
+
   it('keeps legacy / sibling sessions without branchOf completely flat', () => {
     const list = [item('a'), item('b'), item('c')];
     const groups = groupForkBranches(list);

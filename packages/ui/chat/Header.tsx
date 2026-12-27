@@ -86,7 +86,7 @@ export interface HeaderProps {
   onFloatSession?: (id: string) => void;
   floatingSideIds?: ReadonlySet<string>;
   // Folder-aware agent resolver handed to the history popover's SessionList so SSH fork menus match Header
-  forkAgentsFor?: (cwd: string) => AgentInfo[];
+  forkAgentsFor?: (cwd: string, hostSide?: boolean) => AgentInfo[];
 }
 
 // Header: a plain text title on the left (sharing the conversation flow's left edge), account / session history / new session icons on the right
@@ -279,7 +279,14 @@ export const Header = memo(function Header({ title, sessions, activeSession, act
           <Popover.Portal><Popover.Positioner side="bottom" align="end" width="xl"><Popover.Popup initialFocus={interaction => interaction === 'keyboard'}>
             <SessionList sessions={sessions} agents={agents} forkAgentsFor={forkAgentsFor} activeId={activeSessionId} workspace={workspace} scope={sessionScope}
               onSelect={id => { on.selectSession(id); setHistoryOpen(false); }}
-              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onFork={on.forkSession ? (id, a, b) => { if (b && onForkSideChat) onForkSideChat(a ?? sessions.find(s => s.id === id)?.agent ?? agent.id, id); else on.forkSession!(id, undefined, a, b); setHistoryOpen(false); } : undefined} onDetachBranch={on.detachBranch ? id => on.detachBranch!(id) : undefined} onFloatSideChat={onFloatSession ? id => { onFloatSession(id); setHistoryOpen(false); } : undefined} floatingSideIds={floatingSideIds} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession} onTakeOverLocal={on.takeOverLocal}
+              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread}
+              onFork={on.forkSession ? (id, target, branch) => {
+                const row = sessions.find(s => s.id === id);
+                if (branch && onForkSideChat && (!row?.remoteRun || row.remoteSideChat)) onForkSideChat(target ?? row?.agent ?? agent.id, id);
+                else on.forkSession!(id, undefined, target, branch);
+                setHistoryOpen(false);
+              } : undefined}
+              onDetachBranch={on.detachBranch ? id => on.detachBranch!(id) : undefined} onFloatSideChat={onFloatSession ? id => { onFloatSession(id); setHistoryOpen(false); } : undefined} floatingSideIds={floatingSideIds} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession} onTakeOverLocal={on.takeOverLocal}
               activeAgent={agent.id} nativeSessions={nativeSessions} onListNative={on.listNativeSessions} onImportNative={on.importNativeSession}
               onSearch={on.searchSessions}
               categories={categories} onFile={on.setSessionCategory} onCategoryOp={on.categoryOp} onMarkAllRead={on.markAllRead}
@@ -307,7 +314,9 @@ export const Header = memo(function Header({ title, sessions, activeSession, act
               if (b && onForkSideChat) onForkSideChat(a ?? activeSummary?.agent ?? agent.id);
               else on.forkSession?.(activeSessionId, undefined, a, b);
             } : undefined}
-            forkTargets={canFork && on.forkSession ? () => forkTargets(agents, activeSummary?.agent ?? agent.id) : undefined}
+            forkTargets={canFork && on.forkSession ? branch => forkTargets(
+              branch && remoteAuth && onForkSideChat && forkAgentsFor && cwd ? forkAgentsFor(cwd, true) : agents, activeSummary?.agent ?? agent.id,
+            ) : undefined}
             inBranch={activeInBranch ?? hasLiveBranchRoot(activeSummary, sessions, folder => projectOfMeta(categories?.projectMeta, folder))}
             onDetachBranch={on.detachBranch ? () => on.detachBranch!(activeSessionId) : undefined}
             onArchive={on.archiveSession ? archived => on.archiveSession!(activeSessionId, archived) : undefined}

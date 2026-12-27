@@ -72,6 +72,9 @@ pub struct SessionSummary {
   /// True when the session lives on a connected SSH host's engine rather than this engine (`host_summaries`); never stored
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub remote_run: Option<bool>,
+  /// Negotiated for the live SSH link only, including rows outside the current session.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub remote_side_chat: Option<bool>,
 }
 
 /// A turn in flight as a surface outside the transcript shows it (a phone's lock screen or status bar): how long it
@@ -380,6 +383,8 @@ pub struct QueuedPrompt {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteAuth {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub side_chat: Option<bool>,
   pub agent: AgentInfo,
   /// The host's CLI availability for new sessions in this folder; absent on older peers.
   #[serde(default, skip_serializing_if = "Option::is_none")]

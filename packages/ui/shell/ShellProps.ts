@@ -38,6 +38,7 @@ export interface ShellProps {
   installingAgent?: string;
   // The session runs in an SSH host's engine (SessionView.remoteAuth): no local terminal can unlock that host's keychain
   remoteAuth?: boolean;
+  remoteSideChat?: boolean;
   // That host's CLI availability, kept separate from this machine's settings and install state.
   hostAgents?: AgentInfo[];
   // Option families hidden from the composer menus (acpira.hiddenOptions)

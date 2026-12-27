@@ -21,6 +21,10 @@ impl SessionManager {
       Some("hostMessage") => {
         let view_id = env.get("viewId").and_then(Value::as_str).unwrap_or("").to_owned();
         let msg = env.get("message").cloned().unwrap_or(Value::Null);
+        if msg["type"] == "sideChat" {
+          self.on_host_side(run, &view_id, &msg);
+          return;
+        }
         let key = match msg.get("type").and_then(Value::as_str) {
           Some("init") if view_id.starts_with("lookup-") => Some(view_id.clone()),
           Some("sessionHits" | "sessionMatches") => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("search-{seq}")),
@@ -173,18 +177,11 @@ impl SessionManager {
     if !changed {
       return;
     }
-    let messages: Vec<(String, HostMsg)> = {
-      let mut shown = run.shown.lock();
-      shown.iter_mut().filter_map(|(id, s)| {
-        let prev = s.parts.as_ref()?;
-        let mut head: Value = serde_json::from_str(prev.0.head.get()).ok()?;
-        head["remoteAuth"] = remote_auth(&run.auth.lock(), head.get("agent")?.as_str()?);
-        let head = serde_json::value::to_raw_value(&head).ok()?;
-        let last = prev.0.last.as_ref().map(|l| LastTurnParts { head: l.head.clone(), blocks: l.blocks.clone() });
-        let turns = prev.0.turns.clone();
-        s.publish(id, &head, self.next_mirror_rev(), turns, last).map(|msg| (id.clone(), msg))
-      }).collect()
-    };
+    self.refresh_side_auth(run);
+    let messages: Vec<_> = run.shown.lock().iter_mut().filter_map(|(id, s)| {
+      s.host_rev?;
+      s.refresh(run, self.next_mirror_rev()).map(|msg| (id.clone(), msg))
+    }).collect();
     for (id, msg) in messages {
       for v in self.viewers_on(&id, None) {
         v.emit(msg.clone());
@@ -449,46 +446,11 @@ impl SessionManager {
       }
     }
     let Some(id) = run.shown.lock().iter().find(|(_, s)| s.view_id == view_id).map(|(id, _)| id.clone()) else { return };
-    // The blobs this step shows (a whole view's, or a patch's changed tail): they live in the host's store
-    let mut refs = vec![];
-    if let Some(step) = whole.or(patch) {
-      blob_refs(step, &id, &mut refs);
-    }
-    // Those not on this machine: the view goes out without them now, and each comes back with its file
-    refs.sort_unstable();
-    refs.dedup();
-    let store = &self.deps.store;
-    refs.retain(|name| store.blob_path(&id, name).is_some_and(|p| !p.exists()));
+    let refs = self.missing_host_blobs(&id, whole.or(patch));
     let built = {
       let mut shown = run.shown.lock();
-      let Some(s) = shown.get_mut(&id) else { return };
-      s.absent.extend(refs.iter().cloned());
-      let step = match (whole, patch) {
-        (Some(w), _) => split_view(w),
-        (None, Some(p)) if p.get("id").and_then(Value::as_str) == Some(id.as_str()) => {
-          let fits = s.host_rev.is_some() && p.get("base").and_then(Value::as_i64) == s.host_rev;
-          match (fits, s.parts.as_ref()) {
-            (true, Some(prev)) => apply_patch(prev, p).and_then(|(turns, last)| Some((p.get("view")?.clone(), turns, last))),
-            _ => None,
-          }
-        }
-        _ => return,
-      };
-      match step {
-        None => None,
-        Some((mut head, turns, last)) => {
-          s.host_rev = head.get("rev").and_then(Value::as_i64);
-          if let Some(cwd) = head.get("cwd").and_then(Value::as_str) {
-            head["cwd"] = json!(local_folder(&run.alias, cwd));
-          }
-          if let Some(agent) = head.get("agent").and_then(Value::as_str) {
-            head["remoteAuth"] = remote_auth(&run.auth.lock(), agent);
-          }
-          let rev = self.next_mirror_rev();
-          let head = serde_json::value::to_raw_value(&head).ok();
-          head.and_then(|h| s.publish(&id, &h, rev, turns, last))
-        }
-      }
+      let Some(s) = shown.get_mut(&id).filter(|s| s.view_id == view_id) else { return };
+      s.receive(run, &id, whole, patch, &refs, self.next_mirror_rev())
     };
     match built {
       Some(msg) => {
@@ -503,6 +465,63 @@ impl SessionManager {
         run.send_to_view(view_id, json!({ "type": "resync" }));
       }
     }
+  }
+
+  pub(super) fn missing_host_blobs(&self, id: &str, step: Option<&Value>) -> Vec<String> {
+    let mut refs = vec![];
+    if let Some(step) = step {
+      blob_refs(step, id, &mut refs);
+    }
+    refs.sort_unstable();
+    refs.dedup();
+    refs.retain(|name| self.deps.store.blob_path(id, name).is_some_and(|p| !p.exists()));
+    refs
+  }
+}
+
+impl Shown {
+  /// Full sessions and branch windows have different patch bases, but the same host metadata and blob rules.
+  pub(super) fn receive(
+    &mut self, run: &HostRun, id: &str, whole: Option<&Value>, patch: Option<&Value>, refs: &[String], rev: i64,
+  ) -> Option<HostMsg> {
+    let (mut head, turns, last) = if let Some(w) = whole {
+      split_view(w)?
+    } else {
+      let p = patch?;
+      if p["id"] != id || p["base"].as_i64()? != self.host_rev? { return None; }
+      let prev = self.parts.as_ref()?;
+      let (turns, last) = apply_patch(prev, p)?;
+      let mut head = p.get("view")?.clone();
+      // A window patch only carries its coordinates. A local re-diff can turn it back into
+      // a snapshot, which must still have the lead prompt and round count of the initial window.
+      if let Some(at) = head.get("earlier") {
+        let old: Value = serde_json::from_str(prev.0.head.get()).ok()?;
+        let earlier = old.get("earlier")?;
+        if at["turns"] != earlier["turns"] || at["blocks"] != earlier["blocks"] { return None; }
+        head["earlier"] = earlier.clone();
+      }
+      (head, turns, last)
+    };
+    if head["id"] != id { return None; }
+    self.host_rev = head.get("rev").and_then(Value::as_i64);
+    if let Some(cwd) = head.get("cwd").and_then(Value::as_str) {
+      head["cwd"] = json!(local_folder(&run.alias, cwd));
+    }
+    if let Some(agent) = head.get("agent").and_then(Value::as_str) {
+      head["remoteAuth"] = run.remote_auth(agent);
+    }
+    self.absent.extend(refs.iter().cloned());
+    let head = serde_json::value::to_raw_value(&head).ok()?;
+    self.publish(id, &head, rev, turns, last)
+  }
+
+  pub(super) fn refresh(&mut self, run: &HostRun, rev: i64) -> Option<HostMsg> {
+    let prev = self.parts.clone()?;
+    let mut head: Value = serde_json::from_str(prev.0.head.get()).ok()?;
+    head["remoteAuth"] = run.remote_auth(head.get("agent")?.as_str()?);
+    let head = serde_json::value::to_raw_value(&head).ok()?;
+    let last = prev.0.last.as_ref().map(|l| LastTurnParts { head: l.head.clone(), blocks: l.blocks.clone() });
+    self.publish(&prev.0.id, &head, rev, prev.0.turns.clone(), last)
   }
 }
 
@@ -598,11 +617,33 @@ pub(super) fn apply_patch(prev: &ViewParts, patch: &Value) -> Option<(Vec<Box<Ra
     let pl = prev.0.last.as_ref()?;
     let head = raw(sent.first()?)?;
     let mut blocks = pl.blocks.get(..kb as usize)?.to_vec();
-    for b in patch.get("blocks")?.as_array()? {
-      blocks.push(raw(b)?);
+    // SideChat always streams text suffixes, independently of the main view's ready flags.
+    if patch.get("textAppend").or(patch.get("textStreaming")).or(patch.get("textEndedAt")).is_some() {
+      let slot = blocks.last_mut()?;
+      let mut text: Value = serde_json::from_str(slot.get()).ok()?;
+      if text["type"] != "text" { return None; }
+      if let Some(suffix) = patch.get("textAppend") {
+        let Value::String(markdown) = text.get_mut("markdown")? else { return None };
+        markdown.push_str(suffix.as_str()?);
+      }
+      if let Some(streaming) = patch.get("textStreaming") {
+        match streaming {
+          Value::Bool(false) => { text.as_object_mut()?.remove("streaming"); }
+          Value::Bool(true) => text["streaming"] = json!(true),
+          v if v == "sealed" => text["streaming"] = json!(false),
+          _ => return None,
+        }
+      }
+      if let Some(end) = patch.get("textEndedAt") { text["endedAt"] = json!(end.as_i64()?); }
+      *slot = raw(&text)?;
+    }
+    if let Some(extra) = patch.get("blocks") {
+      for b in extra.as_array()? { blocks.push(raw(b)?); }
     }
     turns.push(crate::bus::splice(&head, "blocks", &blocks)?);
-    return Some((turns, Some(LastTurnParts { head, blocks })));
+    if sent.len() == 1 { return Some((turns, Some(LastTurnParts { head, blocks }))); }
+    for t in sent.iter().skip(1) { turns.push(raw(t)?); }
+    return Some((turns, sent.last().and_then(split_last)));
   }
   for t in &sent {
     turns.push(raw(t)?);
@@ -616,28 +657,34 @@ pub(super) fn apply_patch(prev: &ViewParts, patch: &Value) -> Option<(Vec<Box<Ra
   Some((turns, last))
 }
 
-/// Select public metadata for the session's agent. No local account may appear in a host session's menu.
-fn remote_auth(auth: &Value, agent: &str) -> Value {
-  let info = auth.get("agents").and_then(Value::as_array).and_then(|a| a.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(agent)))
-    .cloned().unwrap_or_else(|| json!({ "id": agent, "name": agent }));
-  let accounts: Vec<Value> = auth.get("accounts").and_then(Value::as_array).into_iter().flatten()
-    .filter(|a| a.get("agent").and_then(Value::as_str) == Some(agent)).cloned().collect();
-  let action = auth.get("actions").and_then(Value::as_array).into_iter().flatten()
-    .find(|a| a.get("agent").and_then(Value::as_str) == Some(agent));
-  let install = auth.get("installs").and_then(Value::as_array).into_iter().flatten()
-    .find(|a| a.get("agent").and_then(Value::as_str) == Some(agent));
-  let mut out = json!({ "agent": info, "accounts": accounts });
-  // The start picker needs this host's CLI availability, not the viewing machine's installation state.
-  if let Some(agents) = auth.get("agents").filter(|a| a.is_array()) {
-    out["agents"] = agents.clone();
+impl HostRun {
+  /// Select public metadata for the session's agent. No local account may appear in a host session's menu.
+  pub(super) fn remote_auth(&self, agent: &str) -> Value {
+    let auth = self.auth.lock();
+    let info = auth.get("agents").and_then(Value::as_array).and_then(|a| a.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(agent)))
+      .cloned().unwrap_or_else(|| json!({ "id": agent, "name": agent }));
+    let accounts: Vec<Value> = auth.get("accounts").and_then(Value::as_array).into_iter().flatten()
+      .filter(|a| a.get("agent").and_then(Value::as_str) == Some(agent)).cloned().collect();
+    let action = auth.get("actions").and_then(Value::as_array).into_iter().flatten()
+      .find(|a| a.get("agent").and_then(Value::as_str) == Some(agent));
+    let install = auth.get("installs").and_then(Value::as_array).into_iter().flatten()
+      .find(|a| a.get("agent").and_then(Value::as_str) == Some(agent));
+    let mut out = json!({ "agent": info, "accounts": accounts });
+    if self.supports_side_chat() {
+      out["sideChat"] = json!(true);
+    }
+    // The start picker needs this host's CLI availability, not the viewing machine's installation state.
+    if let Some(agents) = auth.get("agents").filter(|a| a.is_array()) {
+      out["agents"] = agents.clone();
+    }
+    if let Some(action) = action {
+      out["action"] = action.clone();
+    }
+    if let Some(install) = install {
+      out["install"] = install.clone();
+    }
+    out
   }
-  if let Some(action) = action {
-    out["action"] = action.clone();
-  }
-  if let Some(install) = install {
-    out["install"] = install.clone();
-  }
-  out
 }
 
 #[cfg(test)]
@@ -659,6 +706,7 @@ mod tests {
       folders: Default::default(),
       requests: Default::default(),
       shown: Default::default(),
+      sides: Default::default(),
       asked: Default::default(),
       deletions: Default::default(),
       deleted: Default::default(),
@@ -673,6 +721,16 @@ mod tests {
       controls: Default::default(),
       features: Default::default(),
     }
+  }
+
+  #[test]
+  fn side_chat_is_opt_in_and_lasts_only_for_the_negotiated_link() {
+    let run = dummy_run();
+    assert!(run.remote_auth("fake").get("sideChat").is_none());
+    run.features.lock().insert(super::super::SIDE_CHAT_FEATURE.into());
+    assert_eq!(run.remote_auth("fake")["sideChat"], true);
+    run.up.send_replace(false);
+    assert!(run.remote_auth("fake").get("sideChat").is_none());
   }
 
   #[tokio::test]

@@ -9,6 +9,8 @@ export type * from './transcriptCore';
 
 // Public account metadata from the SSH engine that owns a session; secrets never cross the peer wire.
 export interface RemoteAuth {
+  // Only while the connected peer advertises sideChat.
+  sideChat?: boolean;
   agent: AgentInfo;
   // The host's CLI availability for new sessions in this folder; absent on older peers.
   agents?: AgentInfo[];

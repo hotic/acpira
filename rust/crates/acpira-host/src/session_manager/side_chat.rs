@@ -15,9 +15,18 @@ use crate::store::record::SessionRecord;
 
 impl SessionManager {
   pub(super) fn close_side_views(&self, owner: &Viewer) {
+    if owner.state.lock().is_side { return; }
+    self.close_host_sides(owner);
     let views = std::mem::take(&mut owner.state.lock().side_views);
     for view in views.into_values() {
+      // A peer may disappear without sending a final close. Explicit pop-outs already removed
+      // their subscription with discard_empty=false and are left alone.
+      view.state.lock().discard_on_detach = true;
+      let id = view.active_id();
       self.detach(&view);
+      if let Some(id) = id && let Some(m) = self.me.upgrade() {
+        tokio::spawn(async move { m.discard_empty_side_chat(&id, None).await; });
+      }
     }
   }
 
@@ -97,13 +106,19 @@ impl SessionManager {
   }
 
   pub(super) async fn side_chat(self: &Arc<Self>, owner: &Arc<Viewer>, parent: &str, key: &str, op: SideChatOp) -> Result<()> {
+    if !owner.has_list_scope() && let Some(result) = self.host_side_chat(owner, parent, key, &op) {
+      return result;
+    }
     if let SideChatOp::Close { discard_empty } = op {
       let closed = self.close_side(owner, key, discard_empty);
       if discard_empty {
         if let Some(id) = closed {
           self.discard_empty_side_chat(&id, None).await;
-        } else if let Some(id) = owner.active_id() {
-          // Closing a detached standalone side window while still on an unprompted draft.
+        } else if let Some(id) = owner.active_id()
+          && id != parent
+          && self.live(&id).is_some_and(|s| s.core.lock().lineage.forked_from.as_ref().is_some_and(|f| f.session_id == parent))
+        {
+          // A late close for the previous page must never discard an unrelated active draft.
           self.discard_empty_side_chat(&id, Some(owner)).await;
         }
       }
@@ -271,7 +286,7 @@ impl SessionManager {
     }));
     {
       let mut state = owner.state.lock();
-      if state.active_id.as_deref() != Some(parent) {
+      if state.detached || state.active_id.as_deref() != Some(parent) {
         drop(state);
         self.detach(&side);
         return Err(anyhow!(t("host.forkStale")));

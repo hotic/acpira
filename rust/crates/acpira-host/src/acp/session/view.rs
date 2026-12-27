@@ -95,6 +95,7 @@ impl AcpSession {
       model: session_model(&c.state.controls),
       live: None,
       remote_run: None,
+      remote_side_chat: None,
     }
   }
 

@@ -94,14 +94,16 @@ impl SessionManager {
       tasks.spawn(async move {
         let alias = run.alias.clone();
         let up = *run.up.borrow();
-        (alias, up, run.search(&query, find).await)
+        let hits = run.search(&query, find).await;
+        (alias, up, run.supports_side_chat(), hits)
       });
     }
     let mut best: std::collections::HashMap<String, (SummaryRank, SessionHit)> = std::collections::HashMap::new();
-    while let Some(Ok((alias, up, found))) = tasks.join_next().await {
+    while let Some(Ok((alias, up, side_chat, found))) = tasks.join_next().await {
       for mut hit in found.into_iter().filter(|h| !self.locally_owned(&h.id)) {
         if let Some(s) = &mut hit.summary {
           s.remote_run = Some(true);
+          s.remote_side_chat = side_chat.then_some(true);
         }
         let rank = hit.summary.as_ref().map_or_else(|| fallback_rank(up, &alias), |s| summary_rank(s, up, &alias));
         match best.entry(hit.id.clone()) {
@@ -176,7 +178,9 @@ impl SessionManager {
     for r in runs {
       let up = *r.up.borrow();
       let items = r.items.lock().clone();
-      for s in items {
+      let side_chat = r.supports_side_chat().then_some(true);
+      for mut s in items {
+        s.remote_side_chat = side_chat;
         if local_ids.contains(s.id.as_str()) {
           continue;
         }
@@ -250,8 +254,8 @@ impl SessionManager {
     #[derive(serde::Deserialize)]
     struct Head { cwd: String }
     let run = self.host_of(id)?;
-    let shown = run.shown.lock();
-    let head = &shown.get(id)?.parts.as_ref()?.0.head;
+    let parts = run.host_parts(id)?;
+    let head = &parts.0.head;
     serde_json::from_str::<Head>(head.get()).ok().map(|h| h.cwd)
   }
 
@@ -260,7 +264,7 @@ impl SessionManager {
   /// every shown host file stayed a bare chip. Only turns whose JSON names the file's base name are parsed
   pub(crate) fn host_shows_file(&self, id: &str, path: &str) -> bool {
     let Some(run) = self.host_of(id) else { return false };
-    let Some(parts) = run.shown.lock().get(id).and_then(|s| s.parts.clone()) else { return false };
+    let Some(parts) = run.host_parts(id) else { return false };
     let base = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_owned();
     let decoded = crate::platform::file_url::percent_decode(path, false).unwrap_or_else(|| path.to_owned());
     let names = [base(path), base(&decoded)];
@@ -340,7 +344,8 @@ impl SessionManager {
 
   pub(crate) async fn host_action(self: &Arc<Self>, v: &Arc<Viewer>, m: &WebviewMsg) -> Option<Result<()>> {
     use WebviewMsg as W;
-    if self.hosts.runs.lock().is_empty() {
+    // Side chats use the requesting page's subscription, even when the target is a different parent.
+    if matches!(m, W::SideChat { .. }) || self.hosts.runs.lock().is_empty() {
       return None;
     }
     // A new session in a host folder starts on the host, unless its agent runs here (`runs_here_on_ssh`,

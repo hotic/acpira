@@ -1,3 +1,4 @@
+import { parseRemoteFolder } from '@acpira/shared/remote';
 import type { SessionSummary } from '@acpira/shared/transcript';
 import { t } from '../i18n';
 
@@ -29,6 +30,15 @@ export function stripForkPrefix(title: string): string {
     if (out === before) break;
   }
   return out || title;
+}
+
+// An ordinary fork can move between engines. Only an engine that owns both records can subscribe
+// to the child alongside its parent, even when a local-run SSH fork shares the exact same cwd.
+export function canFloatBranch(child: SessionSummary, parent?: SessionSummary): boolean {
+  if (!parent || !!child.remoteRun !== !!parent.remoteRun) return false;
+  if (!child.remoteRun) return true;
+  const alias = parseRemoteFolder(child.cwd)?.alias;
+  return !!child.remoteSideChat && !!parent.remoteSideChat && !!alias && alias === parseRemoteFolder(parent.cwd)?.alias;
 }
 
 // Whether `child` and `parent` sit in the same scope boundary (project, category, archive, pin state) and may form a branch link

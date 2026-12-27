@@ -251,6 +251,7 @@ impl SessionManager {
   }
 
   pub fn detach(&self, v: &Viewer) {
+    v.state.lock().detached = true;
     self.close_side_views(v);
     let previous = v.active_id();
     *v.sink.lock() = None;

@@ -65,6 +65,25 @@ describe('side chat subscription', () => {
     }
   });
 
+  it('restores a failed SSH create before its first frame without replaying the queued prompt', () => {
+    const sent: WebviewMsg[] = [];
+    const client = new SideChatClient(msg => sent.push(msg));
+    client.create('main', 'codex');
+    const { key, layout } = client.snapshot()[0]!;
+    try {
+      client.prompt(layout, 'first question', []);
+      client.receive({ type: 'sideChat', requestId: key, error: 'disconnected' });
+      expect(parkedDraft(layout)?.text).toBe('first question');
+      expect(client.snapshot()[0]?.pending).toBeUndefined();
+      client.closeParent('main');
+      client.receive({ type: 'sideChat', requestId: key, session: view(1) });
+      expect(client.snapshot()).toEqual([]);
+      expect(sent.some(m => m.type === 'send')).toBe(false);
+    } finally {
+      dropDraft(layout);
+    }
+  });
+
   it('reuses unchanged turns and metadata across full views and window-relative text deltas', () => {
     const initial = view(1, [{ role: 'user', text: 'ask' }, { role: 'agent', blocks: [{ type: 'text', markdown: 'a' }] }]);
     const { client, current, frame, sent } = open(initial);

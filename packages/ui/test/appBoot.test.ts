@@ -250,6 +250,98 @@ describe('App boot lifecycle', () => {
     }
   });
 
+  it.each(['editor', 'side'] as const)('gates SSH side chats and returns the absolute reply index in %s', async host => {
+    const sent: WebviewMsg[] = [];
+    installBrowserShims(sent, { host, shell: 'desktop', platform: 'mac' });
+    const { App } = await import('../App');
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const cwd = 'ssh://example-host/repo';
+    const remoteAuth = { agent: AGENT, agents: [AGENT], accounts: [], sideChat: true };
+    const main = { ...makeSession('ssh-main', 'SSH parent', []), cwd, remoteAuth };
+    const child: SessionView = {
+      ...makeSession('ssh-child', 'SSH child', [
+        { role: 'user', id: 'ask', text: 'Side prompt' },
+        { role: 'agent', blocks: [{ type: 'text', markdown: 'Side reply' }], stop: 'end_turn' },
+      ]),
+      cwd, remoteAuth, forkedFrom: { sessionId: main.id, turnIndex: 1 }, earlier: { turns: 2, blocks: 0 },
+    };
+    const init = makeInit(child);
+    init.sessions = [makeSummary(main), { ...makeSummary(child, main.id), branchOf: main.id }]
+      .map(s => ({ ...s, remoteRun: true, remoteSideChat: true }));
+    const open = () => dispatchHost({ type: 'openSideChat', parentId: main.id, sessionId: child.id });
+    const handoff = () => container.querySelector<HTMLButtonElement>('[data-action="hand-off"]');
+    const toggle = () => container.querySelector<HTMLButtonElement>(
+      host === 'editor' ? '[data-part="header-float-side"]' : '[data-action="dock"]',
+    );
+    try {
+      await act(async () => { root.render(createElement(App)); });
+      await act(async () => { dispatchHost({ type: 'init', state: init }); });
+      await flushRender();
+      await vi.waitFor(() => expect(toggle()).not.toBeNull(), { timeout: 5000 });
+      if (host === 'editor') {
+        await act(async () => { toggle()!.click(); });
+        expect(sent).toContainEqual(expect.objectContaining({ type: 'selectSession', id: main.id }));
+        await act(async () => { dispatchHost({ type: 'session', session: main }); });
+        await flushRender();
+        const req = sent.find(m => m.type === 'sideChat' && m.op.action === 'open');
+        if (req?.type !== 'sideChat') throw new Error('Missing remote subscription');
+        expect(req.op).toEqual({ action: 'open', id: child.id });
+        await act(async () => { dispatchHost({ type: 'sideChat', requestId: req.requestId, session: { ...child, turns: [] } }); });
+        const { turns } = child;
+        await act(async () => {
+          dispatchHost({ type: 'sideChat', requestId: req.requestId, patch: {
+            id: child.id, base: 1, view: { ...child, turns: [], rev: 2 }, keep: 0, turns,
+          } });
+        });
+        await flushRender();
+        expect(container.querySelector('.st-pane')?.textContent).toContain('Side reply');
+      }
+      await act(async () => { handoff()!.click(); });
+      if (host === 'side') {
+        expect(sent).toContainEqual(expect.objectContaining({
+          type: 'handoffSideChat', sessionId: child.id, parentId: main.id,
+          attachment: expect.objectContaining({ text: 'Side reply' }),
+        }));
+      } else {
+        expect(handoff()?.dataset.delivery).toBe('sent');
+      }
+      await act(async () => { handoff()!.dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); });
+      const send = sent.find(m => m.type === 'sideChat' && m.op.action === 'handoff');
+      expect(send).toMatchObject({
+        sessionId: main.id, op: { action: 'handoff', id: child.id, turnIndex: 3, text: 'Side reply' },
+      });
+      if (send?.type !== 'sideChat') throw new Error('Missing remote handoff');
+      await act(async () => { dispatchHost({ type: 'sideChat', requestId: send.requestId }); });
+      if (host === 'side') {
+        expect(sent).toContainEqual({ type: 'handoffSideChat', sessionId: child.id, parentId: main.id });
+        await act(async () => { toggle()!.click(); });
+        expect(sent).toContainEqual(expect.objectContaining({ type: 'dockSideChat', sessionId: child.id, parentId: main.id }));
+      } else {
+        const popout = container.querySelector<HTMLButtonElement>('.st-pane [data-action="popout"]');
+        expect(popout).not.toBeNull();
+        await act(async () => { popout!.click(); });
+        expect(sent).toContainEqual(expect.objectContaining({
+          type: 'popoutSideChat', sessionId: child.id, parentId: main.id, token: expect.any(String),
+        }));
+      }
+      // An older peer (or a disconnected one) must not retain actions from the previous snapshot.
+      const legacy = { ...remoteAuth, sideChat: undefined };
+      await act(async () => { dispatchHost({ type: 'session', session: { ...child, rev: 3, remoteAuth: legacy } }); });
+      await flushRender();
+      expect(toggle()).toBeNull();
+      expect(handoff()).toBeNull();
+      if (host === 'editor') {
+        await act(async () => { dispatchHost({ type: 'session', session: { ...main, rev: 4, remoteAuth: legacy } }); });
+        sent.length = 0;
+        await act(async () => { open(); });
+        expect(sent.some(m => m.type === 'sideChat')).toBe(false);
+      }
+    } finally {
+      await act(async () => { root.unmount(); });
+    }
+  });
+
   it.each(['draft', 'conversation'])('docks a standalone %s back to its direct parent', async kind => {
     const sent: WebviewMsg[] = [];
     installBrowserShims(sent, { host: 'side', shell: 'desktop', platform: 'mac' });

@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Check, CornerUpLeft } from 'lucide-react';
 import { launchable } from '@acpira/shared/agentOrder';
 import { firstPlainLine } from '@acpira/shared/subagents';
-import type { AgentBlock, AgentInfo, AgentTurn, Turn } from '@acpira/shared/transcript';
+import type { AgentBlock, AgentInfo, AgentTurn, SessionSummary, Turn } from '@acpira/shared/transcript';
+import { canFloatBranch } from '../chat/forkBranches';
 import { forkTargets } from '../chat/turnActionHelpers';
 import { t } from '../i18n';
 import { useStableList } from '../ui/useStableList';
@@ -70,6 +71,15 @@ function delivered(items: readonly ReceiptItem[]) {
   return sent;
 }
 
+function floatParent(list: SessionSummary[], id: string, origin?: string) {
+  const child = list.find(s => s.id === id);
+  if (!child) return;
+  const direct = child.sideChatOf ?? (child.branchOf ? origin : undefined);
+  for (const candidate of [direct, child.branchOf]) {
+    if (candidate && candidate !== id && canFloatBranch(child, list.find(s => s.id === candidate))) return candidate;
+  }
+}
+
 export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[], enabled: boolean, showListEntry = true) {
   const parent = p.activeSessionId;
   const client = p.sideChats;
@@ -94,7 +104,9 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
   const entries = useStableList(useMemo(() => {
     if (!parent) return [];
     const drafts = meta.drafts.length ? new Set(meta.drafts) : undefined;
-    return p.sessions.filter(s => s.id !== parent && (s.sideChatOf === parent || s.branchOf === parent) && !drafts?.has(s.id));
+    const root = p.sessions.find(s => s.id === parent);
+    return p.sessions.filter(s => s.id !== parent && (s.sideChatOf === parent || s.branchOf === parent)
+      && !drafts?.has(s.id) && canFloatBranch(s, root));
   }, [p.sessions, parent, meta.drafts]));
   const targets = useStableList(useMemo(() => launchable(agents), [agents]));
   const forkList = useStableList(useMemo(() => forkTargets(agents, p.agent.id), [agents, p.agent.id]));
@@ -106,8 +118,6 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
   parentRef.current = parent;
   const sessionsRef = useRef(p.sessions);
   sessionsRef.current = p.sessions;
-  const forkedFromRef = useRef(p.forkedFrom);
-  forkedFromRef.current = p.forkedFrom;
   const turnsRef = useRef(p.turns);
   turnsRef.current = p.turns;
   const earlierRef = useRef(p.earlier);
@@ -118,18 +128,21 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
   const pendingCreateRef = useRef<{ parentId: string; agent: string } | undefined>(undefined);
   // Open a pending float-back or deferred sub-session creation once the target parent session becomes active.
   useEffect(() => {
-    if (!active || !client || !parent) return;
+    if (!client || !parent || p.catchingUp) return;
+    // A legacy peer cannot satisfy a pending request. Drop it instead of replaying after an upgrade.
+    const unsupported = p.remoteAuth && !p.remoteSideChat;
+    if (!active && !unsupported) return;
     const openReq = pendingOpenRef.current;
     if (openReq && parent === openReq.parentId) {
       pendingOpenRef.current = undefined;
-      client.open(parent, openReq.id);
+      if (active) client.open(parent, openReq.id);
     }
     const createReq = pendingCreateRef.current;
     if (createReq && parent === createReq.parentId) {
       pendingCreateRef.current = undefined;
-      client.create(parent, createReq.agent);
+      if (active) client.create(parent, createReq.agent);
     }
-  }, [active, client, parent]);
+  }, [active, client, parent, p.catchingUp, p.remoteAuth, p.remoteSideChat]);
   const showSide = useCallback((id: string) => {
     if (client && parentRef.current) client.open(parentRef.current, id);
   }, [client]);
@@ -155,18 +168,9 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
     if (item) client.close(item, false);
     on.selectSession(id);
   }, [client, on.selectSession]);
-  const resolveParent = useCallback((id: string): string | undefined => {
-    const list = sessionsRef.current;
-    const summary = list.find(s => s.id === id);
-    const direct = summary?.sideChatOf ?? (id === parentRef.current && summary?.branchOf ? forkedFromRef.current?.sessionId : undefined);
-    if (direct && direct !== id && list.some(s => s.id === direct)) return direct;
-    const root = summary?.branchOf;
-    if (root && root !== id && list.some(s => s.id === root)) return root;
-    return undefined;
-  }, []);
   const floatSession = useCallback((id: string, explicitParentId?: string) => {
     if (!client) return;
-    const targetParent = explicitParentId ?? resolveParent(id);
+    const targetParent = explicitParentId ?? floatParent(sessionsRef.current, id);
     if (!targetParent || targetParent === id) return;
     if (targetParent === parentRef.current) {
       client.open(targetParent, id);
@@ -174,16 +178,11 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
     }
     pendingOpenRef.current = { parentId: targetParent, id };
     on.selectSession(targetParent);
-  }, [client, resolveParent, on.selectSession]);
-  const activeFloatParent = useMemo(() => {
-    if (!active || !parent) return undefined;
-    const summary = p.sessions.find(s => s.id === parent);
-    const direct = summary?.sideChatOf ?? (summary?.branchOf ? p.forkedFrom?.sessionId : undefined);
-    if (direct && direct !== parent && p.sessions.some(s => s.id === direct)) return direct;
-    const root = summary?.branchOf;
-    if (root && root !== parent && p.sessions.some(s => s.id === root)) return root;
-    return undefined;
-  }, [active, parent, p.sessions, p.forkedFrom?.sessionId]);
+  }, [client, on.selectSession]);
+  const activeFloatParent = useMemo(
+    () => active && parent ? floatParent(p.sessions, parent, p.forkedFrom?.sessionId) : undefined,
+    [active, parent, p.sessions, p.forkedFrom?.sessionId],
+  );
   const activeFloatParentRef = useRef(activeFloatParent);
   activeFloatParentRef.current = activeFloatParent;
   const floatActive = useMemo(
@@ -202,7 +201,7 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
     if (!client) return;
     for (const rid of mainWaitersRef.current) client.cancelHandoff(rid);
     mainWaitersRef.current.clear();
-  }, [client]);
+  }, [client, parent]);
   const mainDeliveredRef = useRef(mainDelivered);
   mainDeliveredRef.current = mainDelivered;
   const sideHandoffModeRef = useRef(p.sideHandoffMode);
@@ -274,7 +273,7 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
     void on.deleteSession(id);
   }, [client, on]);
   const fontSizes = p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`;
-  const stableAgents = useStableList(p.agents);
+  const stableAgents = useStableList(p.remoteAuth ? agents : p.agents);
   const host = useMemo<SideHost>(() => ({
     host: p.host,
     desktop: p.desktop,

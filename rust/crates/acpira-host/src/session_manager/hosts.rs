@@ -35,6 +35,7 @@ mod blobs;
 mod events;
 mod feed;
 mod publisher;
+mod side_chat;
 mod takeover;
 
 pub const FEED_FEATURE: &str = "sessionFeed";
@@ -51,6 +52,7 @@ pub const FORK_LATEST_FEATURE: &str = "forkLatest";
 pub const FORK_BRANCH_FEATURE: &str = "forkBranch";
 /// Feature name advertised by `helloOk` when `detachBranch` turns a sub-branch or side chat into an independent session
 pub const DETACH_BRANCH_FEATURE: &str = "detachBranch";
+pub const SIDE_CHAT_FEATURE: &str = "sideChat";
 
 use self::blobs::without_blobs;
 
@@ -117,6 +119,8 @@ pub(super) struct HostRun {
   requests: parking_lot::Mutex<HashMap<String, RequestWaiters>>,
   /// Host sessions shown here, each through a view of its own on the host, by session id
   shown: parking_lot::Mutex<HashMap<String, Shown>>,
+  /// Peer request ids are unique even when two pages share the same shown session and request id.
+  sides: parking_lot::Mutex<HashMap<String, side_chat::Route>>,
   /// Views that asked the host for a new session, by view id: the viewer to put on it once it shows,
   /// and any local category to file it under
   asked: parking_lot::Mutex<HashMap<String, Asked>>,
@@ -447,7 +451,7 @@ impl HostRun {
       deleted.retain(|_, until| *until > tokio::time::Instant::now());
       deleted.contains_key(id)
     };
-    self.shown.lock().contains_key(id) || undo
+    self.shown.lock().contains_key(id) || undo || self.side_parts(id).is_some()
   }
 }
 
@@ -571,6 +575,7 @@ impl SessionManager {
           }
           *run.out.lock() = None;
           run.requests.lock().clear();
+          run.up.send_replace(false);
           removed.push(run.clone());
           changed = true;
         }
@@ -594,6 +599,7 @@ impl SessionManager {
           folders: parking_lot::Mutex::new(folders),
           requests: Default::default(),
           shown: Default::default(),
+          sides: Default::default(),
           asked: Default::default(),
           deletions: Default::default(),
           deleted: Default::default(),
@@ -819,6 +825,7 @@ async fn drive(weak: Weak<SessionManager>, run: Arc<HostRun>) {
           run.open_view(LIST_VIEW, json!({ "sessionList": SessionListScope { folders: folders.clone(), ids: vec![] } }));
         }
         run.up.send_replace(true);
+        if let Some(m) = weak.upgrade() { m.emit_sessions(); }
         if run.has_feature(FEED_FEATURE) && let Some(m) = weak.upgrade() {
           m.offer_sessions(&m.own_live());
         }
@@ -847,12 +854,12 @@ async fn drive(weak: Weak<SessionManager>, run: Arc<HostRun>) {
           }
         }
         run.up.send_replace(false);
+        *run.out.lock() = None;
         run.publisher.lock().clear();
         if let Some(m) = weak.upgrade() {
           m.host_views_disconnected(&run);
         }
         connections.set_launchable_agents(&run.alias, vec![]);
-        *run.out.lock() = None;
         run.requests.lock().clear();
         *run.pid.lock() = None;
         run.features.lock().clear();

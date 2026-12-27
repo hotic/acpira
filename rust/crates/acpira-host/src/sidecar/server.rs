@@ -702,6 +702,7 @@ impl Engine {
         crate::session_manager::hosts::FORK_BRANCH_FEATURE.into(),
         // `detachBranch` detaches a sub-branch or side chat into an independent top-level session
         crate::session_manager::hosts::DETACH_BRANCH_FEATURE.into(),
+        crate::session_manager::hosts::SIDE_CHAT_FEATURE.into(),
       ],
       safe_mode: rt.plugins.loaded().safe_mode,
     }

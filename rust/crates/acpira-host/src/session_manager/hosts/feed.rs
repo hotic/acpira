@@ -224,10 +224,14 @@ impl SessionManager {
   }
 
   pub(super) fn host_views_disconnected(&self, run: &HostRun) {
+    run.disconnect_sides();
     let messages: Vec<_> = run.shown.lock().iter_mut().filter_map(|(id, s)| {
-      disconnected(s, id, self.next_mirror_rev()).map(|msg| (id.clone(), msg))
+      s.host_rev = None;
+      let rev = self.next_mirror_rev();
+      disconnected(s, id, rev).or_else(|| s.refresh(run, rev)).map(|msg| (id.clone(), msg))
     }).collect();
     for (id, msg) in messages { self.emit_feed(&id, msg); }
+    self.emit_sessions();
   }
 
   pub(in crate::session_manager) async fn feed_action(&self, v: &Viewer, id: &str, m: &WebviewMsg) -> Option<Result<()>> {
@@ -302,6 +306,7 @@ impl Follow {
 fn disconnected(s: &mut Shown, id: &str, rev: i64) -> Option<HostMsg> {
   let prev = s.parts.as_ref()?;
   let mut head: Value = serde_json::from_str(prev.0.head.get()).ok()?;
+  if let Some(auth) = head.get_mut("remoteAuth").and_then(Value::as_object_mut) { auth.remove("sideChat"); }
   let device = head.get_mut("runDevice")?.as_object_mut()?;
   device.insert("state".into(), json!("disconnected"));
   head["status"] = json!("readonly");

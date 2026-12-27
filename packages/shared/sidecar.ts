@@ -115,7 +115,7 @@ export type SidecarMsg =
   // 'providers' and 'usage': a paired device may browse the computer's folders, edit the built-in agent's model
   // sources, and read usage statistics, 'suggestTitle': suggestSessionTitle is answered,
   // 'forkLatest': forkSession accepts omitted turnIndex, 'forkBranch': forkSession accepts branch: true,
-  // 'detachBranch': detachBranch is handled)
+  // 'detachBranch': detachBranch is handled, 'sideChat': peer views support side-chat subscriptions)
   // safeMode: the engine has every user plugin unloaded (docs/dev/plugins.md); features has 'plugins' once it serves them
   | { type: 'helloOk'; requestId: string; protocolVersion: number; sidecar: { version: string; pid: number }; sessionsDir: string; features?: string[]; safeMode?: boolean }
   | { type: 'helloReject'; requestId: string; protocolVersion: number; reason: string }

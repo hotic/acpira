@@ -139,7 +139,7 @@ export interface RowActions {
   archive: (s: SessionSummary, archived: boolean) => void;
   unread: (s: SessionSummary, unread: boolean) => void;
   fork?: (s: SessionSummary, agent?: AgentId, branch?: boolean) => void;
-  forkTargets?: (s: SessionSummary) => AgentInfo[];
+  forkTargets?: (s: SessionSummary, branch: boolean) => AgentInfo[];
   detachBranch?: (s: SessionSummary) => void;
   floatSide?: (s: SessionSummary) => void;
   toggleBranchFold?: (rootId: string) => void;
@@ -187,7 +187,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     onPin: () => actions.current.pin(s),
     onUnread: markable ? unread => actions.current.unread(s, unread) : undefined,
     onFork: forkable ? (agent, branch) => actions.current.fork?.(s, agent, branch) : undefined,
-    forkTargets: forkable ? () => actions.current.forkTargets?.(s) ?? [] : undefined,
+    forkTargets: forkable ? branch => actions.current.forkTargets?.(s, branch) ?? [] : undefined,
     inBranch,
     onDetachBranch: detachable ? () => actions.current.detachBranch?.(s) : undefined,
     onArchive: archivable ? archived => actions.current.archive(s, archived) : undefined,

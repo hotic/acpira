@@ -98,6 +98,7 @@ impl SessionManager {
   /// Batch a burst of history downloads (each rebuild touches the whole view). A lone image, such as a
   /// workspace file attached by path, has nothing to batch with and can reach the page immediately.
   fn blob_landed(self: &Arc<Self>, run: &Arc<HostRun>, id: &str, name: &str) {
+    self.refresh_side_views(run, |child, s| child == id && s.absent.remove(name));
     let more = {
       let mut shown = run.shown.lock();
       let Some(s) = shown.get_mut(id) else { return };

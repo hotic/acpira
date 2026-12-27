@@ -734,6 +734,8 @@ export interface SessionSummary {
   live?: SessionLive;
   // True when the session lives on a connected SSH host's engine rather than this engine (`host_summaries`); never stored
   remoteRun?: boolean;
+  // Whether this remote row can be opened as a floating side chat before selecting it.
+  remoteSideChat?: boolean;
 }
 
 export interface SessionLive {

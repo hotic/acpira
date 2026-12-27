@@ -38,7 +38,7 @@ import { attachActiveScroll, CHATS, Fold, isLive, layoutOf, LEAD_ROWS, CHUNK_ROW
 import { aggregate, Item, RenameInput, RowActions } from './SessionRows';
 import { forkTargets } from './turnActionHelpers';
 import { renderFlatForkGroups, renderGroupedCut, useForkBranchState, type BranchRootMeta } from './ForkBranchTree';
-import { hasLiveBranchRoot } from './forkBranches';
+import { canFloatBranch, hasLiveBranchRoot } from './forkBranches';
 import { RowIndent, ROW_INDENT_CLASS } from '../ui/StateMark';
 import { carryDrafts } from './pageDrag';
 import { PinDivider, SECTION_ACT, ROW_ACT, Section, FOLDED_KEY, storedFolds, SectionLabel, SectionActions, EmptyProjectRow, MoreRow, GroupHeader, MORE_MARKS, MORE_PAGE } from './SessionListSections';
@@ -127,7 +127,7 @@ export interface SessionListProps {
   // Desktop: the chats section's pen, a new chat on the start page
   onNewChat?: () => void;
   // Folder-aware agent resolver (SSH host offers + sshLocalAgents) so row fork menus match the chat header
-  forkAgentsFor?: (cwd: string) => AgentInfo[];
+  forkAgentsFor?: (cwd: string, hostSide?: boolean) => AgentInfo[];
 }
 
 // The drag payload's type: WebKit starts no drag without data. Telling a row's drag goes by `held`, not by this type
@@ -624,7 +624,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     archive: (s, archived) => { onArchive?.(s.id, archived); patchSearch(s.id, { archived }); },
     unread: (s, unread) => { onUnread?.(s.id, unread); patchSearch(s.id, { state: unread ? 'unread' : undefined, unread }); },
     fork: onFork ? (s, agent, branch) => onFork(s.id, agent, branch) : undefined,
-    forkTargets: onFork ? s => forkTargets(forkAgentsFor ? forkAgentsFor(s.cwd) : agents, s.agent) : undefined,
+    forkTargets: onFork ? (s, branch) => forkTargets(forkAgentsFor ? forkAgentsFor(s.cwd, branch && !!s.remoteSideChat) : agents, s.agent) : undefined,
     detachBranch: onDetachBranch ? s => onDetachBranch(s.id) : undefined,
     floatSide: onFloatSideChat ? s => onFloatSideChat(s.id) : undefined,
     toggleBranchFold,
@@ -644,6 +644,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     },
     dragEnd: () => { holdSession(undefined); end(); },
   };
+  const rowsById = useMemo(() => new Map(searched.map(s => [s.id, s])), [searched]);
   const renderItem = (s: SessionSummary, inCategory = false, branchChild = false, branchRoot?: BranchRootMeta) => {
     const cwd = projectOf(s.cwd);
     const chat = isChat(s.cwd);
@@ -685,7 +686,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         forkable={!!onFork}
         detachable={!!onDetachBranch}
         floatingSide={!!floatingSideIds?.has(s.id)}
-        floatable={!!onFloatSideChat && branchChild}
+        floatable={!!onFloatSideChat && branchChild && canFloatBranch(s, rowsById.get(s.sideChatOf ?? s.branchOf ?? ''))}
         takeOverLocal={!!onTakeOverLocal && !!s.remoteRun && !!parseRemoteFolder(s.cwd) && localCapable.has(s.agent)}
         fileable={filing && !chat}
         projects={projectsBesides(cwd)}

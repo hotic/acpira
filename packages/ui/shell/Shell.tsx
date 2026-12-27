@@ -372,12 +372,19 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // supply its registry via the session's remoteAuth instead.
   const offersFor = useCallback((folder?: string) => { const host = hostFor(folder); return host ? host.launchableAgents : []; }, [hostFor]);
   const agentsForCwd = useCallback(
-    (folder?: string) => agentsForFolder(p.agents, folder, p.hostAgents, localFor(folder), offersFor(folder)),
-    [p.agents, p.hostAgents, localFor, offersFor],
+    (folder?: string, hostSide = false) => {
+      const registry = folder && p.cwd && parseRemoteFolder(folder)?.alias === parseRemoteFolder(p.cwd)?.alias ? p.hostAgents : undefined;
+      // A side chat stays with its parent. A parallel fork still honors each agent's local-run preference.
+      if (hostSide) return launchable(agentsForFolder(p.agents, folder, registry, [], hostFor(folder)?.launchableAgents ?? (registry ? undefined : [])));
+      return agentsForFolder(p.agents, folder, registry, localFor(folder), offersFor(folder));
+    },
+    [p.agents, p.cwd, p.hostAgents, localFor, offersFor, hostFor],
   );
   const startAgents = useMemo(() => agentsForCwd(p.cwd), [agentsForCwd, p.cwd]);
   const sessionPanelVisible = position !== 'hidden' && canDock && !(desktop && columnHidden);
-  const side = useSideChat(p, handlers, startAgents, canSend && !isPluginView && !p.remoteAuth, !sessionPanelVisible);
+  const sideAgents = useMemo(() => p.remoteAuth ? agentsForCwd(p.cwd, true) : startAgents, [p.remoteAuth, p.cwd, agentsForCwd, startAgents]);
+  const sideEnabled = canSend && !isPluginView && (!p.remoteAuth || !!p.remoteSideChat);
+  const side = useSideChat(p, handlers, sideAgents, sideEnabled, !sessionPanelVisible);
   const currentAgent = launchable(p.agents).some(x => x.id === p.agent.id && x.available !== false) ? p.agent.id : undefined;
   const folderAgent = useCallback((dir?: string): AgentId | undefined => (
     pickFolderAgent(p.agents, p.agent.id, dir ?? p.cwd, p.cwd, p.hostAgents, localFor(dir ?? p.cwd), offersFor(dir ?? p.cwd))
@@ -592,9 +599,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const openSession = useCallback((id: string, locator?: SessionLocator) => { on.selectSession(id, locator); closeDrawer(); }, [on.selectSession, closeDrawer]);
   const forkFromList = useMemo(
     () => (on.forkSession ? (id: string, agent?: AgentId, branch?: boolean) => {
-      if (branch && side.createForSession) {
-        const fallbackAgent = p.sessions.find(s => s.id === id)?.agent ?? p.agent.id;
-        side.createForSession(id, agent ?? fallbackAgent);
+      const row = p.sessions.find(s => s.id === id);
+      if (branch && side.createForSession && (!row?.remoteRun || row.remoteSideChat)) {
+        side.createForSession(id, agent ?? row?.agent ?? p.agent.id);
       } else on.forkSession!(id, undefined, agent, branch);
       closeDrawer();
     } : undefined),

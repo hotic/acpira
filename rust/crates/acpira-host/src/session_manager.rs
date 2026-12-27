@@ -204,6 +204,8 @@ struct ViewerState {
   // A floating window owns a regular viewer, with its own active id and patch base.
   side_views: HashMap<String, Arc<Viewer>>,
   is_side: bool,
+  // An in-flight open must not register a subscription after the page has gone away.
+  detached: bool,
   /// Set when a floating draft is closed with `discard_empty` before `fork_record` completes.
   discard_on_detach: bool,
   active_id: Option<String>,

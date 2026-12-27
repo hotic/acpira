@@ -37,6 +37,7 @@ mod remote_connections;
 mod remote_peer;
 mod remote_feed;
 mod remote_peer_lists;
+mod remote_side_chat;
 mod remote_takeover;
 mod remote_workspace;
 mod remote_helper;

@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { Check, Clock3, CornerUpLeft } from 'lucide-react';
+import { parseRemoteFolder } from '@acpira/shared/remote';
 import type { SideHandoffMode } from '@acpira/shared/settings';
 import type { AgentInfo, AgentTurn, QuestionBlock, SessionStatus, SessionView, Turn } from '@acpira/shared/transcript';
 import type { ShellProps } from './ShellProps';
@@ -146,7 +147,8 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
   const question = view?.running && last?.role === 'agent' && Array.isArray(last.blocks)
     && last.blocks.find((b): b is QuestionBlock => b?.type === 'question' && !b.outcome);
   const activeAgentId = view?.agent ?? item.agent ?? host.targets[0]?.id ?? host.agents[0]?.id ?? '';
-  const foundAgent = host.agents.find(a => a.id === activeAgentId);
+  const auth = view?.remoteAuth;
+  const foundAgent = auth?.agent ?? host.agents.find(a => a.id === activeAgentId);
   const activeAgent: AgentInfo = foundAgent ?? { id: activeAgentId, name: activeAgentId };
   const status: SessionStatus = view?.status ?? (item.error ? 'error' : 'starting');
   const error = item.error || (!foundAgent ? view?.error : undefined);
@@ -473,7 +475,7 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
       // Keep the in-memory draft intact until native commits so cancel/timeout never loses text.
       stashDraft(id, false);
       const rect = layer.current?.getBoundingClientRect();
-      postPopoutSideChat(id, parent, rect ? {
+      postPopoutSideChat(id, handoffParent, rect ? {
         x: Math.round(rect.left),
         y: Math.round(rect.top),
         width: Math.round(rect.width),
@@ -482,7 +484,7 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
         viewportH: window.innerHeight,
       } : undefined, token);
     };
-  }, [host.desktop, id, parent, popoutToken]);
+  }, [host.desktop, id, handoffParent, popoutToken]);
   const openMain = useMemo(() => {
     if (!id || !host.onOpenMain) return undefined;
     return () => {
@@ -543,7 +545,7 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
             <PromptMarksContext.Provider value={marks}>
               <Thread session={id} focus={item.focus} jump={item.jump} fontSizes={host.fontSizes}
                 turns={held.turns} running={held.running} earlier={earlier} wide={wide} blobUrl={blobUrl} contentRef={contentRef}
-                commands={view.commands} summons={summons} subagents={view.subagents} agents={host.agents} agentId={view.agent} onPermission={permission} />
+                commands={view.commands} summons={summons} subagents={view.subagents} agents={auth?.agents ?? host.agents} agentId={view.agent} onPermission={permission} />
             </PromptMarksContext.Provider>
           </TurnActionsContext.Provider>}
           {view && !empty && status === 'starting' && (
@@ -559,13 +561,15 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
           {(notice || error) && <div role="status" className="st-notice text-3">{notice || error}</div>}
           {view && foundAgent && !editable && <Notice status={view.status}
             agent={foundAgent} error={view.error} errorNote={view.errorNote} authMethods={view.authMethods}
-            accounts={host.accounts?.filter(a => a.agent === view.agent)} accountId={view.accountId}
+            accounts={auth?.accounts ?? host.accounts?.filter(a => a.agent === view.agent)} accountId={view.accountId}
+            remoteAuth={!!auth} remoteHost={auth ? parseRemoteFolder(view.cwd)?.alias : undefined}
+            accountAction={auth?.action} install={auth?.install}
             onLogin={methodId => post({ type: 'login', sessionId: view.id, methodId })}
             onRetry={() => post({ type: 'retry', sessionId: view.id })}
             onSelectAccount={account => post({ type: 'selectAccount', sessionId: view.id, id: account })}
             onAddAccount={via => post({ type: 'addAccount', sessionId: view.id, agent: view.agent, via })}
-            onAddAccountKey={key => post({ type: 'addAccountKey', agent: view.agent, key })}
-            onUnlock={() => post({ type: 'unlockCredentials', sessionId: view.id, agent: view.agent })} />}
+            onAddAccountKey={auth ? undefined : key => post({ type: 'addAccountKey', agent: view.agent, key })}
+            onUnlock={auth ? undefined : () => post({ type: 'unlockCredentials', sessionId: view.id, agent: view.agent })} />}
           {view && question && <Questions block={question} draftKey={id + ':' + question.id}
             onAnswer={(...args) => host.on.answer?.(view.id, ...args)} />}
           {view && !!held.queued?.length && <Queue items={held.queued} composer={composer} blobUrl={blobUrl} on={queue} />}

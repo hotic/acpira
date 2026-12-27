@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CornerUpLeft, Pin } from 'lucide-react';
+import { parseRemoteFolder } from '@acpira/shared/remote';
 import type { WebviewMsg } from '@acpira/shared/protocol';
 import type { AgentTurn, QuestionBlock, SessionView, Turn } from '@acpira/shared/transcript';
 import { AppearanceContext, appearanceDataAttrs } from '../appearance';
@@ -113,12 +114,15 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
   }, [insertedKey]);
 
   const id = p.activeSessionId;
+  const auth = p.session?.remoteAuth;
+  const connected = !auth || !!auth.sideChat;
   // Without copied turns the view omits forkedFrom, but the list still names the direct parent.
   const parentId = useMemo(() => {
+    if (!connected) return;
     if (p.forkedFrom) return p.forkedFrom.sessionId;
     const summary = p.sessions.find(s => s.id === id);
     return summary?.sideChatOf ?? summary?.branchOf;
-  }, [id, p.forkedFrom, p.sessions]);
+  }, [id, p.forkedFrom, p.sessions, connected]);
   const base = p.earlier?.turns ?? 0;
   const start = offsetOf(p.session);
   const turns = useMemo(() => start === base ? p.turns : p.turns.slice(start - base), [p.turns, start, base]);
@@ -220,7 +224,7 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
   }), [id, post, p.session?.canSteer, on.searchFiles, on.permission]);
   const steerQueued = !!(p.session?.canSteer && p.steerQueued);
   const composer = useShellComposer({
-    ...p.session, activeSessionId: id, agent: p.agent, status: p.status,
+    ...p.session, activeSessionId: id, agent: p.agent, status: connected ? p.status : 'readonly',
     controls: p.controls ?? NO_CONTROLS, turns, earlier, running: p.running, floating: true,
     theme: p.theme, hidden: p.hidden, personas: p.personas, steerQueued, on: bound,
   }, p.running, setNotice);
@@ -328,13 +332,14 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
             {p.session && !editable && (
               <Notice status={p.status} agent={p.agent} error={p.error} errorNote={p.errorNote}
                 authMethods={p.authMethods} accounts={p.accounts?.filter(a => a.agent === p.agent.id)}
-                accountId={p.accountId}
+                accountId={p.accountId} accountAction={auth?.action} install={auth?.install}
+                remoteAuth={!!auth} remoteHost={auth && p.cwd ? parseRemoteFolder(p.cwd)?.alias : undefined}
                 onLogin={methodId => id && post({ type: 'login', sessionId: id, methodId })}
                 onRetry={() => id && post({ type: 'retry', sessionId: id })}
                 onSelectAccount={account => id && post({ type: 'selectAccount', sessionId: id, id: account })}
                 onAddAccount={via => id && post({ type: 'addAccount', sessionId: id, agent: p.agent.id, via })}
-                onAddAccountKey={key => post({ type: 'addAccountKey', agent: p.agent.id, key })}
-                onUnlock={() => id && post({ type: 'unlockCredentials', sessionId: id, agent: p.agent.id })} />
+                onAddAccountKey={auth ? undefined : key => post({ type: 'addAccountKey', agent: p.agent.id, key })}
+                onUnlock={auth ? undefined : () => id && post({ type: 'unlockCredentials', sessionId: id, agent: p.agent.id })} />
             )}
             {question && id && (
               <Questions block={question} draftKey={id + ':' + question.id}

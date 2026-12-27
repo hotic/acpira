@@ -183,6 +183,7 @@ impl SessionRecord {
       model: session_model(&self.controls),
       live: None,
       remote_run: None,
+      remote_side_chat: None,
     }
   }
 }

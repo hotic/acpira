@@ -358,6 +358,7 @@ export function isSafeExternalUrl(url: string): boolean {
 }
 
 export type HostMsg =
+  // requestId is scoped to one viewer. SSH peers negotiate sideChat and translate ids on their shared view.
   | { type: 'sideChat'; requestId: string; session?: SessionView; patch?: SessionPatch; error?: string }
   // The shell's attention chime (a `notify` platform request with `sound`): the page plays it, the shell picks one page to do so
   | { type: 'chime' }

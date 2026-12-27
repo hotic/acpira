@@ -611,8 +611,10 @@ export function App() {
           restoreStashedDraft(m.sessionId);
           setView('chat');
           const dock = m.token ? { token: m.token, x: m.x, y: m.y, width: m.width, height: m.height, hostW: m.hostW, hostH: m.hostH } : undefined;
-          if (activeId.current === m.parentId) sideChats.open(m.parentId, m.sessionId, undefined, dock);
-          else {
+          if (views.current?.id === m.parentId && !views.catchingUp) {
+            const auth = views.current.remoteAuth;
+            if (!auth || auth.sideChat) sideChats.open(m.parentId, m.sessionId, undefined, dock);
+          } else {
             pendingDockSideRef.current = { parentId: m.parentId, sessionId: m.sessionId, dock };
             selectSession(m.parentId);
           }
@@ -1058,10 +1060,10 @@ export function App() {
   // Open a side chat docked back from a standalone desktop window once its parent session finishes loading.
   useEffect(() => {
     const req = pendingDockSideRef.current;
-    if (!req || !ready || !hasAgent || sessionId !== req.parentId) return;
+    if (!req || !ready || !hasAgent || sessionId !== req.parentId || catchingUp === sessionId) return;
     pendingDockSideRef.current = undefined;
-    sideChats.open(req.parentId, req.sessionId, undefined, req.dock);
-  }, [ready, hasAgent, sessionId]);
+    if (!remoteAuth || remoteAuth.sideChat) sideChats.open(req.parentId, req.sessionId, undefined, req.dock);
+  }, [ready, hasAgent, sessionId, catchingUp, remoteAuth]);
   const layer = welcome && (
     <LocaleContext.Provider value={locale}>
       <Suspense fallback={null}>
@@ -1094,7 +1096,7 @@ export function App() {
       <LocaleContext.Provider value={locale}>
         <Suspense fallback={null}>
           <StandaloneSideShell
-            appearance={appearance} theme={theme} look={look} agent={agent} agents={agents}
+            appearance={appearance} theme={theme} look={look} agent={agent} agents={remoteAuth?.agents ?? agents}
             accounts={session?.remoteAuth?.accounts ?? accounts} accountId={session?.accountId} hidden={hidden}
             title={session?.title ?? t('session.untitled')} status={sessionAccess(session).status}
             error={session?.error} errorNote={session?.errorNote} authMethods={session?.authMethods}
@@ -1144,6 +1146,7 @@ export function App() {
       agentInstall={shellAgentInstall}
       installingAgent={shellInstallingAgent}
       remoteAuth={!!session?.remoteAuth}
+      remoteSideChat={session?.remoteAuth?.sideChat}
       {...sessionAccess(session)}
       hostAgents={session?.remoteAuth?.agents}
       hidden={hidden}

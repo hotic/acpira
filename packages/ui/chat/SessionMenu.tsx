@@ -40,7 +40,7 @@ export interface SessionMenuItemsProps {
   // Fork from the session's last forkable reply; `forkTargets` supplies the agent submenu when more than one is offered.
   // `inBranch`: true only when the session currently sits under a live visible branch root (skips kind choice and spawns a peer).
   onFork?: (agent?: AgentId, branch?: boolean) => void;
-  forkTargets?: () => AgentInfo[];
+  forkTargets?: (branch: boolean) => AgentInfo[];
   inBranch?: boolean;
   // Detach a sub-branch or side chat from its parent tree so it stands as an independent top-level conversation
   onDetachBranch?: () => void;
@@ -199,17 +199,18 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
   // Fork sits with copy and export: actions that derive from or carry the transcript out, separate from list management above.
   // Top-level sessions choose sub-branch vs parallel session; an existing sub-branch can only spawn a peer branch under the same root, so it picks the agent directly.
   if (onFork) {
-    const agents = forkTargets?.() ?? [];
+    const branches = forkTargets?.(true) ?? [];
     const nested = inBranch ?? Boolean(session.branchOf);
-    const agentItems = (branch: boolean) => agents.map(a => (
+    const agentItems = (agents: AgentInfo[], branch: boolean) => agents.map(a => (
       <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined}
         onClick={() => onFork(a.id === session.agent ? undefined : a.id, branch)}>
         <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
       </DropdownMenu.Item>
     ));
     if (nested) {
+      const agents = branches;
       if (agents.length > 1) {
-        middle.push(<Submenu key="fork" side={subSide} icon={<GitBranch strokeWidth={1.5} />} label={t('session.fork')}>{agentItems(true)}</Submenu>);
+        middle.push(<Submenu key="fork" side={subSide} icon={<GitBranch strokeWidth={1.5} />} label={t('session.fork')}>{agentItems(agents, true)}</Submenu>);
       } else {
         const only = agents[0];
         middle.push(
@@ -221,8 +222,9 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
       }
     } else {
       const forkKind = (branch: boolean, label: string, icon: ReactElement): ReactElement => {
+        const agents = branch ? branches : forkTargets?.(false) ?? [];
         if (agents.length > 1) {
-          return <Submenu key={branch ? 'branch' : 'sibling'} side={subSide} icon={icon} label={label}>{agentItems(branch)}</Submenu>;
+          return <Submenu key={branch ? 'branch' : 'sibling'} side={subSide} icon={icon} label={label}>{agentItems(agents, branch)}</Submenu>;
         }
         const only = agents[0];
         return (

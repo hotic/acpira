@@ -407,6 +407,12 @@ export class SideChatClient {
     // Show as soon as the window is created or has a view (including `starting`), never blocking on slow CLIs.
     const visible = item.closeAfterSend ? false : (item.visible || !!m.error || !!view);
     let pending = item.pending;
+    if (pending && !view && m.error) {
+      // A failed create (including a link drop) cannot receive an id. Never replay on a later frame.
+      writeMainComposer(pending.text, false, item.layout, pending.attachments);
+      queuedSend = undefined;
+      pending = undefined;
+    }
     if (pending && view) {
       const accepted = view.running || !!view.queued?.length
         || (base ? view.turns.length + (view.earlier?.turns ?? 0) !== base.turns.length + (base.earlier?.turns ?? 0) : false);
