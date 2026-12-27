@@ -153,8 +153,7 @@ struct TranscriptCollection: UIViewRepresentable {
   }
 
   /// Snapshot of environment values thread rows actually observe. When unchanged across streamed chunks, visible
-  /// rows whose own `ThreadItem` did not change skip reconfiguration completely. `syncing` and `clockHeld` are not in
-  /// it: they reach the rows through `ThreadWire`.
+  /// rows whose own `ThreadItem` did not change skip reconfiguration completely. Live values reach them via `ThreadWire`.
   private struct ThreadEnvFingerprint: Equatable {
     var colorScheme: ColorScheme
     var motionEnabled: Bool
@@ -342,8 +341,7 @@ struct TranscriptCollection: UIViewRepresentable {
                 in view: TranscriptCollectionView) {
       guard let dataSource else { return }
       environment = values
-      if wire.syncing != values.syncing { wire.syncing = values.syncing }
-      if wire.clockHeld != values.clockHeld { wire.clockHeld = values.clockHeld }
+      wire.update(from: values)
       let fingerprint = ThreadEnvFingerprint(values)
       let envChanged = fingerprint != lastEnvFingerprint
       lastEnvFingerprint = fingerprint
@@ -880,21 +878,28 @@ struct TranscriptViewportGeometry: Equatable {
   }
 }
 
-/// Whether the screens follow the engine live (`\.syncing`, `\.clockHeld`), for a thread's rows. Both flip on every
-/// return from the background and on every lost wire, and only a running head and a ticking time read them: in the
-/// copied environment a flip reconfigured every row on screen, a full layout of each. Observed here, a flip redraws
-/// the rows that read it
+/// Values that follow the connection even in unchanged rows. Observing them separately keeps a foreground return
+/// from reconfiguring and measuring every visible cell just to resume a clock or retarget a tap.
 @Observable final class ThreadWire {
-  var syncing = false
-  var clockHeld: Date?
+  private(set) var syncing = false
+  private(set) var clockHeld: Date?
+  private(set) var inspectSubagent: SubagentInspect?
+
+  func update(from values: EnvironmentValues) {
+    if syncing != values.syncing { syncing = values.syncing }
+    if clockHeld != values.clockHeld { clockHeld = values.clockHeld }
+    // Reconnects keep unchanged and prefetched rows mounted, but their taps must follow the new navigation stack.
+    if inspectSubagent != values.inspectSubagent { inspectSubagent = values.inspectSubagent }
+  }
 }
 
-/// Sets the two values over the row's copied environment, so their readers stay plain `@Environment` readers
+/// Sets the live values over the row's copied environment, so their readers stay plain `@Environment` readers
 private struct FollowsWire: ViewModifier {
   let wire: ThreadWire
 
   func body(content: Content) -> some View {
     content.environment(\.syncing, wire.syncing).environment(\.clockHeld, wire.clockHeld)
+      .environment(\.inspectSubagent, wire.inspectSubagent)
   }
 }
 

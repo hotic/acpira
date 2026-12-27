@@ -156,7 +156,7 @@ struct ChatScreen: View {
     // Outside the memoised actions: the capability arrives with the agent process
     .environment(\.canStopCommands, session.canStopCommands == true)
     // A subagent row pushes that child's inspector
-    .environment(\.inspectSubagent, SubagentInspect(session: id) { model.push(.subagent(session: id, id: $0)) })
+    .environment(\.inspectSubagent, SubagentInspect(session: id, model: model))
     .modifier(MediaLayer(session: id, loader: model.media))
     .environment(\.mentionPersonas, model.personas)
     .environment(\.promptCommands, session.commands.map(\.name))

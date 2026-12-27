@@ -306,6 +306,26 @@ private let permission = #","permissions":[{"type":"permission","id":"p1","title
 
 #if os(iOS)
 @MainActor @Suite(.serialized) struct SubagentInspectorCollectionTests {
+  @Test func unchangedChildRowOpensOnTheResumedModel() throws {
+    let previous = AppModel(blank: .current([]))
+    previous.path = [.chat("parent")]
+    let wire = ThreadWire()
+    var values = EnvironmentValues()
+    values.inspectSubagent = SubagentInspect(session: "parent", model: previous)
+    wire.update(from: values)
+
+    // Same chat, same child, same sync flags. Only the owner of the navigation stack changed.
+    let next = AppModel(blank: .current([]))
+    next.resume(from: previous)
+    values.inspectSubagent = SubagentInspect(session: "parent", model: next)
+    wire.update(from: values)
+
+    let inspect = try #require(wire.inspectSubagent)
+    inspect.run("child")
+    #expect(next.path == [.chat("parent"), .subagent(session: "parent", id: "child")])
+    #expect(previous.path == [.chat("parent")])
+  }
+
   /// A multi-round summoned subagent loads asynchronously after the inspector mounts its loading row.
   /// Hosting the inspector on `TranscriptCollection` settles at the bottom with no overlapping cells across rounds.
   @Test func delayedMultiRoundTranscriptSettlesAtBottomWithoutOverlap() async throws {

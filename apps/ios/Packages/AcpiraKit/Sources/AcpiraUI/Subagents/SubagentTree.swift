@@ -41,6 +41,6 @@ struct SubagentTreePage: View {
     .backWithoutTitle()
     .environment(\.rowHeight, WebMetrics.chatRow)
     .environment(\.allSubagents, nodes)
-    .environment(\.inspectSubagent, SubagentInspect(session: session) { model.path.append(.subagent(session: session, id: $0)) })
+    .environment(\.inspectSubagent, SubagentInspect(session: session, model: model))
   }
 }

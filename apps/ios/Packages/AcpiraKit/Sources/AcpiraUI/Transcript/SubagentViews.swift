@@ -7,12 +7,14 @@ import SwiftUI
 // no delegation row places them), their state marks, and a child's pending approval under its row. A row opens the
 // child's inspector (Subagents/SubagentInspector.swift).
 
-/// Opens a child's inspector. Compared by the session it opens into alone: a fresh closure per render of the chat must
-/// not count as a change that redraws every row
+/// A reconnect keeps the session but replaces the model that owns the navigation stack.
 struct SubagentInspect: Equatable {
-  var session: String
-  let run: (String) -> Void
-  static func == (lhs: Self, rhs: Self) -> Bool { lhs.session == rhs.session }
+  let session: String
+  let model: AppModel
+
+  func run(_ id: String) { model.push(.subagent(session: session, id: id)) }
+
+  static func == (lhs: Self, rhs: Self) -> Bool { lhs.session == rhs.session && lhs.model === rhs.model }
 }
 
 extension EnvironmentValues {
