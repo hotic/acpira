@@ -28,6 +28,10 @@ img = g[..., :3] * a + tile * (1.0 - a)
 rng = np.random.default_rng(0)
 noise = rng.random(img.shape) - rng.random(img.shape)
 img = np.clip(np.round(img + noise), 0, 255).astype(np.uint8)
-Image.fromarray(img, 'RGB').save(out_path, optimize=True)
+icon = Image.fromarray(img)
+icon.save(out_path, optimize=True)
+# The widget extension has its own bundle. Ship only the lock screen tile at 38 pt @3x.
+icon.resize((114, 114), Image.Resampling.LANCZOS).save(
+    'Packages/AcpiraKit/Sources/AcpiraLive/Assets.xcassets/LiveAppIcon.imageset/LiveAppIcon.png', optimize=True)
 PY
 rm -f "$glyph"

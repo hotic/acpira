@@ -119,7 +119,7 @@ private extension View {
 
 /// Sizes for the Live Activity surfaces: drawn on system chrome rather than the app's own type scale
 enum LiveMetrics {
-  static let padX: CGFloat = 16
+  static let padX: CGFloat = 14
   static let padY: CGFloat = 14
   static let smallPadX: CGFloat = 12
   static let smallPadY: CGFloat = 10
@@ -129,7 +129,6 @@ enum LiveMetrics {
   /// Left-column rounded tile on the lock screen matching native iOS notification icons
   static let tile: CGFloat = 38
   static let tileRadius: CGFloat = 10
-  static let mark: CGFloat = 20
   static let smallTile: CGFloat = 26
   static let smallMark: CGFloat = 14
   /// Expanded header: align both ends with the text below the camera
@@ -180,7 +179,11 @@ public struct LiveCard: View {
 
   public var body: some View {
     HStack(alignment: .center, spacing: LiveMetrics.colGap) {
-      LiveTile(size: LiveMetrics.tile, mark: LiveMetrics.mark)
+      Image(decorative: "LiveAppIcon", bundle: .module)
+        .renderingMode(.original)
+        .resizable()
+        .frame(width: LiveMetrics.tile, height: LiveMetrics.tile)
+        .clipShape(RoundedRectangle(cornerRadius: LiveMetrics.tileRadius, style: .continuous))
       VStack(alignment: .leading, spacing: LiveMetrics.rowGap) {
         HStack(alignment: .firstTextBaseline, spacing: LiveMetrics.tightGap) {
           Text(verbatim: state.title)
@@ -380,7 +383,7 @@ public struct LiveSmallCard: View {
   }
 }
 
-/// Left-column rounded square tile carrying the Acpira mark so the notification card always identifies the app
+/// Monochrome Acpira mark for the compact Smart Stack card
 public struct LiveTile: View {
   let size: CGFloat
   let mark: CGFloat

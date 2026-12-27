@@ -72,7 +72,7 @@ let package = Package(
     .target(name: "AcpiraDesign", resources: [.copy("Fonts")], swiftSettings: dialect, plugins: sourceUnitGate),
     // The running turn's Live Activity: what it shows (the engine's `LiveState`) and its lock screen and Dynamic
     // Island views. The app starts and updates it; the widget extension (AcpiraWidgets) draws it
-    .target(name: "AcpiraLive", dependencies: ["AcpiraDesign"], swiftSettings: dialect),
+    .target(name: "AcpiraLive", dependencies: ["AcpiraDesign"], resources: [.process("Assets.xcassets")], swiftSettings: dialect),
     // Markdown → block AST → native views, safe against half-streamed syntax
     .target(name: "AcpiraMarkdown", swiftSettings: dialect, plugins: sourceUnitGate),
     // Synthetic session views shared with the web reference page (lab/ios-reference), for previews, screenshots and tests
