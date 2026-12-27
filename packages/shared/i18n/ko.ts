@@ -1845,6 +1845,7 @@ export const ko = {
   'mobile.attach.photos': '사진',
   'mobile.attach.camera': '카메라',
   'mobile.share': '공유',
+  'mobile.viewOriginal': '원본 보기',
   'mobile.attach.files': '파일',
   'mobile.projects': '프로젝트',
   'mobile.projects.recent': '최근',

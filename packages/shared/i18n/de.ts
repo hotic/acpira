@@ -1844,6 +1844,7 @@ export const de = {
   'mobile.attach.photos': 'Fotos',
   'mobile.attach.camera': 'Kamera',
   'mobile.share': 'Teilen',
+  'mobile.viewOriginal': 'Original anzeigen',
   'mobile.attach.files': 'Dateien',
   'mobile.projects': 'Projekte',
   'mobile.projects.recent': 'Zuletzt',

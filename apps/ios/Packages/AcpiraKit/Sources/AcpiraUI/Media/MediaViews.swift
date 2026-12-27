@@ -134,7 +134,8 @@ struct Picture: View {
       }
     } else if let stream = image.stream {
       // A new image starts its own playback rather than inheriting the old one's frame
-      StreamedPicture(still: image.cgImage, stream: stream, interpolation: interpolation).id(ObjectIdentifier(image.cgImage))
+      StreamedPicture(still: image.preview ?? image.cgImage, stream: stream, interpolation: interpolation)
+        .id(ObjectIdentifier(image.cgImage))
     } else {
       Image(decorative: image.cgImage, scale: 1).interpolation(interpolation).resizable()
     }
@@ -151,7 +152,7 @@ private struct StreamedPicture: View {
 
   var body: some View {
     Image(decorative: frame ?? still, scale: 1).interpolation(interpolation).resizable()
-      .onAppear { player.play(stream) { frame = $0 } }
+      .onAppear { player.play(stream, preview: true) { frame = $0 } }
       .onDisappear { player.stop() }
   }
 }
@@ -162,10 +163,18 @@ private struct StreamedPicture: View {
 /// played a 25 fps recording a fifth slow. One playback at a time: `play` and `stop` end the previous one
 final class StreamPlayer {
   private var task: Task<Void, Never>?
+  private var index = 0
 
-  func play(_ data: Data, frame: @escaping @MainActor (CGImage) -> Void) {
+  func play(_ data: Data, preview: Bool, frame: @escaping @MainActor (CGImage) -> Void) {
     task?.cancel()
-    task = Task { await Self.run(data, frame: frame) }
+    // A quality change re-decodes the current frame, keeping the playhead and the zoom in place.
+    task = Task { [weak self, index] in
+      await Self.run(data, preview: preview, start: index) { [weak self] i, image in
+        guard !Task.isCancelled else { return }
+        self?.index = i
+        frame(image)
+      }
+    }
   }
 
   func stop() {
@@ -173,7 +182,8 @@ final class StreamPlayer {
     task = nil
   }
 
-  @concurrent nonisolated private static func run(_ data: Data, frame: @escaping @MainActor (CGImage) -> Void) async {
+  @concurrent nonisolated private static func run(_ data: Data, preview: Bool, start: Int,
+                                                  frame: @escaping @MainActor (Int, CGImage) -> Void) async {
     // Uncached: the source keeps no decoded frames of its own
     guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
     else { return }
@@ -181,12 +191,12 @@ final class StreamPlayer {
     guard count > 1 else { return }
     let clock = ContinuousClock()
     var due = clock.now
-    var index = 0
+    var index = start % count
     while !Task.isCancelled {
-      guard let image = MediaLoader.streamFrame(source, at: index) else { return }
+      guard let image = MediaLoader.streamFrame(source, at: index, preview: preview) else { return }
       try? await clock.sleep(until: due)
       guard !Task.isCancelled else { return }
-      await frame(image)
+      await frame(index, image)
       let delay = Duration.seconds(max(MediaLoader.minFrameDelay, MediaLoader.frameDelay(source, at: index)))
       // Fallen more than a frame behind (a busy main thread, a suspended app): go on from now rather than race
       due = max(due + delay, clock.now - delay)

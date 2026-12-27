@@ -1883,6 +1883,7 @@ export const ru = {
   'mobile.attach.photos': 'Фото',
   'mobile.attach.camera': 'Камера',
   'mobile.share': 'Поделиться',
+  'mobile.viewOriginal': 'Открыть оригинал',
   'mobile.attach.files': 'Файлы',
   'mobile.projects': 'Проекты',
   'mobile.projects.recent': 'Недавние',

@@ -1879,6 +1879,7 @@ export const zhTW = {
   'mobile.attach.photos': '照片',
   'mobile.attach.camera': '拍照',
   'mobile.share': '分享',
+  'mobile.viewOriginal': '查看原圖',
   'mobile.attach.files': '檔案',
   'mobile.projects': '專案',
   'mobile.projects.recent': '最近',

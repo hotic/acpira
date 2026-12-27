@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -175,6 +176,7 @@ fun Lightbox(item: LightboxItem, loader: MediaLoader, session: () -> SessionView
   val pager = rememberPagerState(start) { pages.size }
   /** The pixels each built page has, for the share and save buttons */
   val images = remember(item) { mutableStateMapOf<Int, DecodedImage>().apply { item.image.let { put(start, it) } } }
+  val originals = remember(item) { mutableStateMapOf<Int, Boolean>() }
   var shown by remember { mutableStateOf(false) }
   var closing by remember { mutableStateOf(false) }
   var pull by remember { mutableFloatStateOf(0f) }
@@ -213,7 +215,7 @@ fun Lightbox(item: LightboxItem, loader: MediaLoader, session: () -> SessionView
           beyondViewportPageCount = 1,
         ) { i ->
           LightboxPageView(
-            pages[i], loader, motion,
+            pages[i], loader, motion, original = originals[i] == true, playing = i == pager.currentPage,
             onImage = { images[i] = it },
             onZoom = { if (i == pager.currentPage) zoomed = it },
             onPull = { pull = it },
@@ -221,7 +223,15 @@ fun Lightbox(item: LightboxItem, loader: MediaLoader, session: () -> SessionView
             onTap = { bars = !bars },
           )
         }
-        val current = images[pager.currentPage]
+        val index = pager.currentPage
+        val current = images[index]
+        if (shown && !closing && bars && pull == 0f && current?.preview != null && originals[index] != true) {
+          PillButton(
+            t("mobile.viewOriginal"), onClick = { originals[index] = true }, primary = true,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(Metrics.page)
+              .testTag("lightbox.original"),
+          )
+        }
         AnimatedVisibility(
           visible = shown && !closing && bars && pull == 0f,
           enter = fadeIn(tween(if (motion) QUICK_MS else 0)),
@@ -268,6 +278,8 @@ private fun LightboxPageView(
   page: LightboxPage,
   loader: MediaLoader,
   motion: Boolean,
+  original: Boolean,
+  playing: Boolean,
   onImage: (DecodedImage) -> Unit,
   onZoom: (Boolean) -> Unit,
   onPull: (Float) -> Unit,
@@ -285,7 +297,7 @@ private fun LightboxPageView(
   }
   val shown = image
   when {
-    shown != null -> ZoomPage(shown, page.framed, motion, onZoom, onPull, onClose, onTap)
+    shown != null -> ZoomPage(shown, page.framed, motion, onZoom, onPull, onClose, onTap, original = original, playing = playing)
     else -> Box(
       Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) }
         .semantics { if (failed) contentDescription = t("attach.loadFailed", "name" to (page.name ?: t("common.image"))) },
@@ -312,6 +324,8 @@ internal fun ZoomPage(
   onClose: () -> Unit,
   onTap: () -> Unit,
   dismissible: Boolean = true,
+  original: Boolean = true,
+  playing: Boolean = true,
 ) {
   val scope = rememberCoroutineScope()
   val density = LocalDensity.current
@@ -457,6 +471,7 @@ internal fun ZoomPage(
           translationX = placed.x + pullAt.x
           translationY = placed.y + pullAt.y
         },
+        original = original, playing = playing, inViewer = true,
         filter = if (framed) androidx.compose.ui.graphics.FilterQuality.Low else LocalImageFilter.current,
       )
     }

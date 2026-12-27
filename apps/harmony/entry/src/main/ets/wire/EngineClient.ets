@@ -26,6 +26,7 @@ export interface WebviewMsg {
   id?: string;
   sessionId?: string;
   path?: string;
+  shown?: boolean;
   text?: string;
   blockId?: string;
   optionId?: string;

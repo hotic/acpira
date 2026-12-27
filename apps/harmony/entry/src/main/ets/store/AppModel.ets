@@ -3,6 +3,7 @@ import {
   defaultSettings, HostMsg, InitState, ListHostMsg, SessionCategories, SessionEarlierMsg, SessionPatchMsg,
   SessionsPatchMsg, SessionSummary, sessionUpdateId, SessionView, SettingsView, Turn, UsageView, validSessionView, viewWithTurns
 } from '../wire/Wire';
+import { ChatImages } from './ChatImages';
 import { sampleUsageView } from '../logic/UsageStats';
 import { EngineClient, EngineTransport, replayable, ResyncWaiters, WebviewMsg } from '../wire/EngineClient';
 import { EarlierRequests, SessionViews } from '../wire/SessionViews';
@@ -34,6 +35,7 @@ export enum Connection {
 @ObservedV2
 export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   /** What the open chat's cards and docks do, and what its composer and the new-session page's hold */
+  readonly images: ChatImages = new ChatImages(this);
   readonly chat: ChatActions = new ChatActions(this);
   readonly composer: ComposerState = new ComposerState(this);
   @Trace connection: Connection = Connection.Demo;
@@ -102,6 +104,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
 
   /** Dials the development engine `acpira --ws` at `address` (`host:port`) with its token */
   connect(address: string, token: string, language: string): void {
+    this.images.reset();
     this.activeTransport = undefined;
     this.client?.stop();
     this.sessionViews.reset(undefined);
@@ -162,6 +165,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     };
     pairing.onEmpty = () => {
       // The last computer went: back to the demo, as before the first pairing
+      this.images.reset();
       this.activeTransport = undefined;
       this.client?.stop();
       this.client = undefined;
@@ -189,6 +193,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   connectPaired(computer: string, transport: EngineTransport, language: string): void {
     // Re-adopting the active transport must be a no-op so we never close a shared link or spawn a second client
     if (this.activeTransport === transport) return;
+    this.images.reset(transport);
     this.activeTransport = transport;
     const previous = this.client;
     previous?.stop();
@@ -361,12 +366,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     }
   }
 
-  /** Only the paired wire can read a stored attachment from the computer. */
-  async attachmentBytes(blob: string): Promise<Uint8Array> {
-    const wire = this.activeTransport;
-    const session = this.view?.id;
-    if (!(wire instanceof PairedTransport) || !session) throw new Error('No session');
-    return wire.blob(session, blob);
+  attachmentBytes(blob: string): Promise<Uint8Array> {
+    return this.images.attachmentBytes(blob);
   }
 
   send(text: string, attachments: Attachment[] = []): void {
@@ -451,6 +452,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
 
   private receive(message: HostMsg): void {
     switch (message.type) {
+      case 'imageBlob': return this.images.receive(message);
       case 'projectFile': return this.chat.file.receive(message);
       case 'init': {
         const state = message.state;

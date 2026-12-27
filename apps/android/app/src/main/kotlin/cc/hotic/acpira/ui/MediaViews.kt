@@ -47,6 +47,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -229,21 +236,53 @@ fun Picture(
   contentScale: ContentScale = ContentScale.Fit,
   description: String? = null,
   filter: FilterQuality = LocalImageFilter.current,
+  original: Boolean = false,
+  playing: Boolean = true,
+  inViewer: Boolean = false,
 ) {
   val bytes = image.animation
   if (bytes == null) {
     Image(image.image, description, modifier, contentScale = contentScale, filterQuality = filter)
     return
   }
-  var painter by remember(image) { mutableStateOf<AnimatedPainter?>(null) }
-  LaunchedEffect(image) {
-    painter = withContext(Dispatchers.Default) {
-      runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) }.getOrNull()
-    }?.let { (it as? AnimatedImageDrawable)?.let(::AnimatedPainter) }
+  val poster = if (original) image.image else image.preview ?: image.image
+  if (!playing) {
+    Image(poster, description, modifier, contentScale = contentScale, filterQuality = filter)
+    return
   }
-  val p = painter
-  if (p != null) Image(p, description, modifier, contentScale = contentScale)
-  else Image(image.image, description, modifier, contentScale = contentScale, filterQuality = filter)
+  var drawable by remember(image) { mutableStateOf<AnimatedImageDrawable?>(null) }
+  // A viewer can lift the resolution cap without rewinding the drawable.
+  val target = if (inViewer) image.image else poster
+  LaunchedEffect(image, target) {
+    drawable = withContext(Dispatchers.Default) {
+      runCatching {
+        ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+          if (info.size.width != target.width || info.size.height != target.height) {
+            decoder.setTargetSize(target.width, target.height)
+          }
+        } as? AnimatedImageDrawable
+      }.getOrNull()
+    }
+  }
+  // Remember the painter itself so Compose starts and stops its drawable on entry, replacement and disposal.
+  val painter = remember(drawable) { drawable?.let(::AnimatedPainter) }
+  val display = if (!original && image.preview != null) {
+    // AnimatedImageDrawable can render at its bounds even after setTargetSize. Rasterize the
+    // preview into a bounded layer first so a larger card never silently upgrades it.
+    val layer = rememberGraphicsLayer()
+    modifier.drawWithContent {
+      val ratio = MediaLoader.ANIMATION_PREVIEW_PIXEL / maxOf(size.width, size.height)
+      if (ratio >= 1f) drawContent() else {
+        layer.compositingStrategy = CompositingStrategy.Offscreen
+        layer.record(IntSize(maxOf(1, (size.width * ratio).toInt()), maxOf(1, (size.height * ratio).toInt()))) {
+          scale(ratio, pivot = Offset.Zero) { this@drawWithContent.drawContent() }
+        }
+        scale(1f / ratio, pivot = Offset.Zero) { drawLayer(layer) }
+      }
+    }
+  } else modifier
+  if (painter != null) Image(painter, description, display, contentScale = contentScale)
+  else Image(poster, description, modifier, contentScale = contentScale, filterQuality = filter)
 }
 
 /**

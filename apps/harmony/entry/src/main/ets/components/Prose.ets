@@ -6,7 +6,9 @@ import { AgentBlock, textLineage, TextLineage } from '../wire/Wire';
 import { CODE_CACHE_CHARS, codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
 import { tp } from '../logic/Folding';
 import { t } from '../store/L10n';
-import { imageRendering } from '../store/Prefs';
+import { ChatImage } from './ChatImage';
+import { ImageRef, Block } from '../wire/Blocks';
+import { markdownPhoto, Photo } from '../store/ChatImages';
 import { FileLink, fileTarget } from '../logic/FileLinks';
 import { copyText, ProseFiles, openLink, openOutside } from './Copy';
 import { isWebPage } from './WebPage';
@@ -585,28 +587,19 @@ export struct ProseTable {
   }
 }
 
-/**
- * A Markdown image as an agent image card (MediaViews.swift ImageParagraph): a web address loads in place; anything
- * else (a path on the computer, a blob the engine serves) shows its alt text on a placeholder until the media layer
- * fetches it
- */
 @ComponentV2
 export struct ProseImage {
   @Param url: string = '';
   @Param alt: string = '';
-  @Local failed: boolean = false;
+  @Param refs: ImageRef[] = [];
+
+  @Computed
+  get photo(): Photo {
+    return markdownPhoto(this.url, this.refs);
+  }
 
   build() {
-    if (/^https?:/i.test(this.url) && !this.failed) {
-      Image(this.url)
-        .interpolation(imageRendering.interpolation)
-        .objectFit(ImageFit.Contain)
-        .constraintSize({ maxHeight: WebMetrics.imageMax, maxWidth: '100%' })
-        .borderRadius(Metrics.rLg)
-        .onError(() => {
-          this.failed = true;
-        })
-    } else {
+    ChatImage({ uri: this.url, blob: this.photo.blob, mime: this.photo.mime, label: this.alt, limit: WebMetrics.imageMax }) {
       Row({ space: Metrics.s2 }) {
         Lucide({ name: 'image', tint: $r('app.color.fg3'), extent: WebMetrics.icon, weight: WebMetrics.strokeIcon })
         Text(this.alt.length > 0 ? this.alt : this.url)
@@ -661,6 +654,7 @@ function alertIcon(kind: string): string {
 /** A stack of blocks; list items and quotes stack their own blocks in a nested one */
 @ComponentV2
 export struct ProseStack {
+  @Param imageRefs: ImageRef[] = [];
   @Param blocks: MdBlock[] = [];
   /** reply, thought, or quote (a thought's inks at the reply's scale) */
   @Param tone: string = 'reply';
@@ -682,7 +676,7 @@ export struct ProseStack {
       Column({ space: Metrics.gap }) {
         ForEach(imageRuns(b.inlines), (run: MdInline[]) => {
           if (run.length === 1 && run[0].kind === 'image') {
-            ProseImage({ url: run[0].url, alt: run[0].text })
+            ProseImage({ url: run[0].url, alt: run[0].text, refs: this.imageRefs })
           } else {
             InlineText({ inlines: run, ink: bodyInk(this.tone), strongInk: strongInk(this.tone), onScreenshot: this.onScreenshot })
           }
@@ -743,7 +737,7 @@ export struct ProseStack {
           .height(WebType.text1Line)
           .constraintSize({ minWidth: WebMetrics.listIndent })
           ProseStack({
-            blocks: item, tone: this.tone, space: Metrics.gapHalf, inList: true,
+            blocks: item, imageRefs: this.imageRefs, tone: this.tone, space: Metrics.gapHalf, inList: true,
             streaming: this.streaming, onScreenshot: this.onScreenshot
           })
             .layoutWeight(1)
@@ -784,7 +778,7 @@ export struct ProseStack {
           this.paragraph(b)
         } else if (b.slice !== undefined) {
           ProseStack({
-            blocks: parseMarkdownSlice(b.slice), tone: this.tone, space: this.space, inList: this.inList,
+            blocks: parseMarkdownSlice(b.slice), imageRefs: this.imageRefs, tone: this.tone, space: this.space, inList: this.inList,
             firstInReply: this.firstInReply && i + this.visibleStart() === 0, onScreenshot: this.onScreenshot
           })
         } else if (b.kind === 'heading') {
@@ -813,7 +807,7 @@ export struct ProseStack {
             }
             if (b.blocks.length > 0) {
               ProseStack({
-                blocks: b.blocks, tone: b.alert.length > 0 ? this.tone : 'quote',
+                blocks: b.blocks, imageRefs: this.imageRefs, tone: b.alert.length > 0 ? this.tone : 'quote',
                 streaming: this.streaming, onScreenshot: this.onScreenshot
               })
             }
@@ -869,6 +863,7 @@ interface OversizedView {
  */
 @ComponentV2
 export struct Prose {
+  @Param imageRefs: ImageRef[] = [];
   @Param markdown: string = '';
   @Param tone: string = 'reply';
   @Param streaming: boolean = false;
@@ -912,19 +907,21 @@ export struct Prose {
   }
 
   build() {
-    ProseStack({ blocks: this.blocks, tone: this.tone, streaming: this.streaming, onScreenshot: this.onScreenshot })
+    ProseStack({ blocks: this.blocks, imageRefs: (this.streamBlock as Block | undefined)?.images ?? this.imageRefs,
+      tone: this.tone, streaming: this.streaming, onScreenshot: this.onScreenshot })
   }
 }
 
 /** Renders a pre-parsed slice of a settled reply (logic/ReplyPieces.ets) without re-parsing Markdown */
 @ComponentV2
 export struct ProsePiece {
+  @Param imageRefs: ImageRef[] = [];
   @Param blocks: MdBlock[] = [];
   @Param firstInReply: boolean = true;
   @Param tone: string = 'reply';
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
 
   build() {
-    ProseStack({ blocks: this.blocks, tone: this.tone, firstInReply: this.firstInReply, onScreenshot: this.onScreenshot })
+    ProseStack({ blocks: this.blocks, imageRefs: this.imageRefs, tone: this.tone, firstInReply: this.firstInReply, onScreenshot: this.onScreenshot })
   }
 }

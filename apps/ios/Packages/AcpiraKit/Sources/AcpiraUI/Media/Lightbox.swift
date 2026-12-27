@@ -169,6 +169,8 @@ struct Lightbox: View {
   @State private var beyond: Int?
   /// The pixels of the page in view, nil while they load (no share button then)
   @State private var current: DecodedImage?
+  /// Remember each choice across swipes, only for this presentation.
+  @State private var originals: Set<MediaSource?> = []
 
   init(item: LightboxItem, loader: MediaLoader, thread: LightboxThread, onClose: @escaping () -> Void) {
     self.item = item
@@ -180,12 +182,25 @@ struct Lightbox: View {
   }
 
   var body: some View {
-    let name = pages[min(index, pages.count - 1)].name
+    let page = pages[min(index, pages.count - 1)]
+    let name = page.name
     let position = pages.count > 1 ? "\(index + 1) / \(pages.count)" : nil
     NavigationStack {
       pager
         .overlay { if beyond != nil { ProgressView().allowsHitTesting(false) } }
         .ignoresSafeArea()
+        #if canImport(UIKit)
+        .overlay(alignment: .bottom) {
+          if chrome, bars, pull == 0, current?.preview != nil, !originals.contains(page.source) {
+            Button { originals.insert(page.source) } label: {
+              Text(web: t("mobile.viewOriginal"))
+            }
+            .glassButtonStyle()
+            .controlSize(.large)
+            .padding(.bottom, Metrics.page)
+          }
+        }
+        #endif
         .opacity(shown ? 1 : 0)
         .background { Color.black.opacity(shown ? 1 - pull : 0).ignoresSafeArea() }
         .navigationTitle(Text(web: [position, name].compactMap { $0 }.joined(separator: " · ")))
@@ -251,7 +266,7 @@ struct Lightbox: View {
 
   @ViewBuilder private var pager: some View {
     #if canImport(UIKit)
-    LightboxPager(pages: pages, index: index, loader: loader, onPage: { page, image in
+    LightboxPager(pages: pages, index: index, loader: loader, originals: originals, onPage: { page, image in
       if page != index { beyond = nil }
       index = page
       current = image
@@ -288,6 +303,7 @@ struct LightboxPager: UIViewRepresentable {
   let pages: [LightboxPage]
   let index: Int
   let loader: MediaLoader
+  let originals: Set<MediaSource?>
   /// The page now in view and its pixels, nil while they load
   var onPage: (Int, DecodedImage?) -> Void
   var onEdge: (Int) -> Void
@@ -309,7 +325,7 @@ struct LightboxPager: UIViewRepresentable {
     view.onTap = onTap
     view.motion = context.environment.motionEnabled
     view.rendering = rendering
-    view.show(pages, at: index)
+    view.show(pages, at: index, originals: originals)
   }
 }
 
@@ -332,6 +348,7 @@ final class PagerView: UIView, UIScrollViewDelegate {
   private let scroll = PagingScrollView()
   private(set) var pages: [LightboxPage] = []
   private(set) var index = 0
+  private var originals: Set<MediaSource?> = []
   /// The built pages by index: a ZoomView, or a PagePlaceholder
   private var slots: [Int: UIView] = [:]
   /// Pixels a load brought for a built page, kept in case the cache lets them go
@@ -362,8 +379,13 @@ final class PagerView: UIView, UIScrollViewDelegate {
   required init?(coder: NSCoder) { nil }
 
   /// Shows these pages from `index`; the same pages again change nothing, so the page the reader turned to stays
-  func show(_ pages: [LightboxPage], at index: Int) {
-    guard pages != self.pages else { return }
+  func show(_ pages: [LightboxPage], at index: Int, originals: Set<MediaSource?> = []) {
+    let changed = originals != self.originals
+    self.originals = originals
+    guard pages != self.pages else {
+      if changed { updatePlayback() }
+      return
+    }
     // A neighbour can arrive during the spring back from the old end. Its remaining travel would leave the new
     // page partway off screen even after layout sets the new offset.
     scroll.stopScrollingAndZooming()
@@ -435,12 +457,20 @@ final class PagerView: UIView, UIScrollViewDelegate {
       scroll.addSubview(slot)
       slots[i] = slot
     }
+    updatePlayback()
+  }
+
+  /// Neighbour pages keep their posters without running two more animation decoders.
+  private func updatePlayback() {
+    for case let (i, zoom as ZoomView) in slots {
+      zoom.playback = i == index ? (originals.contains(pages[i].source) ? .original : .preview) : .paused
+    }
   }
 
   private func makeSlot(_ i: Int) -> UIView {
     let page = pages[i]
     if let image = page.image ?? held[i] ?? page.source.flatMap({ loader.peek($0) }) {
-      let zoom = ZoomView(decoded: image, framed: page.framed)
+      let zoom = ZoomView(decoded: image, framed: page.framed, playback: .paused)
       zoom.motion = motion
       zoom.rendering = rendering
       zoom.onPull = { [weak self] in self?.onPull($0) }
@@ -568,8 +598,10 @@ final class ZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate 
     }
   }
   let framed: Bool
-  /// A streamed animation's bytes, played while the view is in a window
-  var stream: Data?
+  enum Playback { case paused, preview, original }
+  var playback = Playback.original {
+    didSet { if playback != oldValue { updatePlayback() } }
+  }
   /// The pixels shown, for the share button
   private(set) var decoded: DecodedImage?
   private let player = StreamPlayer()
@@ -604,22 +636,27 @@ final class ZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate 
     [double, single, pan].forEach(addGestureRecognizer)
   }
 
-  convenience init(decoded image: DecodedImage, framed: Bool = false) {
+  convenience init(decoded image: DecodedImage, framed: Bool = false, playback: Playback = .original) {
     // An animation plays in UIImageView itself; its frames are already on an even beat
     let picture = image.animated
       ? UIImage.animatedImage(with: image.frames.map { UIImage(cgImage: $0) }, duration: image.loopDuration)
       : nil
-    self.init(image: picture ?? UIImage(cgImage: image.cgImage), framed: framed)
+    let poster = playback == .original ? image.cgImage : image.preview ?? image.cgImage
+    self.init(image: picture ?? UIImage(cgImage: poster), framed: framed)
     decoded = image
-    stream = image.stream
+    self.playback = playback
   }
 
   required init?(coder: NSCoder) { nil }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    guard let stream, window != nil else { player.stop(); return }
-    player.play(stream) { [weak self] in self?.picture.image = UIImage(cgImage: $0) }
+    updatePlayback()
+  }
+
+  private func updatePlayback() {
+    guard let stream = decoded?.stream, window != nil, playback != .paused else { player.stop(); return }
+    player.play(stream, preview: playback == .preview) { [weak self] in self?.picture.image = UIImage(cgImage: $0) }
   }
 
   private var stageInsets: UIEdgeInsets {

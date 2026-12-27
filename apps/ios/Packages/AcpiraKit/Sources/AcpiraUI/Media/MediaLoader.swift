@@ -148,18 +148,20 @@ nonisolated struct DecodedImage: @unchecked Sendable, Equatable {
   /// for a still picture and a streamed animation
   let frames: [CGImage]
   let frameDuration: Double
-  /// An animation too long to hold decoded (`decodeAnimation` declined it, e.g. a 30 s screen recording): its encoded
-  /// bytes, which `StreamPlayer` plays one frame at a time. nil for a still picture and a decoded animation
+  /// Encoded bytes for frame-by-frame playback. A reduced poster keeps the preview at the same size
+  /// from the very first frame. Sharing and the file viewer still use the full cgImage.
   let stream: Data?
+  let preview: CGImage?
   /// Bytes the bitmaps (and a streamed animation's encoded file) hold, the cache's measure
   let cost: Int
 
-  init(cgImage: CGImage, stream: Data? = nil) {
+  init(cgImage: CGImage, stream: Data? = nil, preview: CGImage? = nil) {
     self.cgImage = cgImage
     frames = []
     frameDuration = 0
     self.stream = stream
-    cost = cgImage.bytesPerRow * cgImage.height + (stream?.count ?? 0)
+    self.preview = preview
+    cost = cgImage.bytesPerRow * cgImage.height + (stream?.count ?? 0) + (preview.map { $0.bytesPerRow * $0.height } ?? 0)
   }
 
   init(frames: [CGImage], frameDuration: Double, cost: Int) {
@@ -167,6 +169,7 @@ nonisolated struct DecodedImage: @unchecked Sendable, Equatable {
     self.frames = frames
     self.frameDuration = frameDuration
     stream = nil
+    preview = nil
     self.cost = cost
   }
 
@@ -458,17 +461,21 @@ final class MediaLoader {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
     let count = CGImageSourceGetCount(source)
     guard count > 0 else { return nil }
-    let still = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnail(maxPixel) as CFDictionary)
-    guard count > 1 else { return still.map { DecodedImage(cgImage: $0) } }
-    if let animation = decodeAnimation(source, count: count) { return animation }
-    // Too long to hold decoded: the first frame shows at once and the bytes play frame by frame
-    return still.map { DecodedImage(cgImage: $0, stream: streamable(source) ? data : nil) }
+    guard let still = streamFrame(source, at: 0) else { return nil }
+    guard count > 1 else { return DecodedImage(cgImage: still) }
+    // Frame count decides storage, never preview resolution. Keep the encoded file when a larger
+    // rendition is available so switching quality needs neither another fetch nor a full decoded loop.
+    let large = max(still.width, still.height) > animationPreviewPixel
+    let canStream = streamable(source)
+    if !large || !canStream, let animation = decodeAnimation(source, count: count, still: still) { return animation }
+    guard canStream else { return DecodedImage(cgImage: still) }
+    let preview = large ? streamFrame(source, at: 0, preview: true) : nil
+    return DecodedImage(cgImage: still, stream: data, preview: preview)
   }
 
-  /// One frame of a streamed animation, decoded now (off the main thread) and capped like a still, so it matches the
-  /// first frame's size
-  nonisolated static func streamFrame(_ source: CGImageSource, at index: Int) -> CGImage? {
-    CGImageSourceCreateThumbnailAtIndex(source, index, thumbnail(maxPixel) as CFDictionary)
+  nonisolated static func streamFrame(_ source: CGImageSource, at index: Int, preview: Bool = false) -> CGImage? {
+    let side = preview ? animationPreviewPixel : maxPixel
+    return CGImageSourceCreateThumbnailAtIndex(source, index, thumbnail(side) as CFDictionary)
   }
 
   /// Whether an animation's frames are small enough to decode one at a time: ImageIO decodes each at full size before
@@ -477,7 +484,7 @@ final class MediaLoader {
     guard let first = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
           let width = first[kCGImagePropertyPixelWidth] as? Int, let height = first[kCGImagePropertyPixelHeight] as? Int
     else { return false }
-    return width > 0 && height > 0 && width * height <= maxPixel * maxPixel
+    return width > 0 && height > 0 && width <= maxPixel * maxPixel / height
   }
 
   nonisolated private static func thumbnail(_ side: Int) -> [CFString: Any] {
@@ -489,20 +496,20 @@ final class MediaLoader {
     ]
   }
 
-  /// Every frame of an animation (GIF, APNG, animated WebP), decoded up front and scaled so all of them together stay
-  /// within `animationBudget`. nil when even `animationMinPixel` frames would not fit, or the file holds too many: the
-  /// caller then streams it (`DecodedImage.stream`)
-  nonisolated static func decodeAnimation(_ source: CGImageSource, count: Int) -> DecodedImage? {
-    guard count <= animationMaxFrames,
-          let first = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-          let width = first[kCGImagePropertyPixelWidth] as? Int, let height = first[kCGImagePropertyPixelHeight] as? Int,
-          width > 0, height > 0 else { return nil }
-    // The long side that fits every frame (4 bytes a pixel) into the budget, never above the still cap; scaled below
-    // `animationMinPixel` (a natively smaller one is fine as it is), it is no longer worth playing
-    let natural = max(width, height)
-    let fit = (Double(animationBudget) / Double(count * width * height * 4)).squareRoot()
-    let side = min(maxPixel, Int(Double(natural) * min(1, fit)))
-    guard side >= min(natural, animationMinPixel) else { return nil }
+  /// Cache small animations at native size. Only an oversized canvas unsafe to stream can fall
+  /// back to a smaller cached loop, subject to the same minimum and memory limit as before.
+  nonisolated private static func decodeAnimation(_ source: CGImageSource, count: Int, still: CGImage) -> DecodedImage? {
+    guard count <= animationMaxFrames else { return nil }
+    let natural = max(still.width, still.height)
+    let side: Int
+    if natural <= animationPreviewPixel {
+      guard still.bytesPerRow * still.height * count <= animationBudget else { return nil }
+      side = natural
+    } else {
+      let fit = (Double(animationBudget) / Double(count * still.width * still.height * 4)).squareRoot()
+      side = min(animationPreviewPixel, Int(Double(natural) * fit))
+      guard side >= animationMinPixel else { return nil }
+    }
     var frames: [CGImage] = []
     var delays: [Double] = []
     var cost = 0
@@ -511,6 +518,7 @@ final class MediaLoader {
       frames.append(frame)
       delays.append(frameDelay(source, at: index))
       cost += frame.bytesPerRow * frame.height
+      guard cost <= animationBudget else { return nil }
     }
     // An even beat, so the card's timeline and UIImageView's animation (which spaces frames evenly) play one way: the
     // shortest delay, a longer frame repeated for its share
@@ -542,11 +550,10 @@ final class MediaLoader {
     return defaultFrameDelay
   }
 
-  /// All of an animation's frames together; a longer one is scaled down until it fits
+  /// The chat and the Lightbox start with the same long-side cap, irrespective of duration.
+  nonisolated static let animationPreviewPixel = 640
   nonisolated static let animationBudget = 48 << 20
-  /// Shrunk below this long side to fit the budget, an animation is no longer worth playing and the first frame shows
-  /// still
-  nonisolated static let animationMinPixel = 240
+  nonisolated private static let animationMinPixel = 240
   nonisolated static let animationMaxFrames = 400
   /// Entries of the even-beat timeline (repeats included)
   nonisolated static let animationMaxBeats = 4000

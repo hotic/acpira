@@ -7,7 +7,8 @@ import {
 import { computerApp, computerEntryLabel, computerIcon, computerNote, computerStepsLabel, isComputerTool } from '../logic/ComputerTools';
 import { formatScheduleMeta, isScheduleTool } from '../logic/ScheduleTime';
 import { t } from '../store/L10n';
-import { imageRendering, processLook } from '../store/Prefs';
+import { ChatImage } from './ChatImage';
+import { processLook } from '../store/Prefs';
 import { Lucide } from './Glyphs';
 import { AcpRow, Disclosure, RailBody, RowSpec } from './Rows';
 import { CodeBody, CodeFrame, DiffBlockView, shellCommand, TerminalOutput, ToolOutput } from './ToolOutput';
@@ -385,7 +386,7 @@ struct ToolBody {
             prettyJson: this.block.kind !== 'fetch'
           })
         } else if (c.type === 'image') {
-          AgentImage({ uri: c.uri ?? '', name: '' })
+          AgentImage({ uri: c.uri ?? '', blob: c.blob ?? '', mime: c.mimeType ?? '', name: '' })
         }
       }, (c: ToolContent, i: number) => `${i}:${c.type}:${(c.text ?? '').length}:${(c.lines ?? []).length}:${(c.items ?? []).length}:${mcpInputOf(this.block).length}`)
     }
@@ -668,27 +669,15 @@ export struct RetryRow {
 
 // Media
 
-/**
- * An agent image (MediaViews.swift AgentImageView): a web address loads in place; an engine blob or a file on the
- * computer needs the media layer, so its card holds the image glyph and its name until then
- */
 @ComponentV2
 export struct AgentImage {
   @Param uri: string = '';
+  @Param blob: string = '';
+  @Param mime: string = '';
   @Param name: string = '';
-  @Local failed: boolean = false;
 
   build() {
-    if (/^https?:/i.test(this.uri) && !this.failed) {
-      Image(this.uri)
-        .interpolation(imageRendering.interpolation)
-        .objectFit(ImageFit.Contain)
-        .constraintSize({ maxHeight: WebMetrics.agentImage, maxWidth: '100%' })
-        .borderRadius(Metrics.rLg)
-        .onError(() => {
-          this.failed = true;
-        })
-    } else {
+    ChatImage({ uri: this.uri, blob: this.blob, mime: this.mime, label: this.name }) {
       Column({ space: Metrics.s2 }) {
         Lucide({ name: 'image', tint: $r('app.color.fg3'), extent: Metrics.icon })
         if (this.name.length > 0) {
@@ -719,7 +708,7 @@ export struct ImageResults {
   build() {
     Column({ space: Metrics.gap }) {
       ForEach(visibleToolContents(this.block).filter((c: ToolContent) => c.type === 'image'), (c: ToolContent) => {
-        AgentImage({ uri: c.uri ?? '', name: (c.uri ?? '').split('/').pop() ?? '' })
+        AgentImage({ uri: c.uri ?? '', blob: c.blob ?? '', mime: c.mimeType ?? '', name: (c.uri ?? '').split('/').pop() ?? '' })
       }, (c: ToolContent, i: number) => `${i}:${c.uri ?? c.blob ?? ''}`)
       if (!visibleToolContents(this.block).some((c: ToolContent) => c.type === 'image')) {
         AgentImage({ uri: '', name: this.block.target ?? '' })

@@ -280,6 +280,7 @@ export interface UsageView {
 /** Every HostMsg in one shape: `type` says which fields carry it */
 export interface HostMsg {
   type: string;
+  blob?: string;
   /** projectFile replies echo the request number and carry text or an error. */
   seq?: number;
   error?: string;

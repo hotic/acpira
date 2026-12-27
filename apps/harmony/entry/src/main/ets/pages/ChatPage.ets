@@ -3,6 +3,7 @@ import {
   AccountInfo, AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, QueuedPrompt, SessionControls, SessionSummary, SessionView, SlashCommand, Turn
 } from '../wire/Wire';
 import { Cmp, ListMetrics, Metrics, Type, WebMetrics } from '../design/Tokens';
+import { ChatImages } from '../store/ChatImages';
 import { AppModel } from '../store/AppModel';
 import { hasLiveBranchRoot } from '../store/SessionLogic';
 import { t } from '../store/L10n';
@@ -75,6 +76,7 @@ export struct ChatPage {
     open: (file: FileLink): void => this.actions.openFile(file),
     quote: (label: string): void => this.model.composer.quote(label)
   };
+  @Provider('chatImages') chatImages: ChatImages = this.model.images;
   @Provider('attachmentBytes') attachmentBytes: (blob: string) => Promise<Uint8Array> =
     (blob: string): Promise<Uint8Array> => this.model.attachmentBytes(blob);
   /** False at the detail column's root beside an open sidebar: nothing to go back to */
@@ -569,7 +571,7 @@ export struct ChatPage {
             AgentReplyPieceItem({
               turn: row.turn,
               index: row.turnAt,
-              piece: row.piece,
+              piece: row.piece, imageRefs: row.imageRefs,
               markdown: row.markdown,
               thread: this.model.thread
             })

@@ -1,3 +1,4 @@
+import { ChatImage } from './ChatImage';
 import { LengthMetrics } from '@kit.ArkUI';
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { Attachment } from '../wire/Blocks';
@@ -48,14 +49,16 @@ export struct TurnAttachments {
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(Metrics.gap), cross: LengthMetrics.vp(Metrics.gap) } }) {
       ForEach(this.attachments, (a: Attachment) => {
         if (a.kind === 'image') {
-          Stack() {
-            Lucide({ name: 'image', tint: $r('app.color.fg3'), extent: Metrics.icon })
+          ChatImage({ uri: a.uri ?? '', blob: a.blob ?? '', mime: a.mimeType ?? '', label: a.name ?? t('common.image'), tile: true }) {
+            Stack() {
+              Lucide({ name: 'image', tint: $r('app.color.fg3'), extent: Metrics.icon })
+            }
+            .width(WebMetrics.thumb)
+            .height(WebMetrics.thumb)
+            .backgroundColor($r('app.color.chip'))
+            .borderRadius(Metrics.rSm)
+            .accessibilityText(a.name ?? t('common.image'))
           }
-          .width(WebMetrics.thumb)
-          .height(WebMetrics.thumb)
-          .backgroundColor($r('app.color.chip'))
-          .borderRadius(Metrics.rSm)
-          .accessibilityText(a.name ?? t('common.image'))
         } else if (a.kind === 'text') {
           TextAttachmentChip({ blob: a.blob, name: a.name ?? t('attach.pastedText') })
         } else {

@@ -1850,6 +1850,7 @@ export const ja = {
   'mobile.attach.photos': '写真',
   'mobile.attach.camera': 'カメラ',
   'mobile.share': '共有',
+  'mobile.viewOriginal': '原寸で表示',
   'mobile.attach.files': 'ファイル',
   'mobile.projects': 'プロジェクト',
   'mobile.projects.recent': '最近',

@@ -357,15 +357,34 @@ struct MediaLoaderTests {
     #expect(streamed.stream == long)
   }
 
-  /// A GIF of solid 4×4 frames, one colour each, with these delays
-  static func gif(delays: [Double]) throws -> Data {
+  /// A short loop and a recording too long to cache must start and play at the same resolution.
+  @Test func animationPreviewDoesNotDependOnFrameCount() throws {
+    for count in [2, MediaLoader.animationMaxFrames + 1] {
+      let gif = try Self.gif(delays: Array(repeating: 0.05, count: count), width: 800)
+      let image = try #require(MediaLoader.decodeNow(gif))
+      let data = try #require(image.stream)
+      let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+      let poster = try #require(image.preview)
+      #expect(poster.width == MediaLoader.animationPreviewPixel)
+      #expect(MediaLoader.streamFrame(source, at: 1, preview: true)?.width == poster.width)
+      #expect(MediaLoader.streamFrame(source, at: 1)?.width == 800)
+      #expect(image.width == 800)
+      #expect(image.cost == data.count + image.cgImage.bytesPerRow * image.height + poster.bytesPerRow * poster.height)
+    }
+    let still = try #require(MediaLoader.decodeNow(try Self.gif(delays: [0.1], width: 800)))
+    #expect(still.preview == nil)
+    #expect(still.width == 800)
+  }
+
+  /// A GIF of solid frames, one colour each, with these delays
+  static func gif(delays: [Double], width: Int = 4) throws -> Data {
     let data = NSMutableData()
     let out = try #require(CGImageDestinationCreateWithData(data, "com.compuserve.gif" as CFString, delays.count, nil))
     for (i, delay) in delays.enumerated() {
-      let context = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+      let context = try #require(CGContext(data: nil, width: width, height: 4, bitsPerComponent: 8, bytesPerRow: width * 4,
                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
       context.setFillColor(CGColor(red: Double(i % 2), green: Double(i / 2 % 2), blue: 0.5, alpha: 1))
-      context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+      context.fill(CGRect(x: 0, y: 0, width: width, height: 4))
       let frame = try #require(context.makeImage())
       let props = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay, kCGImagePropertyGIFUnclampedDelayTime: delay]]
       CGImageDestinationAddImage(out, frame, props as CFDictionary)

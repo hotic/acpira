@@ -113,7 +113,7 @@ export struct LineBlockView {
     } else if (this.block.type === 'steer') {
       SteeredMessage({ block: this.block })
     } else if (this.block.type === 'image') {
-      AgentImage({ uri: this.block.uri ?? '', name: '' })
+      AgentImage({ uri: this.block.uri ?? '', blob: this.block.blob ?? '', mime: this.block.mimeType ?? '', name: '' })
     } else if (this.block.type === 'question') {
       // The open card waits for an answer in the dock; only a resolved one has a place in the message
       if (this.block.outcome !== undefined) {

@@ -144,13 +144,19 @@ data class MediaEntry(val source: MediaSource, val name: String?)
  */
 class DecodedImage(val bitmap: Bitmap, val animation: ByteArray? = null) {
   val image: ImageBitmap = bitmap.asImageBitmap()
+  // Keep the full poster for file pages and sharing. The preview matches the player's very first frame.
+  val preview: ImageBitmap? = if (animation != null && max(bitmap.width, bitmap.height) > MediaLoader.ANIMATION_PREVIEW_PIXEL) {
+    val scale = MediaLoader.ANIMATION_PREVIEW_PIXEL.toFloat() / max(bitmap.width, bitmap.height)
+    Bitmap.createScaledBitmap(bitmap, max(1, (bitmap.width * scale).toInt()), max(1, (bitmap.height * scale).toInt()), true)
+      .asImageBitmap()
+  } else null
   val width: Int get() = bitmap.width
   val height: Int get() = bitmap.height
   /** Width over height */
   val aspect: Float get() = width.toFloat() / max(1, height)
   val isOpaqueStill: Boolean get() = animation == null && !bitmap.hasAlpha()
   /** Bytes the bitmap (and an animation's encoded file) hold, the cache's measure */
-  val cost: Long get() = bitmap.allocationByteCount.toLong() + (animation?.size ?: 0)
+  val cost: Long get() = bitmap.allocationByteCount.toLong() + (animation?.size ?: 0) + (preview?.let { it.width * it.height * 4 } ?: 0)
 }
 
 /**
@@ -276,6 +282,7 @@ class MediaLoader(
   companion object {
     /** The longest side a decoded image keeps: a Lightbox zoomed to its cap stays sharp, a 5K screenshot is not 60 MB */
     const val MAX_PIXEL = 3072
+    const val ANIMATION_PREVIEW_PIXEL = 640
     /** Every kept bitmap together, and how many */
     const val BUDGET = 96L shl 20
     const val LIMIT = 64

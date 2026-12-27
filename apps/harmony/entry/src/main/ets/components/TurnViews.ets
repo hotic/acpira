@@ -1,7 +1,7 @@
 import { image } from '@kit.ImageKit';
 import { WebMetrics, Metrics } from '../design/Tokens';
 import { AgentBlock, QueuedPrompt, Turn } from '../wire/Wire';
-import { asTurn, Attachment, Block, SubagentSummary, TurnX } from '../wire/Blocks';
+import { asTurn, Attachment, ImageRef, Block, SubagentSummary, TurnX } from '../wire/Blocks';
 import {
   clockStart, CodexSplit, elapsedLabel, FoldPart, groupProcess, LiveActivity, liveActivity, observed, PlanSection,
   processParts, splitCodexBlocks, splitPlanSections, turnOutcome, visibleSteps
@@ -509,6 +509,7 @@ struct CodexFold {
 
 /** One LazyForEach row of a chat thread; long settled replies slice into head + pieces + tail */
 export class ThreadRow {
+  imageRefs: ImageRef[] = [];
   kind: string = '';
   key: string = '';
   turnAt: number = -1;
@@ -642,7 +643,7 @@ function sliceSettledHarmonyTurn(
     return undefined;
   }
   let hasMulti = false;
-  const perBlock: Array<[string, ReplyPiece[]]> = [];
+  const perBlock: Array<[Block, ReplyPiece[]]> = [];
   for (const b of split.reply) {
     const md = b.markdown ?? '';
     if (md.trim().length === 0) {
@@ -652,7 +653,7 @@ function sliceSettledHarmonyTurn(
     if (pieces.length >= 2) {
       hasMulti = true;
     }
-    perBlock.push([md, pieces]);
+    perBlock.push([b, pieces]);
   }
   if (!hasMulti) {
     return undefined;
@@ -680,8 +681,8 @@ function sliceSettledHarmonyTurn(
     rows.push(r);
     first = false;
   }
-  perBlock.forEach((entry: [string, ReplyPiece[]], bIdx: number) => {
-    const md = entry[0];
+  perBlock.forEach((entry: [Block, ReplyPiece[]], bIdx: number) => {
+    const md = entry[0].markdown ?? '';
     const pieces = entry[1];
     if (pieces.length === 0) {
       const r = new ThreadRow();
@@ -690,6 +691,7 @@ function sliceSettledHarmonyTurn(
       r.turnAt = at;
       r.pullInner = !first;
       r.turn = turn;
+      r.imageRefs = entry[0].images ?? [];
       r.markdown = md;
       rows.push(r);
       first = false;
@@ -701,6 +703,7 @@ function sliceSettledHarmonyTurn(
         r.turnAt = at;
         r.pullInner = !first;
         r.turn = turn;
+        r.imageRefs = entry[0].images ?? [];
         r.piece = p;
         rows.push(r);
         first = false;
@@ -773,6 +776,7 @@ export struct AgentHeadItem {
 
 @ComponentV2
 export struct AgentReplyPieceItem {
+  @Param imageRefs: ImageRef[] = [];
   @Param turn: Turn = { role: 'agent' };
   @Param index: number = 0;
   @Param piece: ReplyPiece | undefined = undefined;
@@ -815,11 +819,11 @@ export struct AgentReplyPieceItem {
     Column() {
       if (this.piece !== undefined) {
         ProsePiece({
-          blocks: this.blocks, firstInReply: this.piece.first,
+          blocks: this.blocks, imageRefs: this.imageRefs, firstInReply: this.piece.first,
           onScreenshot: (selection: ProseSelection) => this.share(selection)
         })
       } else {
-        Prose({ markdown: this.markdown, streaming: false, onScreenshot: (selection: ProseSelection) => this.share(selection) })
+        Prose({ markdown: this.markdown, imageRefs: this.imageRefs, streaming: false, onScreenshot: (selection: ProseSelection) => this.share(selection) })
       }
     }
     .alignItems(HorizontalAlign.Start)
