@@ -53,7 +53,7 @@ export class FileVault implements SecretVault {
   private mutate(fn: (data: Map<string, string>) => void) {
     return withFileLock(this.file, async () => {
       await this.read();
-      if (this.frozen) return;
+      if (this.frozen) throw new Error('secrets.json is encrypted or unreadable; refusing to write');
       const data = new Map(this.data);
       fn(data);
       await mkdir(dirname(this.file), { recursive: true });
@@ -69,9 +69,11 @@ export class FileVault implements SecretVault {
     catch { this.data = new Map(); return; }
     try {
       const parsed = JSON.parse(raw) as unknown;
+      // Never overwrite an encrypted vault written by the Rust engine (array or legacy object envelope)
+      if ((Array.isArray(parsed) && parsed[0] === '$acpiraVault') || (isPlainObject(parsed) && '$acpiraVault' in parsed)) {
+        throw new Error('encrypted vault');
+      }
       if (!isPlainObject(parsed)) throw new Error('not an object');
-      // Never overwrite an encrypted vault written by the Rust engine during legacy VS Code migration
-      if ('$acpiraVault' in parsed) throw new Error('encrypted vault');
       this.data = new Map(Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === 'string'));
       this.frozen = false;
     } catch (e) {

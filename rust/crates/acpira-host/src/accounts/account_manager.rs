@@ -100,6 +100,8 @@ pub struct AccountManager {
   syncing: tokio::sync::Mutex<()>,
   /// Agents whose credential store the last check found locked (`AccountProvider::credentials_locked`)
   locked: parking_lot::Mutex<HashSet<String>>,
+  /// Whether Acpira's own encrypted `secrets.json` could not be unlocked at the last check
+  vault_locked: std::sync::atomic::AtomicBool,
   lock_listeners: parking_lot::Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
   /// Accounts plugins list (`accounts/set`), by plugin in id order; memory only
   plugin_accounts: parking_lot::Mutex<BTreeMap<String, Vec<PluginAccount>>>,
@@ -136,6 +138,7 @@ impl AccountManager {
       seq: Default::default(),
       syncing: tokio::sync::Mutex::new(()),
       locked: Default::default(),
+      vault_locked: std::sync::atomic::AtomicBool::new(false),
       lock_listeners: Default::default(),
       plugin_accounts: Default::default(),
       plugin_used: Default::default(),
@@ -151,9 +154,14 @@ impl AccountManager {
     self.locked.lock().contains(agent)
   }
 
-  /// Some agent's credential store was locked at the last check
+  /// Acpira's own encrypted `secrets.json` was locked at the last check
+  pub fn vault_locked(&self) -> bool {
+    self.vault_locked.load(std::sync::atomic::Ordering::Relaxed)
+  }
+
+  /// Some agent's credential store or Acpira's encrypted vault was locked at the last check
   pub fn any_credentials_locked(&self) -> bool {
-    !self.locked.lock().is_empty()
+    !self.locked.lock().is_empty() || self.vault_locked()
   }
 
   /// Called whenever an agent's credential store turns locked or unlocked
@@ -180,8 +188,18 @@ impl AccountManager {
   pub async fn check_locks(&self, agent: Option<&str>) {
     let providers: Vec<_> = self.providers.values().filter(|p| agent.is_none_or(|a| p.agent() == a)).cloned().collect();
     for p in providers {
-      if let Some(check) = p.credentials_locked() {
-        self.set_locked(p.agent(), check.await);
+      match p.credentials_locked() {
+        Some(check) => self.set_locked(p.agent(), check.await),
+        // Clear any stale lock flag when a provider switched away from a lockable store (e.g. Codex keyring -> file)
+        None => self.set_locked(p.agent(), false),
+      }
+    }
+    let vl = self.store.vault_locked().await;
+    if self.vault_locked.swap(vl, std::sync::atomic::Ordering::Relaxed) != vl {
+      (self.log)(&format!("secrets.json vault: {}", if vl { "locked" } else { "unlocked" }));
+      let ls: Vec<_> = self.lock_listeners.lock().clone();
+      for f in ls {
+        f();
       }
     }
   }
@@ -649,10 +667,30 @@ impl AccountManager {
     let local = draft.secret == LOCAL_LOGIN;
     let p = self.providers.get(agent).cloned();
     let adopt = p.as_ref().filter(|_| local).and_then(|p| p.adopt_local(draft.label.clone()));
-    let a = match (p, adopt) {
-      (Some(p), Some(adopt)) => self.store_adopted(&p, agent, adopt, draft.detail).await?,
+    let home = |meta: &Option<std::collections::BTreeMap<String, String>>| meta.as_ref().and_then(|m| m.get("home").cloned());
+    let (replaced, new_home, new_secret) = if !local && adopt.is_none() {
+      let same = self.store.list(Some(agent)).into_iter().find(|a| a.label == draft.label);
+      let old = match same {
+        Some(a) => self.store.credential(&a.id).await.ok().flatten(),
+        None => None,
+      };
+      (old, home(&draft.meta), Some(draft.secret.clone()))
+    } else {
+      (None, None, None)
+    };
+    let a = match (&p, adopt) {
+      (Some(p), Some(adopt)) => self.store_adopted(p, agent, adopt, draft.detail).await?,
       _ => self.store.add(agent, draft).await?,
     };
+    // Re-logging into the same identity under a fresh private home replaces the old pointer: forget the superseded home/keyring slot
+    if let (Some(p), Some(old)) = (&p, replaced)
+      && old.secret != LOCAL_LOGIN
+      && new_secret.as_deref() != Some(old.secret.as_str())
+      && home(&old.meta) != new_home
+      && let Some(fut) = p.forget(old)
+    {
+      fut.await;
+    }
     if local {
       // Imported on purpose: the automatic import may keep it up to date again
       let _ = self.store.set_dismissed(agent, &a.label, false).await;
@@ -994,17 +1032,25 @@ impl AccountManager {
     self.store.touch(id).await
   }
 
-  pub async fn spawn_env_for(&self, agent: &str, account: &str) -> Option<StrMap> {
+  pub async fn spawn_env_for(&self, agent: &str, account: &str) -> Result<Option<StrMap>> {
     if plugin_accounts::split_id(account).is_some() {
-      let mut env = self.plugin_account(account).filter(|a| a.agent == agent)?.env;
+      let Some(mut env) = self.plugin_account(account).filter(|a| a.agent == agent).map(|a| a.env) else {
+        return Ok(None);
+      };
       if let Some(p) = self.providers.get(agent) {
         p.complete_plugin_env(&mut env);
       }
-      return Some(env);
+      return Ok(Some(env));
     }
-    let p = self.providers.get(agent)?;
-    let cred = self.store.credential(account).await.ok()??;
-    p.spawn_env(&cred)
+    let Some(p) = self.providers.get(agent) else { return Ok(None) };
+    // Never turn a locked vault or missing saved credential into `None` (which would spawn the CLI's default account instead)
+    let Some(cred) = self.store.credential(account).await? else {
+      if let Some(a) = self.store.get(account) {
+        return Err(anyhow!(tp("host.credentialGone", &[("label", &a.label)])));
+      }
+      return Ok(None);
+    };
+    Ok(p.spawn_env(&cred))
   }
 
   /// Why `account` cannot start `agent` now: a plugin account its plugin does not list (not yet, switched off, let go).
@@ -1050,7 +1096,7 @@ impl AccountManager {
 pub struct AccountHooks(pub Arc<AccountManager>);
 
 impl SessionAccountHooks for AccountHooks {
-  fn spawn_env(&self, agent: String, account: String) -> BoxFuture<Option<StrMap>> {
+  fn spawn_env(&self, agent: String, account: String) -> BoxFuture<Result<Option<StrMap>>> {
     let m = self.0.clone();
     Box::pin(async move { m.spawn_env_for(&agent, &account).await })
   }

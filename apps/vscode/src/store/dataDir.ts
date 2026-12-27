@@ -110,11 +110,12 @@ async function mergeData(from: string, to: string, oldVault: SecretVault, newVau
   const have = new Set(mine.map(a => a.id));
   const added = (await readAccounts(accFrom)).filter(a => !have.has(a.id));
   if (added.length) {
-    await writeFile(join(to, 'accounts.json'), JSON.stringify([...mine, ...added], null, 2), { mode: 0o600 });
+    // Store credentials before writing accounts.json so an encrypted/unwritable vault fails before recording partial accounts or .migrated
     for (const a of added) {
       const secret = await oldVault.get(accountSecretKey(a.id));
       if (secret !== undefined) await newVault.store(accountSecretKey(a.id), secret);
     }
+    await writeFile(join(to, 'accounts.json'), JSON.stringify([...mine, ...added], null, 2), { mode: 0o600 });
   }
   return { sessions, accounts: added.length };
 }

@@ -210,13 +210,18 @@ async fn set_appearance_writes_only_values_the_axis_declares() {
 
 #[tokio::test]
 async fn failed_secrets_store_migration_keeps_previous_setting_and_reemits() {
+  use std::sync::atomic::{AtomicBool, Ordering};
+
   let store: Store = Default::default();
   let seen = Arc::new(Mutex::new(Vec::<String>::new()));
   let s = seen.clone();
+  let fail = Arc::new(AtomicBool::new(true));
+  let f = fail.clone();
   let c = SettingsCenter::new(SettingsDeps {
-    set_secrets_store: Arc::new(|mode| {
+    set_secrets_store: Arc::new(move |mode| {
+      let should_fail = f.load(Ordering::SeqCst);
       Box::pin(async move {
-        if mode == "keyring" {
+        if mode == "keyring" && should_fail {
           anyhow::bail!("OS keyring unavailable");
         }
         Ok(())
@@ -231,7 +236,27 @@ async fn failed_secrets_store_migration_keeps_previous_setting_and_reemits() {
   assert!(store.lock().unwrap().get("secretsStore").is_none());
   assert_eq!(*seen.lock().unwrap(), vec!["file".to_owned()]);
 
-  c.set("secretsStore", &json!("auto")).await.unwrap();
-  assert_eq!(c.view().secrets_store, "auto");
-  assert_eq!(store.lock().unwrap().get("secretsStore"), Some(&json!("auto")));
+  fail.store(false, Ordering::SeqCst);
+  c.set("secretsStore", &json!("keyring")).await.unwrap();
+  assert_eq!(c.view().secrets_store, "keyring");
+  assert_eq!(store.lock().unwrap().get("secretsStore"), Some(&json!("keyring")));
+}
+
+#[tokio::test]
+async fn failed_settings_write_rolls_back_secrets_store_migration() {
+  let store: Store = Default::default();
+  let migrated = Arc::new(Mutex::new(Vec::<String>::new()));
+  let m = migrated.clone();
+  let c = SettingsCenter::new(SettingsDeps {
+    set_secrets_store: Arc::new(move |mode| {
+      m.lock().unwrap().push(mode);
+      Box::pin(async { Ok(()) })
+    }),
+    write: Arc::new(|_, _| Box::pin(async { anyhow::bail!("settings.json lock timeout") })),
+    ..deps(store.clone())
+  });
+
+  assert!(c.set("secretsStore", &json!("keyring")).await.is_err());
+  assert_eq!(*migrated.lock().unwrap(), vec!["keyring".to_owned(), "file".to_owned()]);
+  assert_eq!(c.view().secrets_store, "file");
 }

@@ -213,7 +213,7 @@ impl SessionManager {
       // A saved Antigravity account signs in on its own store: without the flag and its environment the terminal
       // would replace the CLI's own login instead
       let account_env = match (s.account_id(), &self.deps.accounts) {
-        (Some(a), Some(m)) => m.spawn_env_for(&s.agent, &a).await,
+        (Some(a), Some(m)) => m.spawn_env_for(&s.agent, &a).await?,
         _ => None,
       };
       let store_args = crate::accounts::antigravity::spawn_args(&def.id, account_env.as_ref());

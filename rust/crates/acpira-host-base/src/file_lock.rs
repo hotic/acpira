@@ -25,28 +25,57 @@ pub const STALE_TEMP_AGE: Duration = Duration::from_secs(3600);
 
 static CHAINS: LazyLock<parking_lot::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
 
+struct ChainCleanup {
+  file: PathBuf,
+  chain: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Drop for ChainCleanup {
+  fn drop(&mut self) {
+    let mut chains = CHAINS.lock();
+    if chains.get(&self.file).is_some_and(|c| Arc::strong_count(c) <= 2) {
+      chains.remove(&self.file);
+    }
+  }
+}
+
 pub async fn with_file_lock<T, F, Fut>(file: &Path, f: F) -> Result<T>
 where
   F: FnOnce() -> Fut,
   Fut: Future<Output = Result<T>>,
 {
-  let chain = CHAINS.lock().entry(file.to_path_buf()).or_default().clone();
-  let guard = chain.lock().await;
-  let out = locked(file, f).await;
-  drop(guard);
-  // Drop the per-path entry once nobody else holds a reference to it
-  let mut chains = CHAINS.lock();
-  if chains.get(file).is_some_and(|c| Arc::strong_count(c) <= 2) {
-    chains.remove(file);
-  }
-  drop(chain);
-  out
+  let cleanup = ChainCleanup { file: file.to_path_buf(), chain: CHAINS.lock().entry(file.to_path_buf()).or_default().clone() };
+  let _guard = cleanup.chain.lock().await;
+  locked(file, f).await
 }
 
 fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
   let mut s = p.as_os_str().to_owned();
   s.push(suffix);
   PathBuf::from(s)
+}
+
+/// Ensures `.lock` and its `.lock.<token>` generation file are released if the enclosing future is cancelled mid-flight
+/// (e.g. an outer `tokio::time::timeout_at` expiring while holding the lock).
+struct LockGuard {
+  lock: PathBuf,
+  token: String,
+  created_lock: bool,
+  active: bool,
+}
+
+impl Drop for LockGuard {
+  fn drop(&mut self) {
+    if !self.active {
+      return;
+    }
+    self.active = false;
+    let body = std::fs::read_to_string(&self.lock).unwrap_or_default();
+    if parse_lock(&body).1.as_deref() == Some(self.token.as_str()) || (self.created_lock && body.is_empty()) {
+      let _ = std::fs::remove_file(&self.lock);
+    }
+    let _ = std::fs::remove_file(with_suffix(&self.lock, &format!(".{}", self.token)));
+  }
 }
 
 async fn locked<T, F, Fut>(file: &Path, f: F) -> Result<T>
@@ -59,11 +88,13 @@ where
   let token = random_hex(16);
   let gen_path = with_suffix(&lock, &format!(".{token}"));
   let body = format!("{}\n{token}", std::process::id());
+  let mut guard = LockGuard { lock: lock.clone(), token: token.clone(), created_lock: false, active: true };
   let acquired: Result<()> = async {
     loop {
       fs::write(&gen_path, &body).await?;
       match fs::OpenOptions::new().write(true).create_new(true).open(&lock).await {
         Ok(mut h) => {
+          guard.created_lock = true;
           h.write_all(body.as_bytes()).await?;
           h.flush().await?;
           return Ok(());
@@ -89,17 +120,19 @@ where
   }
   .await;
   if let Err(e) = acquired {
-    release(&lock, &token).await;
+    release(&lock, &token, guard.created_lock).await;
+    guard.active = false;
     return Err(e);
   }
   let out = f().await;
-  release(&lock, &token).await;
+  release(&lock, &token, guard.created_lock).await;
+  guard.active = false;
   out
 }
 
-async fn release(lock: &Path, token: &str) {
+async fn release(lock: &Path, token: &str, created_lock: bool) {
   let body = fs::read_to_string(lock).await.unwrap_or_default();
-  if parse_lock(&body).1.as_deref() == Some(token) {
+  if parse_lock(&body).1.as_deref() == Some(token) || (created_lock && body.is_empty()) {
     let _ = fs::remove_file(lock).await;
   }
   let _ = fs::remove_file(with_suffix(lock, &format!(".{token}"))).await;
@@ -350,6 +383,31 @@ mod tests {
     std::fs::File::options().write(true).open(&lock).unwrap().set_modified(old).unwrap();
     let v = with_file_lock(&file, || async { Ok(7) }).await.unwrap();
     assert_eq!(v, 7);
+    assert!(!lock.exists());
+  }
+
+  #[tokio::test]
+  async fn releases_lock_when_holder_future_is_cancelled_by_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cancel.json");
+    let lock = with_suffix(&file, ".lock");
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered2 = entered.clone();
+    let timed = tokio::time::timeout(Duration::from_millis(50), async {
+      with_file_lock(&file, || async move {
+        entered2.notify_one();
+        // Hold the lock longer than the outer timeout (models Decision 3s timeout vs 10s keyring call)
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        Ok(())
+      })
+      .await
+    })
+    .await;
+    assert!(timed.is_err(), "outer timeout should cancel the lock holder");
+    assert!(!lock.exists(), "Drop guard must remove .lock immediately on cancellation");
+    // A subsequent caller must acquire the lock immediately without hitting WAIT timeout
+    let next = tokio::time::timeout(Duration::from_millis(200), with_file_lock(&file, || async { Ok(42) })).await;
+    assert_eq!(next.unwrap().unwrap(), 42);
     assert!(!lock.exists());
   }
 }

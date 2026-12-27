@@ -258,7 +258,9 @@ impl AcpSession {
           .ok_or_else(|| crate::acp::agents::registry::not_found(&def))?;
         self.log(&format!("spawn {bin} {} (cwd {}){account_note}", def.args.join(" "), self.cwd));
         let mut env = match (&account, &self.deps.accounts) {
-          (Some(a), Some(h)) => h.spawn_env(self.agent.clone(), a.clone()).await,
+          (Some(a), Some(h)) => {
+            h.spawn_env(self.agent.clone(), a.clone()).await.map_err(|e| anyhow::Error::new(AccountAuthError(e.to_string())))?
+          }
           _ => None,
         };
         if let Some(exec) = self.remote_exec_env(&def, &bin).await? {
@@ -336,7 +338,9 @@ impl AcpSession {
       let def = self.def();
       if let Some(binary) = self.deps.registry.resolve_binary(&self.agent).await {
         let env = match (&account, &self.deps.accounts) {
-          (Some(a), Some(h)) => h.spawn_env(self.agent.clone(), a.clone()).await,
+          (Some(a), Some(h)) => {
+            h.spawn_env(self.agent.clone(), a.clone()).await.map_err(|e| anyhow::Error::new(AccountAuthError(e.to_string())))?
+          }
           _ => None,
         };
         match claude_auth::authenticated(&def.args, def.env.as_ref(), &binary, &self.cwd, env.as_ref()).await {

@@ -65,10 +65,10 @@ export const AGENT_CPU_CAP = { min: 10, max: 100, default: 80 } as const;
 export type AgentPriority = 'belowNormal' | 'normal';
 export const AGENT_PRIORITIES: AgentPriority[] = ['belowNormal', 'normal'];
 
-// How `secrets.json` is stored at rest: plain `0600` JSON (`file`), AES-256-GCM encrypted with an OS keyring master
-// key (`keyring`, failing if unavailable), or `auto` (encrypted when the OS keyring is available, plain file otherwise)
-export type SecretsStoreMode = 'file' | 'keyring' | 'auto';
-export const SECRETS_STORE_MODES: SecretsStoreMode[] = ['file', 'keyring', 'auto'];
+// How `secrets.json` is stored at rest: plain `0600` JSON (`file`) or AES-256-GCM encrypted with an OS keyring master
+// key (`keyring`, failing if the keyring is unavailable or locked)
+export type SecretsStoreMode = 'file' | 'keyring';
+export const SECRETS_STORE_MODES: SecretsStoreMode[] = ['file', 'keyring'];
 export const DEFAULT_SECRETS_STORE: SecretsStoreMode = 'file';
 
 // Network route of agents (their model requests), installers and the engine's downloads: `auto` uses a local proxy on
@@ -154,7 +154,7 @@ export interface SettingsView {
   agentPriority: AgentPriority;
   // `auto`, `off` or a proxy URL (DEFAULT_PROXY)
   proxy: string;
-  // How `secrets.json` is stored at rest (`file`, `keyring`, or `auto`)
+  // How `secrets.json` is stored at rest (`file` or `keyring`)
   secretsStore: SecretsStoreMode;
   // Desktop app: the system's default application or an editor for file links and plans (FILE_OPENERS)
   openFilesWith: FileOpener;

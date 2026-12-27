@@ -1,8 +1,9 @@
 //! Encrypted-or-plaintext `secrets.json` format shared by `acpira-host` and `acpira-agent`.
 //!
-//! Plaintext mode (`file`, the default) stores a flat JSON string table. Keyring modes (`keyring` and `auto`) store a
-//! self-describing AES-256-GCM envelope (`{ "$acpiraVault": { version, alg, keyId, nonce, ciphertext } }`) whose random
-//! 256-bit master key lives in the OS keyring under `Acpira Vault` / `vault|<keyId>`.
+//! Plaintext mode (`file`, the default) stores a flat JSON string table. Keyring mode (`keyring`) stores a
+//! self-describing AES-256-GCM envelope (`["$acpiraVault", { version, alg, keyId, nonce, ciphertext }]`) whose random
+//! 256-bit master key lives in the OS keyring under `Acpira Vault` / `vault|<keyId>`. Top-level array framing ensures
+//! older Acpira builds treat an encrypted vault as unreadable rather than an empty object and never silently overwrite it.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -14,18 +15,18 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 use crate::keyring::{KeyringError, KeyringStore};
 
-/// Top-level JSON field that marks an encrypted vault envelope (an object, so older builds filtering string values skip it).
+/// Sentinel tag marking an encrypted vault envelope (in `["$acpiraVault", { ... }]` or legacy `{ "$acpiraVault": { ... } }`).
 pub const VAULT_ENVELOPE_KEY: &str = "$acpiraVault";
-/// OS keyring service name for Acpira's per-data-dir vault master keys.
+/// OS keyring service name for Acpira's per-vault master keys.
 pub const VAULT_KEYRING_SERVICE: &str = "Acpira Vault";
 
 const VAULT_VERSION: u8 = 1;
 const VAULT_ALG: &str = "aes-256-gcm";
 const MASTER_KEY_LEN: usize = 32;
+const KEY_ID_BYTES: usize = 16;
 
 /// How `secrets.json` is stored at rest (`acpira.secretsStore`).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,15 +37,12 @@ pub enum SecretsStoreMode {
   File,
   /// Encrypted with an OS keyring master key; fails rather than falling back to plaintext.
   Keyring,
-  /// Encrypted with an OS keyring master key when available; falls back to plaintext in headless / SSH sessions.
-  Auto,
 }
 
 impl SecretsStoreMode {
   pub fn parse(raw: &str) -> Self {
     match raw {
       "keyring" => Self::Keyring,
-      "auto" => Self::Auto,
       _ => Self::File,
     }
   }
@@ -53,7 +51,6 @@ impl SecretsStoreMode {
     match self {
       Self::File => "file",
       Self::Keyring => "keyring",
-      Self::Auto => "auto",
     }
   }
 }
@@ -150,17 +147,23 @@ impl KeyCache {
   }
 }
 
-/// Stable 16-hex-char identifier derived from the vault's canonical parent directory (`ACPIRA_HOME`).
-pub fn key_id_for_path(vault_file: &Path) -> String {
-  let dir = vault_file.parent().unwrap_or(vault_file);
-  let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-  let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
+/// Fast pre-check for whether raw `secrets.json` bytes appear to contain an encrypted vault envelope.
+pub fn looks_like_vault_bytes(raw: &[u8]) -> bool {
+  raw.windows(VAULT_ENVELOPE_KEY.len()).any(|w| w == VAULT_ENVELOPE_KEY.as_bytes())
+}
+
+/// Generate a fresh random 32-hex-char identifier for a newly created encrypted vault so separate migrations or copied
+/// data directories never collide on the same OS keyring slot.
+fn generate_key_id() -> Result<String, VaultError> {
+  let rng = SystemRandom::new();
+  let mut bytes = [0u8; KEY_ID_BYTES];
+  rng.fill(&mut bytes).map_err(|_| VaultError::Crypto("system RNG failed".into()))?;
   use std::fmt::Write;
-  let mut hex = String::with_capacity(16);
-  for b in digest.iter().take(8) {
+  let mut hex = String::with_capacity(KEY_ID_BYTES * 2);
+  for b in bytes {
     let _ = write!(&mut hex, "{b:02x}");
   }
-  hex
+  Ok(hex)
 }
 
 pub fn keyring_account(key_id: &str) -> String {
@@ -203,9 +206,8 @@ fn encrypt_table(table: &Map<String, Value>, key_id: &str, key_bytes: &[u8; MAST
     nonce: BASE64.encode(nonce_bytes),
     ciphertext: BASE64.encode(buf),
   };
-  let mut root = Map::new();
-  root.insert(VAULT_ENVELOPE_KEY.to_owned(), serde_json::to_value(env)?);
-  Ok(serde_json::to_vec_pretty(&Value::Object(root))?)
+  let root = Value::Array(vec![Value::String(VAULT_ENVELOPE_KEY.to_owned()), serde_json::to_value(env)?]);
+  Ok(serde_json::to_vec_pretty(&root)?)
 }
 
 fn decrypt_envelope(env: &VaultEnvelope, key_bytes: &[u8; MASTER_KEY_LEN]) -> Result<Map<String, Value>, VaultError> {
@@ -232,37 +234,51 @@ fn load_key(key_id: &str, keyring: &dyn KeyringStore, cache: &KeyCache) -> Resul
   if let Some(k) = cache.get(key_id) {
     return Ok(k);
   }
+  load_key_uncached(key_id, keyring, cache)
+}
+
+/// Read `key_id` directly from the OS keyring (bypassing in-memory cache) to prove the key is actually persisted.
+fn load_key_uncached(key_id: &str, keyring: &dyn KeyringStore, cache: &KeyCache) -> Result<[u8; MASTER_KEY_LEN], VaultError> {
   let raw = keyring.get(VAULT_KEYRING_SERVICE, &keyring_account(key_id))?;
   let key = decode_master_key(&raw)?;
   cache.put(key_id, key);
   Ok(key)
 }
 
-/// Load the existing master key for `key_id`, or create one in the OS keyring and verify a round-trip read.
-pub fn ensure_master_key(key_id: &str, keyring: &dyn KeyringStore, cache: &KeyCache) -> Result<[u8; MASTER_KEY_LEN], VaultError> {
-  if let Some(k) = cache.get(key_id) {
-    return Ok(k);
+/// Create a fresh random master key under a fresh random `keyId`, store it in the OS keyring, and verify a round-trip
+/// read directly from the keyring before any file is encrypted with it.
+fn create_verified_master_key(keyring: &dyn KeyringStore, cache: &KeyCache) -> Result<(String, [u8; MASTER_KEY_LEN]), VaultError> {
+  let key_id = generate_key_id()?;
+  let acct = keyring_account(&key_id);
+  let key = generate_master_key()?;
+  let encoded = BASE64.encode(key);
+  keyring.set(VAULT_KEYRING_SERVICE, &acct, &encoded)?;
+  let read_back = keyring.get(VAULT_KEYRING_SERVICE, &acct)?;
+  if decode_master_key(&read_back)? != key {
+    return Err(VaultError::Crypto("OS keyring round-trip verification mismatch".into()));
   }
-  let acct = keyring_account(key_id);
-  match keyring.get(VAULT_KEYRING_SERVICE, &acct) {
-    Ok(raw) => {
-      let key = decode_master_key(&raw)?;
-      cache.put(key_id, key);
-      Ok(key)
-    }
-    Err(KeyringError::NotFound) => {
-      let key = generate_master_key()?;
-      let encoded = BASE64.encode(key);
-      keyring.set(VAULT_KEYRING_SERVICE, &acct, &encoded)?;
-      // Verify the keyring actually persisted and returns the key before any file is encrypted with it
-      let read_back = keyring.get(VAULT_KEYRING_SERVICE, &acct)?;
-      if decode_master_key(&read_back)? != key {
-        return Err(VaultError::Crypto("OS keyring round-trip verification mismatch".into()));
+  cache.put(&key_id, key);
+  Ok((key_id, key))
+}
+
+fn extract_envelope(value: Value) -> Result<Option<VaultEnvelope>, String> {
+  match value {
+    Value::Array(items) => {
+      if items.len() == 2 && items.first().and_then(Value::as_str) == Some(VAULT_ENVELOPE_KEY) {
+        let env: VaultEnvelope = serde_json::from_value(items[1].clone()).map_err(|e| format!("invalid vault envelope: {e}"))?;
+        Ok(Some(env))
+      } else {
+        Err("not an object".into())
       }
-      cache.put(key_id, key);
-      Ok(key)
     }
-    Err(e) => Err(VaultError::Keyring(e)),
+    Value::Object(map) => match map.get(VAULT_ENVELOPE_KEY) {
+      Some(env_val) => {
+        let env: VaultEnvelope = serde_json::from_value(env_val.clone()).map_err(|e| format!("invalid vault envelope: {e}"))?;
+        Ok(Some(env))
+      }
+      None => Ok(None),
+    },
+    _ => Err("not an object".into()),
   }
 }
 
@@ -272,15 +288,13 @@ pub fn decode_vault_bytes(raw: &[u8], keyring: &dyn KeyringStore, cache: &KeyCac
     Ok(v) => v,
     Err(e) => return VaultReadOutcome::Corrupt(e.to_string()),
   };
-  let Value::Object(map) = value else {
-    return VaultReadOutcome::Corrupt("not an object".into());
-  };
-  let Some(env_val) = map.get(VAULT_ENVELOPE_KEY) else {
-    return VaultReadOutcome::Plain(map.into_iter().filter(|(_, v)| v.is_string()).collect());
-  };
-  let env: VaultEnvelope = match serde_json::from_value(env_val.clone()) {
-    Ok(e) => e,
-    Err(e) => return VaultReadOutcome::Corrupt(format!("invalid vault envelope: {e}")),
+  let env = match extract_envelope(value.clone()) {
+    Ok(Some(env)) => env,
+    Ok(None) => match value {
+      Value::Object(map) => return VaultReadOutcome::Plain(map.into_iter().filter(|(_, v)| v.is_string()).collect()),
+      _ => return VaultReadOutcome::Corrupt("not an object".into()),
+    },
+    Err(why) => return VaultReadOutcome::Corrupt(why),
   };
   let cached = cache.get(&env.key_id).is_some();
   let key = match load_key(&env.key_id, keyring, cache) {
@@ -310,105 +324,91 @@ pub fn read_vault_sync(file: &Path, keyring: &dyn KeyringStore, cache: &KeyCache
   }
 }
 
-/// Encode `table` according to `mode`. `existing_key_id` is `Some(id)` when the existing file on disk was already
-/// encrypted (prevents `auto` mode from silently downgrading an encrypted vault to plaintext if the keyring locks).
+/// Encode `table` according to `mode`.
+///
+/// Security invariant: when `existing_key_id` is `Some(id)` (the file on disk was already encrypted), ordinary writes
+/// ALWAYS keep it encrypted regardless of `mode` (even `SecretsStoreMode::File`); only an explicit [`plan_migration`]
+/// to `File` may decrypt back to plaintext.
 pub fn encode_vault_bytes(
   table: &Map<String, Value>,
-  file: &Path,
   mode: SecretsStoreMode,
   existing_key_id: Option<&str>,
   keyring: &dyn KeyringStore,
   cache: &KeyCache,
 ) -> Result<Vec<u8>, VaultError> {
+  if let Some(key_id) = existing_key_id {
+    let key = load_key(key_id, keyring, cache)?;
+    return encrypt_table(table, key_id, &key);
+  }
   match mode {
     SecretsStoreMode::File => Ok(serde_json::to_vec_pretty(table)?),
     SecretsStoreMode::Keyring => {
-      let key_id = existing_key_id.map(str::to_owned).unwrap_or_else(|| key_id_for_path(file));
-      let key = ensure_master_key(&key_id, keyring, cache)?;
+      keyring.probe()?;
+      let (key_id, key) = create_verified_master_key(keyring, cache)?;
       encrypt_table(table, &key_id, &key)
-    }
-    SecretsStoreMode::Auto => {
-      let key_id = existing_key_id.map(str::to_owned).unwrap_or_else(|| key_id_for_path(file));
-      match ensure_master_key(&key_id, keyring, cache) {
-        Ok(key) => encrypt_table(table, &key_id, &key),
-        Err(e) if existing_key_id.is_some() => Err(e),
-        Err(_) => Ok(serde_json::to_vec_pretty(table)?),
-      }
     }
   }
 }
 
-/// Prepare the bytes to write when switching `secretsStore` to `target`, plus an optional keyring `keyId` to remove
-/// after the file write succeeds (when migrating back to plaintext `File`).
+/// Prepare the bytes to write when explicitly switching `secretsStore` to `target`.
+///
+/// Old OS keyring master keys are intentionally retained when migrating back to plaintext `File` so concurrent engines,
+/// rollbacks, or copied data directories can never be stranded with an unrecoverable ciphertext.
 pub enum MigrationPlan {
-  /// No file rewrite needed (already in the desired format, or file absent); optional key_id to delete if switching to File.
-  NoFileChange { delete_key_id: Option<String> },
-  /// Rewrite `secrets.json` atomically with `bytes`; if `delete_key_id` is set, remove it from keyring after the rewrite.
-  Rewrite { bytes: Vec<u8>, delete_key_id: Option<String> },
+  /// No file rewrite needed (already in the desired format).
+  NoFileChange,
+  /// Rewrite `secrets.json` atomically with these bytes.
+  Rewrite(Vec<u8>),
 }
 
 pub fn plan_migration(
-  file: &Path,
   raw: Option<&[u8]>,
   target: SecretsStoreMode,
   keyring: &dyn KeyringStore,
   cache: &KeyCache,
 ) -> Result<MigrationPlan, VaultError> {
+  // Always inspect existing file state before creating or modifying any OS keyring entries
   let state = match raw {
     Some(b) => decode_vault_bytes(b, keyring, cache),
     None => VaultReadOutcome::Missing,
   };
+  match state {
+    VaultReadOutcome::Locked(why) => return Err(VaultError::Crypto(why)),
+    VaultReadOutcome::Corrupt(why) => return Err(VaultError::Corrupt(why)),
+    VaultReadOutcome::Io(e) => return Err(VaultError::Io(e)),
+    VaultReadOutcome::Missing | VaultReadOutcome::Plain(_) | VaultReadOutcome::Encrypted { .. } => {}
+  }
+
   match target {
     SecretsStoreMode::Keyring => {
       keyring.probe()?;
-      let key_id = match &state {
-        VaultReadOutcome::Encrypted { key_id, .. } => key_id.clone(),
-        _ => key_id_for_path(file),
-      };
-      let key = ensure_master_key(&key_id, keyring, cache)?;
       match state {
-        VaultReadOutcome::Missing => Ok(MigrationPlan::NoFileChange { delete_key_id: None }),
-        VaultReadOutcome::Encrypted { .. } => Ok(MigrationPlan::NoFileChange { delete_key_id: None }),
-        VaultReadOutcome::Plain(map) => Ok(MigrationPlan::Rewrite { bytes: encrypt_table(&map, &key_id, &key)?, delete_key_id: None }),
-        VaultReadOutcome::Locked(why) => Err(VaultError::Crypto(why)),
-        VaultReadOutcome::Corrupt(why) => Err(VaultError::Corrupt(why)),
-        VaultReadOutcome::Io(e) => Err(VaultError::Io(e)),
+        VaultReadOutcome::Encrypted { key_id, .. } => {
+          // Prove the key is still persisted in the OS keyring rather than only in our process-local cache
+          load_key_uncached(&key_id, keyring, cache)?;
+          Ok(MigrationPlan::NoFileChange)
+        }
+        VaultReadOutcome::Missing => {
+          let (key_id, key) = create_verified_master_key(keyring, cache)?;
+          Ok(MigrationPlan::Rewrite(encrypt_table(&Map::new(), &key_id, &key)?))
+        }
+        VaultReadOutcome::Plain(map) => {
+          let (key_id, key) = create_verified_master_key(keyring, cache)?;
+          Ok(MigrationPlan::Rewrite(encrypt_table(&map, &key_id, &key)?))
+        }
+        VaultReadOutcome::Locked(_) | VaultReadOutcome::Corrupt(_) | VaultReadOutcome::Io(_) => {
+          Err(VaultError::Crypto("unexpected unreadable vault state".into()))
+        }
       }
     }
-    SecretsStoreMode::Auto => match state {
-      VaultReadOutcome::Locked(why) => Err(VaultError::Crypto(why)),
-      VaultReadOutcome::Corrupt(why) => Err(VaultError::Corrupt(why)),
-      VaultReadOutcome::Io(e) => Err(VaultError::Io(e)),
-      VaultReadOutcome::Missing | VaultReadOutcome::Encrypted { .. } => Ok(MigrationPlan::NoFileChange { delete_key_id: None }),
-      VaultReadOutcome::Plain(map) => {
-        if keyring.probe().is_err() {
-          return Ok(MigrationPlan::NoFileChange { delete_key_id: None });
-        }
-        let key_id = key_id_for_path(file);
-        match ensure_master_key(&key_id, keyring, cache) {
-          Ok(key) => Ok(MigrationPlan::Rewrite { bytes: encrypt_table(&map, &key_id, &key)?, delete_key_id: None }),
-          Err(_) => Ok(MigrationPlan::NoFileChange { delete_key_id: None }),
-        }
-      }
-    },
     SecretsStoreMode::File => match state {
-      VaultReadOutcome::Locked(why) => Err(VaultError::Crypto(why)),
-      VaultReadOutcome::Corrupt(why) => Err(VaultError::Corrupt(why)),
-      VaultReadOutcome::Io(e) => Err(VaultError::Io(e)),
-      VaultReadOutcome::Missing | VaultReadOutcome::Plain(_) => {
-        Ok(MigrationPlan::NoFileChange { delete_key_id: Some(key_id_for_path(file)) })
-      }
-      VaultReadOutcome::Encrypted { data, key_id } => {
-        Ok(MigrationPlan::Rewrite { bytes: serde_json::to_vec_pretty(&data)?, delete_key_id: Some(key_id) })
+      VaultReadOutcome::Missing | VaultReadOutcome::Plain(_) => Ok(MigrationPlan::NoFileChange),
+      VaultReadOutcome::Encrypted { data, .. } => Ok(MigrationPlan::Rewrite(serde_json::to_vec_pretty(&data)?)),
+      VaultReadOutcome::Locked(_) | VaultReadOutcome::Corrupt(_) | VaultReadOutcome::Io(_) => {
+        Err(VaultError::Crypto("unexpected unreadable vault state".into()))
       }
     },
   }
-}
-
-/// Remove a vault master key from both the in-memory cache and the OS keyring (best-effort after decrypting to `File`).
-pub fn cleanup_master_key(key_id: &str, keyring: &dyn KeyringStore, cache: &KeyCache) {
-  cache.evict(key_id);
-  let _ = keyring.delete(VAULT_KEYRING_SERVICE, &keyring_account(key_id));
 }
 
 #[cfg(test)]
@@ -422,26 +422,39 @@ mod tests {
 
   #[test]
   fn keyring_mode_encrypts_and_decrypts_without_plaintext_on_disk() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("secrets.json");
     let kr = MemoryKeyring::new();
     let cache = KeyCache::new();
     let data = table(&[("acpira.provider.openai", "sk-secret-123"), ("acpira.web.jina", "jina-456")]);
 
-    let bytes = encode_vault_bytes(&data, &file, SecretsStoreMode::Keyring, None, &kr, &cache).unwrap();
+    let bytes = encode_vault_bytes(&data, SecretsStoreMode::Keyring, None, &kr, &cache).unwrap();
     let raw_text = String::from_utf8(bytes.clone()).unwrap();
     assert!(!raw_text.contains("sk-secret-123"), "ciphertext must not leak plaintext key");
     assert!(!raw_text.contains("jina-456"));
     assert!(raw_text.contains(VAULT_ENVELOPE_KEY));
+    // Top-level array ensures older Acpira builds cannot mistake the vault for an empty JSON object
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(parsed.is_array(), "envelope must be a JSON array");
 
     // Fresh cache still decrypts through the OS keyring
     let fresh_cache = KeyCache::new();
-    match decode_vault_bytes(&bytes, &kr, &fresh_cache) {
+    let key_id = match decode_vault_bytes(&bytes, &kr, &fresh_cache) {
       VaultReadOutcome::Encrypted { data: out, key_id } => {
         assert_eq!(out, data);
-        assert_eq!(key_id, key_id_for_path(&file));
+        assert_eq!(key_id.len(), 32);
+        key_id
       }
       other => panic!("expected Encrypted, got {other:?}"),
+    };
+
+    // Legacy object envelope `{ "$acpiraVault": { ... } }` also decodes seamlessly
+    let legacy_obj = serde_json::json!({ VAULT_ENVELOPE_KEY: parsed[1] });
+    let legacy_bytes = serde_json::to_vec(&legacy_obj).unwrap();
+    match decode_vault_bytes(&legacy_bytes, &kr, &KeyCache::new()) {
+      VaultReadOutcome::Encrypted { data: out, key_id: got_id } => {
+        assert_eq!(out, data);
+        assert_eq!(got_id, key_id);
+      }
+      other => panic!("expected legacy envelope to decrypt, got {other:?}"),
     }
 
     // Tampered ciphertext or locked keyring reports Locked, never Corrupt
@@ -451,75 +464,114 @@ mod tests {
   }
 
   #[test]
-  fn keyring_mode_refuses_plaintext_fallback_while_auto_falls_back_only_when_unencrypted() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("secrets.json");
+  fn ordinary_writes_never_downgrade_encrypted_vault_even_in_file_mode() {
+    let kr = MemoryKeyring::new();
+    let cache = KeyCache::new();
+    let data = table(&[("acpira.provider.a", "sk-a")]);
+    let enc = encode_vault_bytes(&data, SecretsStoreMode::Keyring, None, &kr, &cache).unwrap();
+    let key_id = match decode_vault_bytes(&enc, &kr, &KeyCache::new()) {
+      VaultReadOutcome::Encrypted { key_id, .. } => key_id,
+      other => panic!("expected Encrypted, got {other:?}"),
+    };
+
+    // Another vault instance still in File mode updates a key: existing_key_id preserves encryption
+    let updated = table(&[("acpira.provider.a", "sk-a"), ("acpira.provider.b", "sk-b")]);
+    let written = encode_vault_bytes(&updated, SecretsStoreMode::File, Some(&key_id), &kr, &KeyCache::new()).unwrap();
+    assert!(!String::from_utf8_lossy(&written).contains("sk-b"));
+    match decode_vault_bytes(&written, &kr, &KeyCache::new()) {
+      VaultReadOutcome::Encrypted { data: out, key_id: got } => {
+        assert_eq!(out, updated);
+        assert_eq!(got, key_id);
+      }
+      other => panic!("expected Encrypted, got {other:?}"),
+    }
+  }
+
+  #[test]
+  fn keyring_mode_refuses_plaintext_fallback_on_any_keyring_error() {
     let kr = MemoryKeyring::new();
     let cache = KeyCache::new();
     let data = table(&[("acpira.provider.a", "sk-a")]);
 
-    kr.set_fault(Some(KeyringError::Unavailable("headless".into())));
-    assert!(encode_vault_bytes(&data, &file, SecretsStoreMode::Keyring, None, &kr, &cache).is_err());
-
-    // Auto falls back to plaintext when no encrypted vault exists yet
-    let plain = encode_vault_bytes(&data, &file, SecretsStoreMode::Auto, None, &kr, &cache).unwrap();
-    assert!(String::from_utf8(plain).unwrap().contains("sk-a"));
-
-    // Once encrypted, Auto refuses to silently downgrade to plaintext when the keyring becomes unavailable
-    assert!(encode_vault_bytes(&data, &file, SecretsStoreMode::Auto, Some("existing-id"), &kr, &cache).is_err());
+    for fault in [KeyringError::Unavailable("headless".into()), KeyringError::Locked, KeyringError::Denied] {
+      kr.set_fault(Some(fault));
+      assert!(encode_vault_bytes(&data, SecretsStoreMode::Keyring, None, &kr, &cache).is_err());
+      assert!(encode_vault_bytes(&data, SecretsStoreMode::Keyring, Some("existing-id"), &kr, &cache).is_err());
+    }
   }
 
   #[test]
-  fn migration_round_trips_between_file_and_keyring() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("secrets.json");
+  fn migration_uses_fresh_key_ids_retains_old_keys_and_checks_state_before_creating_keys() {
     let kr = MemoryKeyring::new();
-    let cache = KeyCache::new();
+    let cache_a = KeyCache::new();
+    let cache_b = KeyCache::new();
     let data = table(&[("acpira.provider.ds", "sk-ds")]);
     let plain = serde_json::to_vec_pretty(&data).unwrap();
 
-    // file -> keyring encrypts
-    let enc_bytes = match plan_migration(&file, Some(&plain), SecretsStoreMode::Keyring, &kr, &cache).unwrap() {
-      MigrationPlan::Rewrite { bytes, delete_key_id } => {
-        assert_eq!(delete_key_id, None);
-        bytes
-      }
-      MigrationPlan::NoFileChange { .. } => panic!("expected rewrite"),
+    // file -> keyring encrypts with fresh random keyId #1
+    let enc1 = match plan_migration(Some(&plain), SecretsStoreMode::Keyring, &kr, &cache_a).unwrap() {
+      MigrationPlan::Rewrite(bytes) => bytes,
+      MigrationPlan::NoFileChange => panic!("expected rewrite"),
     };
-    assert!(!String::from_utf8_lossy(&enc_bytes).contains("sk-ds"));
-    let kid = key_id_for_path(&file);
-    assert!(kr.contains(VAULT_KEYRING_SERVICE, &keyring_account(&kid)));
+    let kid1 = match decode_vault_bytes(&enc1, &kr, &cache_b) {
+      VaultReadOutcome::Encrypted { key_id, .. } => key_id,
+      other => panic!("expected Encrypted, got {other:?}"),
+    };
+    assert!(kr.contains(VAULT_KEYRING_SERVICE, &keyring_account(&kid1)));
 
-    // keyring -> file fails while locked
+    // keyring -> file fails while locked; attempting -> keyring while locked does NOT create a new key
     kr.set_fault(Some(KeyringError::Locked));
     let locked_cache = KeyCache::new();
-    assert!(plan_migration(&file, Some(&enc_bytes), SecretsStoreMode::File, &kr, &locked_cache).is_err());
+    assert!(plan_migration(Some(&enc1), SecretsStoreMode::File, &kr, &locked_cache).is_err());
+    assert!(plan_migration(Some(&enc1), SecretsStoreMode::Keyring, &kr, &locked_cache).is_err());
 
-    // keyring -> file succeeds once unlocked and schedules master key cleanup
+    // Corrupt file fails before creating any master key
     kr.set_fault(None);
-    let (plain_again, del_id) = match plan_migration(&file, Some(&enc_bytes), SecretsStoreMode::File, &kr, &locked_cache).unwrap() {
-      MigrationPlan::Rewrite { bytes, delete_key_id } => (bytes, delete_key_id),
-      MigrationPlan::NoFileChange { .. } => panic!("expected rewrite"),
+    assert!(plan_migration(Some(b"{corrupt"), SecretsStoreMode::Keyring, &kr, &KeyCache::new()).is_err());
+
+    // keyring -> file restores plaintext and keeps kid1 in OS keyring so copies/rollbacks still decrypt
+    let plain_again = match plan_migration(Some(&enc1), SecretsStoreMode::File, &kr, &cache_a).unwrap() {
+      MigrationPlan::Rewrite(bytes) => bytes,
+      MigrationPlan::NoFileChange => panic!("expected rewrite"),
     };
     assert_eq!(serde_json::from_slice::<Map<String, Value>>(&plain_again).unwrap(), data);
-    let del_id = del_id.unwrap();
-    cleanup_master_key(&del_id, &kr, &locked_cache);
-    assert!(!kr.contains(VAULT_KEYRING_SERVICE, &keyring_account(&del_id)));
+    assert!(kr.contains(VAULT_KEYRING_SERVICE, &keyring_account(&kid1)));
+    assert!(matches!(decode_vault_bytes(&enc1, &kr, &KeyCache::new()), VaultReadOutcome::Encrypted { .. }));
+
+    // Re-encrypting from engine B allocates a brand-new keyId #2 persisted in OS keyring (never stale cache)
+    let enc2 = match plan_migration(Some(&plain_again), SecretsStoreMode::Keyring, &kr, &cache_b).unwrap() {
+      MigrationPlan::Rewrite(bytes) => bytes,
+      MigrationPlan::NoFileChange => panic!("expected rewrite"),
+    };
+    let kid2 = match decode_vault_bytes(&enc2, &kr, &KeyCache::new()) {
+      VaultReadOutcome::Encrypted { data: out, key_id } => {
+        assert_eq!(out, data);
+        key_id
+      }
+      other => panic!("expected Encrypted, got {other:?}"),
+    };
+    assert_ne!(kid1, kid2);
+
+    // Switching empty directory (Missing) to Keyring writes an encrypted empty vault immediately
+    let empty_enc = match plan_migration(None, SecretsStoreMode::Keyring, &kr, &KeyCache::new()).unwrap() {
+      MigrationPlan::Rewrite(bytes) => bytes,
+      MigrationPlan::NoFileChange => panic!("expected encrypted empty vault"),
+    };
+    assert!(matches!(decode_vault_bytes(&empty_enc, &kr, &KeyCache::new()), VaultReadOutcome::Encrypted { data, .. } if data.is_empty()));
   }
 
   #[test]
   fn aad_binds_ciphertext_to_key_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("secrets.json");
     let kr = MemoryKeyring::new();
     let cache = KeyCache::new();
     let data = table(&[("k", "v")]);
-    let bytes = encode_vault_bytes(&data, &file, SecretsStoreMode::Keyring, None, &kr, &cache).unwrap();
-    let key = kr.get(VAULT_KEYRING_SERVICE, &keyring_account(&key_id_for_path(&file))).unwrap();
+    let bytes = encode_vault_bytes(&data, SecretsStoreMode::Keyring, None, &kr, &cache).unwrap();
+    let mut v: Value = serde_json::from_slice(&bytes).unwrap();
+    let orig_id = v[1]["keyId"].as_str().unwrap().to_owned();
+    let key = kr.get(VAULT_KEYRING_SERVICE, &keyring_account(&orig_id)).unwrap();
     // Put the same key under a different keyId and rewrite keyId in the envelope: AAD mismatch must fail decryption
     kr.insert(VAULT_KEYRING_SERVICE, &keyring_account("0000000000000000"), &key);
-    let mut v: Value = serde_json::from_slice(&bytes).unwrap();
-    v[VAULT_ENVELOPE_KEY]["keyId"] = Value::from("0000000000000000");
+    v[1]["keyId"] = Value::from("0000000000000000");
     let tampered = serde_json::to_vec(&v).unwrap();
     assert!(matches!(decode_vault_bytes(&tampered, &kr, &KeyCache::new()), VaultReadOutcome::Locked(_)));
   }

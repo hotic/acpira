@@ -560,10 +560,10 @@ impl HostRuntime {
     }
   }
 
-  /// Whether some agent's credential store (the macOS keychain) is locked for this engine right now, checked afresh
+  /// Whether some agent's credential store or Acpira's encrypted vault is locked for this engine right now, checked afresh
   pub async fn credentials_locked(&self) -> bool {
     self.accounts.check_locks(None).await;
-    self.accounts.any_credentials_locked()
+    self.accounts.any_credentials_locked() || self.vault.is_locked().await
   }
 
   pub fn appearance(&self) -> Appearance {

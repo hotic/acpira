@@ -217,8 +217,8 @@ async fn a_session_stalled_on_sign_in_is_handed_to_the_engine_that_wants_it() {
 struct Hooks<F: Fn(u32, Arc<AgentProcess>) -> BoxFuture<Result<()>> + Send + Sync>(F, AtomicUsize);
 
 impl<F: Fn(u32, Arc<AgentProcess>) -> BoxFuture<Result<()>> + Send + Sync> SessionAccountHooks for Hooks<F> {
-  fn spawn_env(&self, _agent: String, _account: String) -> BoxFuture<Option<StrMap>> {
-    Box::pin(async { None })
+  fn spawn_env(&self, _agent: String, _account: String) -> BoxFuture<Result<Option<StrMap>>> {
+    Box::pin(async { Ok(None) })
   }
   fn authenticate(&self, _agent: String, _account: String, proc: Arc<AgentProcess>) -> BoxFuture<Result<()>> {
     let n = self.1.fetch_add(1, Ordering::SeqCst) as u32 + 1;

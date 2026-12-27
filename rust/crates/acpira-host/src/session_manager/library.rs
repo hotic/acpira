@@ -255,7 +255,7 @@ impl SessionManager {
       .ok_or_else(|| crate::acp::agents::registry::not_found(&def))?;
     let acc = self.default_account(agent);
     let env = match (&acc, &self.deps.accounts) {
-      (Some(a), Some(m)) => m.spawn_env_for(agent, a).await,
+      (Some(a), Some(m)) => m.spawn_env_for(agent, a).await?,
       _ => None,
     };
     let hooks = self.deps.accounts.clone().map(crate::accounts::account_manager::AccountHooks);

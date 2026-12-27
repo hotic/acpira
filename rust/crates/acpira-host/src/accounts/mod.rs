@@ -26,7 +26,7 @@ use crate::acp::transport::rpc::BoxFuture;
 /// The hooks the account layer gives a session: environment variables before spawn, authenticate after initialize, and
 /// the automatic switch when the bound account runs out of quota or was removed
 pub trait SessionAccountHooks: Send + Sync {
-  fn spawn_env(&self, agent: String, account: String) -> BoxFuture<Option<StrMap>>;
+  fn spawn_env(&self, agent: String, account: String) -> BoxFuture<Result<Option<StrMap>>>;
   fn authenticate(&self, agent: String, account: String, proc: Arc<AgentProcess>) -> BoxFuture<Result<()>>;
   /// Why no process may start on `account` now (an account its source no longer offers); checked before any spawn, as
   /// a process without the account's variables would run on the CLI's own login

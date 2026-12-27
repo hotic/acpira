@@ -276,7 +276,7 @@ impl SessionManager {
       && let Some(accounts) = &self.deps.accounts
     {
       accounts.check_locks(Some(&s.agent)).await;
-      if accounts.credentials_locked(&s.agent) {
+      if accounts.credentials_locked(&s.agent) || accounts.vault_locked() {
         let name = self.registry().try_get(&s.agent).map(|a| a.name.clone()).unwrap_or_else(|| s.agent.clone());
         return Err(anyhow!(tp("notice.locked.title", &[("agent", &name)])));
       }
@@ -455,7 +455,7 @@ impl SessionManager {
           // An engine that cannot read the login (an SSH login's locked keychain) would only stop it on sign-in and then
           // hold its lease: stay read-only, saying why, until the store unlocks (`check_locks` ran when this copy started)
           if let Some(agent) = m.mirror_of(&id).map(|s| s.agent.clone())
-            && m.deps.accounts.as_ref().is_some_and(|a| a.credentials_locked(&agent))
+            && m.deps.accounts.as_ref().is_some_and(|a| a.credentials_locked(&agent) || a.vault_locked())
           {
             let name = m.registry().try_get(&agent).map(|a| a.name.clone()).unwrap_or(agent);
             let locked = ViewNote::with_params("notice.locked.title", [("agent", name)]);
@@ -575,7 +575,7 @@ impl SessionManager {
   fn want_handover(&self, id: &str) {
     // Viewing must not move a working session onto an SSH login that cannot read its credentials. Keep subscribing
     // and forwarding actions to its owner; unlock / refresh can make a later poll eligible for handover again.
-    if self.mirror_of(id).is_some_and(|s| self.deps.accounts.as_ref().is_some_and(|a| a.credentials_locked(&s.agent))) {
+    if self.mirror_of(id).is_some_and(|s| self.deps.accounts.as_ref().is_some_and(|a| a.credentials_locked(&s.agent) || a.vault_locked())) {
       self.leases.clear_handover(id);
       return;
     }

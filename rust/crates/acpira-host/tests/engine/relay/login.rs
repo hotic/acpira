@@ -7,8 +7,12 @@ use super::*;
 struct SavedAccounts(std::sync::Mutex<Vec<String>>);
 
 impl acpira_host::acp::session::SessionAccountHooks for SavedAccounts {
-  fn spawn_env(&self, _agent: String, _account: String) -> acpira_host::acp::transport::rpc::BoxFuture<Option<acpira_shared::transcript::StrMap>> {
-    Box::pin(async { None })
+  fn spawn_env(
+    &self,
+    _agent: String,
+    _account: String,
+  ) -> acpira_host::acp::transport::rpc::BoxFuture<anyhow::Result<Option<acpira_shared::transcript::StrMap>>> {
+    Box::pin(async { Ok(None) })
   }
   fn authenticate(
     &self,

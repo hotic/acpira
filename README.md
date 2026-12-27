@@ -239,7 +239,7 @@ It has been tested on GPT, Claude, Gemini, GLM, MiniMax, and DeepSeek endpoints.
 Acpira can store several logins for Devin, Codex, and Claude and bind one account to each session. Credentials are supplied when a session starts, so picking a different account starts a new session. Grok and Kimi Code show the quota of their existing CLI login.
 
 - The lower half of the agent menu lists saved accounts. Pick one to start a new session with it. **Import CLI login** reads the CLI's existing local login (for Devin, `~/.local/share/devin/credentials.toml`). **Sign in in terminal** runs the agent's login command in an isolated directory and does not change your existing local login. This also works on remote servers: copy the link and paste the code.
-- Secrets are stored in `secrets.json` (file mode 600), not the OS keychain. `accounts.json` keeps metadata such as email and plan. Transcripts store only the account id.
+- Secrets are stored in `secrets.json` (mode `0600` on Unix) by default, and can optionally be encrypted with an AES-256-GCM master key kept in the OS keyring (`General -> Secrets storage`). `accounts.json` keeps metadata such as email and plan. Transcripts store only the account id.
 - Each session is bound to one account. A **this session only** option on the sign-in notice (for example Devin's **Sign in with browser**) authenticates the current process only and is not saved.
 - **Automatic account switch** (General settings, off by default) moves a task to another saved account when the bound one runs out of quota mid-turn, then continues the same agent session. Pick the next account by earliest reset, most remaining quota, or list order.
 

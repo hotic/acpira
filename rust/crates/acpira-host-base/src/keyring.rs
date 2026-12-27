@@ -504,13 +504,20 @@ mod platform {
   }
 
   pub(super) fn delete_external_keyring(service: &str, account: &str) -> Result<(), KeyringError> {
-    delete_target(&format!("{account}.{service}"))
+    delete_target(&format!("{account}.{service}"))?;
+    delete_target(&format!("{service}:{account}"))
   }
+}
+
+/// Count matched Secret Service items in `secret-tool search --all` output (`[/org/freedesktop/secrets/...]`).
+#[cfg(any(target_os = "linux", test))]
+fn count_secret_tool_items(stdout: &str) -> usize {
+  stdout.lines().filter(|line| line.starts_with("[/") && line.ends_with(']')).count()
 }
 
 #[cfg(target_os = "linux")]
 mod platform {
-  use super::{CMD_TIMEOUT, KeyringError, run_with_timeout};
+  use super::{CMD_TIMEOUT, KeyringError, count_secret_tool_items, run_with_timeout};
   use std::process::Command;
 
   fn desktop_session_ready() -> Result<(), KeyringError> {
@@ -535,10 +542,10 @@ mod platform {
     }
   }
 
-  pub(super) fn get(service: &str, account: &str) -> Result<String, KeyringError> {
+  fn lookup_args(args: &[&str]) -> Result<String, KeyringError> {
     desktop_session_ready()?;
     let mut cmd = Command::new("secret-tool");
-    cmd.args(["lookup", "service", service, "username", account]);
+    cmd.arg("lookup").args(args);
     let out = run_with_timeout(cmd, None, CMD_TIMEOUT)?;
     if out.status.success() {
       return Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']).to_owned());
@@ -550,21 +557,10 @@ mod platform {
     Err(map_stderr(&stderr, "secret-tool lookup failed"))
   }
 
-  pub(super) fn set(service: &str, account: &str, secret: &str) -> Result<(), KeyringError> {
+  fn clear_args(args: &[&str]) -> Result<(), KeyringError> {
     desktop_session_ready()?;
     let mut cmd = Command::new("secret-tool");
-    cmd.args(["store", "--label", service, "service", service, "username", account]);
-    let out = run_with_timeout(cmd, Some(secret.as_bytes()), CMD_TIMEOUT)?;
-    if out.status.success() {
-      return Ok(());
-    }
-    Err(map_stderr(&String::from_utf8_lossy(&out.stderr), "secret-tool store failed"))
-  }
-
-  pub(super) fn delete(service: &str, account: &str) -> Result<(), KeyringError> {
-    desktop_session_ready()?;
-    let mut cmd = Command::new("secret-tool");
-    cmd.args(["clear", "service", service, "username", account]);
+    cmd.arg("clear").args(args);
     let out = run_with_timeout(cmd, None, CMD_TIMEOUT)?;
     if out.status.success() {
       return Ok(());
@@ -576,20 +572,74 @@ mod platform {
     Err(map_stderr(&stderr, "secret-tool clear failed"))
   }
 
+  pub(super) fn get(service: &str, account: &str) -> Result<String, KeyringError> {
+    match lookup_args(&["service", service, "username", account, "target", "default"]) {
+      Ok(v) => Ok(v),
+      Err(KeyringError::NotFound) => lookup_args(&["service", service, "username", account]),
+      Err(e) => Err(e),
+    }
+  }
+
+  pub(super) fn set(service: &str, account: &str, secret: &str) -> Result<(), KeyringError> {
+    desktop_session_ready()?;
+    let mut cmd = Command::new("secret-tool");
+    cmd.args(["store", "--label", service, "service", service, "username", account, "target", "default"]);
+    let out = run_with_timeout(cmd, Some(secret.as_bytes()), CMD_TIMEOUT)?;
+    if out.status.success() {
+      return Ok(());
+    }
+    Err(map_stderr(&String::from_utf8_lossy(&out.stderr), "secret-tool store failed"))
+  }
+
+  pub(super) fn delete(service: &str, account: &str) -> Result<(), KeyringError> {
+    clear_args(&["service", service, "username", account, "target", "default"])?;
+    // Only clear legacy untargeted entries if at most one item matches
+    let mut cmd = Command::new("secret-tool");
+    cmd.args(["search", "--all", "service", service, "username", account]);
+    let out = run_with_timeout(cmd, None, CMD_TIMEOUT)?;
+    let matches = count_secret_tool_items(&String::from_utf8_lossy(&out.stdout));
+    if matches == 1 {
+      clear_args(&["service", service, "username", account])?;
+    } else if matches > 1 {
+      return Err(KeyringError::Unavailable("multiple keyring entries match; refusing broad clear".into()));
+    }
+    Ok(())
+  }
+
   pub(super) fn probe() -> Result<(), KeyringError> {
     desktop_session_ready()?;
-    match get("acpira.probe", "availability") {
+    match lookup_args(&["service", "acpira.probe", "username", "availability", "target", "default"]) {
       Ok(_) | Err(KeyringError::NotFound) => Ok(()),
       Err(e) => Err(e),
     }
   }
 
   pub(super) fn get_external_keyring(service: &str, account: &str) -> Result<String, KeyringError> {
-    get(service, account)
+    // keyring-rs v3 stores target=default; match that first before falling back to older untargeted entries
+    match lookup_args(&["service", service, "username", account, "target", "default"]) {
+      Ok(v) => Ok(v),
+      Err(KeyringError::NotFound) => lookup_args(&["service", service, "username", account]),
+      Err(e) => Err(e),
+    }
   }
 
   pub(super) fn delete_external_keyring(service: &str, account: &str) -> Result<(), KeyringError> {
-    delete(service, account)
+    match lookup_args(&["service", service, "username", account, "target", "default"]) {
+      Ok(_) => clear_args(&["service", service, "username", account, "target", "default"]),
+      Err(KeyringError::NotFound) => {
+        // Refuse broad clear when multiple targets match `service + username`
+        let mut cmd = Command::new("secret-tool");
+        cmd.args(["search", "--all", "service", service, "username", account]);
+        let out = run_with_timeout(cmd, None, CMD_TIMEOUT)?;
+        let matches = count_secret_tool_items(&String::from_utf8_lossy(&out.stdout));
+        match matches {
+          0 => Ok(()),
+          1 => clear_args(&["service", service, "username", account]),
+          _ => Err(KeyringError::Unavailable("multiple keyring entries match without target=default; refusing to clear".into())),
+        }
+      }
+      Err(e) => Err(e),
+    }
   }
 }
 
@@ -665,5 +715,14 @@ mod tests {
     kr.set_fault(None);
     kr.delete("s", "a").unwrap();
     assert_eq!(kr.get("s", "a"), Err(KeyringError::NotFound));
+  }
+
+  #[test]
+  fn counts_secret_tool_search_items() {
+    assert_eq!(count_secret_tool_items(""), 0);
+    let single = "[/org/freedesktop/secrets/collection/login/1]\nlabel = Codex Auth\nattribute.service = Codex Auth\n";
+    assert_eq!(count_secret_tool_items(single), 1);
+    let multi = "[/org/freedesktop/secrets/collection/login/1]\nlabel = a\n[/org/freedesktop/secrets/collection/login/2]\nlabel = b\n";
+    assert_eq!(count_secret_tool_items(multi), 2);
   }
 }

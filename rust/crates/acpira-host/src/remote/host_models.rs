@@ -425,8 +425,11 @@ impl ModelMirror {
       let set = if sent.on {
         match client_set_of(&self.providers).await {
           Ok(s) => Some(s),
-          // A file that cannot be read says nothing about what the host should hold
-          Err(e) => return (self.log)(&format!("host models: {alias}: not sent: {e}")),
+          // A file that cannot be read says nothing about what the host should hold; drop from `up` so a later unlock retries
+          Err(e) => {
+            self.state.lock().up.remove(alias);
+            return (self.log)(&format!("host models: {alias}: not sent: {e}"));
+          }
         }
       } else {
         None
@@ -448,7 +451,10 @@ impl ModelMirror {
     let carried = if sent.on {
       match carried_of(&self.providers).await {
         Ok(c) => c,
-        Err(e) => return (self.log)(&format!("host models: {alias}: not sent: {e}")),
+        Err(e) => {
+          self.state.lock().up.remove(alias);
+          return (self.log)(&format!("host models: {alias}: not sent: {e}"));
+        }
       }
     } else {
       Carried::default()

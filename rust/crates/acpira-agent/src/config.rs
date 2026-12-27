@@ -233,10 +233,16 @@ impl ConfigCache {
     if config.error.is_none() {
       config.error = secrets_err;
     }
-    let own_keys = (base != self.home.as_path()).then(|| read_keys(&self.home.join(SECRETS_FILE), self.keyring.as_ref(), &self.key_cache).0);
+    let (own_keys, own_err) = if base != self.home.as_path() {
+      let (keys, err) = read_keys(&self.home.join(SECRETS_FILE), self.keyring.as_ref(), &self.key_cache);
+      (Some(keys), err)
+    } else {
+      (None, None)
+    };
     merge_plugin_sources(&mut config, &plugins_path, own_keys.as_ref());
-    // Do not freeze a locked-vault error under unchanged file stamps: unlocking the keyring later must retry decryption
-    let store_stamps = if config.error.is_some() { Default::default() } else { stamps };
+    // Do not freeze a locked-vault error (either active client set or host plugin keys) under unchanged file stamps:
+    // unlocking the OS keyring later must retry decryption without requiring a file modification.
+    let store_stamps = if config.error.is_some() || own_err.is_some() { Default::default() } else { stamps };
     let config = Arc::new(config);
     *st = (store_stamps, config.clone());
     config
@@ -358,7 +364,7 @@ mod tests {
     let mut table = serde_json::Map::new();
     table.insert("acpira.provider.ds".into(), serde_json::Value::from("sk-enc"));
     table.insert("acpira.web.jina".into(), serde_json::Value::from("j-enc"));
-    let enc = encode_vault_bytes(&table, &home.join(SECRETS_FILE), SecretsStoreMode::Keyring, None, kr.as_ref(), &KeyCache::new()).unwrap();
+    let enc = encode_vault_bytes(&table, SecretsStoreMode::Keyring, None, kr.as_ref(), &KeyCache::new()).unwrap();
     std::fs::write(home.join(SECRETS_FILE), &enc).unwrap();
     std::fs::write(
       home.join(PROVIDERS_FILE),
@@ -378,5 +384,20 @@ mod tests {
     assert!(unlocked.error.is_none());
     assert_eq!(unlocked.api_key("ds"), Some("sk-enc"));
     assert_eq!(unlocked.web_search().jina_key.as_deref(), Some("j-enc"));
+
+    // Client-set mode: locked host vault for plugin keys must also bypass stamp cache and recover after unlock
+    let set = client_settings_dir(home, "mac").unwrap();
+    std::fs::create_dir_all(&set).unwrap();
+    std::fs::write(set.join(PROVIDERS_FILE), json!({ "providers": [{ "id": "gw", "baseUrl": "http://gw", "models": [{ "id": "a" }] }] }).to_string()).unwrap();
+    std::fs::write(set.join(SECRETS_FILE), json!({ "acpira.provider.gw": "mac-key" }).to_string()).unwrap();
+    let plugins = plugin_providers_path(home);
+    std::fs::create_dir_all(plugins.parent().unwrap()).unwrap();
+    std::fs::write(&plugins, json!({ "providers": [{ "id": "ds", "baseUrl": "http://plug", "models": [{ "id": "p" }] }] }).to_string()).unwrap();
+
+    kr.set_fault(Some(KeyringError::Locked));
+    let client_cache = ConfigCache::of_client(home.to_owned(), "mac").unwrap().with_keyring(kr.clone());
+    assert_eq!(client_cache.get().api_key("ds"), None);
+    kr.set_fault(None);
+    assert_eq!(client_cache.get().api_key("ds"), Some("sk-enc"));
   }
 }

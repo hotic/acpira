@@ -47,8 +47,8 @@ async fn a_plugin_lists_starts_and_lets_go_of_its_accounts() {
   assert_eq!(m.unavailable("codex", "e25b0f67-07b2-4d1f-aeba-4c4f255c29a2"), None);
   let listed = m.list().into_iter().find(|a| a.id == id).unwrap();
   assert_eq!((listed.badge.as_deref(), listed.plugin.as_deref(), listed.removable), (Some("Rented"), Some("Demo"), Some(false)));
-  assert_eq!(m.spawn_env_for("codex", id).await.unwrap().get("CODEX_HOME").map(String::as_str), Some("/a"));
-  assert_eq!(m.spawn_env_for("claude", id).await, None);
+  assert_eq!(m.spawn_env_for("codex", id).await.unwrap().unwrap().get("CODEX_HOME").map(String::as_str), Some("/a"));
+  assert_eq!(m.spawn_env_for("claude", id).await.unwrap(), None);
   assert!(m.default_for("codex").is_none());
   m.touch(id).await.unwrap();
   assert_eq!(m.default_for("codex").map(|a| a.id).as_deref(), Some(id));
@@ -187,4 +187,56 @@ async fn removal_goes_through_the_plugin() {
   m.remove("plugin:demo:r1").await.unwrap();
   assert_eq!(asked.lock().clone(), Some(("demo".into(), "r1".into(), "codex".into())));
   assert!(m.get("plugin:demo:r1").is_none());
+}
+
+#[tokio::test]
+async fn spawn_env_for_fails_when_vault_is_locked_instead_of_falling_back_to_default() {
+  use acpira_host_base::keyring::{KeyringError, MemoryKeyring};
+  use acpira_host_base::vault::SecretsStoreMode;
+
+  struct HomeProvider;
+  impl AccountProvider for HomeProvider {
+    fn agent(&self) -> &str {
+      "codex"
+    }
+    fn import_local(&self) -> BoxFuture<Option<AccountDraft>> {
+      Box::pin(async { None })
+    }
+    fn login(&self) -> BoxFuture<Result<LoginFlow>> {
+      Box::pin(async { Err(anyhow!("no login here")) })
+    }
+    fn spawn_env(&self, cred: &AccountCredential) -> Option<StrMap> {
+      (cred.secret != LOCAL_LOGIN).then(|| [("CODEX_HOME".into(), cred.secret.clone())].into())
+    }
+  }
+
+  let dir = tempfile::tempdir().unwrap();
+  let kr = Arc::new(MemoryKeyring::new());
+  let log: LogFn = Arc::new(|_| {});
+  let vault = Arc::new(FileVault::new(dir.path().join("secrets.json"), log.clone()).with_keyring(kr.clone()));
+  let store = Arc::new(AccountStore::new(dir.path().join("accounts.json"), vault.clone(), log.clone()));
+  store.load().await.unwrap();
+  let acct = store
+    .add("codex", AccountDraft { label: "b@x.io".into(), detail: None, secret: "/private/b".into(), meta: None })
+    .await
+    .unwrap();
+  vault.migrate_mode(SecretsStoreMode::Keyring).await.unwrap();
+
+  // Cold manager sees locked vault: spawn_env_for MUST return Err (never Ok(None)), and check_locks reports vault_locked
+  kr.set_fault(Some(KeyringError::Locked));
+  let cold_vault = Arc::new(FileVault::new(dir.path().join("secrets.json"), log.clone()).with_keyring(kr.clone()));
+  let cold_store = Arc::new(AccountStore::new(dir.path().join("accounts.json"), cold_vault, log.clone()));
+  cold_store.load().await.unwrap();
+  let m = AccountManager::new(cold_store, vec![Arc::new(HomeProvider)], log, Arc::new(|_, _, _, _| {}), Arc::new(|_, _| {}));
+
+  assert!(m.spawn_env_for("codex", &acct.id).await.is_err(), "locked vault must block spawn rather than falling back to default home");
+  m.check_locks(None).await;
+  assert!(m.vault_locked());
+  assert!(m.any_credentials_locked());
+
+  // After unlock: spawn_env_for returns the private home and check_locks clears vault_locked
+  kr.set_fault(None);
+  assert_eq!(m.spawn_env_for("codex", &acct.id).await.unwrap().unwrap().get("CODEX_HOME").map(String::as_str), Some("/private/b"));
+  m.check_locks(None).await;
+  assert!(!m.vault_locked());
 }

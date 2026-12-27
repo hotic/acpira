@@ -1,11 +1,11 @@
 //! Secret vault and account metadata (mirror of apps/vscode/src/accounts/AccountStore.ts). `secrets.json` is either a
 //! mode-600 plaintext JSON table (`file`, the default) or an AES-256-GCM `$acpiraVault` envelope whose 256-bit master
-//! key lives in the OS keyring (`keyring` / `auto`); both files are shared by every host and edited read → change →
-//! write under their file lock
+//! key lives in the OS keyring (`keyring`); both files are shared by every host and edited read → change → write under
+//! their file lock
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -14,14 +14,17 @@ use tokio::fs;
 
 use acpira_host_base::keyring::{KeyringStore, OsKeyring};
 use acpira_host_base::vault::{
-  KeyCache, MigrationPlan, SecretsStoreMode, VAULT_ENVELOPE_KEY, VaultReadOutcome, cleanup_master_key, decode_vault_bytes, encode_vault_bytes,
-  plan_migration,
+  KeyCache, MigrationPlan, SecretsStoreMode, VaultReadOutcome, decode_vault_bytes, encode_vault_bytes, looks_like_vault_bytes, plan_migration,
 };
 use acpira_shared::transcript::{AccountInfo, AccountQuota, AgentId};
 
 use crate::store::file_lock::{with_file_lock, write_atomic};
 use crate::store::transcript_store::LogFn;
 use crate::util::{now_iso, random_uuid};
+
+/// Shared process-wide master-key cache for [`OsKeyring`]-backed vaults so ephemeral helpers (`decision.rs`, SSH mirror)
+/// reuse warm keys instead of spawning OS keyring tools on every read.
+static SHARED_KEY_CACHE: LazyLock<Arc<KeyCache>> = LazyLock::new(|| Arc::new(KeyCache::new()));
 
 pub const SECRET_PREFIX: &str = "acpira.account.";
 
@@ -60,14 +63,15 @@ impl FileVault {
       log,
       mode: parking_lot::Mutex::new(SecretsStoreMode::File),
       keyring: OsKeyring::shared(),
-      key_cache: Arc::new(KeyCache::new()),
+      key_cache: SHARED_KEY_CACHE.clone(),
       issue: parking_lot::Mutex::new(None),
     }
   }
 
-  /// Override the OS keyring backend (for tests).
+  /// Override the OS keyring backend with an isolated key cache (for tests).
   pub fn with_keyring(mut self, keyring: Arc<dyn KeyringStore>) -> Self {
     self.keyring = keyring;
+    self.key_cache = Arc::new(KeyCache::new());
     self
   }
 
@@ -80,6 +84,18 @@ impl FileVault {
     *self.mode.lock() = mode;
   }
 
+  /// Whether an encrypted `secrets.json` on disk cannot currently be unlocked by this engine (e.g. locked macOS keychain over SSH).
+  pub async fn is_locked(&self) -> bool {
+    let raw = match fs::read(&self.file).await {
+      Ok(raw) => raw,
+      Err(_) => return false,
+    };
+    if !looks_like_vault_bytes(&raw) {
+      return false;
+    }
+    matches!(self.decode_raw(raw).await, VaultReadOutcome::Locked(_))
+  }
+
   /// Why secrets.json could not be read on the last access, if it is corrupt or its keyring master key is locked
   pub fn error(&self) -> Option<String> {
     match self.issue.lock().clone()? {
@@ -90,18 +106,8 @@ impl FileVault {
     }
   }
 
-  // An absent file reads as Missing; an encrypted envelope decrypts via the OS keyring on a blocking worker
-  async fn read(&self) -> VaultReadOutcome {
-    let raw = match fs::read(&self.file).await {
-      Ok(raw) => raw,
-      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-        *self.issue.lock() = None;
-        return VaultReadOutcome::Missing;
-      }
-      Err(e) => return VaultReadOutcome::Io(e),
-    };
-    let looks_encrypted = raw.windows(VAULT_ENVELOPE_KEY.len()).any(|w| w == VAULT_ENVELOPE_KEY.as_bytes());
-    let outcome = if looks_encrypted {
+  async fn decode_raw(&self, raw: Vec<u8>) -> VaultReadOutcome {
+    let outcome = if looks_like_vault_bytes(&raw) {
       let (kr, cache) = (self.keyring.clone(), self.key_cache.clone());
       match tokio::task::spawn_blocking(move || decode_vault_bytes(&raw, kr.as_ref(), &cache)).await {
         Ok(o) => o,
@@ -131,6 +137,18 @@ impl FileVault {
       VaultReadOutcome::Io(_) => {}
     }
     outcome
+  }
+
+  // An absent file reads as Missing; an encrypted envelope decrypts via the OS keyring on a blocking worker
+  async fn read(&self) -> VaultReadOutcome {
+    match fs::read(&self.file).await {
+      Ok(raw) => self.decode_raw(raw).await,
+      Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        *self.issue.lock() = None;
+        VaultReadOutcome::Missing
+      }
+      Err(e) => VaultReadOutcome::Io(e),
+    }
   }
 
   async fn quarantine_corrupt(&self, why: &str) -> Result<PathBuf> {
@@ -171,38 +189,46 @@ impl FileVault {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
       };
-      let (file, kr, cache) = (self.file.clone(), self.keyring.clone(), self.key_cache.clone());
-      let plan = tokio::task::spawn_blocking(move || plan_migration(&file, raw.as_deref(), target, kr.as_ref(), &cache)).await??;
-      let delete_key_id = match plan {
-        MigrationPlan::NoFileChange { delete_key_id } => delete_key_id,
-        MigrationPlan::Rewrite { bytes, delete_key_id } => {
+      let (kr, cache) = (self.keyring.clone(), self.key_cache.clone());
+      let plan = tokio::task::spawn_blocking(move || plan_migration(raw.as_deref(), target, kr.as_ref(), &cache)).await??;
+      match plan {
+        MigrationPlan::NoFileChange => {}
+        MigrationPlan::Rewrite(bytes) => {
           self.write_bytes(&bytes).await?;
-          delete_key_id
         }
-      };
+      }
       *self.mode.lock() = target;
       *self.issue.lock() = None;
-      if let Some(kid) = delete_key_id {
-        let (kr, cache) = (self.keyring.clone(), self.key_cache.clone());
-        let _ = tokio::task::spawn_blocking(move || cleanup_master_key(&kid, kr.as_ref(), &cache)).await;
-      }
       Ok(())
     })
     .await
   }
 
   pub async fn get(&self, key: &str) -> Result<Option<String>> {
-    with_file_lock(&self.file, || async {
-      match self.read().await {
-        VaultReadOutcome::Plain(m) | VaultReadOutcome::Encrypted { data: m, .. } => {
-          Ok(m.get(key).and_then(Value::as_str).map(str::to_owned))
-        }
-        VaultReadOutcome::Missing | VaultReadOutcome::Corrupt(_) => Ok(None),
-        VaultReadOutcome::Locked(why) => Err(anyhow!("{} cannot be unlocked ({why})", self.file.display())),
-        VaultReadOutcome::Io(e) => Err(e.into()),
+    // Hold the cross-process file lock only for the raw byte read so slow OS keyring calls never block or stall other hosts
+    let raw = with_file_lock(&self.file, || async {
+      match fs::read(&self.file).await {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
       }
     })
-    .await
+    .await?;
+    let outcome = match raw {
+      None => {
+        *self.issue.lock() = None;
+        VaultReadOutcome::Missing
+      }
+      Some(bytes) => self.decode_raw(bytes).await,
+    };
+    match outcome {
+      VaultReadOutcome::Plain(m) | VaultReadOutcome::Encrypted { data: m, .. } => {
+        Ok(m.get(key).and_then(Value::as_str).map(str::to_owned))
+      }
+      VaultReadOutcome::Missing | VaultReadOutcome::Corrupt(_) => Ok(None),
+      VaultReadOutcome::Locked(why) => Err(anyhow!("{} cannot be unlocked ({why})", self.file.display())),
+      VaultReadOutcome::Io(e) => Err(e.into()),
+    }
   }
 
   pub async fn store(&self, key: &str, value: &str) -> Result<()> {
@@ -237,11 +263,13 @@ impl FileVault {
       };
       f(&mut data);
       let mode = self.mode();
-      let bytes = if mode == SecretsStoreMode::File {
+      // Security invariant: an already-encrypted vault stays encrypted on ordinary writes regardless of `self.mode()`;
+      // only an explicit `migrate_mode(File)` may convert ciphertext back to plaintext.
+      let bytes = if mode == SecretsStoreMode::File && existing_key_id.is_none() {
         serde_json::to_vec_pretty(&data)?
       } else {
-        let (file, kr, cache) = (self.file.clone(), self.keyring.clone(), self.key_cache.clone());
-        tokio::task::spawn_blocking(move || encode_vault_bytes(&data, &file, mode, existing_key_id.as_deref(), kr.as_ref(), &cache)).await??
+        let (kr, cache) = (self.keyring.clone(), self.key_cache.clone());
+        tokio::task::spawn_blocking(move || encode_vault_bytes(&data, mode, existing_key_id.as_deref(), kr.as_ref(), &cache)).await??
       };
       self.write_bytes(&bytes).await?;
       Ok(())
@@ -504,6 +532,11 @@ impl AccountStore {
     self.file.with_file_name("quota-cache.json")
   }
 
+  /// Whether the underlying encrypted `secrets.json` cannot currently be unlocked by this engine.
+  pub async fn vault_locked(&self) -> bool {
+    self.vault.is_locked().await
+  }
+
   fn dismissed_file(&self) -> PathBuf {
     self.file.with_file_name("accounts-dismissed.json")
   }
@@ -605,6 +638,7 @@ mod tests {
   #[tokio::test]
   async fn file_vault_migrates_between_file_and_keyring_and_refuses_to_clobber_locked_vault() {
     use acpira_host_base::keyring::{KeyringError, MemoryKeyring};
+    use acpira_host_base::vault::VAULT_ENVELOPE_KEY;
 
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("secrets.json");
@@ -624,22 +658,44 @@ mod tests {
     let other = FileVault::new(file.clone(), log.clone()).with_keyring(kr.clone());
     assert_eq!(other.get("acpira.provider.a").await.unwrap().as_deref(), Some("sk-plain"));
 
-    // While locked: reads and writes fail, error is reported, and the encrypted file is NEVER quarantined
+    // HIGH 1: Another FileVault still in default File mode MUST preserve encryption on ordinary store/delete
+    other.store("acpira.provider.b", "sk-other").await.unwrap();
+    let after_other = std::fs::read_to_string(&file).unwrap();
+    assert!(!after_other.contains("sk-plain"), "default-mode writer must never downgrade encrypted vault");
+    assert!(!after_other.contains("sk-other"));
+    assert!(after_other.contains(VAULT_ENVELOPE_KEY));
+    assert_eq!(vault.get("acpira.provider.b").await.unwrap().as_deref(), Some("sk-other"));
+    other.delete("acpira.provider.b").await.unwrap();
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("sk-plain"));
+
+    // While locked: reads, writes, and is_locked report locked, and the encrypted file is NEVER quarantined
+    let locked_raw = std::fs::read_to_string(&file).unwrap();
     kr.set_fault(Some(KeyringError::Locked));
     let locked_vault = FileVault::new(file.clone(), log.clone()).with_keyring(kr.clone());
     locked_vault.set_mode(SecretsStoreMode::Keyring);
+    assert!(locked_vault.is_locked().await);
     assert!(locked_vault.get("acpira.provider.a").await.is_err());
     assert!(locked_vault.error().as_deref().is_some_and(|e| e.contains("unlocked")));
     assert!(locked_vault.store("acpira.provider.b", "sk-new").await.is_err());
     assert!(locked_vault.migrate_mode(SecretsStoreMode::File).await.is_err());
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), raw);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), locked_raw);
     assert!(!std::fs::read_dir(dir.path()).unwrap().filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().contains(".corrupt-")));
 
-    // Unlock and migrate back to file: plaintext restored and keyring key cleaned up
+    // HIGH 2: Engine A switches back to File, Engine B (with stale warm cache) switches back to Keyring;
+    // a fresh cold Engine C must still decrypt everything, and a copied backup of the old ciphertext still decrypts too
     kr.set_fault(None);
-    locked_vault.migrate_mode(SecretsStoreMode::File).await.unwrap();
-    assert_eq!(locked_vault.mode(), SecretsStoreMode::File);
-    assert_eq!(locked_vault.error(), None);
+    assert!(!locked_vault.is_locked().await);
+    let backup = dir.path().join("secrets.backup.json");
+    std::fs::copy(&file, &backup).unwrap();
+    vault.migrate_mode(SecretsStoreMode::File).await.unwrap();
+    assert_eq!(vault.mode(), SecretsStoreMode::File);
+    assert_eq!(vault.error(), None);
     assert!(std::fs::read_to_string(&file).unwrap().contains("sk-plain"));
+
+    other.migrate_mode(SecretsStoreMode::Keyring).await.unwrap();
+    let cold = FileVault::new(file.clone(), log.clone()).with_keyring(kr.clone());
+    assert_eq!(cold.get("acpira.provider.a").await.unwrap().as_deref(), Some("sk-plain"));
+    let backup_vault = FileVault::new(backup, log).with_keyring(kr);
+    assert_eq!(backup_vault.get("acpira.provider.a").await.unwrap().as_deref(), Some("sk-plain"));
   }
 }

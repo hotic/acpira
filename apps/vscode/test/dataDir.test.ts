@@ -157,4 +157,26 @@ describe('migrateOnce', () => {
     expect(existsSync(join(to, 'sessions', 's1.json'))).toBe(true);
     expect(existsSync(join(to, 'accounts.json'))).toBe(true);
   });
+
+  it('refuses to stamp .migrated or write partial accounts when destination secrets.json is encrypted', async () => {
+    for (const payload of [
+      JSON.stringify(['$acpiraVault', { version: 1, alg: 'aes-256-gcm', keyId: 'k', nonce: 'n', ciphertext: 'c' }]),
+      JSON.stringify({ $acpiraVault: { version: 1, alg: 'aes-256-gcm', keyId: 'k', nonce: 'n', ciphertext: 'c' } }),
+    ]) {
+      const from = tmp();
+      const to = tmp();
+      writeFileSync(join(from, 'accounts.json'), JSON.stringify([{ id: 'a1', agent: 'devin', label: 'a@x.io', addedAt: '2026-01-01T00:00:00.000Z' }]));
+      writeFileSync(join(to, 'secrets.json'), payload);
+      const oldVault = new MemoryVault();
+      await oldVault.store(accountSecretKey('a1'), 'sec');
+      const logs: string[] = [];
+      const newVault = new FileVault(join(to, 'secrets.json'), l => logs.push(l));
+
+      await migrateOnce({ from, to, oldVault, newVault, log: l => logs.push(l) });
+      expect(readFileSync(join(to, 'secrets.json'), 'utf8')).toBe(payload);
+      expect(existsSync(join(to, 'accounts.json'))).toBe(false);
+      expect(existsSync(join(to, '.migrated'))).toBe(false);
+      expect(logs.some(l => l.includes('failed'))).toBe(true);
+    }
+  });
 });

@@ -45,7 +45,7 @@ pub struct SettingsDeps {
   pub roster: Arc<crate::relay::roster::Roster>,
   /// The built-in agent's model sources (providers.json + their keys)
   pub providers: Arc<crate::providers::ProviderStore>,
-  /// Migrate `secrets.json` when `secretsStore` changes (`file` / `keyring` / `auto`); fails before persisting the setting
+  /// Migrate `secrets.json` when `secretsStore` changes (`file` / `keyring`); fails before persisting the setting
   pub set_secrets_store: Arc<dyn Fn(String) -> BoxFuture<Result<()>> + Send + Sync>,
 }
 
@@ -140,12 +140,18 @@ impl SettingsCenter {
     } else if key == "secretsStore" {
       let sanitized = sanitize_setting(key, value);
       let mode = sanitized.as_str().unwrap_or(acpira_shared::settings::DEFAULT_SECRETS_STORE).to_owned();
+      let previous = self.view().secrets_store;
       if let Err(e) = (self.deps.set_secrets_store)(mode).await {
         // Re-emit the unchanged setting so the UI picker snaps back cleanly
         self.emit();
         return Err(e);
       }
-      (self.deps.write)(key.to_owned(), sanitized).await?;
+      if let Err(e) = (self.deps.write)(key.to_owned(), sanitized).await {
+        // Roll back the vault file and mode if persisting settings.json failed so file and setting stay consistent
+        let _ = (self.deps.set_secrets_store)(previous).await;
+        self.emit();
+        return Err(e);
+      }
     } else {
       (self.deps.write)(key.to_owned(), sanitize_setting(key, value)).await?;
     }

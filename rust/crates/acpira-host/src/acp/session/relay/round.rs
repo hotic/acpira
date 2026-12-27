@@ -390,7 +390,7 @@ impl AcpSession {
       return Err(anyhow!(why));
     }
     let mut env = match (&account, &self.deps.accounts) {
-      (Some(a), Some(h)) => h.spawn_env(r.persona.agent.clone(), a.clone()).await,
+      (Some(a), Some(h)) => h.spawn_env(r.persona.agent.clone(), a.clone()).await?,
       _ => None,
     };
     if r.cancel.is_cancelled() {

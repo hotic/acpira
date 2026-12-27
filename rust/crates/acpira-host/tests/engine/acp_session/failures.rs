@@ -121,8 +121,8 @@ async fn an_antigravity_failure_reply_becomes_the_turn_error() {
 struct SignIns(std::sync::atomic::AtomicUsize);
 
 impl acpira_host::acp::session::SessionAccountHooks for SignIns {
-  fn spawn_env(&self, _: String, _: String) -> acpira_host::acp::transport::rpc::BoxFuture<Option<acpira_shared::transcript::StrMap>> {
-    Box::pin(async { None })
+  fn spawn_env(&self, _: String, _: String) -> acpira_host::acp::transport::rpc::BoxFuture<anyhow::Result<Option<acpira_shared::transcript::StrMap>>> {
+    Box::pin(async { Ok(None) })
   }
   fn authenticate(
     &self,

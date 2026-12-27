@@ -38,12 +38,11 @@ describe('sanitizeSetting (appearance)', () => {
     expect(isSharedSetting('agentPriority')).toBe(true);
   });
 
-  it('secretsStore accepts file / keyring / auto, defaults to file, and is shared', () => {
+  it('secretsStore accepts file / keyring, defaults to file, and is shared', () => {
     expect(DEFAULT_SETTINGS.secretsStore).toBe('file');
     expect(sanitizeSetting('secretsStore', 'file')).toBe('file');
     expect(sanitizeSetting('secretsStore', 'keyring')).toBe('keyring');
-    expect(sanitizeSetting('secretsStore', 'auto')).toBe('auto');
-    for (const bad of ['plain', 'Keyring', null, 1]) expect(sanitizeSetting('secretsStore', bad)).toBe('file');
+    for (const bad of ['auto', 'plain', 'Keyring', null, 1]) expect(sanitizeSetting('secretsStore', bad)).toBe('file');
     expect(isSharedSetting('secretsStore')).toBe(true);
   });
 

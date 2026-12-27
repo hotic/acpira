@@ -761,7 +761,13 @@ impl SessionManager {
       return self.known_controls(agent).await;
     }
     let env = match (&acc, &self.deps.accounts) {
-      (Some(a), Some(m)) => m.spawn_env_for(agent, a).await,
+      (Some(a), Some(m)) => match m.spawn_env_for(agent, a).await {
+        Ok(env) => env,
+        Err(e) => {
+          self.log(&format!("probe {agent}: account credentials unavailable: {e}"));
+          return self.known_controls(agent).await;
+        }
+      },
       _ => None,
     };
     // Without its private home a saved account's probe would read the Antigravity app's login instead.

@@ -548,7 +548,7 @@ impl SessionManager {
             if let Some(why) = accounts.unavailable(&agent, &account) {
               return Err(why);
             }
-            Ok(accounts.spawn_env_for(&agent, &account).await)
+            accounts.spawn_env_for(&agent, &account).await.map_err(|e| e.to_string())
           }) as BoxFuture<_>
         })),
       );

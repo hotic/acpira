@@ -38,9 +38,9 @@ async fn claude_auth_probe_uses_the_bound_accounts_environment_over_the_agent_de
 
   struct AccountEnv(StrMap);
   impl SessionAccountHooks for AccountEnv {
-    fn spawn_env(&self, _: String, _: String) -> BoxFuture<Option<StrMap>> {
+    fn spawn_env(&self, _: String, _: String) -> BoxFuture<anyhow::Result<Option<StrMap>>> {
       let env = self.0.clone();
-      Box::pin(async move { Some(env) })
+      Box::pin(async move { Ok(Some(env)) })
     }
     fn authenticate(&self, _: String, _: String, _: Arc<AgentProcess>) -> BoxFuture<anyhow::Result<()>> {
       Box::pin(async { Ok(()) })

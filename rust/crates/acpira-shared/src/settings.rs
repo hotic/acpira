@@ -26,9 +26,8 @@ pub const AGENT_PRIORITIES: [&str; 2] = ["belowNormal", "normal"];
 pub const DEFAULT_AGENT_PRIORITY: &str = "belowNormal";
 /// The `proxy` setting's default: the local 127.0.0.1:7890 proxy while it listens, the inherited environment otherwise
 pub const DEFAULT_PROXY: &str = "auto";
-/// How `secrets.json` is stored at rest: plain `0600` JSON (`file`), encrypted with an OS keyring master key (`keyring`),
-/// or encrypted when available with a plaintext fallback for headless / SSH sessions (`auto`)
-pub const SECRETS_STORE_MODES: [&str; 3] = ["file", "keyring", "auto"];
+/// How `secrets.json` is stored at rest: plain `0600` JSON (`file`) or encrypted with an OS keyring master key (`keyring`)
+pub const SECRETS_STORE_MODES: [&str; 2] = ["file", "keyring"];
 pub const DEFAULT_SECRETS_STORE: &str = "file";
 /// How the desktop app opens file links and plan documents: the system's default application or an editor's command line
 pub const FILE_OPENERS: [&str; 7] = ["system", "code", "cursor", "windsurf", "zed", "subl", "idea"];
@@ -544,11 +543,10 @@ mod tests {
   }
 
   #[test]
-  fn secrets_store_is_file_keyring_or_auto_and_shared() {
+  fn secrets_store_is_file_or_keyring_and_shared() {
     assert_eq!(sanitize_setting("secretsStore", &Value::from("file")), Value::from("file"));
     assert_eq!(sanitize_setting("secretsStore", &Value::from("keyring")), Value::from("keyring"));
-    assert_eq!(sanitize_setting("secretsStore", &Value::from("auto")), Value::from("auto"));
-    for bad in [Value::from("plain"), Value::from("Keyring"), Value::Null, Value::from(1)] {
+    for bad in [Value::from("auto"), Value::from("plain"), Value::from("Keyring"), Value::Null, Value::from(1)] {
       assert_eq!(sanitize_setting("secretsStore", &bad), Value::from("file"), "{bad}");
     }
     assert!(is_setting_key("secretsStore"));
