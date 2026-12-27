@@ -154,12 +154,35 @@ pub(crate) struct Finished {
   pub cut: bool,
 }
 
+/// Kills the child's whole Unix process group when dropped before normal completion (covers both timeout and cancel).
+#[cfg(unix)]
+struct ProcessGroupGuard(Option<u32>);
+
+#[cfg(unix)]
+impl ProcessGroupGuard {
+  fn disarm(&mut self) {
+    self.0 = None;
+  }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessGroupGuard {
+  fn drop(&mut self) {
+    if let Some(pid) = self.0.take() {
+      // SAFETY: signalling a process group this command created via `process_group(0)`
+      unsafe {
+        libc::killpg(pid as i32, libc::SIGKILL);
+      }
+    }
+  }
+}
+
 /// Run `cmd` with `input` on stdin, in a process group of its own (a job object on Windows), and collect at most `cap`
-/// bytes of each output stream; past `timeout` the whole group is killed. `label` names it in errors. Shared by the
-/// hooks and the plugins' script tools (`plugins/run.rs`)
+/// bytes of each output stream; past `timeout` or on cancellation drop, the whole group is killed. `label` names it in
+/// errors. Shared by the hooks and the plugins' script tools (`plugins/run.rs`)
 pub(crate) async fn run_child(mut cmd: tokio::process::Command, label: &str, timeout: std::time::Duration, input: Vec<u8>, cap: usize) -> Result<Finished, String> {
   cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-  // A process group of its own: a timed-out command's children go with it
+  // A process group of its own: a timed-out or cancelled command's children go with it
   #[cfg(unix)]
   cmd.process_group(0);
   let spawned = crate::platform::agent_process::spawn(cmd).await;
@@ -179,25 +202,23 @@ pub(crate) async fn run_child(mut cmd: tokio::process::Command, label: &str, tim
   };
   let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
   #[cfg(unix)]
-  let pid = child.id();
+  let mut group = ProcessGroupGuard(child.id());
   let finished = async move {
     let (_, out, err, status) = tokio::join!(feed, read_capped(stdout, cap), read_capped(stderr, cap), child.wait());
     status.map(|s| Finished { code: s.code(), stdout: out.0, stderr: err.0, cut: out.1 || err.1 })
   };
   match tokio::time::timeout(timeout, finished).await {
-    Ok(Ok(out)) => Ok(out),
-    Ok(Err(e)) => Err(format!("`{label}` failed: {e}")),
-    Err(_) => {
-      // The future owned the child and dropped it (kill_on_drop); the group still holds its descendants
+    Ok(Ok(out)) => {
       #[cfg(unix)]
-      if let Some(pid) = pid {
-        // SAFETY: signalling a process group this command created
-        unsafe {
-          libc::killpg(pid as i32, libc::SIGKILL);
-        }
-      }
-      Err(format!("`{label}` timed out after {}s", timeout.as_secs_f64()))
+      group.disarm();
+      Ok(out)
     }
+    Ok(Err(e)) => {
+      #[cfg(unix)]
+      group.disarm();
+      Err(format!("`{label}` failed: {e}"))
+    }
+    Err(_) => Err(format!("`{label}` timed out after {}s", timeout.as_secs_f64())),
   }
 }
 
@@ -267,5 +288,45 @@ mod tests {
     let verdict = tokio::time::timeout(std::time::Duration::from_secs(20), run(&hook, &dir, &payload, &[])).await.expect("the hook's own timeout");
     assert!(matches!(&verdict, Verdict::Broken(m) if m.contains("timed out")), "{verdict:?}");
     assert!(t0.elapsed() < std::time::Duration::from_secs(10), "{:?}", t0.elapsed());
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn dropping_a_cancelled_hook_kills_its_descendant_process_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("child.pid");
+    let hook = Hook {
+      run: format!("sleep 60 & echo $! > \"{}\"; wait", pid_file.display()),
+      timeout: std::time::Duration::from_secs(30),
+    };
+    let payload = serde_json::json!({});
+    // Scope the pinned future so leaving the block actually drops it (dropping a `tokio::pin!` ref alone does not)
+    let pid = {
+      let fut = run(&hook, dir.path(), &payload, &[]);
+      tokio::pin!(fut);
+      let cancel = async {
+        for _ in 0..100 {
+          if let Ok(s) = std::fs::read_to_string(&pid_file) && let Ok(pid) = s.trim().parse::<i32>() {
+            return pid;
+          }
+          tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("grandchild pid file was not written");
+      };
+      tokio::select! {
+        _ = &mut fut => panic!("hook finished unexpectedly"),
+        pid = cancel => pid,
+      }
+    };
+    let mut gone = false;
+    for _ in 0..50 {
+      // SAFETY: signal 0 only checks process existence
+      if unsafe { libc::kill(pid, 0) } != 0 {
+        gone = true;
+        break;
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(gone, "grandchild pid {pid} survived cancellation drop");
   }
 }
