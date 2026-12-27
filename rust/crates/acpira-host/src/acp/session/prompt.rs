@@ -255,6 +255,8 @@ impl AcpSession {
     staging.prepared.blocks.splice(0..0, context.lead);
     staging.prepared.blocks.extend(context.tail);
     let Some(mut accepted) = self.accept(&text, origin, plan_id.as_deref(), staging) else { return };
+    // Compaction detection follows the final wire text so rewrites to/from `/compact` match the command actually sent
+    accepted.compacting = is_compact_command(wire_text.as_deref().unwrap_or(&text));
     self.commit_routing(context.routed);
     if compact_first && !self.compact_before(&accepted.user_turn).await {
       return;

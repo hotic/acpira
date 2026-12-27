@@ -110,7 +110,7 @@ impl AcpSession {
     let Some(auth)=crate::decision::config(home).await else{return skip()};
     let mut pending={let c=self.core.lock(); if !c.unprompted && !c.lineage.history_pending && c.hooks.routed.peer==c.acp_session_id {c.hooks.routed.clone()}else{Routing{peer:c.acp_session_id.clone(),..Default::default()}}};
     let mut rules=vec![];
-    let elig = Eligibility { event: Event::BeforePrompt, agent: &self.agent, files: &[], duty: None, tool: None, local: self.remote_folder().is_none() };
+    let elig = Eligibility { event: Event::BeforePrompt, agent: &self.agent, files: &[], duty: None, tools: &[], local: self.remote_folder().is_none() };
     if auth.allow_hooks && let Some(cfg)=cfg { for src in cfg.sources(){for r in &src.decisions {
       let k=format!("{}:{}",src.plugin.as_ref().map(|p|p.id.as_str()).unwrap_or(""),r.id);
       if r.eligible(&elig) && !(r.when.once && pending.once.contains(&k)){rules.push((k,r));}
@@ -170,8 +170,8 @@ impl AcpSession {
     let Some(home) = &self.deps.data_home else { return Ok(Default::default()) };
     let Some(auth) = crate::decision::config(home).await.filter(|c| c.allow_hooks) else { return Ok(Default::default()) };
     if rules.len() > MAX_QUESTIONS {
-      self.notify(&format!("Too many {hook} decision rules (maximum {MAX_QUESTIONS})"));
-      return Ok(Default::default());
+      self.notify(&format!("Too many {hook} decision rules (maximum {MAX_QUESTIONS}); evaluating first {MAX_QUESTIONS}"));
+      rules.truncate(MAX_QUESTIONS);
     }
     let questions = rules.iter().enumerate().map(|(i, (_, r))| (i.to_string(), r.question.clone())).collect();
     let req = DecisionRequest { state: state.to_string(), questions, timeout_ms: None };
@@ -195,29 +195,35 @@ impl AcpSession {
   }
 
   pub(super) async fn decision_before_edit(&self, cfg: &HooksConfig, kind: ToolKind, files: &[String]) -> Option<String> {
-    self.eval_before_edit_decisions(cfg, tool_name(kind), files, "permission").await.into_iter().next()
+    let tool = tool_name(kind);
+    self.eval_before_edit_decisions(cfg, tool, &[tool], files, "permission").await.into_iter().next()
   }
 
-  pub(super) async fn decision_before_edit_audit(&self, cfg: &HooksConfig, audit: &[String], reasons: &mut Vec<String>) {
-    reasons.extend(self.eval_before_edit_decisions(cfg, "Edit", audit, "audit").await);
+  pub(super) async fn decision_before_edit_audit(&self, cfg: &HooksConfig, audit: &[String], tools: &[&str], reasons: &mut Vec<String>) {
+    let label = match tools {
+      [single] => *single,
+      [] => "Unknown",
+      _ => "Edit",
+    };
+    reasons.extend(self.eval_before_edit_decisions(cfg, label, tools, audit, "audit").await);
   }
 
-  async fn eval_before_edit_decisions(&self, cfg: &HooksConfig, tool: &str, abs_files: &[String], phase: &str) -> Vec<String> {
+  async fn eval_before_edit_decisions(&self, cfg: &HooksConfig, label: &str, tools: &[&str], abs_files: &[String], phase: &str) -> Vec<String> {
     let rel = |s: &str| Path::new(s).strip_prefix(&cfg.root).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
     let files: Vec<String> = abs_files.iter().filter_map(|s| rel(s)).collect();
-    let elig = Eligibility { event: Event::BeforeEdit, agent: &self.agent, files: &files, duty: None, tool: Some(tool), local: self.remote_folder().is_none() };
-    let rules: Vec<&Rule> = cfg.sources().flat_map(|s| &s.decisions).filter(|r| r.eligible(&elig)).collect();
+    let elig = Eligibility { event: Event::BeforeEdit, agent: &self.agent, files: &files, duty: None, tools, local: self.remote_folder().is_none() };
+    let mut rules: Vec<&Rule> = cfg.sources().flat_map(|s| &s.decisions).filter(|r| r.eligible(&elig)).collect();
     if rules.is_empty() {
       return vec![];
     }
     let Some(home) = &self.deps.data_home else { return vec![] };
     let Some(auth) = crate::decision::config(home).await.filter(|c| c.allow_hooks) else { return vec![] };
     if rules.len() > MAX_QUESTIONS {
-      self.notify("Too many beforeEdit decision rules (maximum 32)");
-      return vec![];
+      self.notify(&format!("Too many beforeEdit decision rules (maximum {MAX_QUESTIONS}); evaluating first {MAX_QUESTIONS}"));
+      rules.truncate(MAX_QUESTIONS);
     }
     let read: Vec<String> = read_inputs(&self.core.lock().state.turns).into_iter().filter_map(|s| rel(&s)).collect();
-    let state = json!({ "cwd": cfg.root, "agent": self.agent, "phase": phase, "tool_name": tool, "files": files, "read_files": read }).to_string();
+    let state = json!({ "cwd": cfg.root, "agent": self.agent, "phase": phase, "tool_name": label, "tools": tools, "files": files, "read_files": read }).to_string();
     let questions = rules.iter().enumerate().map(|(i, r)| (i.to_string(), r.question.clone())).collect();
     match crate::decision::run(home, DecisionRequest { state, questions, timeout_ms: None }, Some(&auth)).await {
       Ok(scores) => rules
@@ -236,12 +242,15 @@ impl AcpSession {
   pub(super) async fn decision_after(&self,cfg:&HooksConfig,turn:&[String],tools:&[Value],reasons:&mut Vec<String>){
     let rel=|s:&str| Path::new(s).strip_prefix(&cfg.root).ok().map(|p|p.to_string_lossy().replace('\\',"/"));
     let files:Vec<_>=turn.iter().filter_map(|s|rel(s)).collect();
-    let elig = Eligibility { event: Event::AfterTurn, agent: &self.agent, files: &files, duty: None, tool: None, local: self.remote_folder().is_none() };
-    let rules:Vec<_>=cfg.sources().flat_map(|s|&s.decisions).filter(|r|r.eligible(&elig)).collect();
+    let elig = Eligibility { event: Event::AfterTurn, agent: &self.agent, files: &files, duty: None, tools: &[], local: self.remote_folder().is_none() };
+    let mut rules:Vec<_>=cfg.sources().flat_map(|s|&s.decisions).filter(|r|r.eligible(&elig)).collect();
     if rules.is_empty(){return;}
     let Some(home)=&self.deps.data_home else{return};
     let Some(c)=crate::decision::config(home).await.filter(|c|c.allow_hooks) else{return};
-    if rules.len()>MAX_QUESTIONS {self.notify("Too many afterTurn decision rules (maximum 32)");return;}
+    if rules.len()>MAX_QUESTIONS {
+      self.notify(&format!("Too many afterTurn decision rules (maximum {MAX_QUESTIONS}); evaluating first {MAX_QUESTIONS}"));
+      rules.truncate(MAX_QUESTIONS);
+    }
     let read:Vec<_>=tools.iter().filter(|t|t["kind"]=="read").flat_map(|t|t["locations"].as_array().into_iter().flatten()).filter_map(|v|rel(v.as_str()?)).collect();
     let meta:Vec<_>=tools.iter().map(|t|json!({"kind":t["kind"],"status":t["status"]})).collect();
     let state=json!({"cwd":cfg.root,"agent":self.agent,"turn_files":files,"read_files":read,"turn_tools":meta}).to_string();

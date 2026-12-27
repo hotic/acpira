@@ -22,7 +22,18 @@ use crate::i18n::{t, tp};
 use crate::limits::PLAN_PREVIEW_MAX_BYTES;
 
 impl AcpSession {
-  pub(crate) async fn hooks_check_permission(&self, tool_call_id: &str, tool_label: &str, paths: &[String], tool_call: &Value, row: Option<&Value>, auto: bool) -> Option<String> {
+  #[allow(clippy::too_many_arguments, reason = "permission hook evaluation carries resolved target agent, tool names, paths, and approval state")]
+  pub(crate) async fn hooks_check_permission(
+    &self,
+    agent: &str,
+    tool_call_id: &str,
+    tool_kind: &str,
+    concrete_tool: Option<&str>,
+    paths: &[String],
+    tool_call: &Value,
+    row: Option<&Value>,
+    auto: bool,
+  ) -> Option<String> {
     let point = HookPoint::Permission;
     let host = self.hook_host().await?;
     let known = self.core.lock().hooks.config.clone();
@@ -35,16 +46,23 @@ impl AcpSession {
     if !has_script && !has_decision {
       return None;
     }
+    let display_tool = concrete_tool.unwrap_or(tool_kind);
     let abs_paths: Vec<_> = paths.iter().map(|p| self.absolute(p)).collect();
     let files: Vec<_> = abs_paths.iter().map(|p| path_text(p)).collect();
     let deny = |reason: String| {
-      self.log(&format!("hooks: beforePermission rejected {tool_label}: {reason}"));
+      self.log(&format!("hooks: beforePermission rejected {display_tool}: {reason}"));
       self.notify(&reason);
       Some(reason)
     };
     if has_script {
-      let payload = json!({ "hook_event_name": point.claude_event_name(), "session_id": self.id, "agent": self.agent, "cwd": path_text(&cfg.root),
-        "tool_call_id": tool_call_id, "tool_name": tool_label, "tool_call": tool_call, "row": row, "files": files, "auto_approve": auto });
+      let mut payload = json!({
+        "hook_event_name": point.claude_event_name(), "session_id": self.id, "agent": agent, "cwd": path_text(&cfg.root),
+        "tool_call_id": tool_call_id, "tool_name": display_tool, "tool_kind": tool_kind, "tool_call": tool_call, "files": files,
+        "auto_approve": auto,
+      });
+      if let Some(row) = row {
+        payload["row"] = row.clone();
+      }
       for src in cfg.sources() {
         let Some(hook) = src.hook_for(point) else { continue };
         match self.run_source(&host, &cfg, src, hook, &payload).await {
@@ -58,9 +76,16 @@ impl AcpSession {
       return None;
     }
     let rel: Vec<_> = abs_paths.iter().filter_map(|p| p.strip_prefix(&cfg.root).ok()).map(|p| path_text(p).replace('\\', "/")).collect();
-    let elig = Eligibility { event: point.into(), agent: &self.agent, files: &rel, duty: None, tool: Some(tool_label), local: matches!(host, HookHost::Local) };
+    let mut tool_candidates = vec![tool_kind];
+    if let Some(name) = concrete_tool.filter(|n| !n.eq_ignore_ascii_case(tool_kind)) {
+      tool_candidates.push(name);
+    }
+    let elig = Eligibility { event: point.into(), agent, files: &rel, duty: None, tools: &tool_candidates, local: matches!(host, HookHost::Local) };
     let title = tool_call["title"].as_str().or_else(|| row.and_then(|r| r["target"].as_str()));
-    let state = json!({ "hook": point.config_key(), "agent": self.agent, "tool": tool_label, "title": title, "files": rel, "auto_approve": auto });
+    let mut state = json!({ "hook": point.config_key(), "agent": agent, "tool": display_tool, "title": title, "files": rel, "auto_approve": auto });
+    if concrete_tool.is_some_and(|n| !n.eq_ignore_ascii_case(tool_kind)) {
+      state["tool_kind"] = json!(tool_kind);
+    }
     self.lifecycle_decisions(&cfg, &elig, state, &Default::default()).await.err().and_then(deny)
   }
 
@@ -69,7 +94,7 @@ impl AcpSession {
     self.permission_for_tool(req, cancel, None).await
   }
 
-  pub(crate) async fn permission_for_tool(self: &Arc<Self>, mut req: Value, cancel: Cancel, engine_tool: Option<&str>) -> Result<Value, RpcError> {
+  pub async fn permission_for_tool(self: &Arc<Self>, mut req: Value, cancel: Cancel, engine_tool: Option<&str>) -> Result<Value, RpcError> {
     let fx_tool = self.nativize_permission(&mut req);
     self.emit_permission_asked(&req);
     let answer = self.decide_permission(req.clone(), cancel, engine_tool, fx_tool).await;
@@ -95,7 +120,7 @@ impl AcpSession {
       return Ok(self.on_permission_question(req, tool_call_id, cancel).await);
     }
     let judged = self.has_runtime_point(HookPoint::Permission);
-    let (target, epoch, plan_file, last_agent, captured, tool_info, auto) = {
+    let (target, epoch, plan_file, last_agent, captured, tool_info, effective_agent, effective_auto) = {
       let mut c = self.core.lock();
       let Some(target) = self.target_for_call(&mut c, vendor, session_id.as_deref(), Some(&tool_call_id)) else {
         drop(c);
@@ -103,7 +128,14 @@ impl AcpSession {
         return Ok(cancelled_permission());
       };
       let epoch = c.perms.epoch;
-      let auto = c.perms.auto_approve || in_full_access(&c.state.controls) || Self::access_native_full(&c) || auto_rechecked;
+      // Summoned children answer to their own CLI identity and round mode rather than the root session's
+      let (effective_agent, effective_auto) = match &target {
+        Target::Node(id) if c.tree.relay_thread_of(id).is_some() => {
+          let agent = c.tree.relay_harness(id).map(|(h, _)| h.agent).unwrap_or_else(|| self.agent.clone());
+          (agent, c.tree.relay_bypass(id))
+        }
+        _ => (self.agent.clone(), c.perms.auto_approve || in_full_access(&c.state.controls) || Self::access_native_full(&c) || auto_rechecked),
+      };
       let Some(state) = Self::target_state(&mut c, &target) else { return Ok(cancelled_permission()) };
       let last_agent = matches!(state.turns.last(), Some(Turn::Agent(_))).then(|| state.turns.len() - 1);
       // The verb / command on the card come from the tool row; the request itself often carries only a title
@@ -130,7 +162,7 @@ impl AcpSession {
           .and_then(|p| p.path.clone())
           .map(|path| (id.clone(), path))
       });
-      (target, epoch, plan_file, last_agent, plan_id, tool_info, auto)
+      (target, epoch, plan_file, last_agent, plan_id, tool_info, effective_agent, effective_auto)
     };
     // A stand-in's gate reads the call as its row knows it: a sparse request (an id and a title) says neither its kind
     // nor its paths, and would pass as no write or command at all
@@ -159,13 +191,16 @@ impl AcpSession {
     {
       return Ok(rejected_permission(&req));
     }
-    if self.hooks_check_permission(&tool_call_id, tool_name(kind), &paths, &classified, row.as_ref(), auto).await.is_some() {
+    let concrete_tool = engine_tool
+      .or(fx_tool)
+      .or_else(|| tool_call["name"].as_str().filter(|s| !s.trim().is_empty()));
+    if self.hooks_check_permission(&effective_agent, &tool_call_id, tool_name(kind), concrete_tool, &paths, &classified, row.as_ref(), effective_auto).await.is_some() {
       return Ok(rejected_permission(&req));
     }
     // The plugins' processes judge it before yolo, a plan's auto-approval or a card: a denial rejects it, an ask insists
     // on the card
     let insist = if judged {
-      match self.plugin_permission(&req, row, auto).await {
+      match self.plugin_permission(&req, row, &effective_agent, effective_auto).await {
         PermVerdict::Deny(plugin, reason) => {
           self.log(&format!("plugin {plugin}: permission denied: {reason}"));
           self.notify(&tp("host.plugin.denied", &[("name", &plugin), ("reason", &reason)]));
@@ -239,9 +274,9 @@ impl AcpSession {
         return Ok(json!({ "outcome": { "outcome": "selected", "optionId": id } }));
       }
       // A summoned child in a consult round stays read-only: its request to leave that mode (Claude Code's ExitPlanMode,
-      // a plan's approval) is declined without a card, since the round's access is the caller's to set, not a card
-      // for the user mid-round
-      if consult && !insist && (captured.is_some() || tool_call.get("kind").and_then(Value::as_str) == Some("switch_mode")) {
+      // a plan's approval) is declined without a card, since the round's access is the caller's to set, never relaxed by
+      // a plugin's `ask` verdict
+      if consult && (captured.is_some() || tool_call.get("kind").and_then(Value::as_str) == Some("switch_mode")) {
         return Ok(rejected_permission(&req));
       }
       let Some(state) = Self::target_state(&mut c, &target) else { return Ok(cancelled_permission()) };

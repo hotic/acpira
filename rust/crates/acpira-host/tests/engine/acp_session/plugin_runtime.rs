@@ -255,3 +255,58 @@ async fn auto_compact_denial_releases_the_queue_without_a_compact_turn_or_retry(
   assert!(p["usedTokens"].as_f64().unwrap() >= 300_000.0 && p["windowSize"].as_f64().unwrap() >= p["usedTokens"].as_f64().unwrap());
   rt.stop_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concrete_tool_permission_rules_match_and_sdk_omits_null_optional_fields() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let root = dir.path();
+  let rt = resident(root, &["prompt", "permission", "compact.before"], json!({})).await;
+  project_config(root, json!({
+    "decisions": [{
+      "id": "deploy-guard", "on": "beforePermission", "when": { "tools": ["mcp__demo__deploy"] },
+      "threshold": 0.6, "question": "Block deploy?", "action": "block", "message": "deploy blocked by concrete tool"
+    }]
+  }));
+  let mut h = Harness::new(&fake, json!({}));
+  h.deps.plugin_runtime = Some(rt.clone());
+  h.deps.data_home = Some(h.dir.path().into());
+  let seen = super::decision_fixture::scorer(h.dir.path(), 2);
+  let s = started(&h, root.to_str().unwrap()).await;
+  prompt(&s, "hello").await;
+  // Compact without usage snapshot: optional usedTokens / windowSize keys must be omitted rather than null
+  s.compact(false).await.unwrap();
+  // Direct permission_for_tool with concrete engine tool name (`mcp__demo__deploy`) must match `when.tools`
+  let req = json!({
+    "toolCall": { "toolCallId": "tc-concrete", "title": "Deploy service", "kind": "other" },
+    "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }, { "optionId": "reject", "name": "Reject", "kind": "reject_once" }]
+  });
+  let ans = s.permission_for_tool(req, acpira_host::acp::transport::cancel::Cancel::new(), Some("mcp__demo__deploy")).await.unwrap();
+  assert_eq!(ans["outcome"]["optionId"], "reject");
+  assert_eq!(seen.lock().unwrap().len(), 1);
+  // Check omitted optional keys on recorded plugin payloads
+  let recorded = calls(root);
+  let prompt_call = recorded.iter().find(|c| c["method"] == "hook/prompt" && c["params"]["text"] == "hello").unwrap();
+  assert!(prompt_call["params"].get("command").is_none(), "{prompt_call:?}");
+  let compact_call = recorded.iter().find(|c| c["method"] == "hook/compact.before").unwrap();
+  assert!(compact_call["params"].get("usedTokens").is_none() && compact_call["params"].get("windowSize").is_none(), "{compact_call:?}");
+  rt.stop_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_auto_compaction_triggers_deduplicate_while_before_compact_awaits() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let root = dir.path();
+  project_config(root, json!({ "beforeCompact": "node -e \"setTimeout(() => console.log('keep'), 250)\"" }));
+  let wire = root.join("wire.log");
+  let policy = acpira_host::acp::session::CompactionPolicy { at_tokens: 300_000.0, auto: true };
+  let h = Harness::with_compaction(&fake, json!({"env":{"FAKE_PROMPT_LOG":wire}}), Some(policy));
+  let s = started(&h, root.to_str().unwrap()).await;
+  prompt(&s, "hello").await;
+  let (r1, r2) = tokio::join!(s.compact(true), s.compact(true));
+  r1.unwrap();
+  r2.unwrap();
+  let sent = records(&wire);
+  assert_eq!(sent.iter().filter(|p| p["text"].as_str().is_some_and(|t| t.starts_with("/compact"))).count(), 1, "{sent:?}");
+}

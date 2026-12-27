@@ -794,18 +794,32 @@ impl AcpSession {
     };
     let turn: Vec<String> = turn.iter().map(|(p, _)| path_text(p)).collect();
     self.log(&format!("hooks: gate after turn ({} changed, {} tool calls reaching {:?}, round {round})", turn.len(), turn_tools.len(), tools.reach));
-    // Edits made without a permission request get the beforeEdit check now
+    // Edits made without a permission request get the beforeEdit check now, keeping the actual edit tool kind(s)
+    // reported on those rows instead of flattening Delete/Move to Edit (pure snapshot writes stay untyped)
+    let audit_kinds: Vec<ToolKind> = {
+      let mut kinds = vec![];
+      for row in tools.rows.iter().filter(|r| is_edit(r.kind) && r.status != ToolStatus::Failed) {
+        if row.paths.iter().any(|p| audit.iter().any(|a| same_file(&host, Path::new(a), &self.absolute(p))))
+          && !kinds.contains(&row.kind)
+        {
+          kinds.push(row.kind);
+        }
+      }
+      kinds
+    };
+    let audit_script_kind = if audit_kinds.len() == 1 { audit_kinds[0] } else { ToolKind::Edit };
+    let audit_tool_names: Vec<&str> = audit_kinds.iter().map(|k| tool_name(*k)).collect();
     // Every source's hook runs; each block adds its reason
     for (src, hook) in cfg.sources().filter_map(|s| s.before_edit.as_ref().map(|h| (s, h))).filter(|_| !audit.is_empty()) {
       let extra = json!({ "turn_tools": turn_tools, "file_sources": audit_sources });
-      match self.run_before_edit(&host, &cfg, src, hook, ToolKind::Edit, &audit, None, "audit", extra).await {
+      match self.run_before_edit(&host, &cfg, src, hook, audit_script_kind, &audit, None, "audit", extra).await {
         Verdict::Block(r) => reasons.push(r),
         Verdict::Pass => {}
         Verdict::Broken(e) => self.hook_broken(hook, &e, FailureCategory::Request),
       }
     }
     if !audit.is_empty() {
-      self.decision_before_edit_audit(&cfg, &audit, &mut reasons).await;
+      self.decision_before_edit_audit(&cfg, &audit, &audit_tool_names, &mut reasons).await;
     }
     if cfg.sources().any(|s| s.after_turn.is_some()) {
       let payload = json!({

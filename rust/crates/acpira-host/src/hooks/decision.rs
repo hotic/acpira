@@ -92,8 +92,8 @@ pub struct Eligibility<'a> {
   pub agent: &'a str,
   pub files: &'a [String],
   pub duty: Option<&'a str>,
-  /// Tool name or kind as reported by the host. A missing tool cannot match a tools filter.
-  pub tool: Option<&'a str>,
+  /// Tool names or kinds reported by the host (e.g. both concrete MCP tool name and coarse kind). Empty cannot match `when.tools`.
+  pub tools: &'a [&'a str],
   pub local: bool,
 }
 
@@ -126,7 +126,8 @@ impl Rule {
     self.on == ctx.event
       && (self.when.agents.is_empty() || self.when.agents.iter().any(|a| a == ctx.agent))
       && (self.when.duties.is_empty() || ctx.duty.is_some_and(|d| self.when.duties.iter().any(|w| w == d)))
-      && (self.when.tools.is_empty() || ctx.tool.is_some_and(|tool| self.when.tools.iter().any(|w| w.eq_ignore_ascii_case(tool))))
+      && (self.when.tools.is_empty()
+        || ctx.tools.iter().any(|tool| self.when.tools.iter().any(|w| w.eq_ignore_ascii_case(tool))))
       && self.when.env_present.iter().all(|k| ctx.local && std::env::var_os(k).is_some())
       && (self.when.paths.is_empty()
         || self.when.paths.iter().any(|p| path_pattern(p).is_ok_and(|re| ctx.files.iter().any(|f| re.is_match(f)))))
@@ -240,11 +241,11 @@ mod tests {
   fn tools_are_bounded_ascii_names_and_filter_edits_and_permissions_locally() {
     for on in ["edit.before", "permission"] {
       let r = rule(on, "block", json!({"tools":["MOVE", "mcp__Demo.tool-1"], "paths":["src/**"], "agents":["codex"]})).unwrap();
-      let ctx = Eligibility { event: r.on, agent: "codex", files: &["src/lib.rs".into()], duty: None, tool: Some("Move"), local: true };
+      let ctx = Eligibility { event: r.on, agent: "codex", files: &["src/lib.rs".into()], duty: None, tools: &["Move"], local: true };
       assert!(r.eligible(&ctx));
-      assert!(r.eligible(&Eligibility { tool: Some("mcp__demo.TOOL-1"), ..ctx }));
-      assert!(!r.eligible(&Eligibility { tool: Some("MoveFile"), ..ctx }));
-      assert!(!r.eligible(&Eligibility { tool: None, ..ctx }));
+      assert!(r.eligible(&Eligibility { tools: &["Other", "mcp__demo.TOOL-1"], ..ctx }));
+      assert!(!r.eligible(&Eligibility { tools: &["MoveFile"], ..ctx }));
+      assert!(!r.eligible(&Eligibility { tools: &[], ..ctx }));
       assert!(!r.eligible(&Eligibility { files: &["README.md".into()], ..ctx }));
       assert!(!r.eligible(&Eligibility { agent: "claude", ..ctx }));
       assert!(!r.eligible(&Eligibility { event: Event::AfterTurn, ..ctx }));
@@ -259,7 +260,7 @@ mod tests {
   #[test]
   fn relay_results_filter_duty_and_files_and_never_use_local_env_for_remote_projects() {
     let ctx =
-      Eligibility { event: Event::AfterRelay, agent: "codex", files: &["lib.rs".into()], duty: Some("reviewer"), tool: None, local: false };
+      Eligibility { event: Event::AfterRelay, agent: "codex", files: &["lib.rs".into()], duty: Some("reviewer"), tools: &[], local: false };
     let r = rule("relay.after", "context", json!({"duties":["reviewer"], "paths":["**/*.rs"]})).unwrap();
     assert!(r.eligible(&ctx));
     assert!(!r.eligible(&Eligibility { files: &[], ..ctx }));
@@ -293,10 +294,10 @@ mod tests {
     assert!(unknown.is_empty(), "{unknown:?}");
     assert_eq!(rules.len(), 4);
     let edit =
-      Eligibility { event: Event::BeforeEdit, agent: "codex", files: &["migrations/001.sql".into()], duty: None, tool: None, local: true };
+      Eligibility { event: Event::BeforeEdit, agent: "codex", files: &["migrations/001.sql".into()], duty: None, tools: &[], local: true };
     assert!(rules[1].eligible(&edit));
     assert!(!rules[1].eligible(&Eligibility { files: &["src/lib.rs".into()], ..edit }));
-    let relay = Eligibility { event: Event::BeforeRelay, agent: "antigravity", files: &[], duty: Some("peer"), tool: None, local: true };
+    let relay = Eligibility { event: Event::BeforeRelay, agent: "antigravity", files: &[], duty: Some("peer"), tools: &[], local: true };
     assert!(rules[2].eligible(&relay));
     assert!(!rules[2].eligible(&Eligibility { duty: Some("guided"), ..relay }));
   }

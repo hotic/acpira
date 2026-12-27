@@ -284,14 +284,16 @@ impl AcpSession {
       return Ok(PromptOutcome { text: expanded, ..Default::default() });
     }
     let embedded = self.caps(&self.core.lock()).embedded_context;
-    let payload = self.plugin_payload(json!({
+    let mut payload = self.plugin_payload(json!({
       "origin": if origin == Origin::Goal { "goal" } else { "user" },
       "text": text,
       "attachments": attachments,
       "first": first,
-      "command": command_name(text),
       "redirected": redirected,
     }));
+    if let Some(cmd) = command_name(text) {
+      payload["command"] = json!(cmd);
+    }
     let mut blocked = None;
     let mut redirect = None;
     let out = rt
@@ -455,7 +457,13 @@ impl AcpSession {
   pub(super) async fn plugin_compact_before(&self, auto: bool, used_tokens: Option<f64>, window_size: Option<f64>) -> Result<Option<String>, String> {
     let names = HookPoint::CompactBefore.runtime_names();
     let Some(rt) = self.deps.plugin_runtime.as_ref().filter(|rt| rt.has_any_hook(names)) else { return Ok(None) };
-    let payload = self.plugin_payload(json!({ "auto": auto, "usedTokens": used_tokens, "windowSize": window_size }));
+    let mut payload = self.plugin_payload(json!({ "auto": auto }));
+    if let Some(used) = used_tokens {
+      payload["usedTokens"] = json!(used);
+    }
+    if let Some(size) = window_size {
+      payload["windowSize"] = json!(size);
+    }
     let mut blocked = None;
     let result = rt.chain_any(names, payload, &mut |plugin, answer, p| {
       if let Some(reason) = text_of(&answer, "block") {
@@ -474,15 +482,21 @@ impl AcpSession {
   }
 
   /// `permission`: asked about every permission request before yolo, a plan's auto-approval or the card. An answer
-  /// `{ decision: "deny" | "ask", reason? }`; any other decision is no opinion, so a plugin can never approve
-  pub(crate) async fn plugin_permission(&self, req: &Value, row: Option<Value>, auto: bool) -> PermVerdict {
+  /// `{ decision: "deny" | "ask", reason? }` or `{ block }`; any other decision is no opinion, so a plugin can never approve
+  pub(crate) async fn plugin_permission(&self, req: &Value, row: Option<Value>, effective_agent: &str, auto: bool) -> PermVerdict {
     let Some(rt) = &self.deps.plugin_runtime else { return PermVerdict::Pass };
-    let payload = self.plugin_payload(json!({
+    let mut payload = self.plugin_payload(json!({
       "toolCall": req.get("toolCall").cloned().unwrap_or(Value::Null),
       "options": req.get("options").cloned().unwrap_or(Value::Null),
-      "row": row,
       "autoApprove": auto,
     }));
+    if let Some(row) = row {
+      payload["row"] = row;
+    }
+    if effective_agent != self.agent {
+      payload["rootAgent"] = json!(self.agent);
+      payload["agent"] = json!(effective_agent);
+    }
     let mut verdict = PermVerdict::Pass;
     rt.chain_any(HookPoint::Permission.runtime_names(), payload, &mut |plugin, answer, _| {
       let decision = text_of(&answer, "decision");

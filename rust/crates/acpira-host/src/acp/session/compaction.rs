@@ -41,6 +41,8 @@ fn model_threshold(size: f64) -> f64 {
 pub(crate) struct CompactionState {
   /// Usage when the last compaction ran; auto-compaction waits for another tenth of the threshold beyond it
   pub at: Option<f64>,
+  /// An auto-compaction is awaiting `beforeCompact` hooks before starting its turn (prevents duplicate scheduling)
+  pub(super) pending: bool,
   /// Compaction context rules already accepted in this session.
   pub(super) once: BTreeSet<String>,
   /// The running turn's completion latch
@@ -178,7 +180,7 @@ impl AcpSession {
         }
       }
       let seen = self.core.lock().compaction.once.clone();
-      let elig = Eligibility { event: point.into(), agent: &self.agent, files: &[], duty: None, tool: None, local: matches!(host, HookHost::Local) };
+      let elig = Eligibility { event: point.into(), agent: &self.agent, files: &[], duty: None, tools: &[], local: matches!(host, HookHost::Local) };
       let state = json!({ "hook": point.config_key(), "agent": self.agent, "auto": auto, "arguments": args, "used_tokens": used, "window_size": size });
       let (context, marks) = self.lifecycle_decisions(cfg, &elig, state, &seen).await?;
       lines.extend(context);
@@ -199,12 +201,25 @@ impl AcpSession {
   /// ACP has no dedicated compaction request: send the agent's own /compact (queued behind a running turn).
   /// Skip while a compaction is already running, or when a manual click would append a second trailing /compact
   pub fn compact(self: &Arc<Self>, auto: bool) -> BoxFuture<Result<()>> {
+    struct AutoPending(Arc<AcpSession>);
+    impl Drop for AutoPending {
+      fn drop(&mut self) {
+        self.0.core.lock().compaction.pending = false;
+      }
+    }
     let me = self.clone();
     Box::pin(async move {
-      let (can, skip) = {
-        let c = me.core.lock();
+      let (can, skip, pending) = {
+        let mut c = me.core.lock();
+        let can = Self::can_compact_of(&c);
         let skip = Self::compact_skipped_of(&c, auto);
-        (Self::can_compact_of(&c), skip)
+        let pending = if can && !skip && auto {
+          c.compaction.pending = true;
+          Some(AutoPending(me.clone()))
+        } else {
+          None
+        };
+        (can, skip, pending)
       };
       if !can {
         return if auto { Ok(()) } else { Err(anyhow!(t("host.noCompact"))) };
@@ -219,13 +234,18 @@ impl AcpSession {
         }).await;
       }
       match me.hooks_before_compact(true, "").await {
-        Ok(instructions) => me.prompt(compact_command(instructions), vec![], true, None, None).await,
+        Ok(instructions) => {
+          me.prompt(compact_command(instructions), vec![], true, None, None).await;
+          drop(pending);
+        }
         Err(reason) => {
           me.log(&format!("auto /compact skipped by hook: {reason}"));
           {
             let mut c = me.core.lock();
             c.compaction.at = c.state.usage.map(|u| u.used.0);
+            c.compaction.pending = false;
           }
+          drop(pending);
           me.flush_queue();
         }
       }
@@ -234,7 +254,7 @@ impl AcpSession {
   }
 
   fn compact_skipped_of(c: &Core, auto: bool) -> bool {
-    let running_compact = c.phase.running && c.compaction.completion.as_ref().is_some_and(CompactionCompletion::running);
+    let running_compact = (c.phase.running && c.compaction.completion.as_ref().is_some_and(CompactionCompletion::running)) || c.compaction.pending;
     let trailing_compact = !auto && c.queue.entries.last().is_some_and(|e| is_compact_command(&e.text));
     running_compact || trailing_compact
   }
@@ -247,7 +267,7 @@ impl AcpSession {
     let Some(policy) = self.deps.policy.compaction() else { return false };
     let Some(usage) = c.state.usage else { return false };
     // Stale pre-compaction usage belongs to an already-finished /compact (e.g. agy / Devin): wait for a fresh snapshot
-    if usage.compacted_from.is_some() {
+    if usage.compacted_from.is_some() || c.compaction.pending {
       return false;
     }
     let (used, size) = (usage.used.0, usage.size.0);

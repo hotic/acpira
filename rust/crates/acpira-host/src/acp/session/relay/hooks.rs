@@ -195,7 +195,7 @@ impl AcpSession {
       agent: &self.agent,
       files: &[],
       duty: subagent["duty"].as_str(),
-      tool: None,
+      tools: &[],
       local: matches!(host, Some(HookHost::Local)),
     };
     let mut rules = vec![];
@@ -209,6 +209,10 @@ impl AcpSession {
           }
         }
       }
+    }
+    if rules.len() > MAX_QUESTIONS {
+      self.notify(&format!("Too many {} decision rules (maximum {MAX_QUESTIONS}); evaluating first {MAX_QUESTIONS}", point.config_key()));
+      rules.truncate(MAX_QUESTIONS);
     }
     let mut batch = questions(rules.iter().map(|(_, rule)| *rule));
     input.add_probes(&mut batch);
@@ -332,10 +336,14 @@ impl AcpSession {
         agent: &r.persona.agent,
         files: &rel_files,
         duty: subagent["duty"].as_str(),
-        tool: None,
+        tools: &[],
         local: matches!(host, Some(HookHost::Local)),
       };
-      let rules: Vec<_> = cfg.sources().flat_map(|s| &s.decisions).filter(|rule| rule.eligible(&elig)).collect();
+      let mut rules: Vec<_> = cfg.sources().flat_map(|s| &s.decisions).filter(|rule| rule.eligible(&elig)).collect();
+      if rules.len() > MAX_QUESTIONS {
+        self.notify(&format!("Too many {} decision rules (maximum {MAX_QUESTIONS}); evaluating first {MAX_QUESTIONS}", point.config_key()));
+        rules.truncate(MAX_QUESTIONS);
+      }
       let batch = questions(rules.iter().copied());
       if let Some(scores) = self
         .relay_scores(point, batch, || {

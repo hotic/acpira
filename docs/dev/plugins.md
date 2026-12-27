@@ -108,7 +108,7 @@ Draft contract for the engine and `plugin_guide` (`plugins/guide.rs`), pending r
 
 ## Hooks
 
-- Per `HookPoint`, run `.agents/hooks.json` commands then `contributes.hooks` commands, score eligible `decisions[]` together in one model round trip, then call resident `runtime.hooks`. A block stops the chain. Later handlers see earlier changes.
+- Per `HookPoint`, run `.agents/hooks.json` commands then `contributes.hooks` commands, score eligible `decisions[]` together in one model round trip, then call resident `runtime.hooks`. Admission hooks stop on first block; `afterTurn` collects every blocking reason for one follow-up. Later handlers see earlier changes.
 - Keep `RUNTIME_HOOKS`, `acpira.d.ts` and `plugin_guide` aligned with `HookPoint::runtime_names`. `beforePrompt` maps to `prompt` or `prompt.before`, `beforePermission` to `permission` or `permission.before`, `beforeRelay` / `afterRelay` to `relay.before` / `relay.after`, `afterTurn` to `turn.after`, and `beforeCompact` to `compact.before`. The built-in agent's `compaction` supplies a summary separately.
 - `beforeEdit` audits use commands and rules only. External CLI permission requests reach `permission`, never MCP `tool.before` / `tool.after` (`acp/session/plugin_hooks.rs`). Hooks can deny or force a card, never approve.
 - Prompt redirects cannot redirect again. `session.mcp` hides the engine server. `agent.launch` hides account variables and precludes warm reuse.
