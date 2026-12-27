@@ -24,7 +24,7 @@ function groupKind(block: AgentBlock): GroupKind | undefined {
   if (block.type !== 'tool_call' || block.asyncTask || isDelegation(block)) return;
   const result: boolean = isImageResultBlock(block);
   if (result) return;
-  if (block.verbKey === 'verb.wait') return block.status === 'cancelled' ? undefined : 'wait';
+  if (block.verbKey === 'verb.wait' || block.verbKey === 'verb.checkTask') return block.status === 'cancelled' ? undefined : 'wait';
   if (block.status === 'failed' || block.status === 'cancelled') return;
   if (block.verbKey === 'verb.readSession') return 'session';
   // Reads, steps and pictures of one app in a row are one piece of work on it; listing apps names none
@@ -257,9 +257,9 @@ export function groupNames(blocks: ToolCallBlock[]): string[] {
   return [...new Set(blocks.map(fileName).filter(Boolean))];
 }
 
-// What a run must share to stay one group: a session group's session, a wait group's command
+// What a run must share to stay one group: a session group's session, a wait/check group's verb and task
 function runKey(kind: GroupKind, block: ToolCallBlock): string {
-  return kind === 'session' ? sessionOf(block) : kind === 'wait' ? block.target ?? '' : kind === 'computer' ? computerApp(block) ?? '' : '';
+  return kind === 'session' ? sessionOf(block) : kind === 'wait' ? `${block.verbKey ?? ''}\0${block.target ?? ''}` : kind === 'computer' ? computerApp(block) ?? '' : '';
 }
 
 // The session a read_session call read: its id, else the raw target of a call that named no link

@@ -23,7 +23,7 @@ func stepKind(_ block: AgentBlock) -> StepKind? {
     guard call.subagentId == nil, !isImageResult(call) else { return nil }
     if call.kind == .think { return .thought }
     if call.kind == .read || call.kind == .search || call.kind == .fetch || SessionLinks.isTool(call) { return .read }
-    if call.kind == .execute || call.verbKey == "verb.wait" { return .command }
+    if call.kind == .execute || call.verbKey == "verb.wait" || call.verbKey == "verb.checkTask" { return .command }
     if call.kind == .edit || call.kind == .delete || call.kind == .move { return .edit }
     return .other
   default: return nil

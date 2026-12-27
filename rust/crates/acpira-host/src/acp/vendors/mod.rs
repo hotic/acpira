@@ -5,6 +5,7 @@
 pub mod antigravity;
 pub(crate) mod antigravity_cache;
 pub mod antigravity_subagents;
+pub mod antigravity_tasks;
 pub mod claude_auth;
 pub mod claude_autonomous;
 pub mod claude_retry;

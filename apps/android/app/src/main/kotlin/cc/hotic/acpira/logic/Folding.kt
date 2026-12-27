@@ -49,7 +49,7 @@ fun stepKind(block: AgentBlock): StepKind? = when (block) {
     block.subagentId != null || cc.hotic.acpira.store.isImageResult(block) -> null
     block.kind == ToolKind.think -> StepKind.thought
     block.kind == ToolKind.read || block.kind == ToolKind.search || block.kind == ToolKind.fetch || SessionLinks.isTool(block) -> StepKind.read
-    block.kind == ToolKind.execute || block.verbKey == "verb.wait" -> StepKind.command
+    block.kind == ToolKind.execute || block.verbKey == "verb.wait" || block.verbKey == "verb.checkTask" -> StepKind.command
     block.kind == ToolKind.edit || block.kind == ToolKind.delete || block.kind == ToolKind.move -> StepKind.edit
     else -> StepKind.other
   }
@@ -336,6 +336,9 @@ fun toolIcon(block: ToolCallBlock): String = if (isComputerTool(block)) computer
   "verb.skill" -> "bookOpen"
   "verb.scheduleCron" -> "repeat"
   "verb.schedule", "verb.wakeup", "verb.wakeupStop" -> "clock"
+  "verb.listTasks" -> "listChecks"
+  "verb.checkTask", "verb.stopTask" -> if (block.targetMono == false) "clock" else "terminal"
+  "verb.sendTaskInput", "verb.wait", "verb.kill" -> "terminal"
   else -> kindIcon(block.kind)
 }
 

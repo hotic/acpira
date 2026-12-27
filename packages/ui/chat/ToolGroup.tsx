@@ -1,5 +1,5 @@
 import { memo, useContext, useState, type ReactNode } from 'react';
-import { MessagesSquare, MousePointerClick, Terminal } from 'lucide-react';
+import { Clock, MessagesSquare, MousePointerClick, Terminal } from 'lucide-react';
 import { splitSessionTarget } from '@acpira/shared/sessionLinks';
 import { toolImages } from '@acpira/shared/imageTools';
 import type { ToolCallBlock } from '@acpira/shared/transcript';
@@ -42,7 +42,7 @@ export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = fa
   useLocale();
   const fold = useAutoFold();
   const current = [...blocks].reverse().find(live) ?? blocks.at(-1)!;
-  const lead = useLead(kind);
+  const lead = useLead(kind, kind === 'wait' && current.targetMono === false);
   const titleOf = useContext(SessionTitleContext);
   const session = kind === 'session' ? splitSessionTarget(blocks[0]!.target).id : undefined;
   const names = kind === 'session' ? (session ? [titleOf?.(session) ?? session] : []) : kind === 'wait' || kind === 'computer' ? [] : groupNames(blocks);
@@ -64,7 +64,7 @@ export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = fa
   const label = <>
     {/* A computer run reads as work on the app whichever call is current: 正在操作 记事本 */}
     <ToolLabel block={kind === 'computer' ? { ...current, verbKey: 'verb.computerAct' } : current} continuing={continuing} />
-    {kind === 'wait' && current.target && <RowTarget mono>{current.target}</RowTarget>}
+    {kind === 'wait' && current.target && <RowTarget mono={current.targetMono !== false}>{current.target}</RowTarget>}
     {kind === 'computer' && (() => {
       const app = computerApp(current);
       return <span className="flex min-w-0 items-baseline gap-1">{app && <RowTarget>{app}</RowTarget>}<Aside>{t('computer.steps', { n: blocks.length })}</Aside></span>;
@@ -95,8 +95,8 @@ function TurnsTarget({ title, n }: { title: string; n: number }) {
   </span>;
 }
 
-function useLead(kind: GroupKind) {
-  const Icon = kind === 'session' ? MessagesSquare : kind === 'wait' ? Terminal : kind === 'computer' ? MousePointerClick : TOOL_ICON[kind];
+function useLead(kind: GroupKind, timer = false) {
+  const Icon = kind === 'session' ? MessagesSquare : kind === 'wait' ? (timer ? Clock : Terminal) : kind === 'computer' ? MousePointerClick : TOOL_ICON[kind];
   return <Icon className="size-icon" strokeWidth={1.5} />;
 }
 

@@ -333,7 +333,7 @@ export function stepKind(b: Block): string {
     b.verbKey === 'verb.searchSessions') {
     return 'read';
   }
-  if (b.kind === 'execute' || b.verbKey === 'verb.wait') {
+  if (b.kind === 'execute' || b.verbKey === 'verb.wait' || b.verbKey === 'verb.checkTask') {
     return 'command';
   }
   if (b.kind === 'edit' || b.kind === 'delete' || b.kind === 'move') {
@@ -627,6 +627,15 @@ export function toolIcon(b: Block): string {
     case 'verb.wakeup':
     case 'verb.wakeupStop':
       return 'clock';
+    case 'verb.listTasks':
+      return 'listChecks';
+    case 'verb.checkTask':
+    case 'verb.stopTask':
+      return b.targetMono === false ? 'clock' : 'terminal';
+    case 'verb.sendTaskInput':
+    case 'verb.wait':
+    case 'verb.kill':
+      return 'terminal';
     default:
       return kindIcon(b.kind);
   }

@@ -22,7 +22,7 @@ export function stepKind(b: AgentBlock): StepKind | undefined {
   if (shown) return;
   if (b.kind === 'think') return 'thought';
   if (b.kind === 'read' || b.kind === 'search' || b.kind === 'fetch' || isSessionTool(b)) return 'read';
-  if (b.kind === 'execute' || b.verbKey === 'verb.wait') return 'command';
+  if (b.kind === 'execute' || b.verbKey === 'verb.wait' || b.verbKey === 'verb.checkTask') return 'command';
   if (b.kind === 'edit' || b.kind === 'delete' || b.kind === 'move') return 'edit';
   return 'other';
 }

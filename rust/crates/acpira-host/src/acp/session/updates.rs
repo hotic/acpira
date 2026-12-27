@@ -433,6 +433,9 @@ impl AcpSession {
       if self.track_antigravity_swarm_call(&mut c, &u) {
         agy_delegated_any = true;
       }
+      if self.track_antigravity_task_call(&mut c, &u) {
+        agy_delegated_any = true;
+      }
       // A delegation that named its child session: the CLI streams the child once it is loaded (`child_sessions.rs`)
       self.load_child_sessions(&mut c);
       // A run the engine opened from a SendMessage result is read from its sidechain log (`workflow_logs.rs`)

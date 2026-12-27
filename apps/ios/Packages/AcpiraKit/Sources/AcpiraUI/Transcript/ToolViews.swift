@@ -17,6 +17,9 @@ func toolIcon(_ block: ToolCallBlock) -> LucideIcon {
   case "verb.skill": .bookOpen
   case "verb.scheduleCron": .`repeat`
   case "verb.schedule", "verb.wakeup", "verb.wakeupStop": .clock
+  case "verb.listTasks": .listChecks
+  case "verb.checkTask", "verb.stopTask": block.targetMono == false ? .clock : .terminal
+  case "verb.sendTaskInput", "verb.wait", "verb.kill": .terminal
   default: kindIcon(block.kind)
   }
 }

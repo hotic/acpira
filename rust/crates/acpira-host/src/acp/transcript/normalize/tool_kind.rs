@@ -563,7 +563,7 @@ pub(super) struct NamedTool {
 pub(super) const FIND_TOOLS_VERB: &str = "verb.findTools";
 
 /// The verb keys `named_tool` gives besides the shared ones (`verb.todo` / `ask` / `wait` / `kill`)
-pub(super) const NAMED_TOOL_VERBS: [&str; 14] = [
+pub(super) const NAMED_TOOL_VERBS: [&str; 17] = [
   "verb.awaitSubagent",
   "verb.stopSubagent",
   "verb.readBoard",
@@ -571,6 +571,9 @@ pub(super) const NAMED_TOOL_VERBS: [&str; 14] = [
   "verb.subagentStatus",
   "verb.swarmTitle",
   "verb.listTasks",
+  "verb.checkTask",
+  "verb.stopTask",
+  "verb.sendTaskInput",
   "verb.schedule",
   "verb.scheduleCron",
   "verb.loadTools",
@@ -806,9 +809,11 @@ fn agy_tool(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) ->
     ("swarm", Some("title")) => ("verb.swarmTitle", arg("title").map(plain), None),
     ("swarm", Some("kill")) => ("verb.stopSubagent", arg("name").map(plain), None),
     ("manage_subagents", Some("kill")) => ("verb.stopSubagent", None, None),
-    // `status` answers with the task's latest output, like Devin's `get_output`
-    ("manage_task", Some("status")) => ("verb.wait", task(), None),
-    ("manage_task", Some("kill")) => ("verb.kill", task(), None),
+    // `manage_task` inspects, sends stdin to, stops, or lists background tasks (commands and timers alike).
+    // The short `task-<n>` target is replaced with the original command / timer description once disk enrichment runs
+    ("manage_task", Some("status")) => ("verb.checkTask", task(), None),
+    ("manage_task", Some("kill")) => ("verb.stopTask", task(), None),
+    ("manage_task", Some("send_input")) => ("verb.sendTaskInput", task(), None),
     ("manage_task", Some("list")) => ("verb.listTasks", None, None),
     // One-shot timer (`DurationSeconds`) or recurring cron (`CronExpression`); separate from Claude's `verb.wakeup`
     ("schedule", _) => {

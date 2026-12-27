@@ -972,9 +972,22 @@ mod retitled_row_tests {
     let b = row(&mut s, "sk");
     assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.stopSubagent"), Some("core")));
 
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "ts", "title": "Run manage_task", "kind": "other", "rawInput": { "Action": "status", "TaskId": "02aac3d6/task-166" } }));
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "ts", "title": "Run manage_task", "status": "completed" }));
+    let b = row(&mut s, "ts");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref(), b.target_mono), (Some("verb.checkTask"), Some("task-166"), Some(true)));
+
     apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "t", "title": "Run manage_task", "kind": "other", "rawInput": { "Action": "kill", "TaskId": "02aac3d6/task-166" } }));
     let b = row(&mut s, "t");
-    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.kill"), Some("task-166")));
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.stopTask"), Some("task-166")));
+
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "ti", "title": "Run manage_task", "kind": "other", "rawInput": { "Action": "send_input", "TaskId": "02aac3d6/task-166", "Input": "y\n" } }));
+    let b = row(&mut s, "ti");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.sendTaskInput"), Some("task-166")));
+
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "tl", "title": "Run manage_task", "kind": "other", "rawInput": { "Action": "list" } }));
+    let b = row(&mut s, "tl");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.listTasks"), None));
 
     // `swarm add` is the subagent tree's delegation row
     apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "a", "title": "Run swarm", "kind": "other", "rawInput": { "action": "add", "name": "core" } }));

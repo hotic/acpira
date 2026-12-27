@@ -22,4 +22,14 @@ describe('wait group head', () => {
     expect(silent).not.toContain('<button');
     expect(render([check('w1', 0, 1000), check('w2', 1000, 2000, 'Ran 6 tests')])).toContain('<button');
   });
+
+  it('keeps prose styling for non-mono timer check groups', () => {
+    const timer = (id: string): ToolCallBlock => ({
+      type: 'tool_call', id, kind: 'other', verb: 'Check background task', verbKey: 'verb.checkTask', status: 'completed',
+      target: 'Check build status', targetMono: false, startedAt: 0, endedAt: 1000,
+    });
+    const html = render([timer('t1'), timer('t2')]);
+    expect(html).toContain('Check build status');
+    expect(html).not.toContain('font-mono');
+  });
 });
