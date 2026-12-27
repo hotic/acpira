@@ -31,7 +31,7 @@ serde_json = { version = "1.0.149", features = ["preserve_order", "raw_value"] }
 tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "io-util", "net", "process", "sync", "time", "fs"] }
 uuid = { version = "1.24", features = ["v4"] }
 parking_lot = "0.12"
-rfd = { version = "0.15", default-features = false, features = ["tokio"] }
+rfd = { version = "0.15", default-features = false }
 # The page bundle's packed files (the Windows exe's embedded ones, src/serve.rs). No default features: they add the
 # decoders of zstd's pre-1.0 formats (~110 KB) and the dictionary builder, as in rust/Cargo.toml
 zstd = { version = "0.13", default-features = false }
@@ -48,7 +48,7 @@ block2 = "0.6"
 # src/linux.rs, at the version tao and wry link
 [target.'cfg(target_os = "linux")'.dependencies]
 tauri = { version = "2.12", default-features = false, features = ["wry", "devtools", "x11", "dbus"] }
-rfd = { version = "0.15", default-features = false, features = ["tokio", "gtk3"] }
+rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
 gtk = "0.18"
 webkit2gtk = { version = "=2.0.2", features = ["v2_20"] }
 
