@@ -42,8 +42,8 @@ pub const DEFAULT_PANEL_SCOPE: &str = "project";
 pub const IMAGE_RENDERINGS: [&str; 2] = ["linear", "nearest"];
 pub const DEFAULT_IMAGE_RENDERING: &str = "linear";
 /// How the side-chat handoff button delivers a reply or excerpt back to its parent session
-pub const SIDE_HANDOFF_MODES: [&str; 2] = ["send", "composer"];
-pub const DEFAULT_SIDE_HANDOFF_MODE: &str = "send";
+pub const SIDE_HANDOFF_MODES: [&str; 2] = ["composer", "send"];
+pub const DEFAULT_SIDE_HANDOFF_MODE: &str = "composer";
 
 pub const SETTING_KEYS: [&str; 37] = [
   "language",
@@ -623,11 +623,11 @@ mod tests {
 
   #[test]
   fn side_handoff_mode_is_send_or_composer_and_shared() {
-    assert_eq!(sanitize_setting("sideHandoffMode", &Value::Null), Value::from("send"));
+    assert_eq!(sanitize_setting("sideHandoffMode", &Value::Null), Value::from("composer"));
     assert_eq!(sanitize_setting("sideHandoffMode", &Value::from("composer")), Value::from("composer"));
     assert_eq!(sanitize_setting("sideHandoffMode", &Value::from("send")), Value::from("send"));
     for bad in [Value::from("draft"), Value::from("Composer"), Value::from(true)] {
-      assert_eq!(sanitize_setting("sideHandoffMode", &bad), Value::from("send"), "{bad}");
+      assert_eq!(sanitize_setting("sideHandoffMode", &bad), Value::from("composer"), "{bad}");
     }
     assert!(is_setting_key("sideHandoffMode"));
     assert!(is_shared_setting("sideHandoffMode"));

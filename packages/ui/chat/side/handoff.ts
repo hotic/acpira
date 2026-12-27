@@ -7,18 +7,18 @@ import { t } from '../../i18n';
 export const SIDE_HANDOFF_SOURCE_ID = 'acpira.sideChat';
 
 export function resolveHandoffMode(defaultMode: SideHandoffMode | undefined, altKey: boolean): SideHandoffMode {
-  const base: SideHandoffMode = defaultMode === 'composer' ? 'composer' : 'send';
+  const base: SideHandoffMode = defaultMode === 'send' ? 'send' : 'composer';
   return altKey ? (base === 'send' ? 'composer' : 'send') : base;
 }
 
 export function handoffButtonLabel(mode: SideHandoffMode | undefined, excerpt = false): string {
-  const composer = mode === 'composer';
+  const composer = mode !== 'send';
   if (excerpt) return t(composer ? 'sideChat.excerptToComposer' : 'sideChat.excerpt');
   return t(composer ? 'sideChat.sendToComposer' : 'sideChat.send');
 }
 
 export function handoffButtonHint(mode: SideHandoffMode | undefined): string {
-  const composer = mode === 'composer';
+  const composer = mode !== 'send';
   const mod = macOS ? 'Option' : 'Alt';
   const primary = t(composer ? 'sideChat.sendToComposer' : 'sideChat.send');
   const alt = t(composer ? 'sideChat.altHintSend' : 'sideChat.altHintComposer', { mod });

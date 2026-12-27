@@ -196,7 +196,7 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
     const key = `${index}:${text}`;
     const justInserted = insertedKey === key;
     const busy = pendingHandoff.has(key);
-    const sendDone = delivered.has(key) && p.sideHandoffMode !== 'composer';
+    const sendDone = delivered.has(key) && p.sideHandoffMode === 'send';
     const Icon = (justInserted || sendDone) ? Check : CornerUpLeft;
     const label = justInserted ? t('sideChat.inserted') : sendDone ? t('sideChat.sent') : handoffButtonHint(p.sideHandoffMode);
     return <span className="inline-flex" title={sendDone ? label : undefined}>
@@ -238,7 +238,7 @@ export function StandaloneSideShell(p: StandaloneSideShellProps) {
     if (index === undefined || !parentId) return;
     const turn = turnsRef.current[index - baseRef.current];
     if (turn?.role !== 'agent' || !turn.stop || ['error', 'cancelled'].includes(turn.stop)) return;
-    if (sideHandoffModeRef.current === 'composer' || !delivered.has(`${index}:${pick.text}`)) {
+    if (sideHandoffModeRef.current !== 'send' || !delivered.has(`${index}:${pick.text}`)) {
       return <ShareExcerpt pick={pick} mode={sideHandoffModeRef.current} send={(text, altKey) => sendHandoff(index, text, altKey)} />;
     }
   }, [parentId, delivered, sendHandoff]);

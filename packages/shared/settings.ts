@@ -29,9 +29,9 @@ export type ImageRendering = 'linear' | 'nearest';
 export const IMAGE_RENDERINGS: ImageRendering[] = ['linear', 'nearest'];
 
 // How the side-chat handoff action delivers a reply or excerpt back to its parent session:
-// `send` submits immediately (queuing or steering if busy); `composer` attaches it as a text chip in the parent composer.
+// `composer` attaches it as a text chip in the parent composer; `send` submits immediately (queuing or steering if busy).
 export type SideHandoffMode = 'send' | 'composer';
-export const SIDE_HANDOFF_MODES: SideHandoffMode[] = ['send', 'composer'];
+export const SIDE_HANDOFF_MODES: SideHandoffMode[] = ['composer', 'send'];
 
 // How the desktop app opens file links and plan documents (acpira.openFilesWith): the system's default application, or an
 // editor's command line at the line. IDE shells open files in themselves and never read it
@@ -216,7 +216,7 @@ export const DEFAULT_SETTINGS: SettingsView = {
   fontSmoothing: false,
   shareEditorSelection: true,
   steerQueued: false,
-  sideHandoffMode: 'send',
+  sideHandoffMode: 'composer',
   notifySound: true,
   notifySystem: false,
   planAutoApprove: [],

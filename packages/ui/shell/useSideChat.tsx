@@ -243,7 +243,7 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
       if (!text || index <= forkCut || !turn.stop || ['error', 'cancelled'].includes(turn.stop)) return null;
       const key = `${index}:${text}`;
       const busy = mainPending.has(key);
-      const done = mainDelivered.has(key) && p.sideHandoffMode !== 'composer';
+      const done = mainDelivered.has(key) && p.sideHandoffMode === 'send';
       const Icon = done ? Check : CornerUpLeft;
       const label = done ? t('sideChat.sent') : handoffButtonHint(p.sideHandoffMode);
       return <span className="inline-flex" title={done ? label : undefined}>
@@ -307,7 +307,7 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
     if (activeFloatParentRef.current && index !== undefined && index > forkCutRef.current) {
       const turn = turnsRef.current[index - baseRef.current];
       if (turn?.role === 'agent' && turn.stop && !['error', 'cancelled'].includes(turn.stop)
-        && (sideHandoffModeRef.current === 'composer' || !mainDeliveredRef.current.has(`${index}:${pick.text}`))) {
+        && (sideHandoffModeRef.current !== 'send' || !mainDeliveredRef.current.has(`${index}:${pick.text}`))) {
         excerpt = <ShareExcerpt pick={pick} mode={sideHandoffModeRef.current} send={(text, altKey) => sendMainHandoff(index, text, altKey)} />;
       }
     }

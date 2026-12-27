@@ -211,7 +211,7 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
     if (!id || !text || !turn.stop || ['error', 'cancelled'].includes(turn.stop)) return;
     const { pending, done } = delivery(index, turn, text);
     const justInserted = insertedKey === `${index}:${text}`;
-    const sendDone = done && !pending && host.sideHandoffMode !== 'composer';
+    const sendDone = done && !pending && host.sideHandoffMode === 'send';
     const Icon = pending ? Clock3 : (justInserted || sendDone) ? Check : CornerUpLeft;
     const label = pending ? t('sideChat.queued') : justInserted ? t('sideChat.inserted') : sendDone ? t('sideChat.sent') : '';
     const hint = pending ? label + ' · ' + t('sideChat.cancel') : justInserted || sendDone ? label : handoffButtonHint(host.sideHandoffMode);
@@ -516,7 +516,7 @@ export const SideWindow = memo(function SideWindow({ host, item, client, place, 
     const turn = current.view?.turns[index - baseRef.current];
     if (turn?.role !== 'agent' || !turn.stop || ['error', 'cancelled'].includes(turn.stop)) return;
     const state = delivery(index, turn, pick.text);
-    if (!state.pending && (sideHandoffModeRef.current === 'composer' || !state.done)) {
+    if (!state.pending && (sideHandoffModeRef.current !== 'send' || !state.done)) {
       return <ShareExcerpt pick={pick} mode={sideHandoffModeRef.current} send={(text, altKey) => performHandoff(index, text, altKey)} />;
     }
   }, [delivery, performHandoff]);

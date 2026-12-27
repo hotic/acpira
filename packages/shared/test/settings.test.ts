@@ -124,11 +124,11 @@ describe('sanitizeSetting (appearance)', () => {
     expect(isSharedSetting('antigravityForkCache')).toBe(true);
   });
 
-  it('sideHandoffMode accepts send / composer, defaults to send, and is shared', () => {
-    expect(DEFAULT_SETTINGS.sideHandoffMode).toBe('send');
+  it('sideHandoffMode accepts composer / send, defaults to composer, and is shared', () => {
+    expect(DEFAULT_SETTINGS.sideHandoffMode).toBe('composer');
     expect(sanitizeSetting('sideHandoffMode', 'composer')).toBe('composer');
     expect(sanitizeSetting('sideHandoffMode', 'send')).toBe('send');
-    for (const bad of ['draft', 'Composer', null, true]) expect(sanitizeSetting('sideHandoffMode', bad)).toBe('send');
+    for (const bad of ['draft', 'Composer', null, true]) expect(sanitizeSetting('sideHandoffMode', bad)).toBe('composer');
     expect(isSharedSetting('sideHandoffMode')).toBe(true);
   });
 });

@@ -359,7 +359,8 @@ describe('instant side-chat draft & agent switch', () => {
   });
 
   it('resolves handoff mode with Option/Alt override and stages deduped text attachment blocks in parent composer', () => {
-    expect(resolveHandoffMode(undefined, false)).toBe('send');
+    expect(resolveHandoffMode(undefined, false)).toBe('composer');
+    expect(resolveHandoffMode(undefined, true)).toBe('send');
     expect(resolveHandoffMode('send', false)).toBe('send');
     expect(resolveHandoffMode('send', true)).toBe('composer');
     expect(resolveHandoffMode('composer', false)).toBe('composer');
