@@ -111,8 +111,8 @@
       height: var(--fade-top);
       background: linear-gradient(to bottom, var(--edge-surface), transparent);
     }
-    &.thread-fade::before {
-      /* Seal the 1-device-pixel seam WKWebView can open at fractional top offsets or zoom. */
+    html[data-macos-webkit] &.thread-fade::before {
+      /* Seal WKWebView's fractional-pixel seam. In Chromium this shadow covers the header rule except at the scrollbar. */
       background: linear-gradient(to bottom, var(--edge-surface) 2px, transparent);
       box-shadow: 0 -1px 0 var(--edge-surface);
     }
