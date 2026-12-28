@@ -29,5 +29,10 @@
       </array>
     </dict>
   </array>
+  <!-- Dictation in the prompt field (src/mac/dictation.rs) -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Turn what you say into text in the message box.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Turn what you say into text in the message box.</string>
 </dict>
 </plist>

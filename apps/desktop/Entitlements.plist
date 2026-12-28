@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<!-- Hardened runtime with no exceptions: WKWebView's content process carries WebKit's own entitlements, and the engine and
+<!-- Hardened runtime with the microphone (dictation, src/mac/dictation.rs) as its one exception: WKWebView's content process carries WebKit's own entitlements, and the engine and
      the agents run as executables of their own -->
-<dict/>
+<dict>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+</dict>
 </plist>

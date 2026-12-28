@@ -34,7 +34,7 @@ import { panel, panelState } from './panel/store';
 import { deliverTerminal, startTerminals, terminalsConnected } from './panel/terminals';
 import { vscodeApi } from './vscodeApi';
 import { requestTable } from './requestTable';
-import { deliverSideChatHandoff, desktopShell, postWindowControl, pushShellToast, runShellCommand, setDesktopMenu, setUpdateState, setWindowMaximized, setWindowPinned } from './desktop';
+import { deliverSideChatHandoff, desktopShell, postWindowControl, pushShellToast, receiveDictation, runShellCommand, setDesktopMenu, setUpdateState, setWindowMaximized, setWindowPinned } from './desktop';
 import { setActiveKeybindings } from './keybindings';
 import { syncImageRendering } from './markdown/imageRendering';
 import { connectionOp, deliverRemote, getConnections, subscribeConnections, watchConnections } from './remote/api';
@@ -603,6 +603,7 @@ export function App() {
           break;
         }
         case 'updateState': setUpdateState(m.state); break;
+        case 'dictation': receiveDictation(m); break;
         case 'desktopMenu': setDesktopMenu(m.menus); break;
         case 'windowState':
           setWindowMaximized(m.maximized);

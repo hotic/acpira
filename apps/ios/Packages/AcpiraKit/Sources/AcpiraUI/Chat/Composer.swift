@@ -71,6 +71,10 @@ struct Composer: View {
   @State private var leftEditor = false
   /// Keeps the card's glass out of the picker until its closing drops reach the chip.
   @State private var holdingPlate = false
+  @State private var dictation = Dictation()
+  /// The draft the dictation started on, and with the words said since: any other draft was edited or sent meanwhile
+  @State private var dictatedFrom = ""
+  @State private var dictated = ""
   @Environment(FileSearch.self) private var files: FileSearch?
   @Environment(\.mentionPersonas) private var personas
   @Environment(\.compactAt) private var compactAt
@@ -163,7 +167,9 @@ struct Composer: View {
 
   private var lineCap: Int { room.composerLines(staged: !staged.isEmpty, lineHeight: TypeScale.field.lineHeight) }
   private var inline: Bool { expanded && room.inlineComposer && watch == nil }
-  private var trailingControls: CGFloat { Metrics.barCtl + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm) }
+  private var trailingControls: CGFloat {
+    Metrics.barCtl * 2 + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm) + (dictation.on && dictation.languages.count > 1 ? Metrics.ctlSm : 0)
+  }
   /// lineLimit's bound, past anything FieldHeight lets through
   private static let growLines = 1000
   /// The lines from which the card offers the whole-screen editor (ChatGPT's expand corner)
@@ -339,6 +345,7 @@ struct Composer: View {
         } else {
           HStack(spacing: 0) {
             ring
+            DictationButton(dictation: dictation)
             send
           }
           .padding([.trailing, .bottom], expanded ? Metrics.s1 : 0)
@@ -404,14 +411,30 @@ struct Composer: View {
     // whatever is still on its way
     .task(id: mentionSpan?.query) { await searchFiles(mentionSpan?.query) }
     .onChange(of: text) { _, now in
+      if dictation.on, now != dictated { dictation.cancel() }
       guard now != typed else { return }
       typed = now
       selection = TextSelection(insertionPoint: now.endIndex)
     }
     .onChange(of: watch != nil) { _, watching in
-      if watching { goo = nil; source = nil; fullEditor = false }
+      if watching { goo = nil; source = nil; fullEditor = false; dictation.cancel() }
     }
     .onChange(of: focusKey) { _, key in if key != nil { focusField() } }
+    .onChange(of: dictation.phase) { _, phase in
+      guard phase == .starting else { return }
+      dictatedFrom = text
+      dictated = text
+    }
+    .onChange(of: dictation.text) { _, said in
+      guard !said.isEmpty, text == dictated else { return }
+      dictated = dictatedFrom + DictationText.leadIn(before: dictatedFrom, said)
+      text = dictated
+    }
+    .onChange(of: dictation.failure) { _, failure in
+      guard let failure else { return }
+      actions.toast(failure == .denied ? t("mobile.dictate.denied") : t("composer.dictate.unavailable"), .mic)
+    }
+    .onDisappear { dictation.cancel() }
     // A photo preview ends typing; closing it must not request the keyboard again after the chat has reappeared.
     .onChange(of: media.lightbox?.item?.id) { _, item in if item != nil { focused = false } }
     .task(id: receded) {
