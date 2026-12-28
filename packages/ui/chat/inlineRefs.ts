@@ -457,13 +457,48 @@ export function prepareInlinePaste(
   const lead = flushBefore && nextPaste.length > 0 && !/^\s/.test(nextPaste) ? ' ' : '';
   const pastedEndSpans = findInlineRefs(nextPaste, nextAll);
   const endsWithBarePill = pastedEndSpans.some(s => !s.token.startsWith('@[') && s.end === nextPaste.length);
-  const trail = endsWithBarePill && after.length > 0 && continuesToken(nextPaste, after) ? ' ' : '';
+  const flushAfter = existingSpans.some(s => s.start === hi);
+  const needsTrail = (endsWithBarePill && after.length > 0 && continuesToken(nextPaste, after))
+    || (flushAfter && nextPaste.length > 0 && !sigilLeads(nextPaste, nextPaste.length));
+  const trail = needsTrail ? ' ' : '';
   const inserted = `${lead}${nextPaste}${trail}`;
   return {
     text: before + inserted + after,
-    caret: before.length + inserted.length,
+    caret: before.length + lead.length + nextPaste.length,
     inline: nextInline,
   };
+}
+
+// Compute boundary-safe padding when typing or pasting plain text flush against an atomic pill (`|@img1` or `@img1|`).
+// Returns `undefined` when native insertion already preserves every surrounding pill boundary.
+export function padPlainInsert(
+  atomicSpans: readonly TextSpan[],
+  bareRefSpans: readonly InlineRefSpan<Draft | Attachment>[],
+  inserted: string,
+  selStart: number,
+  selEnd: number,
+): { text: string; caretDelta: number } | undefined {
+  if (!inserted) return undefined;
+  const beforeRef = bareRefSpans.find(s => !s.token.startsWith('@[') && s.end === selStart);
+  const lead = beforeRef && continuesToken(beforeRef.token, inserted) ? ' ' : '';
+  const afterAtomic = atomicSpans.some(s => s.start === selEnd);
+  const trail = afterAtomic && !sigilLeads(inserted, inserted.length) ? ' ' : '';
+  if (!lead && !trail) return undefined;
+  return { text: `${lead}${inserted}${trail}`, caretDelta: lead.length + inserted.length };
+}
+
+// Whether deleting the single space at `pos` would fuse a preceding non-lead character onto an atomic pill (`together @img1` -> `together@img1`)
+export function isPillGuardSpace(
+  text: string,
+  atomicSpans: readonly TextSpan[],
+  bareRefSpans: readonly InlineRefSpan<Draft | Attachment>[],
+  spacePos: number,
+): boolean {
+  if (spacePos < 0 || spacePos >= text.length || text[spacePos] !== ' ') return false;
+  if (atomicSpans.some(s => s.start === spacePos + 1) && !sigilLeads(text, spacePos)) return true;
+  const prevBare = bareRefSpans.find(s => !s.token.startsWith('@[') && s.end === spacePos);
+  if (prevBare && continuesToken(prevBare.token, text.slice(spacePos + 1))) return true;
+  return false;
 }
 
 // Deduplicated inline drafts currently present in `text`, in order of first appearance

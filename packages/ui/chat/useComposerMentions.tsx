@@ -33,7 +33,9 @@ import {
   findInlineRefs,
   insertTokenAt,
   isBoundRefToken,
+  isPillGuardSpace,
   moveSpanTo,
+  padPlainInsert,
   prepareInlinePaste,
   reconcileInlineTokens,
   refLabel,
@@ -45,6 +47,7 @@ import {
   type UnifiedMark,
 } from './inlineRefs';
 import { contextDrafts, selectionDraft, type LiveContext } from './editorContext';
+import { sigilLeads } from './slashCommands';
 import {
   MentionList,
   matchScopeAlias,
@@ -587,6 +590,27 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
       }
       const hit = adjacentRef(atomicSpans, start, end, 'before');
       if (hit) { e.preventDefault(); deleteSpanWithUndo(hit); return true; }
+      // Keep a sole separating space / newline before an atomic pill (`together |@img1` or `line1\n|@img1`) from fusing onto it
+      if (noMods && start > 0 && atomicSpans.some(s => s.start === start)) {
+        if (text[start - 1] === '\n' && !sigilLeads(text, start - 1)) {
+          e.preventDefault();
+          el.setSelectionRange(start - 1, start);
+          if (!document.execCommand('insertText', false, ' ')) {
+            setText(`${text.slice(0, start - 1)} ${text.slice(start)}`);
+          }
+          el.setSelectionRange(start - 1, start - 1);
+          prevCaretRef.current = start - 1;
+          setCaret(start - 1);
+          return true;
+        }
+        if (isPillGuardSpace(text, atomicSpans, inlineSpans, start - 1)) {
+          e.preventDefault();
+          el.setSelectionRange(start - 1, start - 1);
+          prevCaretRef.current = start - 1;
+          setCaret(start - 1);
+          return true;
+        }
+      }
       if (altOnly && start > 0 && text[start - 1] === ' ') {
         const prevHit = adjacentRef(atomicSpans, start - 1, start - 1, 'before');
         if (prevHit) {
@@ -611,6 +635,14 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
       }
       const hit = adjacentRef(atomicSpans, start, end, 'after');
       if (hit) { e.preventDefault(); deleteSpanWithUndo(hit); return true; }
+      // Step over a sole separating space before/after a pill rather than fusing surrounding text onto the pill
+      if (isPillGuardSpace(text, atomicSpans, inlineSpans, start)) {
+        e.preventDefault();
+        el.setSelectionRange(start + 1, start + 1);
+        prevCaretRef.current = start + 1;
+        setCaret(start + 1);
+        return true;
+      }
       return false;
     }
 
@@ -657,20 +689,22 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
       }
     }
 
-    // Guard against typing a token-continuing ASCII character flush against a bare `@ref` pill (`@img1|` + `a` -> `@img1 a`).
-    // Intentionally scoped to `inlineSpans` (not `/skill`) so typing a longer command like `/review-security` stays uninterrupted.
-    if (start === end && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1 && /[A-Za-z0-9_/@-]/.test(e.key)) {
-      const flushPill = inlineSpans.find(s => !s.token.startsWith('@[') && s.end === start);
-      if (flushPill) {
+    // Guard against typing a printable character flush before ANY atomic pill (`|@img1` + `a` -> `a| @img1`) or
+    // flush after a bare `@ref` pill (`@img1|` + `a` -> `@img1 a`). Right-side stays scoped to `inlineSpans` (not
+    // `/skill`) so typing a longer command like `/review-security` from scratch stays uninterrupted.
+    if (start === end && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1) {
+      const padded = padPlainInsert(atomicSpans, inlineSpans, e.key, start, end);
+      if (padded) {
         e.preventDefault();
-        const insert = ` ${e.key}`;
-        if (!document.execCommand('insertText', false, insert)) {
-          const next = text.slice(0, start) + insert + text.slice(end);
+        const nextPos = start + padded.caretDelta;
+        if (!document.execCommand('insertText', false, padded.text)) {
+          const next = text.slice(0, start) + padded.text + text.slice(end);
           setText(next);
-          placeCaret(start + insert.length);
+          placeCaret(nextPos);
         } else {
-          prevCaretRef.current = start + insert.length;
-          setCaret(start + insert.length);
+          el.setSelectionRange(nextPos, nextPos);
+          prevCaretRef.current = nextPos;
+          setCaret(nextPos);
         }
         return true;
       }
@@ -911,6 +945,14 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
     return true;
   }, [attachmentsOn, disabled, textarea, setInline, setText, placeCaret]);
 
+  const padPlainPaste = useCallback((pasted: string): { text: string; caret: number } | undefined => {
+    const el = textarea.current;
+    if (!el || !atomicSpans.length) return undefined;
+    const padded = padPlainInsert(atomicSpans, inlineSpans, pasted, el.selectionStart, el.selectionEnd);
+    if (!padded) return undefined;
+    return { text: padded.text, caret: el.selectionStart + padded.caretDelta };
+  }, [textarea, atomicSpans, inlineSpans]);
+
   return {
     marks,
     inlineSpans,
@@ -922,6 +964,7 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
     onCopy,
     onCut,
     pasteInline,
+    padPlainPaste,
     insertDraftsInline,
     moveTrayToInline,
     moveTraySkillToInline,

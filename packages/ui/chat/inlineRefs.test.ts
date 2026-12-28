@@ -14,7 +14,9 @@ import {
   formatRefToken,
   insertTokenAt,
   isBoundRefToken,
+  isPillGuardSpace,
   moveSpanTo,
+  padPlainInsert,
   prepareInlinePaste,
   prependStagedSkills,
   reconcileInlineTokens,
@@ -218,6 +220,40 @@ describe('inlineRefs editing, reorder, and deduplication', () => {
     // 4. Pasting `@img1` right before a word pads a space so the pill does not fuse into `@img1word`
     const padRes = prepareInlinePaste('Check word', [], [], '@img1', [imgA], 6, 6);
     expect(padRes.text).toBe('Check @img1 word');
+
+    // 5. Pasting text flush before an existing `@img1` pads a trailing space so `@img1` stays intact
+    const leftPad = prepareInlinePaste('See @img1', [imgA], [], 'here', [], 4, 4);
+    expect(leftPad.text).toBe('See here @img1');
+    expect(leftPad.caret).toBe(8);
+  });
+
+  it('guards both left and right pill boundaries against typing, pasting, or backspacing into a pill', () => {
+    const img1: Draft = { kind: 'image', mimeType: 'image/png', data: 'AAAA', name: 'img1' };
+    const text = 'Let us update together @img1 now';
+    const refSpans = findInlineRefs(text, [img1]);
+    const atomicSpans = [...refSpans, { start: 0, end: 3 }]; // simulate leading atomic span too
+
+    // Typing a Latin letter flush before `|@img1` appends a trailing space and keeps caret before it
+    expect(padPlainInsert(atomicSpans, refSpans, 'a', 23, 23)).toEqual({ text: 'a ', caretDelta: 1 });
+    // Typing space or CJK flush before `|@img1` needs no extra space
+    expect(padPlainInsert(atomicSpans, refSpans, ' ', 23, 23)).toBeUndefined();
+    expect(padPlainInsert(atomicSpans, refSpans, '看', 23, 23)).toBeUndefined();
+    // Typing an ASCII identifier char flush after `@img1|` prepends a leading space
+    expect(padPlainInsert(atomicSpans, refSpans, 'x', 28, 28)).toEqual({ text: ' x', caretDelta: 2 });
+    // Sentence punctuation flush after `@img1|` needs no space
+    expect(padPlainInsert(atomicSpans, refSpans, '.', 28, 28)).toBeUndefined();
+
+    // Sole separating spaces before and after `@img1` are guarded against deletion fusing text onto `@img1`
+    expect(isPillGuardSpace(text, refSpans, refSpans, 22)).toBe(true);
+    expect(isPillGuardSpace(text, refSpans, refSpans, 28)).toBe(true);
+    // Double space before `@img1` allows deleting one space safely
+    const dbl = 'together  @img1';
+    const dblSpans = findInlineRefs(dbl, [img1]);
+    expect(isPillGuardSpace(dbl, dblSpans, dblSpans, 9)).toBe(false);
+    // Leading space at start of line before `@img1` can be deleted safely
+    const lead = ' @img1';
+    const leadSpans = findInlineRefs(lead, [img1]);
+    expect(isPillGuardSpace(lead, leadSpans, leadSpans, 0)).toBe(false);
   });
 
   it('deduplicates repeated inline mentions and merges with top-tray drafts on send', () => {

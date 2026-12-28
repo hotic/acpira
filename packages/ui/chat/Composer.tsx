@@ -463,6 +463,12 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       if (draft) setDrafts(current => [...current, draft]);
       if (draft || tooBig) return true;
     }
+    const padded = mentions.padPlainPaste(pasted);
+    if (padded) {
+      typeInto(textarea.current, padded.text);
+      requestAnimationFrame(() => textarea.current?.setSelectionRange(padded.caret, padded.caret));
+      return true;
+    }
     if (insert) typeInto(textarea.current, pasted);
     return insert;
   };
