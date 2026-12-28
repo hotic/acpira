@@ -357,6 +357,9 @@ export function isSafeExternalUrl(url: string): boolean {
   }
 }
 
+// Why dictation could not listen: a missing permission, Siri and Dictation switched off, or anything else
+export type DictationFailure = 'microphone' | 'speech' | 'off' | 'unavailable';
+
 export type HostMsg =
   // requestId is scoped to one viewer. SSH peers negotiate sideChat and translate ids on their shared view.
   | { type: 'sideChat'; requestId: string; session?: SessionView; patch?: SessionPatch; error?: string }
@@ -386,6 +389,13 @@ export type HostMsg =
   // updater's item), and whether the window is maximized (the restore glyph). Never sent by the sidecar
   | { type: 'desktopMenu'; menus: DesktopMenu[] }
   | { type: 'windowState'; maximized: boolean; pinned?: boolean }
+  // Desktop shell only, macOS: speech to text (WebviewMsg dictation). The user's languages, the system's first one leading;
+  // for the dictation `id`: the microphone is on, everything said so far, the end, why it could not listen
+  | { type: 'dictation'; state: 'languages'; languages: string[] }
+  | { type: 'dictation'; state: 'listening'; id: number; lang: string }
+  | { type: 'dictation'; state: 'text'; id: number; text: string }
+  | { type: 'dictation'; state: 'done'; id: number }
+  | { type: 'dictation'; state: 'failed'; id: number; reason: DictationFailure }
   // Desktop shell only: re-dock a popped-out standalone side chat into its parent window's floating stage
   | { type: 'openSideChat'; sessionId: string; parentId: string; token?: string; x?: number; y?: number; width?: number; height?: number; hostW?: number; hostH?: number }
   // Desktop shell only: Option C pop-out / dock-back handoff phases (prepare -> reveal? -> commit | cancel)
@@ -610,6 +620,10 @@ export type WebviewMsg =
   | { type: 'growSideChat'; height: number }
   // Desktop shell only, macOS: the traffic lights' left edge in CSS px, the leading line of what the page has under them
   | { type: 'windowLights'; x: number }
+  // Desktop shell only, macOS: speech to text for a prompt field, answered with HostMsg dictation. `stop` turns the
+  // microphone off and lets the last words arrive, `cancel` ends it at once
+  | { type: 'dictation'; op: 'languages' | 'stop' | 'cancel' }
+  | { type: 'dictation'; op: 'start'; id: number; lang?: string }
   // Desktop shell only: the tool panel's browser tabs. A tab opens (on `url`, or empty), its page's messages go up, it
   // closes; the new-tab page asks for the address bar's history (answered with panelHistory)
   // folder: the session folder when it is on an SSH host, whose dev servers the tab shows

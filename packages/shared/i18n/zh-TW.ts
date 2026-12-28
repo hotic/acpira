@@ -524,6 +524,13 @@ export const zhTW = {
   'agent.notInstalled': '未安裝，安裝命令見其設定頁',
   'composer.send': '傳送',
   'composer.stop': '停止',
+  'composer.dictate': '語音輸入',
+  'composer.dictate.stop': '停止語音輸入',
+  'composer.dictate.language': '語音語言，點按切換',
+  'composer.dictate.noMicrophone': 'Acpira 無法使用麥克風。請在「系統設定 → 隱私權與安全性 → 麥克風」中允許。',
+  'composer.dictate.noSpeech': 'Acpira 無法辨識語音。請在「系統設定 → 隱私權與安全性 → 語音辨識」中允許。',
+  'composer.dictate.off': '請先在「系統設定 → 鍵盤」中開啟聽寫。',
+  'composer.dictate.unavailable': '語音輸入暫時無法使用。',
   'composer.attachFailed': '讀取附件失敗：{error}',
 
   // Account quota bars (Devin: daily / weekly windows)
@@ -1913,6 +1920,7 @@ export const zhTW = {
   'mobile.save': '儲存',
   'mobile.scrollToLatest': '回到最新',
   'mobile.add': '新增',
+  'mobile.dictate.denied': '請在「設定」中允許 Acpira 使用麥克風和語音辨識。',
   'mobile.composer.expand': '展開輸入框',
   'mobile.composer.collapse': '收起輸入框',
   'mobile.deleteConfirm': '刪除「{title}」？',

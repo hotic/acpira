@@ -11,6 +11,7 @@ use objc2_foundation::NSString;
 
 use crate::os::{Log, TitleDoubleClick};
 
+pub mod dictation;
 mod handoff;
 mod notifications;
 pub use handoff::{cancel_dock_glide, flush_webview_paint, hide_window_now, prepare_hidden_handoff, reveal_handoff_window, start_dock_glide};

@@ -7,6 +7,7 @@ pub mod client;
 pub mod confine;
 pub mod console;
 pub mod context_api;
+pub mod dictation;
 pub mod dirs;
 pub mod editors;
 pub mod engine;

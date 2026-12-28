@@ -18,6 +18,8 @@ import { WorkingBeam } from '../effects/WorkingBeam';
 import { SendButton } from '../effects/SendButton';
 import type { ModelMemory, ModelShapes } from '@acpira/shared/modelShapes';
 import { DraftChips } from './Attachments';
+import { canDictate, useDictation, type DictationState } from './dictation';
+import { DictationButton } from './DictationButton';
 import { CommandButtons } from '../plugins/CommandButtons';
 import { collectDrafts, collectImageSources, hasPayload, hiddenText, imageSources, pastedText, pathlessWorkbenchDrag, typeInto, type Collected } from './drafts';
 import { droppedPathResolver, hostDragPaths } from '../vscodeApi';
@@ -177,6 +179,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   draftsNow.current = drafts;
   const [recall] = useState(() => new PromptRecall());
   const setText = (value: string) => { recall.reset(); updateText(value); };
+  const dictation = useDictation({ field: textarea, resetKey: p.resetKey, write: updateText, onNotice: p.onNotice });
   const removeDrafts = useCallback((gone: number[]) => setDrafts(d => d.filter((_, j) => !gone.includes(j))), [setDrafts]);
   const updateDraft = useCallback((i: number, next: Draft) => setDrafts(d => d.map((x, j) => (j === i ? next : x))), [setDrafts]);
   // The editor's live selection: offered as a chip beside the mode, clicked away to leave it out of this prompt
@@ -717,6 +720,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         onNotice={p.onNotice}
         onStop={p.onStop}
         onSendClick={onSendButton}
+        dictation={dictation.state}
+        dictationLanguage={dictation.language}
+        dictationLanguages={dictation.languages}
+        onDictate={dictation.toggle}
+        onDictationLanguage={dictation.nextLanguage}
         getDraft={getDraft}
         getAttachments={getAttachments}
         onSendCommand={onSendCommand}
@@ -786,6 +794,11 @@ interface ComposerToolbarProps {
   onNotice: (text: string) => void;
   onStop: () => void;
   onSendClick: () => void;
+  dictation: DictationState;
+  dictationLanguage?: string;
+  dictationLanguages: readonly string[];
+  onDictate: () => void;
+  onDictationLanguage: () => void;
   getDraft: () => string;
   getAttachments: () => readonly Draft[];
   onSendCommand: (as: string) => void;
@@ -889,6 +902,9 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
         ))}
       </fieldset>
       {p.editCancel && <IconButton size="sm" className="rounded-sm" title={t('history.cancel')} aria-label={t('history.cancel')} onClick={p.editCancel}><X /></IconButton>}
+      {canDictate() && !p.disabled && (
+        <DictationButton state={p.dictation} language={p.dictationLanguage} languages={p.dictationLanguages} onToggle={p.onDictate} onNextLanguage={p.onDictationLanguage} />
+      )}
       <SendButton running={p.showStop} filled={p.sendFilled} theme={p.theme} onClick={p.showStop ? p.onStop : p.onSendClick} />
     </div>
   );
