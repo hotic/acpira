@@ -8,7 +8,7 @@ import { sessionIdOfLink } from '@acpira/shared/sessionLinks';
 import { getLocale, t } from '../i18n';
 import { ROW_ICONS } from '../plugins/WorkspaceRows';
 import { AgentMark } from './AgentMark';
-import { CompletionList } from './Completion';
+import { CompletionList, type CompletionDismissReason } from './Completion';
 import { isFolderUri } from './drafts';
 import { draftIdentity, draftPreview, draftSubtitle, refLabel } from './inlineRefs';
 import { personaHits, personaOfHit, type MentionPersona } from './personaHits';
@@ -363,6 +363,7 @@ function scopeLabel(scope: MentionScope): string {
 
 interface MentionListProps {
   anchor: RefObject<HTMLElement | null>;
+  ignoreOutside?: RefObject<HTMLElement | null>;
   entries: MentionEntry[];
   scope?: MentionScope;
   hasPluginSources?: boolean;
@@ -372,10 +373,11 @@ interface MentionListProps {
   onExitScope: () => void;
   onHover: (index: number) => void;
   onPick: (entry: MentionEntry, toTray: boolean) => void;
+  onDismiss?: (reason: CompletionDismissReason) => void;
 }
 
 // Root -> drill-down `@` mention picker anchored above the composer field.
-export function MentionList({ anchor, entries, scope, hasPluginSources = false, active, empty, loading, onExitScope, onHover, onPick }: MentionListProps) {
+export function MentionList({ anchor, ignoreOutside, entries, scope, hasPluginSources = false, active, empty, loading, onExitScope, onHover, onPick, onDismiss }: MentionListProps) {
   const placeholder = loading ? t('settings.loading') : empty || scope ? (scope?.kind === 'files' ? t('mention.noFiles') : t('mention.noMatches')) : undefined;
   const activeEntry = entries[active];
   const preview = entryPreview(activeEntry);
@@ -423,6 +425,7 @@ export function MentionList({ anchor, entries, scope, hasPluginSources = false, 
   return (
     <CompletionList
       anchor={anchor}
+      ignoreOutside={ignoreOutside}
       items={entries}
       active={active}
       keyOf={entryKey}
@@ -432,6 +435,7 @@ export function MentionList({ anchor, entries, scope, hasPluginSources = false, 
       empty={placeholder}
       onHover={onHover}
       onPick={onPick}
+      onDismiss={onDismiss}
     >
       {e => {
         switch (e.kind) {

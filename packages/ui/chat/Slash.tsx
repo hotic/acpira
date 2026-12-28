@@ -4,7 +4,7 @@ import type { MsgKey } from '@acpira/shared/i18n/core';
 import type { SlashCommand } from '@acpira/shared/transcript';
 import { presentCommand } from '@acpira/shared/commandPresentation';
 import { getLocale, t } from '../i18n';
-import { CompletionList } from './Completion';
+import { CompletionList, type CompletionDismissReason } from './Completion';
 import type { ModeIcon } from './modeIcons';
 import { matchCommands, promptCommand, type PromptCommand } from './slashCommands';
 
@@ -69,18 +69,20 @@ const NO_ACTIONS: readonly HostAction[] = [];
 
 interface SlashListProps {
   anchor: RefObject<HTMLElement | null>;
+  ignoreOutside?: RefObject<HTMLElement | null>;
   hits: SlashHit[];
   active: number;
   stagedSkills?: readonly string[];
   canStage?: (hit: SlashHit) => boolean;
   onHover: (index: number) => void;
   onPick: (hit: SlashHit, toTray?: boolean) => void;
+  onDismiss?: (reason: CompletionDismissReason) => void;
 }
 
 // The command list floating over the composer in the shared completion shell. A host action reads as its name and one
 // line on what it does; an agent command as `/name` bright, the input hint faint beside it, the description trailing.
 // Only ever shown with hits — without a match the slash stays ordinary text and Enter sends it as typed
-export function SlashList({ anchor, hits, active, stagedSkills, canStage, onHover, onPick }: SlashListProps) {
+export function SlashList({ anchor, ignoreOutside, hits, active, stagedSkills, canStage, onHover, onPick, onDismiss }: SlashListProps) {
   const activeHit = hits[active];
   const activeStaged = !!activeHit && !isHostAction(activeHit) && !!stagedSkills?.includes(activeHit.name);
   const stageable = !!activeHit && (canStage ? canStage(activeHit) : !isHostAction(activeHit) && !named(activeHit));
@@ -92,7 +94,7 @@ export function SlashList({ anchor, hits, active, stagedSkills, canStage, onHove
     </div>
   ) : undefined;
 
-  return <CompletionList anchor={anchor} items={hits} active={active} keyOf={hit => (isHostAction(hit) ? `host:${hit.id}` : hit.name)} footer={footer} onHover={onHover} onPick={onPick}>
+  return <CompletionList anchor={anchor} ignoreOutside={ignoreOutside} items={hits} active={active} keyOf={hit => (isHostAction(hit) ? `host:${hit.id}` : hit.name)} footer={footer} onHover={onHover} onPick={onPick} onDismiss={onDismiss}>
     {hit => {
       if (isHostAction(hit)) return <>
         <hit.icon className="size-icon shrink-0" strokeWidth={1.75} />

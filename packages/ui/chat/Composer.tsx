@@ -23,6 +23,7 @@ import { collectDrafts, collectImageSources, hasPayload, hiddenText, imageSource
 import { droppedPathResolver, hostDragPaths } from '../vscodeApi';
 import { carriesDrafts, droppedDrafts, pastedSessions } from './pageDrag';
 import { SessionTitleContext } from '../markdown/fileLinks';
+import { isCompletionDismissed, type CompletionDismissReason, type CompletionDismissed } from './Completion';
 import { mentionAt, type MentionPersona } from './Mention';
 import { PROMPT_COMMANDS, SlashList, commandAt, commandHint, completeCommand, isHostAction, promptCommand, removeCommand, useSlashHits, type HostAction, type PromptCommand, type SlashHit } from './Slash';
 import { DEFAULT_INLINE_PLACEMENT, combineDraftsForSend, isBoundRefToken, prependStagedSkills } from './inlineRefs';
@@ -476,7 +477,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // @ mention: unified root -> drill-down picker + inline references + tray <-> inline transfer
   const [caret, setCaret] = useState(0);
   const [collapsed, setCollapsed] = useState(true);
-  const [dismissed, setDismissed] = useState<number>();
+  const [dismissed, setDismissed] = useState<CompletionDismissed>();
   const personas = p.personas;
   const mentions = useComposerMentions({
     textarea,
@@ -516,7 +517,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // this session, so a skill can also be called up mid-sentence like an @ mention. Most picks complete the token in place (`/name `)
   // — the command goes out through the ordinary send path and the agent runs it; the list is discovery, never a whitelist, so with
   // no match the slash stays plain text. The two lists stay mutually exclusive: the token under the caret starts with @ or /, never both
-  const [slashDismissed, setSlashDismissed] = useState<number>();
+  const [slashDismissed, setSlashDismissed] = useState<CompletionDismissed>();
   // Reset session-scoped composer state in place instead of remounting ComposerField so `composer.toolbar` plugin frames stay live
   if (p.resetKey !== lastReset) {
     resetGen.current += 1;
@@ -540,7 +541,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     setSlashDismissed(undefined);
   }
   const slashSpan = collapsed && !p.disabled ? commandAt(text, caret) : undefined;
-  const slashLive = slashSpan && slashSpan.start !== slashDismissed ? slashSpan : undefined;
+  const slashLive = slashSpan && !isCompletionDismissed(slashDismissed, slashSpan) ? slashSpan : undefined;
+  const dismissSlash = (reason: CompletionDismissReason) => {
+    if (!slashSpan) return;
+    setSlashDismissed(reason === 'escape' ? { start: slashSpan.start } : { start: slashSpan.start, query: slashSpan.query });
+  };
   // What the shell does itself leads the list by name: the working modes of an agent whose permission is its own control
   // (so no mode chip), and Compact wherever the context ring offers it. The agent's own `/compact` then leaves the list
   const hostActions: HostAction[] = useMemo(() => (p.main && !p.edit ? [
@@ -610,7 +615,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     if (imeKey(e.nativeEvent)) return;
     if (slashOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); slash.move(e.key === 'ArrowDown' ? 1 : -1); return; }
-      if (e.key === 'Escape') { e.preventDefault(); setSlashDismissed(slashSpan!.start); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dismissSlash('escape'); return; }
       // Enter picks a tag even on an exact match. Ordinary exact commands still send in one keystroke.
       // Shift+Enter on an ordinary skill stages it in the top tray.
       const hit = slash.hits[slash.active];
@@ -642,8 +647,10 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         setCaret(next.length);
         setCollapsed(true);
         // A recalled /command or @name is already complete; keep its list closed so arrows keep browsing history.
-        setDismissed(mentionAt(next, next.length)?.start);
-        setSlashDismissed(commandAt(next, next.length)?.start);
+        const recalledMention = mentionAt(next, next.length);
+        const recalledCommand = commandAt(next, next.length);
+        setDismissed(recalledMention ? { start: recalledMention.start, query: recalledMention.query } : undefined);
+        setSlashDismissed(recalledCommand ? { start: recalledCommand.start, query: recalledCommand.query } : undefined);
         requestAnimationFrame(() => textarea.current?.setSelectionRange(next.length, next.length));
         return;
       }
@@ -660,8 +667,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     const { caret: pos, collapsed: isCollapsed } = mentions.normalizeSelection(el);
     setCaret(pos);
     setCollapsed(isCollapsed);
-    if (dismissed !== undefined && !mentionAt(el.value, pos)) setDismissed(undefined);
-    if (slashDismissed !== undefined && !commandAt(el.value, pos)) setSlashDismissed(undefined);
+    if (dismissed && !isCompletionDismissed(dismissed, mentionAt(el.value, pos))) setDismissed(undefined);
+    if (slashDismissed && !isCompletionDismissed(slashDismissed, commandAt(el.value, pos))) setSlashDismissed(undefined);
   };
 
   const field = (
@@ -734,7 +741,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       />
       {/* The hint sits under the text like a second, faint line: the agent's own wording for what to type after the command */}
       {hint && <div className="truncate px-composer-text pb-1 font-mono text-mono text-fg-3">{hint}</div>}
-      {slashOpen && <SlashList anchor={fieldRef} hits={slash.hits} active={slash.active} stagedSkills={skills} canStage={canStageSkill} onHover={slash.setActive} onPick={pickCommand} />}
+      {slashOpen && <SlashList anchor={fieldRef} ignoreOutside={textarea} hits={slash.hits} active={slash.active} stagedSkills={skills} canStage={canStageSkill} onHover={slash.setActive} onPick={pickCommand} onDismiss={dismissSlash} />}
       {mentions.overlays}
       {/* The row is a container: below the sm tier (a 380 sidebar leaves ~324 here) the mode chip collapses to icon + caret so the option chips keep their room —
           the same move Cursor makes in a narrow sidebar; the editor panel is wide enough for the names */}

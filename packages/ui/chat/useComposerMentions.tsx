@@ -9,6 +9,7 @@ import { callPluginMethod } from '../pluginSlots';
 import { usePluginMentions } from '../plugins/pluginSurfaces';
 import { BlobUrlContext, OpenSessionContext, OpenToolFileContext } from '../markdown/fileLinks';
 import { Lightbox } from '../markdown/Lightbox';
+import { isCompletionDismissed, type CompletionDismissReason, type CompletionDismissed } from './Completion';
 import { openFor, useTextPeek } from './Attachments';
 import { InlineRefPopover } from './InlineRefPopover';
 import {
@@ -84,8 +85,8 @@ export interface UseComposerMentionsOptions {
   caret: number;
   setCaret: (offset: number) => void;
   collapsed: boolean;
-  dismissed?: number;
-  setDismissed: (at: number | undefined) => void;
+  dismissed?: CompletionDismissed;
+  setDismissed: (at: CompletionDismissed | undefined) => void;
   attachmentsOn: boolean;
   disabled?: boolean;
   commands?: SlashCommand[];
@@ -177,7 +178,13 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
   // Never reopen the `@` picker when the caret sits inside or flush against an already-bound inline pill
   // (e.g. `@img5|` after deleting its trailing space): atomic Backspace / Arrow keys own that span instead.
   const boundAtCaret = !!span && isBoundRefToken(inlineSpans, span.start, caret);
-  const mentionOpen = attachmentsOn && !!span && !boundAtCaret && span.start !== dismissed && !disabled;
+  const mentionOpen = attachmentsOn && !!span && !boundAtCaret && !isCompletionDismissed(dismissed, span) && !disabled;
+
+  const dismissMention = useCallback((reason: CompletionDismissReason) => {
+    setScope(undefined);
+    if (!span) return;
+    setDismissed(reason === 'escape' ? { start: span.start } : { start: span.start, query: span.query });
+  }, [span, setDismissed]);
 
   // Reset scope once the caret leaves the `@` token
   useEffect(() => {
@@ -520,7 +527,7 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
   const handleKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (mentionOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); menu.move(e.key === 'ArrowDown' ? 1 : -1); return true; }
-      if (e.key === 'Escape') { e.preventDefault(); setScope(undefined); setDismissed(span!.start); return true; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dismissMention('escape'); return true; }
       if (e.key === 'Backspace' && scope && span!.query === '') {
         e.preventDefault();
         setScope(undefined);
@@ -711,7 +718,7 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
     }
 
     return false;
-  }, [mentionOpen, menu, span, scope, setDismissed, pickEntry, inlineSpans, atomicSpans, marks, text, moveInlineToTray, moveInlineSkillToTray, deleteRangeWithUndo, deleteSpanWithUndo, setCaret, setText, placeCaret]);
+  }, [mentionOpen, menu, span, scope, dismissMention, pickEntry, inlineSpans, atomicSpans, marks, text, moveInlineToTray, moveInlineSkillToTray, deleteRangeWithUndo, deleteSpanWithUndo, setCaret, setText, placeCaret]);
 
   // Click-to-inspect popover + hover image thumbnail + Lightbox / TextPeek for inline pills inside the composer
   const [lightbox, setLightbox] = useState<{ src: string; name?: string; mimeType?: string }>();
@@ -822,6 +829,7 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
       {mentionOpen && (
         <MentionList
           anchor={fieldRef}
+          ignoreOutside={textarea}
           entries={menu.entries}
           scope={scope}
           hasPluginSources={pluginSources.length > 0}
@@ -831,6 +839,7 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
           onExitScope={() => setScope(undefined)}
           onHover={menu.setActive}
           onPick={(entry, shift) => pickEntry(entry, DEFAULT_INLINE_PLACEMENT.mention === 'tray' ? !shift : shift)}
+          onDismiss={dismissMention}
         />
       )}
       {hoveredThumb && !popped && typeof document !== 'undefined' && createPortal(
