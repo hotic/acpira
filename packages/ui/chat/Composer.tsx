@@ -112,7 +112,6 @@ export interface ComposerProps {
   // The session's own composer (not an inline editor): it takes drafts pushed from outside (editor "Add to chat", transcript quotes)
   // and, with `shareSelection`, offers the editor's live selection as a toolbar chip that goes out with the next prompt
   main?: boolean;
-  floating?: boolean;
   shareSelection?: boolean;
   // Cross-harness subagents the user defined: they lead the @ list, the one place a summon starts
   personas?: MentionPersona[];
@@ -156,14 +155,30 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const focusInput = useCallback(() => textarea.current?.focus(), []);
   // Text from a plugin: typed into the field, so the field's own undo takes it back; state alone where that fails
   const typedFallback = useRef<(value: string) => void>(() => {});
+  const writeHooks = useRef<{
+    pad: (value: string) => { text: string; caret: number } | undefined;
+    clearInline: () => void;
+    placeCaret: (pos: number) => void;
+  }>({ pad: () => undefined, clearInline: () => {}, placeCaret: () => {} });
   const writeInput = useCallback((value: string, replace: boolean) => {
     const el = textarea.current;
     if (!el || (!value && !replace)) return;
     el.focus();
-    if (replace) el.select();
+    if (replace) {
+      el.select();
+      writeHooks.current.clearInline();
+    }
     const [start, end] = replace ? [0, el.value.length] : [el.selectionStart, el.selectionEnd];
-    const typed = value ? document.execCommand('insertText', false, value) : !el.value || document.execCommand('delete');
-    if (!typed) typedFallback.current(el.value.slice(0, start) + value + el.value.slice(end));
+    const padded = !replace && value ? writeHooks.current.pad(value) : undefined;
+    const inserted = padded ? padded.text : value;
+    const nextCaret = padded ? padded.caret : start + inserted.length;
+    const typed = inserted ? document.execCommand('insertText', false, inserted) : !el.value || document.execCommand('delete');
+    if (!typed) {
+      typedFallback.current(el.value.slice(0, start) + inserted + el.value.slice(end));
+      writeHooks.current.placeCaret(nextCaret);
+    } else if (padded) {
+      writeHooks.current.placeCaret(nextCaret);
+    }
   }, []);
   const textNow = useRef('');
   const draftsNow = useRef<Draft[]>([]);
@@ -172,7 +187,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const commandNow = useRef<PromptCommand>(undefined);
   const emptyInput = useCallback(() => !commandNow.current && textNow.current.length === 0 && draftsNow.current.length === 0 && skillsNow.current.length === 0, []);
   const { text, setText: updateText, drafts, setDrafts, inline, setInline, skills, setSkills, command: picked, setCommand } = useComposerDraft(
-    p.draftKey, p.edit?.text, p.main ? { focus: focusInput, empty: emptyInput, write: writeInput } : undefined, p.floating,
+    p.draftKey, p.edit?.text, p.main ? { focus: focusInput, empty: emptyInput, write: writeInput } : undefined,
   );
   // A start-page draft can move to a different agent. Never prefix a command the new session doesn't offer.
   const command = useMemo(() => picked && p.commands?.some(c => promptCommand(c) === picked) ? picked : undefined, [picked, p.commands]);
@@ -513,6 +528,15 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     retainedBridge: p.edit?.retainedInline,
   });
   insertInlineRef.current = mentions.insertDraftsInline;
+  writeHooks.current = {
+    pad: mentions.padPlainPaste,
+    clearInline: () => { setInline([]); setSkills([]); },
+    placeCaret: pos => {
+      setCaret(pos);
+      setCollapsed(true);
+      requestAnimationFrame(() => textarea.current?.setSelectionRange(pos, pos));
+    },
+  };
   // / command: a slash at the start or after whitespace with the caret in its token lists the commands the agent advertised for
   // this session, so a skill can also be called up mid-sentence like an @ mention. Most picks complete the token in place (`/name `)
   // — the command goes out through the ordinary send path and the agent runs it; the list is discovery, never a whitelist, so with
@@ -600,7 +624,6 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     if (!p.main || p.edit) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented || !hitShortcut(e, 'openModelPicker')) return;
-      if ((document.activeElement?.closest('[data-side-id]')?.getAttribute('data-side-id') ?? undefined) !== (p.floating ? p.sessionId : undefined)) return;
       const { disabled, locked, sending: busy } = modelKeyState.current;
       if (disabled || locked || busy || !modelToggle.current) return;
       if (fieldRef.current?.closest('[inert]') || document.querySelector('[role="dialog"]')) return;
@@ -609,7 +632,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [p.main, p.edit, p.floating, p.sessionId]);
+  }, [p.main, p.edit]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (imeKey(e.nativeEvent)) return;
@@ -711,7 +734,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         onRefClick={mentions.onRefClick}
         onRefDragStart={mentions.onRefDragStart}
         onRefDrop={!p.disabled ? mentions.onRefDrop : undefined}
-        data-main-composer={p.main && !p.floating && !p.edit ? '' : undefined}
+        data-main-composer={p.main && !p.edit ? '' : undefined}
         rows={1}
         value={text}
         disabled={textDisabled || sending}
