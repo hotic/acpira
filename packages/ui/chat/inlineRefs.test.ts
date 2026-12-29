@@ -131,6 +131,14 @@ describe('inlineRefs editing, reorder, and deduplication', () => {
     expect(insertTokenAt('', 0, '@fileA.md')).toMatchObject({ text: '@fileA.md ', caret: 10 });
   });
 
+  it('keeps tokens inserted after opening delimiters matched by findInlineRefs', () => {
+    const img1: Draft = { kind: 'image', mimeType: 'image/png', data: 'AAAA', name: 'img1' };
+    const inserted = insertTokenAt('(', 1, '@img1');
+    const spans = findInlineRefs(inserted.text, [img1]);
+    expect(spans).toHaveLength(1);
+    expect(spans[0]).toMatchObject({ start: inserted.start, end: inserted.end, token: '@img1' });
+  });
+
   it('removes spans cleanly and collapses leftover double spaces', () => {
     expect(removeSpanAt('Use @fileA.md format', 4, 13)).toEqual({ text: 'Use format', caret: 4 });
     expect(removeSpanAt('@fileA.md format', 0, 9)).toEqual({ text: 'format', caret: 0 });
@@ -254,6 +262,13 @@ describe('inlineRefs editing, reorder, and deduplication', () => {
     const lead = ' @img1';
     const leadSpans = findInlineRefs(lead, [img1]);
     expect(isPillGuardSpace(lead, leadSpans, leadSpans, 0)).toBe(false);
+  });
+
+  it('guards the sole separating space after a /skill pill without blocking trailing or double spaces', () => {
+    const skillSpans = [{ start: 0, end: 7 }];
+    expect(isPillGuardSpace('/review foo', skillSpans, [], 7)).toBe(true);
+    expect(isPillGuardSpace('/review ', skillSpans, [], 7)).toBe(false);
+    expect(isPillGuardSpace('/review  foo', skillSpans, [], 7)).toBe(false);
   });
 
   it('deduplicates repeated inline mentions and merges with top-tray drafts on send', () => {
