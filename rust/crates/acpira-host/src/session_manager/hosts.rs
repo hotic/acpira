@@ -94,6 +94,8 @@ const LEAVE_WAIT: Duration = Duration::from_secs(10);
 
 type ReclaimCopyHook = Arc<dyn Fn(&str) + Send + Sync>;
 type RequestWaiters = Vec<(u64, tokio::sync::oneshot::Sender<Value>)>;
+type PendingDiffs = parking_lot::Mutex<HashMap<String, (Arc<HostRun>, String, HashSet<String>)>>;
+type LocalQueueJournals = parking_lot::Mutex<HashMap<String, (u64, HashSet<String>, bool)>>;
 
 #[derive(Default)]
 pub(super) struct Hosts {
@@ -109,12 +111,11 @@ pub(super) struct Hosts {
   pub(in crate::session_manager) pending_takeovers: parking_lot::Mutex<HashMap<String, takeover::PendingTakeover>>,
   /// Active background `.zst` diff-text hydrations `session_id -> (run, remote_source_session_id, remaining_names)` so
   /// on-demand `diffSource` and immediate local re-forks find the exact remote origin without losing blob references
-  pub(in crate::session_manager) pending_diffs:
-    parking_lot::Mutex<HashMap<String, (Arc<HostRun>, String, HashSet<String>)>>,
+  pub(in crate::session_manager) pending_diffs: PendingDiffs,
   /// Monotonic generation counter for `local-queue-<id>.json` so async post-flush cleanup never deletes a newer journal
   pub(in crate::session_manager) journal_gen: AtomicU64,
   /// Recipient-side transferred queued prompt `(gen, ids, flushing_cleanup)` persisted in `local-queue-<id>.json`
-  pub(in crate::session_manager) local_queue_journals: parking_lot::Mutex<HashMap<String, (u64, HashSet<String>, bool)>>,
+  pub(in crate::session_manager) local_queue_journals: LocalQueueJournals,
 }
 
 pub(super) struct HostRun {

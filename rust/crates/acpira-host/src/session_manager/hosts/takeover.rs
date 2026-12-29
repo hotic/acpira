@@ -622,12 +622,11 @@ impl SessionManager {
     if let Ok(raw) = tokio::fs::read(&path).await
       && let Ok(mut j) = serde_json::from_slice::<LocalQueueJournal>(&raw)
       && j.generation == generation
+      && let Some(slot) = j.queued.iter_mut().find(|q| q.id == prompt_id)
     {
-      if let Some(slot) = j.queued.iter_mut().find(|q| q.id == prompt_id) {
-        *slot = updated;
-        if let Ok(bytes) = serde_json::to_vec(&j) {
-          let _ = crate::store::file_lock::write_atomic(&path, &bytes, None).await;
-        }
+      *slot = updated;
+      if let Ok(bytes) = serde_json::to_vec(&j) {
+        let _ = crate::store::file_lock::write_atomic(&path, &bytes, None).await;
       }
     }
   }
@@ -989,8 +988,7 @@ impl SessionManager {
         let drafts = restore_drafts(id, &q.attachments, &self.deps.store).await?;
         restored.push((q.id.clone(), q.text.clone(), drafts));
       }
-      let mut consumed = 0usize;
-      for (qid, text, drafts) in restored {
+      for (consumed, (qid, text, drafts)) in restored.into_iter().enumerate() {
         let non_empty = !text.trim().is_empty() || !drafts.is_empty();
         if non_empty && s.enqueue_with_id(Some(qid), text, drafts, None).await.is_none() {
           if let Some(p) = self.hosts.pending_takeovers.lock().get_mut(id) {
@@ -998,7 +996,6 @@ impl SessionManager {
           }
           return Err(anyhow!("queued prompt could not be staged locally"));
         }
-        consumed += 1;
       }
       if let Some(p) = self.hosts.pending_takeovers.lock().get_mut(id) {
         p.unqueued.clear();

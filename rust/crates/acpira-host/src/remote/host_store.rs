@@ -397,6 +397,8 @@ fn owned_elsewhere(stamp: &CopyStamp) -> bool {
   stamp.taken_over || stamp.copy_of.as_ref().is_some_and(|c| c.machine != this_machine().0)
 }
 
+type SessionLockMap = parking_lot::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>;
+
 pub struct HostMirror {
   connections: Arc<Connections>,
   store: Arc<TranscriptStore>,
@@ -405,7 +407,7 @@ pub struct HostMirror {
   busy: parking_lot::RwLock<Option<BusyHook>>,
   retiring: parking_lot::Mutex<HashSet<String>>,
   sync_lock: tokio::sync::Mutex<()>,
-  session_locks: parking_lot::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>,
+  session_locks: SessionLockMap,
   reconcile_lock: tokio::sync::Mutex<()>,
   /// `Tombs`
   gone_file: PathBuf,
@@ -1016,7 +1018,7 @@ impl HostMirror {
     }
     record.copy_of = Some(CopyOf { machine: machine.clone(), name: name.clone(), running });
     let sid = (record.agent == "acpira")
-      .then(|| record.acp_session_id.as_deref())
+      .then_some(record.acp_session_id.as_deref())
       .flatten()
       .filter(|s| is_session_id(s))
       .map(str::to_owned);

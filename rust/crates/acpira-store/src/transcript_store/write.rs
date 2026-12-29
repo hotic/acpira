@@ -21,6 +21,12 @@ use crate::pack;
 use crate::file_lock::write_atomic;
 use crate::record::{RecordParts, RecordSource, SessionRecord};
 
+struct RowWriteOpts {
+  on_disk: Option<FileStamp>,
+  full: bool,
+  fork_seed: Option<(String, Vec<usize>)>,
+}
+
 impl TranscriptStore {
   /// A complete record file in place of whatever the session had, the catalogue following: the rows a database body
   /// had go once the file is there
@@ -189,7 +195,7 @@ impl TranscriptStore {
       return Ok(());
     }
     let wrote = match self.database().filter(|_| !Self::files_mode()) {
-      Some(db) => self.write_rows(db, &id, &path, on_disk, &source, full, fork_seed).await?,
+      Some(db) => self.write_rows(db, &id, &path, &source, RowWriteOpts { on_disk, full, fork_seed }).await?,
       None => self.write_file(&id, &path, on_disk, &source).await?,
     };
     self.state.lock().known.insert(id.clone());
@@ -263,15 +269,13 @@ impl TranscriptStore {
     db: Arc<SessionDb>,
     id: &str,
     path: &Path,
-    on_disk: Option<FileStamp>,
     source: &Arc<dyn RecordSource>,
-    full: bool,
-    fork_seed: Option<(String, Vec<usize>)>,
+    opts: RowWriteOpts,
   ) -> Result<bool> {
+    let RowWriteOpts { on_disk, mut full, fork_seed } = opts;
     let known = self.texts.lock().entry(id.to_owned()).or_default().clone();
     // Out of its slot while the save runs: a failure leaves the slot empty, and the next save reads the stored hashes again
     let mut cache = self.saves.lock().insert(id.to_owned(), None).flatten().unwrap_or_default();
-    let mut full = full;
     let mut stored_texts = false;
     let mut seed = fork_seed;
     let (parts, stats) = loop {

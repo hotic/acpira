@@ -163,7 +163,7 @@ impl AcpSession {
           }
         }
         () = std::future::ready(()), if can_drain_held => {
-          let text = held.pop_front().expect("checked non-empty");
+          let Some(text) = held.pop_front() else { continue; };
           self.clear_guidance_wait(&r.node, &held);
           match self.try_dispatch_fx_guidance(proc, sid, r, Guidance { text, received: None }, &mut held, &tx) {
             FxDispatch::Sent => inflight += 1,

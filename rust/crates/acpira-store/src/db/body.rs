@@ -109,13 +109,12 @@ pub(super) fn save_with_fork_seed(
       .query_row([source_id], |row| row.get::<_, String>(0))
       .optional()?
       .is_some_and(|b| b == "db");
-    let target_empty = parent_in_db
+    parent_in_db
       && connection
         .prepare("SELECT 1 FROM item WHERE session_id = ?1 LIMIT 1")?
         .query_row([id], |_| Ok(()))
         .optional()?
-        .is_none();
-    target_empty
+        .is_none()
   } else {
     false
   };

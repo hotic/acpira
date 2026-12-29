@@ -14,6 +14,9 @@ pub struct ForkParentSeed {
   pub record_cache: TurnPartCache,
 }
 
+/// Snapshot returned by [`AcpSession::fork_snapshot`].
+pub type ForkSnapshot = (SessionRecord, Option<usize>, Vec<usize>, Option<ForkParentSeed>, bool);
+
 impl AcpSession {
   /// Build a consistent single-lock fork snapshot from a live parent session: resolves `cut` and extracts the prefix
   /// `SessionRecord`, matching subagent indices, `ForkParentSeed`, and effective `running` flag under one `core.lock()`.
@@ -23,7 +26,7 @@ impl AcpSession {
     external_running: bool,
     blank_side: bool,
     resolve: impl Fn(&[Turn], bool, Option<i64>) -> Result<usize>,
-  ) -> Result<(SessionRecord, Option<usize>, Vec<usize>, Option<ForkParentSeed>, bool)> {
+  ) -> Result<ForkSnapshot> {
     let settings_from = self.settings_from();
     let client_ids: Vec<String> = self.client_ids.lock().iter().cloned().collect();
     let c = self.core.lock();
@@ -42,7 +45,7 @@ impl AcpSession {
         updated_at: c.updated_at.clone(),
         turns: Vec::new(),
         controls: c.state.controls.clone(),
-        usage: c.state.usage.clone(),
+        usage: c.state.usage,
         commands: c.state.commands.clone(),
         pinned: c.pinned,
         archived: c.archived,
@@ -105,7 +108,7 @@ impl AcpSession {
       updated_at: c.updated_at.clone(),
       turns,
       controls: c.state.controls.clone(),
-      usage: c.state.usage.clone(),
+      usage: c.state.usage,
       commands: c.state.commands.clone(),
       pinned: c.pinned,
       archived: c.archived,
@@ -157,7 +160,7 @@ impl AcpSession {
       updated_at: c.updated_at.clone(),
       turns,
       controls: c.state.controls.clone(),
-      usage: c.state.usage.clone(),
+      usage: c.state.usage,
       commands: c.state.commands.clone(),
       pinned: c.pinned,
       archived: c.archived,

@@ -299,7 +299,7 @@ impl AcpSession {
           }
         },
         () = std::future::ready(()), if can_drain_held => {
-          let text = held.pop_front().expect("checked non-empty");
+          let Some(text) = held.pop_front() else { continue; };
           self.clear_guidance_wait(&r.node, &held);
           Guidance { text, received: None }
         }
