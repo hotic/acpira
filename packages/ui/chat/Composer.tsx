@@ -112,6 +112,7 @@ export interface ComposerProps {
   // The session's own composer (not an inline editor): it takes drafts pushed from outside (editor "Add to chat", transcript quotes)
   // and, with `shareSelection`, offers the editor's live selection as a toolbar chip that goes out with the next prompt
   main?: boolean;
+  floating?: boolean;
   shareSelection?: boolean;
   // Cross-harness subagents the user defined: they lead the @ list, the one place a summon starts
   personas?: MentionPersona[];
@@ -187,7 +188,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const commandNow = useRef<PromptCommand>(undefined);
   const emptyInput = useCallback(() => !commandNow.current && textNow.current.length === 0 && draftsNow.current.length === 0 && skillsNow.current.length === 0, []);
   const { text, setText: updateText, drafts, setDrafts, inline, setInline, skills, setSkills, command: picked, setCommand } = useComposerDraft(
-    p.draftKey, p.edit?.text, p.main ? { focus: focusInput, empty: emptyInput, write: writeInput } : undefined,
+    p.draftKey, p.edit?.text, p.main ? { focus: focusInput, empty: emptyInput, write: writeInput } : undefined, p.floating,
   );
   // A start-page draft can move to a different agent. Never prefix a command the new session doesn't offer.
   const command = useMemo(() => picked && p.commands?.some(c => promptCommand(c) === picked) ? picked : undefined, [picked, p.commands]);
@@ -624,6 +625,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     if (!p.main || p.edit) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented || !hitShortcut(e, 'openModelPicker')) return;
+      if ((document.activeElement?.closest('[data-side-id]')?.getAttribute('data-side-id') ?? undefined) !== (p.floating ? p.sessionId : undefined)) return;
       const { disabled, locked, sending: busy } = modelKeyState.current;
       if (disabled || locked || busy || !modelToggle.current) return;
       if (fieldRef.current?.closest('[inert]') || document.querySelector('[role="dialog"]')) return;
@@ -632,7 +634,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [p.main, p.edit]);
+  }, [p.main, p.edit, p.floating, p.sessionId]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (imeKey(e.nativeEvent)) return;
@@ -734,7 +736,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         onRefClick={mentions.onRefClick}
         onRefDragStart={mentions.onRefDragStart}
         onRefDrop={!p.disabled ? mentions.onRefDrop : undefined}
-        data-main-composer={p.main && !p.edit ? '' : undefined}
+        data-main-composer={p.main && !p.floating && !p.edit ? '' : undefined}
         rows={1}
         value={text}
         disabled={textDisabled || sending}
