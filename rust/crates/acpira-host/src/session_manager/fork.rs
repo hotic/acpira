@@ -19,6 +19,14 @@ use crate::store::record::{ForkedFrom, SessionRecord};
 use crate::store::transcript_store::is_session_id;
 use crate::util::{clip, ms_of_iso, now_iso, random_uuid};
 
+/// Pre-encoded parent caches that let a local fork skip redundant turn JSON serialization and row compression.
+pub(super) struct PreparedForkSource {
+  pub record: SessionRecord,
+  pub cut: Option<usize>,
+  pub subagent_indices: Option<Vec<usize>>,
+  pub parent_seed: Option<crate::acp::session::view::ForkParentSeed>,
+}
+
 /// Keep an omitted `branch` distinct from an explicit false when forwarding a fork to another engine.
 pub(super) struct ForkOptions {
   pub turn_index: Option<i64>,
@@ -178,6 +186,84 @@ pub(super) fn diff_slots<'a>(turns: &'a mut [Turn], out: &mut Vec<&'a mut DiffSo
 }
 
 impl SessionManager {
+  /// Load only the required prefix of `source_id` (from live memory without JSON round-tripping, or from SQLite up to
+  /// the requested cut) along with its running state and row/view seeds.
+  pub(super) async fn prepare_fork_source(
+    &self,
+    source_id: &str,
+    turn_index: Option<i64>,
+    blank_side: bool,
+  ) -> Result<(PreparedForkSource, bool)> {
+    let live = self.live(source_id);
+    let external_running = self
+      .state
+      .lock()
+      .elsewhere
+      .values()
+      .flatten()
+      .any(|s| s.id == source_id && matches!(s.state, Some(SummaryState::Working | SummaryState::Waiting)));
+    if let Some(l) = live {
+      let (record, cut, sub_indices, seed, running) =
+        l.fork_snapshot(turn_index, external_running, blank_side, resolve_fork_turn)?;
+      return Ok((
+        PreparedForkSource { record, cut, subagent_indices: Some(sub_indices), parent_seed: seed },
+        running,
+      ));
+    }
+    let running = external_running;
+    if blank_side {
+      let (mut record, _, _) = self
+        .deps
+        .store
+        .load_prefix_detailed(source_id, Some(0))
+        .await
+        .map_err(|e| anyhow!(self.record_load_message(source_id, &e)))?;
+      record.turns.clear();
+      record.subagents = None;
+      return Ok((PreparedForkSource { record, cut: None, subagent_indices: Some(Vec::new()), parent_seed: None }, running));
+    }
+    let explicit_cut = match turn_index {
+      Some(idx) => Some(usize::try_from(idx).map_err(|_| anyhow!(t("host.forkStale")))?),
+      None => None,
+    };
+    // Read one extra turn past `explicit_cut` so `joins_reply(turns.get(i + 1))` and `has_more_turns` both observe
+    // any following turn in the same SQLite read transaction. Never overwrite `record.turns` with UI `ViewParts`, which
+    // omit `DiffSource` blob references.
+    let fetch_cut = explicit_cut.map(|c| c.saturating_add(1));
+    let (record, sub_indices, truncated_tail) = self
+      .deps
+      .store
+      .load_prefix_detailed(source_id, fetch_cut)
+      .await
+      .map_err(|error| anyhow!(self.record_load_message(source_id, &error)))?;
+    let copy_running = record.copy_of.as_ref().is_some_and(|c| c.running);
+    let mut tail_running = running || copy_running;
+    if !truncated_tail
+      && let Some((feed_len, feed_running, feed_connected)) = self.feed_state(source_id)
+      && feed_connected
+    {
+      // If the live feed has turns not yet synced to disk and the caller asked for the latest turn (or a turn past disk),
+      // refuse rather than silently branching an older disk snapshot or stripping diff blobs from UI view JSON.
+      if explicit_cut.is_some_and(|c| c >= record.turns.len()) || (explicit_cut.is_none() && feed_len > record.turns.len()) {
+        return Err(anyhow!(t("host.forkRunning")));
+      }
+      // Keep `copy_running` sticky until `HostMirror` lands the final record (`copy_of.running == false`), even if the
+      // live UI feed already observed the turn settle ahead of disk sync.
+      if feed_len <= record.turns.len() && feed_running {
+        tail_running = true;
+      }
+    }
+    let effective_running = tail_running && !truncated_tail;
+    let cut = Some(resolve_fork_turn(&record.turns, effective_running, turn_index)?);
+    let sub_indices = match (cut, sub_indices) {
+      (Some(c), Some(_)) => Some(record.subagents.as_ref().map_or_else(Vec::new, |subs| {
+        subs.iter().enumerate().filter_map(|(i, n)| (n.core.turn_index as usize <= c).then_some(i)).collect()
+      })),
+      (_, idx) => idx,
+    };
+    Ok((PreparedForkSource { record, cut, subagent_indices: sub_indices, parent_seed: None }, running))
+  }
+
   /// Fork from an agent turn (or the last forkable agent turn when `turn_index` is absent): a fresh session whose
   /// transcript is the source's turns up to that reply. `agent` moves the fork onto another agent, which starts the way
   /// a new session of it does (default account, remembered settings)
@@ -185,23 +271,10 @@ impl SessionManager {
     if !is_session_id(source_id) {
       return Ok(());
     }
-    let live = self.live(source_id);
-    let source = match &live {
-      Some(l) => l.to_record(),
-      None => match self.deps.store.load_detailed(source_id).await {
-        Ok(record) => record,
-        Err(error) => return Err(anyhow!(self.record_load_message(source_id, &error))),
-      },
-    };
-    let running = live.as_ref().is_some_and(|l| l.is_running())
-      || self
-        .state
-        .lock()
-        .elsewhere
-        .values()
-        .flatten()
-        .any(|s| s.id == source_id && matches!(s.state, Some(SummaryState::Working | SummaryState::Waiting)));
-    self.fork_record(v, source, running, None, ForkOptions { turn_index, agent, branch: Some(branch), side_chat: false }).await
+    let (prepared, running) = self.prepare_fork_source(source_id, turn_index, false).await?;
+    self
+      .fork_prepared(v, prepared, running, None, ForkOptions { turn_index, agent, branch: Some(branch), side_chat: false })
+      .await
   }
 
   /// `fork_session` from the source's record. `host`: the source is a session of that SSH host's engine forked onto this
@@ -215,12 +288,32 @@ impl SessionManager {
     host: Option<&Arc<super::hosts::HostRun>>,
     options: ForkOptions,
   ) -> Result<()> {
+    let prepared = PreparedForkSource { record: source, cut: None, subagent_indices: None, parent_seed: None };
+    self.fork_prepared(v, prepared, running, host, options).await
+  }
+
+  pub(super) async fn fork_prepared(
+    self: &Arc<Self>,
+    v: &Arc<Viewer>,
+    prepared: PreparedForkSource,
+    running: bool,
+    host: Option<&Arc<super::hosts::HostRun>>,
+    options: ForkOptions,
+  ) -> Result<()> {
+    let PreparedForkSource { record: mut source, cut: pre_cut, mut subagent_indices, parent_seed } = prepared;
     let ForkOptions { turn_index, agent, branch, side_chat: opt_side } = options;
     let branch = branch.unwrap_or(false);
-    let source_id = source.id.as_str();
+    let source_id_owned = source.id.clone();
+    let source_id = source_id_owned.as_str();
     let side_chat = opt_side || v.state.lock().is_side;
     // A blank window, or one opened while the very first answer is streaming, has no completed prefix.
-    let cut = if side_chat && turn_index == Some(-1) { None } else { Some(resolve_fork_turn(&source.turns, running, turn_index)?) };
+    let cut = if side_chat && turn_index == Some(-1) {
+      None
+    } else if let Some(c) = pre_cut {
+      Some(c)
+    } else {
+      Some(resolve_fork_turn(&source.turns, running, turn_index)?)
+    };
     let turn_index = cut.map_or(-1, |i| i as i64);
     // Another agent only when it is one this engine can launch; naming the source's own agent is a plain fork
     let target = agent.filter(|a| a != &source.agent);
@@ -230,36 +323,118 @@ impl SessionManager {
       return Err(anyhow!(tp("host.forkAgentUnknown", &[("agent", id)])));
     }
     let model = target.as_ref().and(cut).and_then(|idx| fork_model_label(&source, idx));
-    let mut turns: Vec<Turn> = source.turns[..cut.map_or(0, |i| i + 1)].to_vec();
-    // Live-only state does not travel
-    for turn in turns.iter_mut().filter_map(Turn::as_agent_mut) {
-      turn.activity = None;
-      turn.acp_fork_point = None;
-      for b in &mut turn.blocks {
+    // Capture native fork metadata before moving `source.turns` into the child record so `start_fork` needs no clone of all turns.
+    let native_fork_source = cut.filter(|_| host.is_none() && target.is_none() && (!running || side_chat)).map(|idx| {
+      let mut head_record = SessionRecord {
+        id: source.id.clone(),
+        agent: source.agent.clone(),
+        account_id: source.account_id.clone(),
+        acp_session_id: source.acp_session_id.clone(),
+        agy_anchors: source.agy_anchors.clone(),
+        cwd: source.cwd.clone(),
+        title: String::new(),
+        renamed: false,
+        created_at: String::new(),
+        updated_at: String::new(),
+        turns: Vec::new(),
+        controls: source.controls.clone(),
+        usage: None,
+        commands: Vec::new(),
+        pinned: None,
+        archived: None,
+        category: None,
+        history_pending: source.history_pending,
+        lineage_pending: source.lineage_pending,
+        history_context: source.history_context,
+        forked_from: None,
+        import_pending: source.import_pending,
+        imported_from: None,
+        subagents: None,
+        goal: None,
+        copy_of: source.copy_of.clone(),
+        client_ids: Vec::new(),
+        plugin_menus: Default::default(),
+        settings_from: None,
+      };
+      // `NativeFork::from_record` inspects only `turns[idx - 1]` (user id/settings) and `turns[idx]` (agent stop/acp_fork_point)
+      let mut pair = Vec::with_capacity(2);
+      if let Some(prev_idx) = idx.checked_sub(1)
+        && let Some(Turn::User(u)) = source.turns.get(prev_idx)
+      {
+        pair.push(Turn::User(UserTurn { id: u.id.clone(), settings: u.settings.clone(), ..Default::default() }));
+      } else {
+        pair.push(Turn::User(UserTurn::default()));
+      }
+      if let Some(Turn::Agent(a)) = source.turns.get(idx) {
+        pair.push(Turn::Agent(AgentTurn { stop: a.stop, acp_fork_point: a.acp_fork_point.clone(), ..Default::default() }));
+      }
+      head_record.turns = pair;
+      (head_record, 1usize)
+    });
+
+    let keep_len = cut.map_or(0, |i| i + 1);
+    source.turns.truncate(keep_len);
+    let mut turns: Vec<Turn> = std::mem::take(&mut source.turns);
+    // Live-only state does not travel; track the earliest turn whose view-visible fields changed alongside any turns
+    // whose ~100-byte agent head changed (`acp_fork_point` / `activity`) so block encodings remain cached in O(1).
+    let mut first_mutated_turn = turns.len();
+    let mut record_cache_turns = turns.len();
+    let mut rehead_turns: Vec<usize> = Vec::new();
+    for (idx, turn) in turns.iter_mut().enumerate() {
+      let Some(agent_turn) = turn.as_agent_mut() else { continue };
+      let mut head_changed = false;
+      let mut blocks_changed = false;
+      if agent_turn.activity.take().is_some() {
+        head_changed = true;
+      }
+      if agent_turn.acp_fork_point.take().is_some() {
+        head_changed = true;
+      }
+      for b in &mut agent_turn.blocks {
         match b {
-          AgentBlock::Text(x) if x.streaming == Some(true) => x.streaming = Some(false),
-          AgentBlock::Thought(x) if x.streaming == Some(true) => x.streaming = Some(false),
+          AgentBlock::Text(x) if x.streaming == Some(true) => {
+            x.streaming = Some(false);
+            blocks_changed = true;
+          }
+          AgentBlock::Thought(x) if x.streaming == Some(true) => {
+            x.streaming = Some(false);
+            blocks_changed = true;
+          }
           _ => {}
         }
       }
+      if (head_changed || blocks_changed) && idx < first_mutated_turn {
+        first_mutated_turn = idx;
+      }
+      if blocks_changed && idx < record_cache_turns {
+        record_cache_turns = idx;
+      } else if head_changed && idx < record_cache_turns {
+        rehead_turns.push(idx);
+      }
     }
     let now = now_iso();
-    let subagents: Vec<_> = source
-      .subagents
-      .clone()
-      .unwrap_or_default()
-      .into_iter()
-      .filter(|n| cut.is_some_and(|idx| n.core.turn_index as usize <= idx))
-      .map(|mut n| {
+    let raw_subs = source.subagents.take().unwrap_or_default();
+    let mut filtered_indices = Vec::new();
+    let mut subagents = Vec::new();
+    for (pos, mut n) in raw_subs.into_iter().enumerate() {
+      if cut.is_some_and(|idx| n.core.turn_index as usize <= idx) {
         if n.core.state == SubagentState::Running {
           n.core.state = SubagentState::Disconnected;
           n.core.state_source = StateSource::Local;
           n.core.ended_at = ms_of_iso(&now);
         }
         n.core.cancel_requested = None;
-        n
-      })
-      .collect();
+        if let Some(ref orig) = subagent_indices
+          && let Some(&src_idx) = orig.get(pos)
+        {
+          filtered_indices.push(src_idx);
+        }
+        subagents.push(n);
+      }
+    }
+    if subagent_indices.is_some() {
+      subagent_indices = Some(filtered_indices);
+    }
     // A fork onto another agent takes nothing of the source's agent setup: the target's default account, and its
     // controls come from its own start (seeded below like a new session's), not the source's model list
     let (agent_id, account_id, controls) = match &target {
@@ -335,101 +510,245 @@ impl SessionManager {
     // Every blob the copied turns point at (prompt / steer attachments and the images the agent produced, subagent
     // transcripts included) is re-saved under the fork's own blob dir; content-hash names keep the same file name
     let fork_id = record.id.clone();
-    // Diff texts keep their names (a hash of the text, not of the stored bytes); a source missing one loses both and
-    // reads as one without texts, never as an empty file
     let mut diffs = Vec::new();
     diff_slots(&mut record.turns, &mut diffs);
     for node in record.subagents.iter_mut().flatten() {
       diff_slots(&mut node.turns, &mut diffs);
     }
-    let mut copied_texts: HashMap<String, bool> = HashMap::new();
-    for src in diffs {
-      let mut whole = true;
-      for name in [src.old_blob.clone(), src.new_blob.clone()].into_iter().flatten() {
-        if !copied_texts.contains_key(&name) {
-          if let Some(run) = host {
-            self.ensure_host_blob(run, &source.id, &name).await;
+    let mut bg_remote_diffs: Option<(Arc<super::hosts::HostRun>, String, Vec<String>)> = None;
+    let inherited_pending = host.is_none().then(|| {
+      self
+        .hosts
+        .pending_diffs
+        .lock()
+        .get(source_id)
+        .map(|(r, remote_src, rem)| (r.clone(), remote_src.clone(), rem.clone()))
+    }).flatten();
+    if let Some(run) = host {
+      // Page views omit diff texts (`DiffSource.omitted`): link any already cached locally now and pull uncached `.zst`
+      // diff texts in the background instead of blocking the fork's first frame on dozens of hidden blobs.
+      let mut local_diff_names = Vec::new();
+      let mut missing_remote = Vec::new();
+      let mut seen_diff = std::collections::HashSet::new();
+      for src in &diffs {
+        for name in [src.old_blob.as_ref(), src.new_blob.as_ref()].into_iter().flatten() {
+          if !seen_diff.insert(name.clone()) {
+            continue;
           }
-          let ok = self.deps.store.copy_blob(&source.id, &fork_id, &name).await;
-          copied_texts.insert(name.clone(), ok.map_err(|e| self.log(&format!("fork: diff text {name} not copied ({e})"))).is_ok());
+          if self.deps.store.blob_path(source_id, name).is_some_and(|p| p.is_file()) {
+            local_diff_names.push(name.clone());
+          } else {
+            missing_remote.push(name.clone());
+          }
         }
-        whole &= copied_texts[&name];
       }
-      if !whole {
-        (src.old_blob, src.new_blob) = (None, None);
+      if !local_diff_names.is_empty() {
+        let _ = self.deps.store.copy_blobs_batch(source_id, &fork_id, &local_diff_names).await;
+      }
+      if !missing_remote.is_empty() {
+        bg_remote_diffs = Some((run.clone(), source_id.to_owned(), missing_remote));
+      }
+    } else if !diffs.is_empty() {
+      let mut diff_names = Vec::new();
+      let mut seen_diff = std::collections::HashSet::new();
+      for src in &diffs {
+        for name in [src.old_blob.as_ref(), src.new_blob.as_ref()].into_iter().flatten() {
+          if seen_diff.insert(name.clone()) {
+            diff_names.push(name.clone());
+          }
+        }
+      }
+      let copied_texts = self.deps.store.copy_blobs_batch(source_id, &fork_id, &diff_names).await;
+      let mut still_hydrating = Vec::new();
+      for src in diffs {
+        let names_pair: Vec<String> = [src.old_blob.clone(), src.new_blob.clone()].into_iter().flatten().collect();
+        let whole = names_pair.iter().all(|name| copied_texts.contains(name));
+        if !whole {
+          let pending_remote = inherited_pending
+            .as_ref()
+            .is_some_and(|(_, _, rem)| names_pair.iter().all(|n| copied_texts.contains(n) || rem.contains(n)));
+          if pending_remote {
+            for n in names_pair {
+              if !copied_texts.contains(&n) && !still_hydrating.contains(&n) {
+                still_hydrating.push(n);
+              }
+            }
+          } else {
+            (src.old_blob, src.new_blob) = (None, None);
+            record_cache_turns = 0;
+          }
+        }
+      }
+      if !still_hydrating.is_empty()
+        && let Some((run_inh, remote_src, _)) = inherited_pending
+      {
+        bg_remote_diffs = Some((run_inh, remote_src, still_hydrating));
       }
     }
+
     let mut slots = Vec::new();
     blob_slots(&mut record.turns, &mut slots);
     for node in record.subagents.iter_mut().flatten() {
       blob_slots(&mut node.turns, &mut slots);
     }
-    // One copy per distinct blob; a name that could not be copied is dropped everywhere it appears
-    let mut copied: HashMap<String, Option<String>> = HashMap::new();
+    let is_hashed_name = |name: &str| {
+      name
+        .rsplit_once('.')
+        .is_some_and(|(stem, _)| stem.len() == 16 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    };
+    let mut hashed_wanted = Vec::new();
+    let mut legacy_wanted = Vec::new();
+    let mut seen_blobs = std::collections::HashSet::new();
+    for slot in &slots {
+      let Some(name) = slot.as_ref() else { continue };
+      if !seen_blobs.insert(name.clone()) {
+        continue;
+      }
+      if is_hashed_name(name) {
+        hashed_wanted.push(name.clone());
+      } else {
+        legacy_wanted.push(name.clone());
+      }
+    }
+    let mut remote_gone = std::collections::HashSet::new();
+    if let Some(run) = host {
+      let mut all_remote = hashed_wanted.clone();
+      all_remote.extend(legacy_wanted.iter().cloned());
+      if !all_remote.is_empty() {
+        remote_gone = self.ensure_host_blobs_batch_detailed(run, source_id, &all_remote).await.confirmed_gone;
+      }
+    }
+    let mut copied: HashMap<String, Option<String>> = HashMap::with_capacity(seen_blobs.len());
+    if !hashed_wanted.is_empty() {
+      let linked = self.deps.store.copy_blobs_batch(source_id, &fork_id, &hashed_wanted).await;
+      for name in hashed_wanted {
+        let next = if linked.contains(&name) || (host.is_some() && !remote_gone.contains(&name)) {
+          Some(name.clone())
+        } else {
+          self.log(&format!("fork: blob {name} not copied"));
+          None
+        };
+        copied.insert(name, next);
+      }
+    }
+    for name in legacy_wanted {
+      let ext = std::path::Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+      let result = match self.deps.store.read_blob(source_id, &name).await {
+        Ok(bytes) => self.deps.store.save_blob(&fork_id, &ext, &bytes).await.map(|(n, _)| n),
+        Err(e) => Err(e),
+      };
+      let next = result.map_err(|e| self.log(&format!("fork: blob {name} not copied ({e})"))).ok();
+      copied.insert(name, next);
+    }
+    let mut dropped_any_blob = false;
     for blob in slots {
       let Some(name) = blob.clone() else { continue };
-      if !copied.contains_key(&name) {
-        let ext = std::path::Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-        if let Some(run) = host {
-          self.ensure_host_blob(run, &source.id, &name).await;
-        }
-        let hashed = name
-          .rsplit_once('.')
-          .is_some_and(|(stem, _)| stem.len() == 16 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
-        // Already content-hashed blobs link straight into the fork without reading file bytes into RAM;
-        // legacy pre-hash names still re-hash through `save_blob`.
-        let result = if hashed {
-          self.deps.store.copy_blob(&source.id, &fork_id, &name).await.map(|()| name.clone())
-        } else {
-          match self.deps.store.read_blob(&source.id, &name).await {
-            Ok(bytes) => self.deps.store.save_blob(&fork_id, &ext, &bytes).await.map(|(n, _)| n),
-            Err(e) => Err(e),
-          }
-        };
-        let next = result.map_err(|e| self.log(&format!("fork: blob {name} not copied ({e})"))).ok();
-        copied.insert(name.clone(), next);
+      let next = copied.get(&name).cloned().flatten();
+      if next.as_ref() != Some(&name) {
+        dropped_any_blob = true;
       }
-      *blob = copied[&name].clone();
+      *blob = next;
     }
-    self.deps.store.flush(Arc::new(record.clone())).await?;
+    if dropped_any_blob {
+      first_mutated_turn = 0;
+      record_cache_turns = 0;
+      rehead_turns.clear();
+    }
+    if let Some((run_bg, src_owned, bg_names)) = bg_remote_diffs {
+      let pending_set: std::collections::HashSet<String> = bg_names.iter().cloned().collect();
+      self
+        .hosts
+        .pending_diffs
+        .lock()
+        .insert(fork_id.clone(), (run_bg.clone(), src_owned.clone(), pending_set));
+      let (me, dst_owned) = (self.clone(), fork_id.clone());
+      tokio::spawn(async move {
+        let landed = me.ensure_host_blobs_batch(&run_bg, &src_owned, &bg_names).await;
+        let linked = if landed.is_empty() {
+          std::collections::HashSet::new()
+        } else {
+          let list: Vec<String> = landed.iter().cloned().collect();
+          me.deps.store.copy_blobs_batch(&src_owned, &dst_owned, &list).await
+        };
+        if !linked.is_empty()
+          && let Some(live) = me.live(&dst_owned)
+        {
+          me.deps.store.notify_blobs_written(&dst_owned, &live.cwd);
+        }
+        let mut map = me.hosts.pending_diffs.lock();
+        if let Some((_, _, rem)) = map.get_mut(&dst_owned) {
+          for name in &linked {
+            rem.remove(name);
+          }
+          if rem.is_empty() {
+            map.remove(&dst_owned);
+          }
+        }
+      });
+    }
+
     if !side_chat {
       self.drop_empty_current(v).await;
     }
+    let prev_active = v.active_id();
+    let source_controls = source.controls.clone();
     let s = AcpSession::new(record, self.session_deps());
+    if let Some(seed) = parent_seed {
+      s.apply_fork_parent_seed(seed, first_mutated_turn, record_cache_turns, &rehead_turns);
+    }
     s.sent_by(&v.sent_from());
     s.set_last_wire(v.wire());
     s.emit("session.created", || serde_json::json!({ "how": "fork", "forkedFrom": source_id }));
-    // The target's controls the way new_session_for seeds them: its known controls with the remembered settings laid
-    // over before the spawn (held, so a prompt sent while it spawns waits for them), adopted once it is up
-    // A side window accepts input as soon as the child is ready, before replay finishes.
-    // Even a same-agent fork must hold the source model across that interval.
+    // Hold the target's remembered settings (cross-agent) or the source's controls (same-agent) — and unconditionally
+    // gate queued sends until the initial SQLite `flush_fork` commits even when `last_settings` is `None`.
     let last = match &target {
       Some(id) => self.last_settings(id),
-      None if side_chat => Some(capture_turn_settings(&source.controls)),
-      None => None,
+      None => Some(capture_turn_settings(&source_controls)),
     };
     if let Some(id) = &target {
       s.preview_controls(&self.known_start_controls(id, last.as_ref()).await, last.as_ref());
     }
-    if let Some(last) = &last {
-      s.hold_settings(last);
-    }
+    let empty_hold = TurnSettings::default();
+    s.hold_settings(last.as_ref().unwrap_or(&empty_hold));
     self.state.lock().live.insert(s.id.clone(), s.clone());
     self.set_active(v, Some(s.id.clone()));
     self.process_change(&s.id);
-    // Side chats may fork a settled, precisely addressed reply while later work is running.
-    // start_fork still checks the native session id, account, model and exact-cut capability.
-    if let Some(idx) = cut.filter(|_| host.is_none() && target.is_none() && (!running || side_chat)) {
-      s.start_fork(&source, idx).await;
-    } else {
-      s.start().await;
+
+    let fork_db_seed = (host.is_none()).then(|| subagent_indices.map(|idx| (source_id.to_owned(), idx))).flatten();
+    let flush_fut = self.deps.store.flush_fork(s.clone(), fork_db_seed);
+    let start_fut = async {
+      if let Some((ref head_src, idx)) = native_fork_source {
+        s.start_fork(head_src, idx).await;
+      } else {
+        s.start().await;
+      }
+    };
+    let (flush_res, ()) = tokio::join!(flush_fut, start_fut);
+    if let Err(e) = flush_res {
+      let failed_id = s.id.clone();
+      self.forget(&failed_id);
+      self.state.lock().index.retain(|entry| entry.id != failed_id);
+      self.deps.store.remove(&failed_id).await;
+      self.set_active(v, prev_active.clone());
+      if let Some(ref pid) = prev_active
+        && let Some(prev_live) = self.live(pid)
+      {
+        self.emit_session(&prev_live);
+      }
+      self.emit_sessions();
+      return Err(e);
     }
     self.note_session_controls(&s);
-    if let Some(last) = last {
-      let picked = s.adopt_controls(last).await;
-      self.remember_picked(&s, &picked);
-    } else if target.is_none() && s.status() == SessionStatus::Ready {
-      s.adopt_controls(capture_turn_settings(&source.controls)).await;
+    match last {
+      Some(last) => {
+        let picked = s.adopt_controls(last).await;
+        if target.is_some() {
+          self.remember_picked(&s, &picked);
+        }
+      }
+      None => {
+        let _ = s.release_holds_and_take(None);
+      }
     }
     Ok(())
   }

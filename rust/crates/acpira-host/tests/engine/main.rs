@@ -22,6 +22,7 @@ mod local_accounts;
 mod machine_engine;
 mod normalize;
 mod plans;
+mod perf_ab;
 // Plugin runtimes are Node scripts driven over Unix process groups; every case in these two is Unix-only
 #[cfg(unix)]
 mod plugin_hooks;

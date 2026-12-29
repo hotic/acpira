@@ -382,26 +382,30 @@ impl SessionManager {
     if self.live(id).is_some() {
       return Ok(PromoteOutcome::NotCopy);
     }
-    let Some(mut record) = self.deps.store.load(id).await else { return Ok(PromoteOutcome::NotCopy) };
-    if !record.copy_of.as_ref().is_some_and(|c| c.machine != crate::remote::host_store::this_machine().0)
+    let Some(stamp) = self.deps.store.copy_header(id).await else { return Ok(PromoteOutcome::NotCopy) };
+    if !stamp.copy_of.as_ref().is_some_and(|c| c.machine != crate::remote::host_store::this_machine().0)
       && !self.state.lock().copies.contains(id)
     {
       return Ok(PromoteOutcome::NotCopy);
     }
-    let released = self.release_feed(&record, takeover).await?;
-    let owner = record.copy_of.as_ref().map(|o| o.machine.clone());
+    let released = self
+      .release_feed_header(id, stamp.copy_of.as_ref(), &stamp.cwd, &stamp.agent, takeover)
+      .await?;
+    let owner = stamp.copy_of.map(|o| o.machine);
     let pin = match self.leases.claim(id) {
       crate::store::session_lease::Claim::Held(pin) => pin,
       crate::store::session_lease::Claim::Elsewhere => {
         self.state.lock().copies.remove(id);
-        self.start_mirror(id, record, Some(ViewNote::plain("host.sessionElsewhere")), true);
+        if let Some(record) = self.deps.store.load(id).await {
+          self.start_mirror(id, record, Some(ViewNote::plain("host.sessionElsewhere")), true);
+        }
         return Err(anyhow!(t("host.sessionBusyElsewhere")));
       }
       crate::store::session_lease::Claim::Failed(e) => return Err(anyhow!(e)),
     };
     let hold = LeaseHold { leases: &self.leases, id, pin };
     // Read once more after taking the lease: another local engine may have promoted it while this one waited.
-    record = self.deps.store.load_detailed(id).await.map_err(|e| anyhow!(e.detail()))?;
+    let mut record = self.deps.store.load_detailed(id).await.map_err(|e| anyhow!(e.detail()))?;
     // The owner still works on it: an agent started here would work on the same folder beside the owner's. Read under
     // the lease, which keeps the owner's next copy out until this promotion is decided
     if !takeover && let Some(note) = copy_running_note(&record) {
@@ -418,6 +422,7 @@ impl SessionManager {
       .flatten()
       .filter(|sid| is_session_id(sid));
     self.prepare_copy_takeover(&mut record);
+    let prior_journal = self.recover_handover_journal(id, &record.turns).await;
     let s = AcpSession::new(record, self.session_deps());
     s.hold_settings(&settings);
     // What an earlier stalled promotion queued goes first; with it ahead, the new prompt is not taken out below and the
@@ -426,9 +431,14 @@ impl SessionManager {
     if let Some((_, stall)) = stalled {
       s.restore_queue(stall.queue);
     }
-    for q in released.into_iter().flatten() {
+    let had_live_release = released.is_some();
+    let combined_released = super::hosts::merge_handover_queues(
+      prior_journal,
+      released.unwrap_or_default(),
+    );
+    for q in &combined_released {
       let drafts = crate::acp::session::attachments::restore_drafts(id, &q.attachments, &self.deps.store).await?;
-      s.enqueue(q.text, drafts, None).await;
+      s.enqueue_with_id(Some(q.id.clone()), q.text.clone(), drafts, None).await;
     }
     let queued_id = match initial {
       Some(prompt) => {
@@ -459,7 +469,7 @@ impl SessionManager {
     self.note_session_controls(&s);
     s.adopt_controls_held(settings).await;
     self.sync_leases();
-    if !sign_in && s.status() != SessionStatus::Ready {
+    if !sign_in && !had_live_release && s.status() != SessionStatus::Ready {
       self.stall_copy(id, &s);
       drop(hold);
       self.sync_leases();
@@ -471,18 +481,28 @@ impl SessionManager {
       drop(_op);
       return Ok(PromoteOutcome::Done);
     }
-    if s.status() == SessionStatus::Ready {
+    if s.status() == SessionStatus::Ready || had_live_release {
       if let Some(old) = old_native.filter(|old| s.acp_session_id().as_deref() != Some(old.as_str())) {
         let dir = self.deps.lease_root.join("agent/sessions").join(&old);
         let _ = tokio::fs::remove_file(dir.join(".sync.jsonl")).await;
         let _ = tokio::fs::remove_dir(dir).await;
       }
-      s.mark_owned();
-      self.state.lock().pending_copies.remove(id);
-      if let Err(e) = self.deps.store.flush(s.clone()).await {
-        let _ = s.release_holds_and_take(None);
-        return Err(e);
+      // Persist the local queue journal BEFORE committing ownership or clearing `handover-<id>.json` so a crash or a
+      // deferred `unflushed_promotions` retry in `dispatch.rs` never loses unexecuted transferred prompts.
+      if !combined_released.is_empty() {
+        self.write_local_queue_journal(id, &combined_released).await?;
       }
+      s.mark_owned();
+      // Keep `unflushed_promotions`, `pending_copies`, and execution holds in place until `store.flush` commits
+      // `copy_of = None` on disk (`process_change` never clears `unflushed_promotions` on Ready).
+      self.state.lock().unflushed_promotions.insert(id.to_owned());
+      self.deps.store.flush(s.clone()).await?;
+      {
+        let mut st = self.state.lock();
+        st.unflushed_promotions.remove(id);
+        st.pending_copies.remove(id);
+      }
+      self.clear_handover_journal(id).await;
       self.process_change(id);
     }
     let taken = s.release_holds_and_take(queued_id.as_deref());
@@ -612,13 +632,18 @@ impl SessionManager {
     let settings = capture_turn_settings(&record.controls);
     let s = AcpSession::new(record, self.session_deps());
     s.hold_settings(&settings);
+    self.restore_local_queue_journal(id, &s).await;
     self.state.lock().live.insert(id.to_owned(), s.clone());
     self.emit_session(&s);
     s.emit("session.opened", || serde_json::json!({}));
     s.start().await;
     self.note_session_controls(&s);
     // Also on a failed start: it releases the hold and the prompts it queued
-    let picked = s.adopt_controls(settings).await;
+    let picked = if self.hosts.pending_takeovers.lock().contains_key(id) {
+      s.adopt_controls_held(settings).await
+    } else {
+      s.adopt_controls(settings).await
+    };
     self.remember_picked(&s, &picked);
     self.check_session_models(&s);
     // A draining engine keeps the lease of every live agent: synced before the load's own hold goes

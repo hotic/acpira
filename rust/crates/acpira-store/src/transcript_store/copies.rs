@@ -112,6 +112,15 @@ impl TranscriptStore {
     Ok(())
   }
 
+  /// Read a stored record's lightweight header (`updatedAt`, `cwd`, `copyOf`, `agent`, `acpSessionId`) without
+  /// deserializing its `turns` or `subagents`
+  pub async fn copy_header(&self, id: &str) -> Option<super::CopyHeader> {
+    if !is_session_id(id) {
+      return None;
+    }
+    self.stamp_of(id).await
+  }
+
   /// A stored record's `updatedAt` without building it: the head row of a database body, else the file with its
   /// transcript skipped over
   async fn stamp_of(&self, id: &str) -> Option<Stamped> {

@@ -19,6 +19,7 @@ pub mod context_claude_sdk;
 pub mod context_estimate;
 pub mod controls;
 pub mod edit;
+pub mod fork_snapshot;
 pub use crate::acp::transport::errors;
 pub mod ext;
 pub use crate::acp::transcript::failure;

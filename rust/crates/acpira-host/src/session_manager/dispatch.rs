@@ -123,8 +123,14 @@ impl SessionManager {
   /// holds them. A source the Storage tab slimmed away (`omitted` in the record) has no texts left: none is sent, so the page copies
   /// what it shows
   /// A source whose texts the record keeps as blobs (`store::diff_texts`) is read back from them
-  pub async fn diff_source(&self, session_id: &str, tool_call_id: &str, nth: usize, subagent: Option<&str>) -> Option<DiffSource> {
-    let src = self.live(session_id).or_else(|| self.mirror_of(session_id))?.diff_source(tool_call_id, nth, subagent)?;
+  pub async fn diff_source(self: &Arc<Self>, session_id: &str, tool_call_id: &str, nth: usize, subagent: Option<&str>) -> Option<DiffSource> {
+    let s = self.live(session_id).or_else(|| self.mirror_of(session_id))?;
+    let src = s.diff_source(tool_call_id, nth, subagent)?;
+    if let Some(resolved) = self.deps.store.resolve_diff(session_id, src.clone()).await {
+      return (!resolved.omitted).then_some(resolved);
+    }
+    // Background `.zst` diff-blob hydration after SSH takeover / remote fork may still be in flight: pull on demand.
+    self.ensure_remote_diff_blobs(session_id, &s, &src).await;
     self.deps.store.resolve_diff(session_id, src).await.filter(|s| !s.omitted)
   }
 
@@ -178,17 +184,88 @@ impl SessionManager {
 
   /// The files the session's own edits touched with their text before its first edit of each (`AcpSession::edit_bases`);
   /// empty for a session that is neither open here nor shown as another engine's copy
-  pub async fn edit_bases(&self, session_id: &str) -> Vec<(String, Option<String>)> {
+  pub async fn edit_bases(self: &Arc<Self>, session_id: &str) -> Vec<(String, Option<String>)> {
     let Some(s) = self.live(session_id).or_else(|| self.mirror_of(session_id)) else { return vec![] };
     let mut out = vec![];
     for (path, src) in s.edit_bases() {
       let base = match src {
-        Some(src) => self.deps.store.resolve_diff(session_id, src).await.filter(|s| !s.omitted).map(|s| s.old_text),
+        Some(src) => {
+          let resolved = match self.deps.store.resolve_diff(session_id, src.clone()).await {
+            Some(r) => Some(r),
+            None => {
+              self.ensure_remote_diff_blobs(session_id, &s, &src).await;
+              self.deps.store.resolve_diff(session_id, src).await
+            }
+          };
+          resolved.filter(|s| !s.omitted).map(|s| s.old_text)
+        }
         None => None,
       };
       out.push((path, base));
     }
     out
+  }
+
+  /// On-demand fallback for `.zst` diff-text blobs still hydrating in the background after an SSH takeover or remote fork.
+  /// Checks any tracked remote diff source and `session_id` itself first before falling back to `forked_from` ancestry,
+  /// so post-fork edits on a taken-over child session find their blobs under `session_id` rather than only the ancestor.
+  async fn ensure_remote_diff_blobs(self: &Arc<Self>, session_id: &str, s: &crate::acp::session::AcpSession, src: &DiffSource) {
+    if !src.in_blobs() {
+      return;
+    }
+    let names: Vec<String> = [src.old_blob.clone(), src.new_blob.clone()].into_iter().flatten().collect();
+    if names.is_empty() {
+      return;
+    }
+    let missing_here = || -> Vec<String> {
+      names
+        .iter()
+        .filter(|n| !self.deps.store.blob_path(session_id, n).is_some_and(|p| p.is_file()))
+        .cloned()
+        .collect()
+    };
+    let before_missing = missing_here();
+    if before_missing.is_empty() {
+      return;
+    }
+    // 1. Tracked background remote hydration origin (supports chained remote -> local forks too)
+    let tracked = self
+      .hosts
+      .pending_diffs
+      .lock()
+      .get(session_id)
+      .map(|(r, remote_src, _)| (r.clone(), remote_src.clone()));
+    if let Some((run, remote_src)) = tracked {
+      let landed = self.ensure_host_blobs_batch(&run, &remote_src, &before_missing).await;
+      if remote_src != session_id && !landed.is_empty() {
+        let list: Vec<String> = landed.into_iter().collect();
+        let _ = self.deps.store.copy_blobs_batch(&remote_src, session_id, &list).await;
+      }
+    }
+    let rem = missing_here();
+    let host_run = (!rem.is_empty())
+      .then(|| acpira_shared::remote::parse_remote_folder(&s.cwd))
+      .flatten()
+      .and_then(|folder| self.hosts.runs.lock().get(&folder.alias).cloned());
+    if let Some(run) = host_run {
+      // 2. Check `session_id` itself on the SSH host first (covers post-fork edits made before same-id takeover)
+      let _ = self.ensure_host_blobs_batch(&run, session_id, &rem).await;
+      let rem = missing_here();
+      if !rem.is_empty() {
+        // 3. Fall back to `forked_from.session_id` on the SSH host
+        let origin = s.core.lock().lineage.forked_from.as_ref().map(|f| f.session_id.clone());
+        if let Some(src_id) = origin.filter(|o| o != session_id) {
+          let landed = self.ensure_host_blobs_batch(&run, &src_id, &rem).await;
+          if !landed.is_empty() {
+            let to_link: Vec<String> = landed.into_iter().collect();
+            let _ = self.deps.store.copy_blobs_batch(&src_id, session_id, &to_link).await;
+          }
+        }
+      }
+    }
+    if missing_here().len() < before_missing.len() {
+      self.deps.store.notify_blobs_written(session_id, &s.cwd);
+    }
   }
 
   pub fn plan_document(&self, session_id: &str, plan_id: &str) -> Option<PlanDocumentBlock> {
@@ -261,6 +338,29 @@ impl SessionManager {
     }
     if is_execution(&m) && target_id.as_deref().and_then(|id| self.live(id)).is_some_and(|s| s.handing_off.load(std::sync::atomic::Ordering::Acquire)) {
       return Err(anyhow!(t("host.sessionBusyElsewhere")));
+    }
+    if (is_execution(&m) || matches!(m, W::TakeOverSession { .. }))
+      && let Some(tid) = target_id.as_deref()
+    {
+      if self.hosts.pending_takeovers.lock().contains_key(tid) {
+        self.finish_pending_takeover(tid).await?;
+      }
+      if self.state.lock().unflushed_promotions.contains(tid)
+        && let Some(live) = self.live(tid)
+      {
+        let _op = self.session_op(tid).await;
+        if self.state.lock().unflushed_promotions.contains(tid) {
+          self.deps.store.flush(live.clone()).await?;
+          {
+            let mut st = self.state.lock();
+            st.unflushed_promotions.remove(tid);
+            st.pending_copies.remove(tid);
+          }
+          self.clear_handover_journal(tid).await;
+          let _ = live.release_holds_and_take(None);
+          self.process_change(tid);
+        }
+      }
     }
     if (is_execution(&m) || matches!(m, W::CancelSubagent { .. })) && !matches!(m, W::TakeOverSession { .. })
       && let Some(id) = target_id.as_deref() && self.live(id).is_none()
@@ -480,6 +580,7 @@ impl SessionManager {
       }
       W::DeleteSession { id, request_id } => {
         let undo = self.delete_record(&id).await?;
+        self.clear_local_queue_journal(&id).await;
         if let Some(request_id) = request_id {
           v.emit(HostMsg::DeleteSessionResult { request_id, undo, error: None });
         }
@@ -558,7 +659,7 @@ impl SessionManager {
           None if self.feed_msg(&session_id).is_some() => (None, false),
           None if self.state.lock().remote.get(&session_id).is_some_and(|r| r.parts.is_some()) => (
             self.pushed_node(&session_id, &subagent_id).map(|(turns, rev, running)| {
-              (HostMsg::Subagent { session_id: session_id.clone(), subagent_id: subagent_id.clone(), rev, running, turns: turns.into(), parts: None }, rev)
+              (HostMsg::Subagent { session_id: session_id.clone(), subagent_id: subagent_id.clone(), rev, running, pending_blobs: false, turns: turns.into(), parts: None }, rev)
             }),
             false,
           ),
@@ -726,6 +827,7 @@ impl SessionManager {
           && let Some(s) = self.live(&session_id)
         {
           s.dequeue(&id);
+          self.drop_local_queued_prompt(&session_id, &id).await;
         }
       }
       W::SendQueued { session_id, id } => {
@@ -748,6 +850,7 @@ impl SessionManager {
           && let Some(s) = self.live(&session_id)
         {
           s.edit_queued(&id, text, retained_attachments, attachments).await?;
+          self.sync_local_queued_prompt(&session_id, &s, &id).await;
         }
       }
       W::Login { session_id, method_id } => {
