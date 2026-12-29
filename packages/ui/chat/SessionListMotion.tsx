@@ -185,7 +185,7 @@ export function RowChunk({ count, first, keep, children }: { count: number; firs
 // are read right before React writes the DOM, so a slide still in flight restarts from where the row is on screen. Only a
 // commit that changed `layout` measures: the shell re-renders the list on every stream chunk. Off while searching, where
 // rows come and go with every key.
-// After the commit the rows go through three passes that never interleave: end the slides in flight, read every row, start
+// After the commit, batch each pass: find slides whose targets moved, cancel them, measure the new layout, then start
 // the new animations. Reading a row after an animation started (or a slide was cancelled) makes the browser restyle the
 // document first, so cancelling, measuring and animating row by row cost a restyle per row: with ~500 rows listed that
 // froze the column for most of a second on every new or deleted session (lab/session-list-perf). Only rows on screen
@@ -269,7 +269,8 @@ function crossMarks(row: HTMLElement, old: HTMLElement) {
   const was = old.querySelector('[data-mark]')?.firstElementChild?.cloneNode(true);
   if (!mark || !now || !was) return;
   const ghost = document.createElement('span');
-  ghost.className = 'pointer-events-none absolute inset-0 flex items-center justify-center';
+  // With auto insets the mark's flex box centers the ghost; inset-0 would center it in a positioned ancestor.
+  ghost.className = 'pointer-events-none absolute flex size-lead items-center justify-center';
   ghost.setAttribute('aria-hidden', 'true');
   ghost.append(was);
   mark.append(ghost);
@@ -333,16 +334,24 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
   componentDidUpdate(_prev: unknown, _state: unknown, first: FlipFirst | null) {
     const box = this.box.current;
     if (!first || !box) return;
-    if (this.active.size) {
-      for (const a of this.active.values()) a.cancel();
-      this.active.clear();
+    // Deletion and selection of the next session arrive separately. A row still at its snapshot position
+    // kept its target: let its slide (including a newly revealed row's fade) finish on the original clock.
+    const retarget: HTMLElement[] = [];
+    for (const el of this.active.keys()) {
+      const was = first.tops.get(flipKey(el));
+      if (was === undefined || !box.contains(el) || inSkippedFold(el, first.open)
+        || Math.abs(el.getBoundingClientRect().top - was) > 0.5) retarget.push(el);
+    }
+    for (const el of retarget) {
+      this.active.get(el)!.cancel();
+      this.active.delete(el);
     }
     const { above, below } = viewportBand(box);
     if (below <= above) return;
     const rows = box.querySelectorAll<HTMLElement>(MOVING_ROWS);
     if (!rows.length) return;
     const seen = (top: number, height: number) => top + height > above && top < below;
-    const skip = (el: HTMLElement) => inSkippedFold(el, first.open);
+    const skip = (el: HTMLElement) => this.active.has(el) || inSkippedFold(el, first.open);
     const slides: [HTMLElement, number][] = [];
     const entries: HTMLElement[] = [];
     const swaps: [HTMLElement, HTMLElement][] = [];
