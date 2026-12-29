@@ -17,10 +17,10 @@ export function handoffButtonLabel(mode: SideHandoffMode | undefined, excerpt = 
   return t(composer ? 'sideChat.sendToComposer' : 'sideChat.send');
 }
 
-export function handoffButtonHint(mode: SideHandoffMode | undefined): string {
+export function handoffButtonHint(mode: SideHandoffMode | undefined, excerpt = false): string {
   const composer = mode !== 'send';
   const mod = macOS ? 'Option' : 'Alt';
-  const primary = t(composer ? 'sideChat.sendToComposer' : 'sideChat.send');
+  const primary = composer && excerpt ? t('sideChat.excerptToComposerHint') : handoffButtonLabel(mode);
   const alt = t(composer ? 'sideChat.altHintSend' : 'sideChat.altHintComposer', { mod });
   return `${primary} (${alt})`;
 }
