@@ -292,7 +292,10 @@ declare module '@acpira/plugin' {
     autoApprove: boolean;
   }
 
-  // A hook can require a card even under auto-approval. It cannot grant permission.
+  // A hook can require a card even under auto-approval. It cannot grant permission: a denial answers the CLI with a
+  // plain ACP reject (`reject_once`, `reject_always` or cancel), and `reason` / `block` reaches the host log and the
+  // user's toast only, never the model, so the CLI may treat it as a user rejection and stop the turn. For a refusal
+  // the model needs in order to adjust and go on, use `tool.before` or `shell` `{ block }` (Acpira's own agent).
   export interface PermissionAnswer {
     decision?: 'deny' | 'ask';
     reason?: string;
