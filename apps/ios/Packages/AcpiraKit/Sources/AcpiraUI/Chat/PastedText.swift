@@ -48,6 +48,7 @@ nonisolated enum PastedText {
 struct PasteField<Content: View>: View {
   @Binding var text: String
   @Binding var staged: [Attachment]
+  @Environment(AppModel.self) private var model: AppModel?
   var notice: (String) -> Void
   @ViewBuilder var content: (Binding<String>) -> Content
   #if canImport(UIKit)
@@ -66,6 +67,14 @@ struct PasteField<Content: View>: View {
   }
 
   private func take(_ value: String) -> Bool {
+    if let files = SessionLinks.pasted(value, title: { SessionLinks.title($0, in: model?.summaries ?? []) }) {
+      for case let .file(uri, name) in files {
+        if !staged.contains(where: { if case .file(uri, _) = $0 { true } else { false } }) {
+          staged.append(.file(uri: uri, name: name))
+        }
+      }
+      return true
+    }
     let name = t("attach.pastedText")
     switch PastedText.collect(value, name: name) {
     case .inline: return false

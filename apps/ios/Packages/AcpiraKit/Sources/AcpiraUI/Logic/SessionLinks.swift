@@ -246,6 +246,25 @@ enum SessionLinks {
     return Parsed(id: id, locator: query.map(parseQuery) ?? Locator())
   }
 
+  /// Like a sidebar drag: only a paste made entirely of session links becomes attachments.
+  static func pasted(_ value: String, title: (String) -> String) -> [Attachment]? {
+    guard value.contains("://") else { return nil }
+    var files: [Attachment] = []
+    var seen: Set<String> = []
+    for part in value.split(whereSeparator: \.isWhitespace) {
+      guard let parsed = parse(String(part)) else { return nil }
+      let uri = link(parsed.id, locator: parsed.locator)
+      if seen.insert(uri).inserted { files.append(.file(uri: uri, name: title(parsed.id))) }
+    }
+    return files
+  }
+
+  static func chipLabel(_ name: String, _ locator: Locator) -> String {
+    guard let turn = locator.turn else { return name }
+    let range = locator.to.map { "-\($0)" } ?? ""
+    return "\(name) (#\(turn)\(range))"
+  }
+
   /// The session a link points at; query, fragment and one trailing slash are ignored, and bare ids are no links
   static func id(ofLink href: String) -> String? {
     parse(href)?.id
