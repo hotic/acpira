@@ -122,6 +122,7 @@ export const deviceInfo = { sdkApiVersion: 26 };
 export const bundleManager = {};
 export const abilityAccessCtrl = {};
 export const camera = {};
+export const cameraPicker = {};
 export const webview = {};
 export const buffer = { from(s) { return Buffer.from(s); } };
 export class ComponentContent {}
@@ -176,6 +177,11 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     export * as Wire from ${JSON.stringify(join(etsRoot, 'wire/Wire.ets'))};
     export * as EngineClientMod from ${JSON.stringify(join(etsRoot, 'wire/EngineClient.ets'))};
     export * as AppModelMod from ${JSON.stringify(join(etsRoot, 'store/AppModel.ets'))};
+    export { pickPhotos, pickFiles } from ${JSON.stringify(join(etsRoot, 'store/AttachPickers.ets'))};
+    export { photoAccessHelper } from '@kit.MediaLibraryKit';
+    export { fileIo, picker } from '@kit.CoreFileKit';
+    export { image } from '@kit.ImageKit';
+    export { util } from '@kit.ArkTS';
     export { PairingModel } from ${JSON.stringify(join(etsRoot, 'store/PairingModel.ets'))};
     export { PairedTransport } from ${JSON.stringify(join(etsRoot, 'remote/PairedTransport.ets'))};
     export * as ThreadMod from ${JSON.stringify(join(etsRoot, 'store/Thread.ets'))};

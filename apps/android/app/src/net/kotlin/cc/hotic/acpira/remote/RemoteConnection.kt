@@ -7,7 +7,6 @@ import cc.hotic.acpira.sync.PairingError
 import cc.hotic.acpira.sync.PathKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,23 +54,9 @@ class RemoteConnection internal constructor(
   private val framesClaimed = AtomicBoolean(false)
   /** When the link last brought anything in (monotonic ms) */
   @Volatile private var heard = now()
-  /** Lines in posting order: [send] cannot suspend, the link's write does */
-  private val outgoing = Channel<String>(Channel.UNLIMITED)
 
   init {
     scope.launch { followPaths() }
-    scope.launch {
-      for (line in outgoing) {
-        try {
-          link.send(line)
-        } catch (e: CancellationException) {
-          throw e
-        } catch (e: Exception) {
-          fail(connectionError(e))
-          break
-        }
-      }
-    }
   }
 
   override fun frames(): Flow<String> = callbackFlow {
@@ -107,10 +92,20 @@ class RemoteConnection internal constructor(
     }
   }
 
-  override fun send(text: String): Boolean = !ended && outgoing.trySend(text).isSuccess
+  override suspend fun send(text: String): Boolean {
+    if (ended) return false
+    return try {
+      link.send(text)
+      true
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      fail(connectionError(e))
+      false
+    }
+  }
 
   override fun close() {
-    outgoing.close()
     link.end()
   }
 
@@ -180,10 +175,7 @@ class RemoteConnection internal constructor(
 
   private fun endOnce() {
     val first = synchronized(this) { (!ended).also { ended = true } }
-    if (first) {
-      outgoing.close()
-      hooks.ended()
-    }
+    if (first) hooks.ended()
   }
 
   private fun publish(kind: PathKind) {

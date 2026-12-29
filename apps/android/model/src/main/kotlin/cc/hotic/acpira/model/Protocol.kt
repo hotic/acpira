@@ -154,7 +154,7 @@ enum class ExportFormat { markdown, json, text, unknown;
 
 /** A session whose saved conversation holds every term of a history search, with the text around the first match */
 @Serializable
-data class SessionHit(val id: String, val snippet: String = "", val summary: SessionSummary? = null)
+data class SessionHit(val id: String, val snippet: String = "", val summary: SessionSummary? = null, val location: SearchLocation? = null)
 
 /** The model a plan is built with (buildPlan `model`): a model control's id and the option picked */
 @Serializable
@@ -396,7 +396,7 @@ sealed interface HostMsg {
   data class SessionHits(val seq: Int, val hits: List<SessionHit>) : HostMsg
   data class SessionMatches(val seq: Int, val hits: List<SessionMatch>, val filtered: Boolean) : HostMsg
   /** One observed subagent's transcript, pushed to the viewer that asked for it; rev grows with every change */
-  data class Subagent(val sessionId: String, val subagentId: String, val rev: Long, val running: Boolean, val turns: List<Turn>) : HostMsg {
+  data class Subagent(val sessionId: String, val subagentId: String, val rev: Long, val running: Boolean, val turns: List<Turn>, val pendingBlobs: Boolean? = null) : HostMsg {
     val transcript: SubagentTranscript get() = SubagentTranscript(rev, running, turns)
   }
   /** Incremental tail update for an observed subagent; only to pages that said `subagentPatches` in ready */
@@ -507,7 +507,7 @@ sealed interface HostMsg {
         "sessionMatches" -> SessionMatches(seq, list("hits", SessionMatch.serializer()), obj.bool("filtered") == true)
         "subagent" -> Subagent(
           obj.string("sessionId") ?: "", obj.string("subagentId") ?: "", obj.long("rev") ?: 0, obj.bool("running") ?: false,
-          list("turns", Turn.serializer()),
+          list("turns", Turn.serializer()), obj.bool("pendingBlobs"),
         )
         "subagentPatch" -> try {
           SubagentPatch(field("patch", cc.hotic.acpira.model.SubagentPatch.serializer()))

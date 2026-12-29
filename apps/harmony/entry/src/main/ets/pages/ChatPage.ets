@@ -471,6 +471,7 @@ export struct ChatPage {
         Row() {
           Composer({
             draft: this.model.composer.draftFor(this.model.view.id),
+            sessionTitle: (id: string): string => this.model.summary(id)?.title || id,
             pageHeight: this.pageHeight,
             placeholder: this.placeholder(),
             running: this.model.view.running,

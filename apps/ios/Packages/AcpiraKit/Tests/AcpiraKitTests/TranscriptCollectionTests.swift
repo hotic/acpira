@@ -1005,6 +1005,30 @@ import UIKit
 }
 
 extension TranscriptCollectionTests {
+  /// UIKit rounds each offset to a pixel. A spring started one point from the end must still reach it.
+  @Test func bottomGlideFinishesTheLastPoint() async throws {
+    let layout = UICollectionViewFlowLayout()
+    layout.itemSize = CGSize(width: 320, height: 1400)
+    let view = TranscriptCollectionView(frame: CGRect(x: 0, y: 0, width: 320, height: 700), collectionViewLayout: layout)
+    let source = SingleRow()
+    view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+    view.dataSource = source
+    let window = UIWindow(frame: view.frame)
+    window.rootViewController = UIViewController()
+    window.rootViewController?.view.addSubview(view)
+    window.makeKeyAndVisible()
+    defer { view.stopFollowing(); window.isHidden = true; window.rootViewController = nil }
+    view.reloadData()
+    view.layoutIfNeeded()
+    view.followBottom(animated: false)
+    view.contentOffset.y -= 1
+    #expect(view.distanceToEnd > 0.5)
+    view.followBottom(animated: true)
+    let deadline = ContinuousClock.now + .seconds(2)
+    while view.distanceToEnd > 0.5, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(abs(view.distanceToEnd) <= 0.5)
+  }
+
   /// The engine echoes the prompt before opening its reply. Removing the working row even for that one
   /// push pulls the prompt below the dock, then pushes it back up when the reply arrives.
   @Test func stagedPromptKeepsItsPositionUntilTheReplyOpens() async throws {

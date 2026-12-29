@@ -60,8 +60,11 @@ export class Branches {
   canFork(index: number): boolean {
     const view = this.host.view;
     const at = index - earlierTurns(view);
-    return view !== undefined && view.turns[at]?.role === 'agent' && !(view.running && at === view.turns.length - 1) &&
-      this.host.chat.supportsForkBranch();
+    if (view === undefined || view.turns[at]?.role !== 'agent' || (view.running && at === view.turns.length - 1)) return false;
+    const session = this.host.summary(view.id);
+    return this.host.chat.supportsForkBranch() &&
+      (session?.sideChatOf === undefined || this.host.summary(session.sideChatOf) === undefined) &&
+      (session?.branchOf === undefined || this.host.summary(session.branchOf) === undefined);
   }
 
   prepareFork(parent: string, index?: number, text?: string): void {

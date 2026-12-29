@@ -78,6 +78,7 @@ import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.BranchLine
 import cc.hotic.acpira.logic.BranchRootMeta
 import cc.hotic.acpira.logic.ProjectListEntry
+import cc.hotic.acpira.logic.SessionLinks
 import cc.hotic.acpira.logic.SessionListGroupRows
 import cc.hotic.acpira.logic.SessionListRows
 import cc.hotic.acpira.logic.flatBranchEntries
@@ -874,7 +875,12 @@ private class ListScene(
           // The sidebar marks the chat open beside it (activeId is null on phones, never observing model.path)
           active = activeId == s.id,
           // A tap while a row stands swiped open only puts it back
-          onSelect = { if (!closeSwipe()) model.open(Screen.Chat(s.id)) },
+          onSelect = {
+            if (!closeSwipe()) {
+              model.chat.linkedTurn = answer?.locations?.get(s.id)?.let { SessionLinks.Parsed(s.id, SessionLinks.Locator(turn = it.turn, text = it.text)) }
+              model.open(Screen.Chat(s.id))
+            }
+          },
           press = Modifier
             .semantics { onLongClick(t("session.more")) { menu = true; true } }
             .listDrag(

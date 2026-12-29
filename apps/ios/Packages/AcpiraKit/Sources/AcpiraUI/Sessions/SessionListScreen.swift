@@ -282,7 +282,7 @@ struct SessionListScreen: View {
             time: group.dated ? nil : sessionTime(s.updatedAt, now: now),
             // Captions part the runs and rows sit on space alone; one run without captions parts by hairlines
             divider: i < group.sessions.count - 1 && group.caption == nil && !pinEnd,
-            snippet: snippet?.isEmpty == false ? snippet : nil,
+            snippet: snippet?.isEmpty == false ? snippet : nil, hit: answer?.locations[s.id],
             terms: answer?.literals[s.id].map { [$0] } ?? terms, projects: projects)
         if pinEnd { PinRule() }
       }
@@ -557,18 +557,26 @@ struct SessionListScreen: View {
   /// One session with its menu: the chat's "…" menu without the chat's own pages, as the desktop's row menu is its
   /// header's (pin, rename, copy, move, export). Delete is the row's swipe, as in the system's lists
   private func row(_ s: SessionSummary, place: String?, time: String?, divider: Bool, nested: Bool = false,
-                   branchLine: BranchLine? = nil, branchRoot: BranchRootMeta? = nil, snippet: String? = nil, terms: [String] = [], projects: [String]) -> some View {
+                   branchLine: BranchLine? = nil, branchRoot: BranchRootMeta? = nil, snippet: String? = nil, hit: SearchLocation? = nil,
+                   terms: [String] = [], projects: [String]) -> some View {
     SessionRow(session: s, agentName: model.agent(s.agent).name, place: place, time: time, divider: divider,
                nested: nested, branchLine: branchLine, branchRoot: branchRoot,
                swipe: SessionSwipeActions(id: s.id, open: $swiped, pinned: s.pinned == true, onPin: { model.togglePin(s.id) },
                                           onDelete: { withAnimation(Motion.ease) { model.delete(s.id) } }),
+               // By project a session drags onto another project; pinned ones stay put, as on the desktop (sessionTree.ts draggable)
+               drag: filing && s.pinned != true ? .session(s.id) : nil,
+               onDragStart: { held = $0 },
                onToggleBranch: toggleBranchFold,
                snippet: snippet, terms: terms,
                exact: filters.matchCase == true, markTitle: filters.source == nil,
                // The sidebar marks the chat currently displayed beside it
                active: activeId == s.id,
                // A tap while a row stands swiped open only puts it back
-               onSelect: { if !closeSwipe() { show(.chat(s.id)) } }) {
+               onSelect: {
+                 guard !closeSwipe() else { return }
+                 model.linkedTurn = hit.map { SessionLinks.Parsed(id: s.id, locator: .init(turn: $0.turn, text: $0.text)) }
+                 show(.chat(s.id))
+               }) {
       let canFork = model.canForkSession(s.id)
       let location = s.remoteRun == true
         ? RunLocation.resolve(cwd: s.cwd, remoteRun: true, agent: s.agent, agents: model.agents,
@@ -595,10 +603,6 @@ struct SessionListScreen: View {
         cwd: s.cwd, projects: projects, sections: model.sections, projectMeta: model.projectMeta, chat: model.isChat(s.cwd),
         move: { model.move(s.id, to: $0) },
         addFolder: { movingTo = s }))
-    }
-    // By project a session drags onto another project; pinned ones stay put, as on the desktop (sessionTree.ts draggable)
-    .listDrag(filing && s.pinned != true ? .session(s.id) : nil, onStart: { held = $0 }) {
-      ListDragPreview(title: s.title) { VendorMark(brand: s.agent, name: model.agent(s.agent).name, size: Metrics.rowMark, fit: true) }
     }
   }
 

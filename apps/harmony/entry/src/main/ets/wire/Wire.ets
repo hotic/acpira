@@ -635,10 +635,17 @@ export interface SessionFindOptions {
   regex?: boolean;
 }
 
+export interface SearchLocation {
+  turn: number;
+  text: string;
+  source: string;
+}
+
 /** protocol.ts SessionHit: a content match and the text around it */
 export interface SessionHit {
   id: string;
   snippet: string;
+  location?: SearchLocation;
   summary?: SessionSummary;
   // Only sessionMatches carries these. A matched regex is returned as literal text.
   matched?: string;

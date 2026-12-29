@@ -5,7 +5,8 @@ import { Attachment } from '../wire/Blocks';
 import { PromptRun, promptRuns } from '../logic/PromptMarks';
 import { t } from '../store/L10n';
 import { Lucide } from './Glyphs';
-import { TextAttachmentChip } from './composer/Staged';
+import { SessionAttachmentPill, TextAttachmentChip } from './composer/Staged';
+import { parseSessionLink } from '../logic/SessionLinks';
 
 // The sent prompt (apps/ios Transcript/Cards.swift UserMessageCard + TurnAttachments, apps/android ui/Transcript.kt
 // UserBubble, MediaViews.kt TurnAttachments): a right-aligned bubble on the bubble fill that always leaves `bubbleInset`
@@ -59,6 +60,8 @@ export struct TurnAttachments {
             .borderRadius(Metrics.rSm)
             .accessibilityText(a.name ?? t('common.image'))
           }
+        } else if (a.kind === 'file' && parseSessionLink(a.uri ?? '') !== undefined) {
+          SessionAttachmentPill({ file: a })
         } else if (a.kind === 'text') {
           TextAttachmentChip({ blob: a.blob, name: a.name ?? t('attach.pastedText') })
         } else {
