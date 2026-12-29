@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use acpira_shared::protocol::{HostMsg, RawJson};
+use acpira_shared::protocol::HostMsg;
 use acpira_shared::session_patch::{LastTurnParts, ViewParts};
 use acpira_shared::transcript::{SessionSummary, SummaryState};
 
@@ -15,12 +15,12 @@ use crate::session_manager::{ATTENTION_SETTLE, Attention, AttentionKind};
 
 impl SessionManager {
   /// One envelope from a host's engine
-  pub(super) fn on_host_envelope(self: &Arc<Self>, run: &Arc<HostRun>, env: Value) {
+  pub(super) fn on_host_envelope(self: &Arc<Self>, run: &Arc<HostRun>, mut env: Value) {
     match env.get("type").and_then(Value::as_str) {
       Some("sessionFollow") if run.has_feature(super::FEED_FEATURE) => self.on_follow(run, env),
       Some("hostMessage") => {
         let view_id = env.get("viewId").and_then(Value::as_str).unwrap_or("").to_owned();
-        let msg = env.get("message").cloned().unwrap_or(Value::Null);
+        let msg = env.get_mut("message").map(Value::take).unwrap_or(Value::Null);
         if msg["type"] == "sideChat" {
           self.on_host_side(run, &view_id, &msg);
           return;
@@ -310,19 +310,18 @@ impl SessionManager {
     }
   }
 
-  /// A subagent transcript the host pushed through a session's view (a page here observes it: `observeSubagent` went to that
-  /// view like the session's other actions). The host's rev is the session's own counter, so it passes through
-  fn on_host_subagent(&self, run: &Arc<HostRun>, view_id: &str, msg: &Value) {
+  /// Children are not part of the parent's turns, so a file shown only by a child needs its own fetch.
+  fn on_host_subagent(self: &Arc<Self>, run: &Arc<HostRun>, view_id: &str, msg: &Value) {
     let Some(id) = run.shown.lock().iter().find(|(_, s)| s.view_id == view_id).map(|(id, _)| id.clone()) else { return };
-    let (Some(sub), Some(rev), Some(turns)) = (msg.get("subagentId").and_then(Value::as_str), msg.get("rev").and_then(Value::as_i64), msg.get("turns")) else {
-      return;
+    let refs = self.missing_host_blobs(&id, msg.get("turns"));
+    let snapshot = {
+      let mut shown = run.shown.lock();
+      let Some(s) = shown.get_mut(&id).filter(|s| s.view_id == view_id) else { return };
+      s.receive_child(&id, msg, &refs, self.next_mirror_rev())
     };
-    let Ok(turns) = serde_json::value::to_raw_value(turns) else { return };
-    let running = msg.get("running").and_then(Value::as_bool).unwrap_or(false);
-    let m = HostMsg::Subagent { session_id: id.clone(), subagent_id: sub.to_owned(), rev, running, turns: RawJson(Arc::from(turns)).into(), parts: None };
-    for v in self.viewers_on(&id, None) {
-      v.emit(m.clone());
-    }
+    let Some(snapshot) = snapshot else { return };
+    for v in self.viewers_on(&id, None) { v.emit(snapshot.clone()); }
+    self.fetch_host_blobs(run, &id, refs);
   }
 
   fn on_host_view(self: &Arc<Self>, run: &Arc<HostRun>, view_id: &str, msg: &Value) {

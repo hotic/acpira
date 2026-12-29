@@ -73,7 +73,7 @@ impl HostRun {
       let Some(last) = w.nodes.get_mut(&node) else { continue };
       if last.is_some_and(|old| old >= rev) { continue; }
       *last = Some(rev);
-      let body = HostMsg::Subagent { session_id: s.id.clone(), subagent_id: node, rev, running, turns: turns.into(), parts: None };
+      let body = HostMsg::Subagent { session_id: s.id.clone(), subagent_id: node, rev, running, pending_blobs: false, turns: turns.into(), parts: None };
       self.feed(json!({ "kind": "view", "id": s.id, "token": token, "body": body }));
     }
     if w.sent.as_ref().is_some_and(|p| p.0.rev >= next.0.rev) { return; }
@@ -210,7 +210,7 @@ impl SessionManager {
     let id = &s.id;
     if !self.yielding.lock().insert(id.clone()) { anyhow::bail!(t("host.sessionBusyElsewhere")); }
     s.handing_off.store(true, Ordering::Release);
-    let result = async {
+    let outcome = async {
       if self.live(id).is_none_or(|l| !Arc::ptr_eq(&l, s)) { anyhow::bail!(t("history.unavailable")); }
       if s.in_flight() {
         s.cancel_for_handover().await;
@@ -220,28 +220,45 @@ impl SessionManager {
       }
       self.deps.store.flush(s.clone()).await?;
       mirror.upload_for_handover(alias, id).await?;
-      Ok(crate::acp::session::queue::queue_snapshot(&s.core.lock()).unwrap_or_default())
+      let taken_entries = s.take_stall().queue;
+      let wire_queued: Vec<acpira_shared::transcript::QueuedPrompt> = taken_entries
+        .iter()
+        .map(|q| acpira_shared::transcript::QueuedPrompt {
+          id: q.id.clone(),
+          text: q.text.clone(),
+          attachments: q.prepared.attachments.clone(),
+          sending: None,
+        })
+        .collect();
+      Ok::<_, anyhow::Error>((wire_queued, taken_entries))
     }.await;
-    if result.is_err() {
-      self.yielding.lock().remove(id);
-      s.handing_off.store(false, Ordering::Release);
-      s.flush_queue();
-    } else {
-      // Fence new turns through the ownership write. A lost reply is resolved by reading the stamp, never
-      // by retrying a takeover or assuming that it committed.
-      let (me, session, alias) = (self.clone(), s.clone(), alias.to_owned());
-      tokio::spawn(async move {
-        let id = &session.id;
-        let changed = mirror.await_handover(&alias, id).await;
-        me.yielding.lock().remove(id);
-        if changed {
-          mirror.finish_handover(&alias, id).await;
-        } else {
-          session.handing_off.store(false, Ordering::Release);
-          session.flush_queue();
-        }
-      });
+    match outcome {
+      Err(e) => {
+        self.yielding.lock().remove(id);
+        s.handing_off.store(false, Ordering::Release);
+        s.flush_queue();
+        Err(e)
+      }
+      Ok((wire_queued, taken_entries)) => {
+        // Fence new turns through the ownership write; restore `taken_entries` only if the handover genuinely aborted
+        // before the host committed ownership or parked the queue there.
+        let (me, session, alias) = (self.clone(), s.clone(), alias.to_owned());
+        tokio::spawn(async move {
+          let id = &session.id;
+          let changed = mirror.await_handover(&alias, id).await;
+          me.yielding.lock().remove(id);
+          if changed {
+            mirror.finish_handover(&alias, id).await;
+          } else {
+            if !taken_entries.is_empty() {
+              session.restore_queue(taken_entries);
+            }
+            session.handing_off.store(false, Ordering::Release);
+            session.flush_queue();
+          }
+        });
+        Ok(wire_queued)
+      }
     }
-    result
   }
 }

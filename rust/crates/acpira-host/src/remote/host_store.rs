@@ -27,7 +27,7 @@ use super::connections::Connections;
 use super::wire::WireError;
 use crate::store::diff_texts;
 use crate::store::file_lock::{with_file_lock, write_atomic};
-use crate::store::record::SessionRecord;
+use crate::store::record::{CopyOf, SessionRecord};
 use crate::store::transcript_store::{ChangeHook, CopyStamp, LogFn, RecordChange, TranscriptStore, blob_name, is_session_id};
 
 /// Changes are gathered this long before they go to the host: a streaming turn rewrites its record every few seconds
@@ -157,37 +157,6 @@ async fn staged_log_stamp(path: PathBuf) -> Option<LogStamp> {
   .flatten()
 }
 
-struct PreparedLog {
-  gz: Vec<u8>,
-  base: Option<LogStamp>,
-  local_len: u64,
-}
-
-/// Gzip only the bytes appended past `host_base` when the local prefix still matches it; otherwise stream the whole file
-async fn prepare_log_upload(path: PathBuf, host_base: Option<LogStamp>) -> Result<Option<PreparedLog>> {
-  tokio::task::spawn_blocking(move || {
-    use std::io::Seek;
-    let mut f = match std::fs::File::open(&path) {
-      Ok(f) => f,
-      Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-      Err(e) => return Err(e.into()),
-    };
-    let local_len = f.metadata()?.len();
-    let matched = match host_base {
-      Some(base) if base.size > 0 && base.size <= local_len => {
-        log_stamp_at(&mut f, base.size)?.filter(|local| local.digest == base.digest)
-      }
-      _ => None,
-    };
-    let offset = matched.as_ref().map_or(0, |b| b.size);
-    f.seek(std::io::SeekFrom::Start(offset))?;
-    let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::new(6));
-    std::io::copy(&mut (&mut f).take(local_len - offset), &mut gz)?;
-    Ok(Some(PreparedLog { gz: gz.finish()?, base: matched, local_len }))
-  })
-  .await?
-}
-
 enum LogWrite {
   Written,
   Resync,
@@ -242,11 +211,18 @@ pub(crate) async fn serve(op: &str, a: &Value, stdin: Option<mpsc::UnboundedRece
   };
   let failed = |e: anyhow::Error| WireError::new("io", format!("{e:#}"));
   match op {
-    // What the host has of these sessions: when each was last updated and its blobs
+    // What the host has of these sessions: when each was last updated, its blobs, and whether an engine here currently
+    // holds its lease (e.g. an in-flight promotion waiting on ACP startup)
     "storeStat" => {
       let ids: Vec<String> = a.get("ids").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
       let stamps = store.copy_stamps(&ids).await;
-      Ok(json!({ "records": stamps }))
+      let leases = crate::store::session_lease::SessionLeases::new(&root, Arc::new(|_: &str| {}));
+      let busy: Vec<String> = ids
+        .iter()
+        .filter(|id| is_session_id(id) && leases.held_elsewhere(id))
+        .cloned()
+        .collect();
+      Ok(json!({ "records": stamps, "busy": busy }))
     }
     // A record copy, gzipped JSON as the body; answers whether it was written, the blobs the session has here, and the
     // parked native log's prefix stamp so `storeAgentLog` only sends the newly appended bytes
@@ -332,71 +308,10 @@ pub(crate) async fn serve(op: &str, a: &Value, stdin: Option<mpsc::UnboundedRece
   }
 }
 
-/// A complete record sent in bulk frames, never squeezed into the helper's bounded response line.
-pub(crate) async fn get_record(a: &Value) -> Result<Vec<u8>, WireError> {
-  let root = a.get("home").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(crate::store::data_dir::acpira_home);
-  let id = a.get("id").and_then(Value::as_str).filter(|id| is_session_id(id)).ok_or_else(|| WireError::new("invalid", "invalid session id"))?;
-  let store = TranscriptStore::new(root.join("sessions"), Arc::new(|_: &str| {}), None);
-  let record = store.load_detailed(id).await.map_err(|e| WireError::new("notFound", e.detail()))?;
-  gzip(&serde_json::to_vec(&record).map_err(|e| WireError::new("io", e.to_string()))?).map_err(|e| WireError::new("io", e.to_string()))
-}
-
-/// One blob of a session in this host's store opened for `storeBlobGet`, with its length: the store confines both names
-/// to its sessions directory
-pub(crate) async fn open_blob(a: &Value) -> Result<(tokio::fs::File, u64), WireError> {
-  let root = a.get("home").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(crate::store::data_dir::acpira_home);
-  let store = TranscriptStore::new(root.join("sessions"), Arc::new(|_: &str| {}), None);
-  let id = a.get("id").and_then(Value::as_str).unwrap_or("");
-  let name = a.get("name").and_then(Value::as_str).unwrap_or("");
-  let Some(path) = store.blob_path(id, name) else { return Err(WireError::new("invalid", format!("\"{id}/{name}\" is not a blob"))) };
-  if let Err(e) = tokio::fs::metadata(&path).await {
-    return Err(WireError::io(&e, name));
-  }
-  store.open_blob(id, name).await.map_err(|e| WireError::new("io", format!("{e:#}")))
-}
-
-/// Whether the host's turns open with every local one. Ignore presentation-only live state.
-fn turns_within(local: &[Turn], host: &[Turn]) -> bool {
-  local.len() <= host.len() && local.iter().zip(host).all(|(a, b)| match (a, b) {
-    (Turn::User(a), Turn::User(b)) => a.text == b.text && a.attachments == b.attachments,
-    (Turn::Agent(a), Turn::Agent(b)) => a.blocks == b.blocks,
-    _ => false,
-  })
-}
-
-/// True only when every retained local turn is already present on the host, a subagent's as much as the session's own:
-/// a subagent still writing after the last copy leaves the session's turns as the host has them.
-fn is_prefix(local: &SessionRecord, host: &SessionRecord) -> bool {
-  let there = host.subagents.as_deref().unwrap_or_default();
-  turns_within(&local.turns, &host.turns)
-    && local.subagents.iter().flatten().all(|mine| {
-      mine.turns.is_empty() || there.iter().any(|theirs| theirs.core.id == mine.core.id && turns_within(&mine.turns, &theirs.turns))
-    })
-}
-
-/// Save the losing branch before retiring an identity. A copy failure leaves the original intact for a later retry.
-pub(crate) async fn preserve_branch(store: &TranscriptStore, local: &SessionRecord, host: &SessionRecord) -> Result<Option<String>> {
-  if is_prefix(local, host) { return Ok(None); }
-  let mut branch = local.clone();
-  branch.id = crate::util::random_uuid();
-  branch.acp_session_id = None;
-  branch.copy_of = None;
-  branch.history_pending = !branch.turns.is_empty();
-  branch.lineage_pending = false;
-  branch.history_context = branch.history_pending;
-  branch.forked_from = Some(crate::store::record::ForkedFrom {
-    session_id: local.id.clone(), turn_index: local.turns.len() as i64 - 1, agent: None, model: None, side_chat: false, branch_of: None,
-  });
-  branch.created_at = crate::util::now_iso();
-  branch.updated_at = branch.created_at.clone();
-  for name in store.blob_names(&local.id).await {
-    let bytes = store.read_blob(&local.id, &name).await?;
-    store.put_blob(&branch.id, &name, bytes).await?;
-  }
-  let id = branch.id.clone();
-  store.flush(Arc::new(branch)).await?;
-  Ok(Some(id))
-}
+pub(crate) use self::handover::{BatchSingleBlob, get_record, open_blob, open_single_batch_blob, preserve_branch};
+#[cfg(test)]
+use self::handover::is_prefix;
+use self::handover::{local_log_stamp, prepare_log_upload};
 
 /// Told about deletions on a host (`alias`): a session id as it is deleted here, so the host's list drops it at once;
 /// None once the host removed the copies, so the host's list is read again
@@ -413,13 +328,13 @@ async fn read_tombs(file: &Path) -> Tombs {
 }
 
 async fn edit_tombs(file: &Path, f: impl FnOnce(&mut Tombs) + Send) -> Result<()> {
+  if let Some(dir) = file.parent() {
+    tokio::fs::create_dir_all(dir).await?;
+  }
   with_file_lock(file, || async move {
     let mut tombs = read_tombs(file).await;
     f(&mut tombs);
     tombs.retain(|_, ids| !ids.is_empty());
-    if let Some(dir) = file.parent() {
-      tokio::fs::create_dir_all(dir).await?;
-    }
     write_atomic(file, &serde_json::to_vec_pretty(&tombs)?, None).await
   })
   .await
@@ -428,8 +343,10 @@ async fn edit_tombs(file: &Path, f: impl FnOnce(&mut Tombs) + Send) -> Result<()
 #[derive(Clone, PartialEq, Eq)]
 struct Synced {
   helper_pid: u32,
+  write_rev: u64,
+  updated_at: String,
   record_sha256: [u8; 32],
-  log_len: Option<u64>,
+  log_stamp: Option<LogStamp>,
   blobs: BTreeSet<String>,
   running: bool,
 }
@@ -438,6 +355,9 @@ struct Synced {
 struct State {
   /// Sessions whose copy each host needs again, by alias
   dirty: HashMap<String, HashSet<String>>,
+  /// Monotonic per-`(alias, id)` local mutation counter; unlike `dirty`, background `flush()` draining never clears it,
+  /// so `upload_for_handover` detects writes even while an alias-wide flush has already dequeued `id`
+  write_rev: HashMap<(String, String), u64>,
   /// Last state confirmed on each connected host `(alias, id)`, so `compare` / `flush` overlaps and local-only edits
   /// (`category`) do not re-upload an unchanged record
   synced: HashMap<(String, String), Synced>,
@@ -485,6 +405,7 @@ pub struct HostMirror {
   busy: parking_lot::RwLock<Option<BusyHook>>,
   retiring: parking_lot::Mutex<HashSet<String>>,
   sync_lock: tokio::sync::Mutex<()>,
+  session_locks: parking_lot::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>,
   reconcile_lock: tokio::sync::Mutex<()>,
   /// `Tombs`
   gone_file: PathBuf,
@@ -505,7 +426,11 @@ impl HostMirror {
   /// `new` gathering changes for `batch` (tests)
   pub fn with_batch(connections: Arc<Connections>, store: Arc<TranscriptStore>, root: &Path, log: LogFn, batch: Duration) -> Arc<HostMirror> {
     let gone_file = root.join("run").join("remote").join("gone.json");
-    Arc::new_cyclic(|me| HostMirror { connections, store, root: root.to_path_buf(), retire: Default::default(), busy: Default::default(), retiring: Default::default(), sync_lock: Default::default(), reconcile_lock: Default::default(), gone_file, log, batch, state: Default::default(), wake: Arc::new(tokio::sync::Notify::new()), on_gone: Default::default(), me: me.clone() })
+    Arc::new_cyclic(|me| HostMirror { connections, store, root: root.to_path_buf(), retire: Default::default(), busy: Default::default(), retiring: Default::default(), sync_lock: Default::default(), session_locks: Default::default(), reconcile_lock: Default::default(), gone_file, log, batch, state: Default::default(), wake: Arc::new(tokio::sync::Notify::new()), on_gone: Default::default(), me: me.clone() })
+  }
+
+  pub(super) fn session_lock(&self, alias: &str, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    self.session_locks.lock().entry((alias.to_owned(), id.to_owned())).or_default().clone()
   }
 
   /// Follow the store's changes and the hosts' connections
@@ -667,6 +592,8 @@ impl HostMirror {
     let busy = !gone && self.is_busy(id);
     let delay = {
       let mut st = self.state.lock();
+      let key = (alias.clone(), id.to_owned());
+      *st.write_rev.entry(key.clone()).or_default() += 1;
       if gone {
         if let Some(d) = st.dirty.get_mut(&alias) {
           d.remove(id);
@@ -675,7 +602,6 @@ impl HostMirror {
         st.dirty.entry(alias.clone()).or_default().insert(id.to_owned());
       }
       if gone || matches!(change, RecordChange::Restored { .. }) {
-        let key = (alias.clone(), id.to_owned());
         st.synced.remove(&key);
         st.stream_pushed.remove(&key);
       }
@@ -1008,8 +934,19 @@ impl HostMirror {
 
   /// The host now owns this identity. Keep any local divergent work before retiring it, never as a deletion there.
   async fn reconcile(&self, client: &RemoteClient, alias: &str, id: &str) -> Result<()> {
+    let session_guard = self.session_lock(alias, id);
+    let _session = session_guard.lock().await;
+    self.reconcile_locked(client, alias, id, None).await
+  }
+
+  /// `reconcile` when the caller already holds `self.session_lock(alias, id)` (e.g. `push_to` observing `takenOver`).
+  async fn reconcile_locked(&self, client: &RemoteClient, alias: &str, id: &str, host_home: Option<&Path>) -> Result<()> {
     let _serial = self.reconcile_lock.lock().await;
-    let reply = client.call("storeGet", json!({ "id": id })).await.map_err(|e| anyhow!("{e}"))?;
+    let mut args = json!({ "id": id });
+    if let Some(h) = host_home {
+      args["home"] = json!(h);
+    }
+    let reply = client.call("storeGet", args).await.map_err(|e| anyhow!("{e}"))?;
     let host: SessionRecord = serde_json::from_slice(&gunzip(&reply.data)?)?;
     if host.id != id || host.copy_of.as_ref().is_some_and(|c| c.machine == this_machine().0) {
       return Err(anyhow!("host ownership changed while reconciling"));
@@ -1054,49 +991,69 @@ impl HostMirror {
   /// One record's copy and the blobs the host lacks. The folder becomes the host's own path; the category stays here
   /// (categories are this machine's list)
   async fn push(&self, client: &RemoteClient, alias: &str, id: &str) -> Result<()> {
+    let session_guard = self.session_lock(alias, id);
+    let _session = session_guard.lock().await;
     self.push_to(client, alias, id, None).await
   }
 
   async fn push_to(&self, client: &RemoteClient, alias: &str, id: &str, host_home: Option<&Path>) -> Result<()> {
     if self.retiring.lock().contains(id) { return Ok(()); }
+    let key = (alias.to_owned(), id.to_owned());
+    let rev_at_start = self.state.lock().write_rev.get(&key).copied().unwrap_or(0);
     // The wire format stays a complete record whether the local body is a file, a packed archive or SQLite rows.
-    let Some(record) = self.store.load(id).await else { return Ok(()) };
-    let mut record: Value = serde_json::to_value(record)?;
-    let Some(folder) = record.get("cwd").and_then(Value::as_str).and_then(parse_remote_folder) else { return Ok(()) };
+    let Some(mut record) = self.store.load(id).await else { return Ok(()) };
+    let Some(folder) = parse_remote_folder(&record.cwd) else { return Ok(()) };
     if folder.alias != alias {
       return Ok(());
     }
-    let obj = record.as_object_mut().ok_or_else(|| anyhow!("not a record"))?;
-    obj.insert("cwd".into(), Value::String(folder.path));
-    obj.remove("category");
+    let updated_at = record.updated_at.clone();
+    record.cwd = folder.path;
+    record.category = None;
     let (machine, name) = this_machine();
-    let mut owner = json!({ "machine": machine, "name": name });
     let running = self.is_busy(id);
     if running {
-      owner["running"] = json!(true);
       self.watch(alias, id);
     }
-    obj.insert("copyOf".into(), owner);
-    let raw = serde_json::to_vec(&record)?;
+    record.copy_of = Some(CopyOf { machine: machine.clone(), name: name.clone(), running });
+    let sid = (record.agent == "acpira")
+      .then(|| record.acp_session_id.as_deref())
+      .flatten()
+      .filter(|s| is_session_id(s))
+      .map(str::to_owned);
+    let raw = tokio::task::spawn_blocking(move || serde_json::to_vec(&record)).await??;
     let raw_len = raw.len();
     let record_sha256: [u8; 32] = {
       use sha2::Digest;
       sha2::Sha256::digest(&raw).into()
     };
-    let sid = (record.get("agent").and_then(Value::as_str) == Some("acpira"))
-      .then(|| record.get("acpSessionId").and_then(Value::as_str))
-      .flatten()
-      .filter(|s| is_session_id(s))
-      .map(str::to_owned);
     let local_blobs: BTreeSet<String> = self.store.blob_names(id).await.into_iter().collect();
-    let current_log_len = match &sid {
-      Some(sid) => tokio::fs::metadata(self.root.join("agent/sessions").join(format!("{sid}.jsonl"))).await.ok().map(|m| m.len()),
+    let current_log_stamp = match &sid {
+      Some(sid) => local_log_stamp(self.root.join("agent/sessions").join(format!("{sid}.jsonl"))).await,
       None => None,
     };
     let helper_pid = client.hello().pid;
-    let key = (alias.to_owned(), id.to_owned());
-    let candidate = Synced { helper_pid, record_sha256, log_len: current_log_len, blobs: local_blobs.clone(), running };
-    if self.state.lock().synced.get(&key) == Some(&candidate) {
+    let candidate = Synced {
+      helper_pid,
+      write_rev: rev_at_start,
+      updated_at: updated_at.clone(),
+      record_sha256,
+      log_stamp: current_log_stamp,
+      blobs: local_blobs.clone(),
+      running,
+    };
+    if self.state.lock().synced.get(&key).is_some_and(|prev| {
+      prev.helper_pid == candidate.helper_pid
+        && prev.record_sha256 == candidate.record_sha256
+        && prev.log_stamp == candidate.log_stamp
+        && prev.blobs == candidate.blobs
+        && prev.running == candidate.running
+    }) {
+      let mut st = self.state.lock();
+      let same_rev = st.write_rev.get(&key).copied().unwrap_or(0) == rev_at_start;
+      if same_rev && let Some(prev) = st.synced.get_mut(&key) {
+        prev.write_rev = rev_at_start;
+        prev.updated_at = updated_at;
+      }
       return Ok(());
     }
     let with_home = |mut a: Value| {
@@ -1110,7 +1067,7 @@ impl HostMirror {
     let reply = call_with_body(client, "storePut", with_home(json!({})), &gz).await?;
     let there: HashSet<String> = serde_json::from_value(reply.get("blobs").cloned().unwrap_or(Value::Null)).unwrap_or_default();
     if reply.get("takenOver").and_then(Value::as_bool) == Some(true) {
-      return self.reconcile(client, alias, id).await;
+      return self.reconcile_locked(client, alias, id, host_home).await;
     }
     if reply.get("written").and_then(Value::as_bool) == Some(false) {
       let why = reply.get("kept").and_then(Value::as_str).unwrap_or("newer there, or deleted there");
@@ -1122,7 +1079,7 @@ impl HostMirror {
       }
       return Ok(());
     }
-    let mut uploaded_log_len = None;
+    let mut uploaded_log_stamp = None;
     if let Some(ref sid) = sid {
       let log_path = self.root.join("agent/sessions").join(format!("{sid}.jsonl"));
       let host_base: Option<LogStamp> = reply.get("agentLog").and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -1134,7 +1091,9 @@ impl HostMirror {
             args["digest"] = json!(base.digest);
           }
           match send_body(client, "storeAgentLog", args, &prep.gz).await {
-            Ok(r) if r.get("takenOver").and_then(Value::as_bool) == Some(true) => return self.reconcile(client, alias, id).await,
+            Ok(r) if r.get("takenOver").and_then(Value::as_bool) == Some(true) => {
+              return self.reconcile_locked(client, alias, id, host_home).await;
+            }
             Ok(r) if r.get("resync").and_then(Value::as_bool) == Some(true) && prep.base.is_some() => {
               let Some(full) = prepare_log_upload(log_path.clone(), None).await? else { break };
               prep = full;
@@ -1145,13 +1104,13 @@ impl HostMirror {
               return Err(anyhow!("native log {sid}: the host is busy with the session"));
             }
             Ok(_) => {
-              uploaded_log_len = Some(prep.local_len);
+              uploaded_log_stamp = Some(prep.local_stamp);
               break;
             }
             // Older helpers have no native-log operation; the transcript handoff still works there.
             Err(e) if e.code() == "unknownOp" => {
               (self.log)(&format!("host store: {alias}: native log {sid} not copied: {e}"));
-              uploaded_log_len = Some(prep.local_len);
+              uploaded_log_stamp = Some(prep.local_stamp);
               break;
             }
             Err(e) => return Err(anyhow!("native log {sid}: {e}")),
@@ -1164,7 +1123,18 @@ impl HostMirror {
       call_with_body(client, "storeBlob", with_home(json!({ "id": id, "name": name })), &bytes).await?;
     }
     let mut st = self.state.lock();
-    st.synced.insert(key.clone(), Synced { helper_pid, record_sha256, log_len: uploaded_log_len, blobs: local_blobs, running });
+    st.synced.insert(
+      key.clone(),
+      Synced {
+        helper_pid,
+        write_rev: rev_at_start,
+        updated_at,
+        record_sha256,
+        log_stamp: uploaded_log_stamp,
+        blobs: local_blobs,
+        running,
+      },
+    );
     if running {
       st.stream_pushed.insert(key, (tokio::time::Instant::now(), raw_len));
     } else {
