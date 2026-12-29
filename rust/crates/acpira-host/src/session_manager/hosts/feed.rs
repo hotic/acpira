@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use acpira_shared::protocol::{HostMsg, RawJson, WebviewMsg};
+use acpira_shared::protocol::{HostMsg, WebviewMsg};
 use acpira_shared::sidecar::{PeerRequest, PeerUpdate, SidecarMsg};
 use acpira_shared::transcript::{QueuedPrompt, SessionSummary};
 use anyhow::{Result, anyhow, bail};
@@ -184,6 +184,7 @@ impl SessionManager {
       let ids: HashSet<_> = observed.iter().filter(|(sid, _)| sid == id).map(|(_, n)| n.clone()).collect();
       if w.nodes != ids {
         changes.push((id.clone(), PeerRequest::Nodes { ids: ids.iter().cloned().collect() }));
+        w.view.children.retain(|node, _| ids.contains(node));
         w.nodes = ids;
       }
     }
@@ -196,14 +197,16 @@ impl SessionManager {
     let mut feeds = self.hosts.feeds.lock();
     let Some(w) = feeds.watching.get_mut(id).filter(|w| w.wire == wire && w.token == token && w.machine == owner.machine) else { return };
     if body["type"] == "subagent" {
-      let (Some(node), Some(rev), Some(turns)) = (body["subagentId"].as_str(), body["rev"].as_i64(), body.get("turns")) else { return };
+      let Some(node) = body["subagentId"].as_str() else { return };
       if !w.nodes.contains(node) { return; }
-      let Ok(turns) = serde_json::value::to_raw_value(turns) else { return };
-      let msg = HostMsg::Subagent { session_id: id.into(), subagent_id: node.into(), rev, running: body["running"] == true, turns: RawJson(Arc::from(turns)).into(), parts: None };
+      let refs = self.missing_host_blobs(id, body.get("turns"));
+      let Some(msg) = w.view.receive_child(id, &body, &refs, self.next_mirror_rev()) else { return };
       drop(feeds);
       self.emit_feed(id, msg);
       return;
     }
+    let refs = self.missing_host_blobs(id, body.get("session").or_else(|| body.get("patch")));
+    w.view.absent.extend(refs);
     let Some(msg) = w.rebuild(&copy, &body, self.next_mirror_rev()) else {
       // A bad patch base starts a fresh subscription. Never acknowledge it as applied.
       if body.get("patch").is_some() {
@@ -217,6 +220,22 @@ impl SessionManager {
     drop(feeds);
     if let Some(tx) = self.state.lock().first_push.get(id) { tx.send_replace(true); }
     self.emit_feed(id, msg);
+  }
+
+  /// The helper writes the record before its blobs. Check on the existing mirror poll even when the
+  /// record stamp hasn't changed: a settled child won't send another view when its upload completes.
+  pub(in crate::session_manager) fn refresh_feed_blobs(&self, id: &str) {
+    let landed = |name: &str| self.deps.store.blob_path(id, name).is_some_and(|p| p.is_file());
+    let mut feeds = self.hosts.feeds.lock();
+    let Some(w) = feeds.watching.get_mut(id) else { return };
+    let mut messages = w.view.refresh_children(id, self, landed);
+    let before = w.view.absent.len();
+    w.view.absent.retain(|name| !landed(name));
+    if w.view.absent.len() != before && let Some(msg) = w.view.republish(id, self.next_mirror_rev()) {
+      messages.push(msg);
+    }
+    drop(feeds);
+    for msg in messages { self.emit_feed(id, msg); }
   }
 
   fn emit_feed(&self, id: &str, msg: HostMsg) {
@@ -252,13 +271,41 @@ impl SessionManager {
     Some(result.map_err(|_| anyhow!(t("history.unavailable"))).and_then(|r| r.map(|_| ()).map_err(|e| anyhow!(e))))
   }
 
+  /// Report `(turn_count, is_running, is_connected)` for an active unwindowed `sessionFeed` subscription (`watching`),
+  /// without replacing persisted transcript records (which retain omitted `DiffSource` blob references).
+  pub(in crate::session_manager) fn feed_state(&self, id: &str) -> Option<(usize, bool, bool)> {
+    let feeds = self.hosts.feeds.lock();
+    let parts = feeds.watching.get(id)?.view.parts.as_ref()?.clone();
+    drop(feeds);
+    let head: Value = serde_json::from_str(parts.0.head.get()).ok()?;
+    if head.get("earlier").is_some() {
+      return None;
+    }
+    let connected = head["runDevice"]["state"].as_str() != Some("disconnected");
+    let running = head.get("running").and_then(Value::as_bool) == Some(true);
+    Some((parts.0.turns.len(), running, connected))
+  }
+
   /// Called under session_op but before acquiring the store lease: the source must be able to upload its final save.
   pub(in crate::session_manager) async fn release_feed(&self, record: &SessionRecord, force: bool) -> Result<Option<Vec<QueuedPrompt>>> {
-    let Some(owner) = &record.copy_of else { return Ok(None) };
-    let id = &record.id;
+    self
+      .release_feed_header(&record.id, record.copy_of.as_ref(), &record.cwd, &record.agent, force)
+      .await
+  }
+
+  /// Header-only variant of `release_feed` so takeover/promotion never deserializes megabytes of turns before releasing.
+  pub(in crate::session_manager) async fn release_feed_header(
+    &self,
+    id: &str,
+    copy_of: Option<&crate::store::record::CopyOf>,
+    cwd: &str,
+    agent: &str,
+    force: bool,
+  ) -> Result<Option<Vec<QueuedPrompt>>> {
+    let Some(owner) = copy_of else { return Ok(None) };
     let (wire, seq, rx) = {
       let mut feeds = self.hosts.feeds.lock();
-      let Some(wire) = feeds.owner(&owner.machine, id, &record.cwd, &record.agent) else {
+      let Some(wire) = feeds.owner(&owner.machine, id, cwd, agent) else {
         if feeds.watching.contains_key(id) { bail!(t("host.sessionBusyElsewhere")); }
         return Ok(None);
       };

@@ -40,10 +40,13 @@ extension EnvironmentValues {
 /// are drawn by the selection surface over it, which lays the same text out natively
 func markedPrompt(_ text: String, names: PromptMarkNames) -> AttributedString {
   var a = CJKWidth.attributed(text, size: TypeScale.text1.size)
+  // Center the body ink in the bubble; keep marked glyphs on their pill's baseline.
+  a.baselineOffset = -Metrics.s0_5
   let found = SlashCommands.renderedMarks(String(a.characters), commands: names.commands, summons: names.summons)
   for (mark, span) in zip(found.marks, found.spans) {
     let start = a.characters.index(a.startIndex, offsetBy: span.lowerBound)
     let end = a.characters.index(start, offsetBy: span.count)
+    a[start..<end].baselineOffset = nil
     a[start..<end].foregroundColor = mark.summon ? Palette.summon : Palette.command
   }
   return a

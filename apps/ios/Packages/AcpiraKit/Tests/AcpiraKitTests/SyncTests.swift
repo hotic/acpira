@@ -2,6 +2,7 @@ import AcpiraModels
 @testable import AcpiraSync
 @testable import AcpiraUI
 import Foundation
+import Synchronization
 import Testing
 
 /// A view of session `id` at `rev` whose turns are user prompts with these ids
@@ -650,11 +651,18 @@ final class FakeTransport: EngineTransport, @unchecked Sendable {
   private var lines: [String] = []
   private let incoming: AsyncThrowingStream<String, Error>
   let feed: AsyncThrowingStream<String, Error>.Continuation
+  private let onSend: @Sendable (String) async throws -> Void
 
-  init() { (incoming, feed) = AsyncThrowingStream.makeStream(of: String.self) }
+  init(onSend: @escaping @Sendable (String) async throws -> Void = { _ in }) {
+    self.onSend = onSend
+    (incoming, feed) = AsyncThrowingStream.makeStream(of: String.self)
+  }
 
   func frames() -> AsyncThrowingStream<String, Error> { incoming }
-  func send(_ text: String) async throws { lock.withLock { lines.append(text) } }
+  func send(_ text: String) async throws {
+    lock.withLock { lines.append(text) }
+    try await onSend(text)
+  }
   func close() { feed.finish() }
 
   var types: [String] {
@@ -670,9 +678,9 @@ final class FakeTransport: EngineTransport, @unchecked Sendable {
 struct EngineClientTests {
   static let helloOk = #"{"type":"helloOk","requestId":"hello-1","protocolVersion":1,"sidecar":{"version":"1.11.0","pid":1},"sessionsDir":"/h/sessions"}"#
 
-  func client(_ transport: FakeTransport) -> EngineClient {
+  func client(_ transport: FakeTransport, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) -> EngineClient {
     EngineClient(transport: transport, hello: Hello(requestId: "hello-1", client: ClientInfo(name: "acpira-ios", version: "0", capabilities: EngineClient.capabilities),
-                                                     env: ShellEnv(hostLanguage: "en")))
+                                                     env: ShellEnv(hostLanguage: "en")), now: now)
   }
 
   /// Waits for the envelopes the client has sent to reach `count`
@@ -815,6 +823,43 @@ struct EngineClientTests {
       return
     }
     #expect(wire.sent.contains { $0.contains(id) })
+  }
+
+  enum UploadEnd: CaseIterable { case interrupted, justWritten, settled, echoedBeforeWriteReturned }
+
+  @Test(arguments: UploadEnd.allCases)
+  func slowUploadKeepsItsPlaceUntilTheWriteFinishes(_ end: UploadEnd) async throws {
+    let clock = Mutex(ContinuousClock.now)
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let wire = FakeTransport { line in
+      if line.contains("clip.mp4") { for await _ in gate { break } }
+    }
+    let c = client(wire, now: { clock.withLock { $0 } })
+    let file = Draft.file(uri: "file:///clip.mp4", name: "clip.mp4", data: "AQID")
+    await c.start()
+    wire.feed.yield(Self.helloOk)
+    c.post(.send(sessionId: "s", text: "clip", attachments: [file], clientId: "video"))
+    c.post(.send(sessionId: "s", text: "next", clientId: "next"))
+    c.post(.markAllRead) // When this starts both sends have returned.
+    #expect(try await sent(wire, 3) == ["hello", "attachView", "webviewMessage:send"])
+    clock.withLock { $0 += .seconds(65) }
+    if end == .echoedBeforeWriteReturned { c.delivered(["video"]) }
+    if end != .interrupted {
+      release.finish()
+      #expect(try await sent(wire, 5).last == "webviewMessage:markAllRead")
+      clock.withLock { $0 += .seconds(end == .settled ? 60 : 1) }
+    }
+    wire.close()
+    for await _ in c.events {}
+    release.finish()
+    let replay = c.unsent()
+    let ids = end == .settled ? [] : end == .echoedBeforeWriteReturned ? ["next"] : ["video", "next"]
+    #expect(replay.compactMap(\.clientId) == ids)
+    if ids.first == "video" {
+      guard case let .send(_, _, attachments, _, _)? = replay.first else { Issue.record("Missing video"); return }
+      #expect(attachments == [file])
+    }
+    if end == .interrupted { #expect(wire.sent.count == 3) }
   }
 
   /// A wire that never got its helloOk wrote nothing: everything worth replaying is still to send

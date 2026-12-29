@@ -65,7 +65,7 @@ export const WIDGET_PROMPT_MAX = 20_000;
 // `snapshot`: a screenshot of the reply asks the page to draw itself (the sandbox keeps the frame unreadable from outside);
 // it answers with a PNG data URL, or null when it could not draw
 export type WidgetFrameMsg = { [WIDGET_MESSAGE]: 'height'; height: number } | { [WIDGET_MESSAGE]: 'prompt'; text: string }
-  | { [WIDGET_MESSAGE]: 'snapshot'; id: string; png: string | null };
+  | { [WIDGET_MESSAGE]: 'wheelUp' } | { [WIDGET_MESSAGE]: 'snapshot'; id: string; png: string | null };
 export type WidgetPageMsg = ({ [WIDGET_MESSAGE]: 'theme' } & WidgetTheme) | { [WIDGET_MESSAGE]: 'snapshot'; id: string; dpr: number };
 
 // Runs first in the frame. It reports the content height (the page sizes the frame to it), applies theme updates, and
@@ -83,6 +83,15 @@ const BOOTSTRAP = `(function () {
       parent.postMessage({ [KEY]: 'prompt', text: text }, '*');
     },
   });
+  // Native scroll chaining crosses this frame; the wheel event itself does not. Leave scrolling to the browser.
+  addEventListener('wheel', function (e) {
+    if (!e.isTrusted || e.ctrlKey || e.deltaY >= 0 || -e.deltaY < Math.abs(e.deltaX)) return;
+    for (var node of e.composedPath()) {
+      if (node instanceof Element && node.scrollTop > 0 &&
+          (node === document.scrollingElement || /^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY))) return;
+    }
+    parent.postMessage({ [KEY]: 'wheelUp' }, '*');
+  }, { capture: true, passive: true });
   var WIN = /^(load|resize|scroll|hashchange|popstate|message|pageshow|pagehide|beforeunload|unload)$/;
   function rebind(el) {
     if (!el.attributes) return;

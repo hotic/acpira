@@ -21,6 +21,12 @@ use crate::pack;
 use crate::file_lock::write_atomic;
 use crate::record::{RecordParts, RecordSource, SessionRecord};
 
+struct RowWriteOpts {
+  on_disk: Option<FileStamp>,
+  full: bool,
+  fork_seed: Option<(String, Vec<usize>)>,
+}
+
 impl TranscriptStore {
   /// A complete record file in place of whatever the session had, the catalogue following: the rows a database body
   /// had go once the file is there
@@ -77,7 +83,7 @@ impl TranscriptStore {
       let chain = self.chain(&id);
       let _g = chain.lock().await;
       let Some(p) = self.state.lock().pending.remove(&id) else { return };
-      if let Err(e) = self.write_locked(p.source, false).await {
+      if let Err(e) = self.write_locked(p.source, false, None).await {
         self.report(&id, &e);
       }
       return;
@@ -92,6 +98,11 @@ impl TranscriptStore {
   }
 
   pub async fn flush(&self, source: Arc<dyn RecordSource>) -> Result<()> {
+    self.flush_fork(source, None).await
+  }
+
+  /// Flush a newly forked session, optionally seeding its SQLite rows directly from `fork_seed = Some((source_id, subagent_indices))`
+  pub async fn flush_fork(&self, source: Arc<dyn RecordSource>, fork_seed: Option<(String, Vec<usize>)>) -> Result<()> {
     let id = source.record_id();
     if !is_session_id(&id) {
       return Ok(());
@@ -99,7 +110,7 @@ impl TranscriptStore {
     self.state.lock().pending.remove(&id);
     // An explicit flush hands the row store every piece again: whatever an incremental save may have passed over
     // (`RecordSource::record_parts`) is settled here
-    self.write(source, true).await
+    self.write_with_seed(source, true, fork_seed).await
   }
 
   /// Whether this store has had the record on disk
@@ -148,14 +159,23 @@ impl TranscriptStore {
   /// Creates the file or replaces it while it is still there; a record this store once had on disk that is gone now was
   /// deleted by another window, and writing it back would undo that
   async fn write(&self, source: Arc<dyn RecordSource>, full: bool) -> Result<()> {
+    self.write_with_seed(source, full, None).await
+  }
+
+  async fn write_with_seed(&self, source: Arc<dyn RecordSource>, full: bool, fork_seed: Option<(String, Vec<usize>)>) -> Result<()> {
     let chain = self.chain(&source.record_id());
     let _g = chain.lock().await;
-    self.write_locked(source, full).await
+    self.write_locked(source, full, fork_seed).await
   }
 
   /// `write` with the record's chain already held. `full` asks the source for every piece of the record; without it a
   /// database save may skip what the store is known to hold
-  async fn write_locked(&self, source: Arc<dyn RecordSource>, full: bool) -> Result<()> {
+  async fn write_locked(
+    &self,
+    source: Arc<dyn RecordSource>,
+    full: bool,
+    fork_seed: Option<(String, Vec<usize>)>,
+  ) -> Result<()> {
     let id = source.record_id();
     if !is_session_id(&id) {
       return Ok(());
@@ -175,7 +195,7 @@ impl TranscriptStore {
       return Ok(());
     }
     let wrote = match self.database().filter(|_| !Self::files_mode()) {
-      Some(db) => self.write_rows(db, &id, &path, on_disk, &source, full).await?,
+      Some(db) => self.write_rows(db, &id, &path, &source, RowWriteOpts { on_disk, full, fork_seed }).await?,
       None => self.write_file(&id, &path, on_disk, &source).await?,
     };
     self.state.lock().known.insert(id.clone());
@@ -244,12 +264,20 @@ impl TranscriptStore {
   /// A database save: the pieces that changed go to their rows in one transaction, then the compatibility stub follows
   /// when it is due. The body is committed first, so a failure afterwards leaves a complete file or a stale stub, both
   /// of which the next save repairs. Returns whether any disk write occurred.
-  async fn write_rows(&self, db: Arc<SessionDb>, id: &str, path: &Path, on_disk: Option<FileStamp>, source: &Arc<dyn RecordSource>, full: bool) -> Result<bool> {
+  async fn write_rows(
+    &self,
+    db: Arc<SessionDb>,
+    id: &str,
+    path: &Path,
+    source: &Arc<dyn RecordSource>,
+    opts: RowWriteOpts,
+  ) -> Result<bool> {
+    let RowWriteOpts { on_disk, mut full, fork_seed } = opts;
     let known = self.texts.lock().entry(id.to_owned()).or_default().clone();
     // Out of its slot while the save runs: a failure leaves the slot empty, and the next save reads the stored hashes again
     let mut cache = self.saves.lock().insert(id.to_owned(), None).flatten().unwrap_or_default();
-    let mut full = full;
     let mut stored_texts = false;
+    let mut seed = fork_seed;
     let (parts, stats) = loop {
       let skip = if full { HashMap::new() } else { cache.known() };
       let (source_bg, known_bg, dir_bg) = (source.clone(), known.clone(), self.dir.join(id));
@@ -259,9 +287,12 @@ impl TranscriptStore {
       .await?;
       stored_texts |= !texts.is_empty();
       self.store_texts(id, &known, texts).await?;
-      let (saving, key) = (db.clone(), id.to_owned());
+      let (saving, key, seed_once) = (db.clone(), id.to_owned(), seed.take());
       let (saved, parts, back) = tokio::task::spawn_blocking(move || {
-        let saved = saving.save_parts(&key, &parts, &mut cache);
+        let saved = match seed_once {
+          Some((ref src_id, ref sub_indices)) => saving.save_fork_parts(&key, src_id, sub_indices, &parts, &mut cache),
+          None => saving.save_parts(&key, &parts, &mut cache),
+        };
         (saved, parts, cache)
       })
       .await?;

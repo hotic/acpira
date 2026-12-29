@@ -870,3 +870,40 @@ async fn side_chat_respects_explicit_turn_index_and_unifies_sub_branch_open_and_
 
   m.dispose().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forking_earlier_turn_of_cold_sqlite_session_succeeds_while_another_engine_runs_later_turn() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  // Engine 1 creates a multi-turn session with 0 subagents and starts a slow streaming 3rd turn
+  let m1 = Mgr::new(dir.path(), Opts::fake(&fake));
+  m1.init().await;
+  m1.new_session(None).await;
+  let parent = m1.active_id().unwrap();
+  m1.handle(json!({ "type": "send", "text": "first settled exchange" })).await;
+  m1.handle(json!({ "type": "send", "text": "second settled exchange" })).await;
+  assert_eq!(turns_len(m1.active()), 4);
+  m1.store.flush(m1.m.live_session(&parent).unwrap()).await.unwrap();
+
+  let slow_turn = m1.spawn_handle(json!({ "type": "send", "sessionId": parent, "text": "slow" }));
+  until(|| m1.active().is_some_and(|v| v["running"] == true && turns_len(Some(v)) >= 5), 5000).await;
+  m1.store.flush(m1.m.live_session(&parent).unwrap()).await.unwrap();
+
+  // Engine 2 does NOT hold `parent` live (reads from SQLite while seeing `parent` busy elsewhere), and forks turn 1
+  let m2 = Mgr::new(dir.path(), Opts::fake(&fake));
+  m2.init().await;
+  assert!(m2.m.live_session(&parent).is_none());
+  m2.handle(json!({ "type": "forkSession", "sessionId": parent, "turnIndex": 1, "branch": true })).await;
+  let forked_id = m2.active_id().expect("fork at turn 1 must succeed");
+  assert_ne!(forked_id, parent);
+
+  // Verify persistence through a freshly opened independent TranscriptStore (not pending_source)
+  let verify_store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);
+  let persisted = verify_store.load(&forked_id).await.expect("fork persisted to SQLite");
+  assert_eq!(persisted.turns.len(), 2);
+
+  m1.handle(json!({ "type": "stop", "sessionId": parent })).await;
+  let _ = slow_turn.await;
+  m2.dispose().await;
+  m1.dispose().await;
+}

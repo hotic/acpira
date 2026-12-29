@@ -149,7 +149,10 @@ export struct QuestionCard {
                 .lineHeight(Cmp.text2Line)
                 .fontColor($r('app.color.pop_fg2'))
             }
-            this.options(this.current())
+            // A by-value builder keeps its first question and answer handlers. Rebuild them on each page change.
+            ForEach([this.current()], (q: Question) => {
+              this.options(q)
+            }, (q: Question) => JSON.stringify([this.block.id, q.id]))
           }
           .alignItems(HorizontalAlign.Start)
           .padding({ left: Metrics.pad, right: Metrics.pad, top: Cmp.questionTopPad, bottom: Cmp.questionSectionGap })
@@ -197,7 +200,7 @@ export struct QuestionCard {
       }
       ForEach(q.options, (o: QuestionOption, i: number) => {
         Row({ space: Metrics.s2 }) {
-          this.optionKey(KEYS.charAt(i), this.pickOf(q).options.includes(o.id))
+          this.optionKey(KEYS.charAt(i), () => this.pickOf(q).options.includes(o.id))
           Column({ space: Cmp.questionDescriptionGap }) {
             Text(o.label)
               .fontSize(Type.text2)
@@ -218,7 +221,7 @@ export struct QuestionCard {
       }, (o: QuestionOption) => o.id)
       if (q.kind !== 'text' && q.other === true) {
         Row({ space: Metrics.s2 }) {
-          this.optionKey(KEYS.charAt(q.options.length), this.pickOf(q).other)
+          this.optionKey(KEYS.charAt(q.options.length), () => this.pickOf(q).other)
           TextInput({ text: this.pickOf(q).text, placeholder: t('question.other') })
             .answerField()
             .onChange((value: string) => {
@@ -247,9 +250,9 @@ export struct QuestionCard {
 
   /** The option's key ring, a check once picked */
   @Builder
-  optionKey(letter: string, selected: boolean) {
+  optionKey(letter: string, selected: () => boolean) {
     Stack() {
-      if (selected) {
+      if (selected()) {
         Lucide({ name: 'check', tint: $r('app.color.fg1'), extent: Cmp.webChevron })
       } else {
         Text(letter)

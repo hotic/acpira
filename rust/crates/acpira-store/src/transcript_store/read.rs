@@ -400,6 +400,55 @@ impl TranscriptStore {
     }
   }
 
+  /// Load only the prefix up to `max_turn` (inclusive) when backed by SQLite without a newer foreign file, returning
+  /// `(record, Option<retained_subagent_row_indices>, truncated_tail)`; falls back to `load_detailed` for file-backed
+  /// or merged records (`Option<Vec<usize>>` is `Some(vec![])` for database-backed records with zero subagents so root
+  /// turn SQL seeding remains active).
+  pub async fn load_prefix_detailed(
+    &self,
+    id: &str,
+    max_turn: Option<usize>,
+  ) -> Result<(SessionRecord, Option<Vec<usize>>, bool), RecordLoadError> {
+    let Some(cut) = max_turn else {
+      let record = self.load_detailed(id).await?;
+      let in_db = self.listed_body(id).await;
+      let indices = in_db.then(|| record.subagents.as_ref().map_or_else(Vec::new, |subs| (0..subs.len()).collect()));
+      return Ok((record, indices, false));
+    };
+    if !is_session_id(id) {
+      return Err(RecordLoadError::InvalidId);
+    }
+    if self.pending_source(id).is_none() {
+      let path = confined(&self.dir, &format!("{id}.json")).await;
+      let stamp = match &path {
+        Some(path) => file_stamp(path).await,
+        None => None,
+      };
+      if !(path.is_some() && stamp.is_none() && !self.listed_body(id).await)
+        && self.foreign_file(id, path.as_deref(), stamp).await.is_none()
+      {
+        let key = id.to_owned();
+        if let Ok(Some(Some((mut record, indices, has_more)))) = self.db_call(move |db| db.load_record_up_to(&key, cut)).await {
+          self.state.lock().known.insert(id.to_owned());
+          record.fold_turn_usage();
+          return Ok((record, Some(indices), has_more));
+        }
+      }
+    }
+    let record = self.load_detailed(id).await?;
+    let in_db = self.listed_body(id).await;
+    let indices = in_db.then(|| {
+      record.subagents.as_ref().map_or_else(Vec::new, |subs| {
+        subs
+          .iter()
+          .enumerate()
+          .filter_map(|(i, n)| (n.core.turn_index as usize <= cut).then_some(i))
+          .collect()
+      })
+    });
+    Ok((record, indices, false))
+  }
+
   /// Load a record with a reason that callers can present or log. The filename is still confined to the session root.
   pub async fn load_detailed(&self, id: &str) -> Result<SessionRecord, RecordLoadError> {
     if !is_session_id(id) {

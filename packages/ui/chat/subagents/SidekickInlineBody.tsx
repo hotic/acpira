@@ -15,6 +15,7 @@ import { AutoFoldContext } from '../autoFold';
 import { GoalRow } from '../Goal';
 import { Permission } from '../Permission';
 import { Plan } from '../Plan';
+import { blockSettled } from '../processGroups';
 import { QuestionRecord } from '../Questions';
 import { Thought } from '../Thought';
 import { ToolCall } from '../ToolCall';
@@ -165,17 +166,19 @@ export function SidekickConnector({ running, open, handback }: { running: boolea
     if (!line || !host) return;
     const target: SidekickConnectorTarget = { host, line };
     const place = () => flushConnectors([target]);
-    place();
     const ro = connectorRO();
     const head = host.querySelector<SVGSVGElement>('.sidekick-head .sidekick-flip-back > svg:not(.sidekick-cli)');
+    // A running rail ends at bottom: 0. Only its head can move the insets as the window grows.
+    const box = (running && head?.closest('.sidekick-head')) || host;
     if (ro) {
-      connectorTargets.set(host, target);
-      ro.observe(host);
+      // The initial observation runs before paint, without forcing layout in the opening commit.
+      connectorTargets.set(box, target);
+      ro.observe(box);
       if (head) {
         connectorTargets.set(head, target);
         ro.observe(head);
       }
-    }
+    } else place();
     // Track transform-only handback pop/slide frames from start to final settle.
     let frame = 0;
     const follow = () => {
@@ -189,8 +192,8 @@ export function SidekickConnector({ running, open, handback }: { running: boolea
     }
     return () => {
       if (ro) {
-        ro.unobserve(host);
-        if (connectorTargets.get(host) === target) connectorTargets.delete(host);
+        ro.unobserve(box);
+        if (connectorTargets.get(box) === target) connectorTargets.delete(box);
         if (head) {
           ro.unobserve(head);
           if (connectorTargets.get(head) === target) connectorTargets.delete(head);
@@ -342,25 +345,30 @@ const InlineItemRow = memo(function InlineItemRow({
   onPermission?: (blockId: string, optionId: string) => void;
   blobUrl?: (blob: string) => string;
 }) {
+  // Match the lead's process rows: a live round only needs closed bodies for steps still streaming.
+  const item = block ?? step;
+  const lazy = useContext(LazyPanelContext) || (item !== undefined && blockSettled(item));
   return (
     <div
       className="sidekick-item"
       data-arrive={arriving || undefined}
       style={{ '--order': order } as CSSProperties}
     >
-      <div className="sidekick-item-content">
-        {kind === 'user' && user && <InlineUserItem turn={user} blobUrl={blobUrl} />}
-        {kind === 'block' && block && (
-          <InlineAgentBlock block={block} onPermission={onPermission} blobUrl={blobUrl} />
-        )}
-        {kind === 'step' && step && <ToolCall block={step} grouped />}
-        {kind === 'result' && resultBlock && (
-          <div className="sidekick-inline-reply"><Prose block={resultBlock} /></div>
-        )}
-        {kind === 'loading' && loadingLabel && (
-          <Row dense className="text-3 text-fg-3"><Shimmer active>{loadingLabel}</Shimmer></Row>
-        )}
-      </div>
+      <LazyPanelContext.Provider value={lazy}>
+        <div className="sidekick-item-content">
+          {kind === 'user' && user && <InlineUserItem turn={user} blobUrl={blobUrl} />}
+          {kind === 'block' && block && (
+            <InlineAgentBlock block={block} onPermission={onPermission} blobUrl={blobUrl} />
+          )}
+          {kind === 'step' && step && <ToolCall block={step} grouped />}
+          {kind === 'result' && resultBlock && (
+            <div className="sidekick-inline-reply"><Prose block={resultBlock} /></div>
+          )}
+          {kind === 'loading' && loadingLabel && (
+            <Row dense className="text-3 text-fg-3"><Shimmer active>{loadingLabel}</Shimmer></Row>
+          )}
+        </div>
+      </LazyPanelContext.Provider>
     </div>
   );
 });

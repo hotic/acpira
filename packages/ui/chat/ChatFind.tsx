@@ -6,6 +6,11 @@ import { IconButton } from '../ui/Button';
 import { imeKey } from '../ui/ime';
 import { StableText } from '../ui/StableText';
 import { focusMainComposer } from './useComposerDraft';
+import type { SearchLocation, SessionMatch } from '@acpira/shared/protocol';
+import type { Turn, ViewEarlier } from '@acpira/shared/transcript';
+import type { ShellHandlers } from './shellHandlers';
+import { collectTextMatches, matchAt, matchGroups, type MatchPosition } from './chatMatches';
+import { scrollRangeIntoView, type SessionLinkTarget } from './linkJump';
 
 const FIND_ALL = 'acpira-find';
 const FIND_ACTIVE = 'acpira-find-active';
@@ -14,72 +19,53 @@ function paintMatches(ranges: Range[], active?: Range) {
   const registry = (globalThis.CSS as { highlights?: Map<string, unknown> } | undefined)?.highlights;
   const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
   if (!registry || !Highlight) return;
-  if (ranges.length) registry.set(FIND_ALL, new Highlight(...ranges));
-  else registry.delete(FIND_ALL);
+  if (ranges.length) {
+    // A common character can exceed the engine's call-argument limit.
+    const all = new Highlight() as Set<Range>;
+    for (const range of ranges) all.add(range);
+    registry.set(FIND_ALL, all);
+  } else registry.delete(FIND_ALL);
   if (active) registry.set(FIND_ACTIVE, new Highlight(active));
   else registry.delete(FIND_ACTIVE);
 }
 
-// Visible text ranges inside `root` matching `needle` case-insensitively, skipping inert folds and hidden mirrors
-export function collectTextMatches(root: HTMLElement, rawQuery: string): Range[] {
-  const needle = rawQuery.toLowerCase();
-  if (!needle) return [];
-  const ranges: Range[] = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const parent = node.parentElement;
-      if (!parent) return NodeFilter.FILTER_REJECT;
-      if (parent.closest('[inert], [aria-hidden="true"], .sr-only, script, style, textarea, input')) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
-  let current = walker.nextNode();
-  while (current) {
-    const text = (current.nodeValue ?? '').toLowerCase();
-    let from = 0;
-    while (from <= text.length - needle.length) {
-      const hit = text.indexOf(needle, from);
-      if (hit < 0) break;
-      const range = document.createRange();
-      range.setStart(current, hit);
-      range.setEnd(current, hit + needle.length);
-      ranges.push(range);
-      from = hit + needle.length;
-    }
-    current = walker.nextNode();
-  }
-  return ranges;
-}
-
-function revealRange(root: HTMLElement, range: Range, releaseFollow?: () => void) {
-  const thread = root.closest<HTMLElement>('[data-thread]');
-  if (!thread) return;
-  const startEl = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
-  // Ensure a content-visibility-skipped exchange (and a process chunk inside it) lays out at its real height before
-  // measuring the range
-  for (let skipped = startEl?.closest<HTMLElement>('[data-seen]'); skipped && thread.contains(skipped); skipped = skipped.parentElement?.closest<HTMLElement>('[data-seen]'))
-    skipped.removeAttribute('data-seen');
-  const rect = range.getBoundingClientRect();
-  const view = thread.getBoundingClientRect();
-  if (rect.height === 0 && rect.width === 0) return;
-  const sticky = startEl?.closest('[data-exchange]')?.querySelector<HTMLElement>('[data-sticky-prompt]');
-  const topClear = sticky && !sticky.contains(startEl) ? Math.max(view.top, sticky.getBoundingClientRect().bottom) : view.top;
-  if (rect.top >= topClear && rect.bottom <= view.bottom) return;
-  releaseFollow?.();
-  thread.scrollBy({ top: rect.top - topClear - (view.bottom - topClear) / 3, behavior: 'auto' });
-}
+export { collectTextMatches } from './chatMatches';
 
 export interface ThreadSearchBridge {
+  seek: (location?: SearchLocation, ordinal?: number) => void;
   mountAll: () => void;
   setFinding?: (active: boolean) => void;
   releaseFollow: () => void;
 }
 
+export function useChatFind(root: RefObject<HTMLElement | null>, sessionId: string | undefined, target: SessionLinkTarget | undefined, enabled: boolean) {
+  const searchBridge = useRef<ThreadSearchBridge | undefined>(undefined);
+  const [state, setChatFind] = useState<{ seq: number; query?: string; initial?: SearchLocation }>();
+  // A palette selection can arrive before its session. Never run it against the previous thread.
+  const link = target?.sessionId === sessionId ? target : undefined;
+  useEffect(() => {
+    if (!link) { setChatFind(cur => cur?.initial ? undefined : cur); return; }
+    const initial = link.search;
+    setChatFind(initial ? { seq: link.seq, query: initial.text, initial } : undefined);
+  }, [link]);
+  const openChatFind = useCallback(() => {
+    if (!enabled) return;
+    const sel = window.getSelection();
+    const raw = sel && !sel.isCollapsed && root.current?.contains(sel.anchorNode) ? sel.toString().trim() : '';
+    const query = raw && !raw.includes('\n') ? raw : undefined;
+    setChatFind(cur => ({ seq: (cur?.seq ?? 0) + 1, query: query ?? cur?.query }));
+  }, [enabled, root]);
+  const chatFind = state?.initial && state.initial !== link?.search ? undefined : state;
+  return { chatFind, setChatFind, openChatFind, searchBridge };
+}
+
 export function ChatFind({
   root,
   sessionId,
+  turns,
+  earlier,
+  search,
+  initial,
   initialQuery,
   focusSeq,
   bridge,
@@ -87,6 +73,10 @@ export function ChatFind({
 }: {
   root: RefObject<HTMLElement | null>;
   sessionId?: string;
+  turns: readonly Turn[];
+  earlier?: ViewEarlier;
+  search?: ShellHandlers['findSessions'];
+  initial?: SearchLocation;
   initialQuery?: string;
   focusSeq: number;
   bridge: RefObject<ThreadSearchBridge | undefined>;
@@ -95,9 +85,10 @@ export function ChatFind({
   useLocale();
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(initialQuery ?? '');
-  const [state, setState] = useState<{ index: number; count: number }>({ index: 0, count: 0 });
-  const rangesRef = useRef<Range[]>([]);
-  const indexRef = useRef(0);
+  const [state, setState] = useState({ index: 0, count: 0, pending: false });
+  const view = useRef({ turns, earlier });
+  view.current = { turns, earlier };
+  const stepRef = useRef<(back: boolean) => void>(undefined);
   const queryRef = useRef(query);
   queryRef.current = query;
 
@@ -111,72 +102,76 @@ export function ChatFind({
     input.current?.select();
   }, [focusSeq, initialQuery]);
 
-  // Mount windowed history exchanges and pause off-screen recycling while searching
   useEffect(() => {
-    const active = !!query;
-    bridge.current?.setFinding?.(active);
-    if (active) bridge.current?.mountAll();
-  }, [query, sessionId, bridge]);
-  useEffect(() => () => bridge.current?.setFinding?.(false), [bridge]);
-
-  const runSearch = useCallback((q: string, scroll: boolean, preferredIndex?: number) => {
     const body = root.current;
-    if (!body || !q) {
-      rangesRef.current = [];
-      indexRef.current = 0;
-      paintMatches([]);
-      setState({ index: 0, count: 0 });
+    const text = query.trim().replace(/\s+/g, ' ');
+    if (!body || !text) {
+      setState({ index: 0, count: 0, pending: false });
       return;
     }
-    const ranges = collectTextMatches(body, q);
-    rangesRef.current = ranges;
-    const nextIndex = ranges.length
-      ? ((preferredIndex ?? indexRef.current) % ranges.length + ranges.length) % ranges.length
-      : 0;
-    indexRef.current = nextIndex;
-    const active = ranges[nextIndex];
-    paintMatches(ranges, active);
-    setState({ index: nextIndex, count: ranges.length });
-    if (scroll && active) revealRange(body, active, () => bridge.current?.releaseFollow());
-  }, [root, bridge]);
-
-  useEffect(() => {
-    indexRef.current = 0;
-    runSearch(query, true, 0);
-  }, [query, sessionId, runSearch]);
-
-  // Keep highlights in step as streamed chunks or mounted history slices land, without moving scroll
-  useEffect(() => {
-    const body = root.current;
-    if (!body || !query) return;
+    const thread = body.closest<HTMLElement>('[data-thread]');
+    const seed = initial?.text === query ? initial : undefined;
+    // The preview can start a jump immediately, before the single-session index has answered.
+    let saved: SessionMatch['occurrences'] = seed ? [[seed.turn, seed.source, 1]] : [];
+    let active: MatchPosition | undefined = seed && { ...seed, ordinal: 0 };
+    let pending = !!search && !!sessionId && [...text].length <= 200;
+    let live = true;
     let frame = 0;
+    const refresh = (scroll: boolean, direction = 0) => {
+      const ranges = collectTextMatches(body, text);
+      const groups = matchGroups(view.current.turns, view.current.earlier, ranges, saved);
+      let hit = matchAt(groups, active ?? 0);
+      if (hit && direction) hit = matchAt(groups, hit.index + direction);
+      if (hit && (!pending || seed || direction)) active = hit.position;
+      paintMatches(ranges, hit?.range);
+      setState({ index: hit?.index ?? 0, count: hit?.count ?? 0, pending });
+      if (!scroll || !hit) return;
+      if (hit.range && thread && (!seed || direction)) {
+        bridge.current?.seek();
+        bridge.current?.releaseFollow();
+        scrollRangeIntoView(thread, hit.range, true);
+      } else if (hit.position.turn) {
+        const { turn, source, ordinal } = hit.position;
+        bridge.current?.seek({ turn, source, text }, ordinal);
+      }
+    };
+    stepRef.current = back => refresh(true, back ? -1 : 1);
+    const fallback = () => {
+      bridge.current?.setFinding?.(true);
+      bridge.current?.mountAll();
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (pending && search && sessionId) {
+      timer = setTimeout(() => {
+        void search(text, { session: sessionId, inChat: true }).then(reply => {
+          if (!live) return;
+          pending = false;
+          const result = reply.hits.find(h => h.id === sessionId);
+          if (result?.occurrences) saved = result.occurrences;
+          else if (!reply.filtered || result) fallback();
+          refresh(!active);
+        });
+      }, seed ? 0 : 100);
+    } else fallback();
+    refresh(!!seed || !pending);
+    // Streaming, mounting or recycling must not take the reader back to the first match.
     const observer = new MutationObserver(() => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        runSearch(queryRef.current, false);
-      });
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; refresh(false); });
     });
-    observer.observe(body, { childList: true, subtree: true, characterData: true });
+    observer.observe(body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['inert'] });
     return () => {
+      live = false;
+      clearTimeout(timer);
       cancelAnimationFrame(frame);
       observer.disconnect();
+      stepRef.current = undefined;
+      bridge.current?.seek();
+      bridge.current?.setFinding?.(false);
+      paintMatches([]);
     };
-  }, [root, query, sessionId, runSearch]);
+  }, [root, query, sessionId, bridge, initial, search]);
 
-  useEffect(() => () => paintMatches([]), []);
-
-  const step = useCallback((back: boolean) => {
-    const ranges = rangesRef.current;
-    const body = root.current;
-    if (!ranges.length || !body) return;
-    const next = (indexRef.current + (back ? -1 : 1) + ranges.length) % ranges.length;
-    indexRef.current = next;
-    const active = ranges[next]!;
-    paintMatches(ranges, active);
-    setState({ index: next, count: ranges.length });
-    revealRange(body, active, () => bridge.current?.releaseFollow());
-  }, [root, bridge]);
+  const step = useCallback((back: boolean) => stepRef.current?.(back), []);
 
   const close = useCallback(() => {
     paintMatches([]);
@@ -195,7 +190,7 @@ export function ChatFind({
     return () => window.removeEventListener('keydown', onKey);
   }, [step]);
 
-  const count = !query ? '' : state.count ? `${state.index + 1}/${state.count}` : t('terminal.noResults');
+  const count = !query.trim() ? '' : state.count ? `${state.index + 1}/${state.count}` : state.pending ? '…' : t('terminal.noResults');
 
   return (
     <div data-find data-chat-find role="search" className="absolute top-gap right-pad z-10 flex h-ctl items-center gap-1 rounded-md border border-line-strong bg-bg-1 pr-1 pl-2 shadow-pop">

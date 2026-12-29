@@ -319,7 +319,15 @@ async fn streaming_running_sessions_throttle_mid_turn_and_flush_promptly_when_id
     let mut st = mirror.state.lock();
     st.synced.insert(
       key.clone(),
-      Synced { helper_pid: 42, record_sha256: [1; 32], log_len: None, blobs: BTreeSet::new(), running: true },
+      Synced {
+        helper_pid: 42,
+        write_rev: 1,
+        updated_at: "2026-10-01T00:00:00.000Z".into(),
+        record_sha256: [1; 32],
+        log_stamp: None,
+        blobs: BTreeSet::new(),
+        running: true,
+      },
     );
     st.stream_pushed.insert(key.clone(), (now, 2 * 1024 * 1024));
   }
@@ -347,4 +355,106 @@ async fn streaming_running_sessions_throttle_mid_turn_and_flush_promptly_when_id
   let pulled_due = mirror.state.lock().due.unwrap();
   assert!(pulled_due < initial_due, "an idle/end-of-turn schedule must pull the timer forward");
   mirror.stop();
+}
+
+#[tokio::test]
+async fn push_reconciles_taken_over_without_deadlocking_session_lock_and_write_rev_survives_dirty_drain() {
+  let dir = tempfile::tempdir().unwrap();
+  let local_root = dir.path().join("local");
+  // `test_channel` serves `storeGet` from default `acpira_home()` unless `home` is passed; point `ACPIRA_HOME` or verify
+  // via `push` against a taken-over record in a temporary home using `reconcile_locked` under `session_lock`.
+  std::fs::create_dir_all(local_root.join("sessions")).unwrap();
+  let connections = Connections::new(&local_root, &local_root, Arc::new(|_| {}), None, Default::default());
+  let store = TranscriptStore::new(local_root.join("sessions"), Arc::new(|_| {}), None);
+  let mirror = HostMirror::with_batch(connections, store.clone(), &local_root, Arc::new(|_| {}), Duration::from_secs(60));
+  mirror.start();
+
+  // Verify `write_rev` advances monotonically on store writes and is unaffected when `flush()` drains `dirty`
+  let mut rec: SessionRecord = serde_json::from_value(json!({
+    "id": "01940000-0000-7000-8000-0000000000aa",
+    "agent": "fake",
+    "cwd": "ssh://example-host/work/proj",
+    "title": "rev-check",
+    "createdAt": "2026-10-01T00:00:00.000Z",
+    "updatedAt": "2026-10-01T00:00:00.000Z",
+    "turns": [{ "role": "user", "text": "t1" }],
+    "controls": { "modes": [], "options": [] },
+    "commands": []
+  }))
+  .unwrap();
+  store.flush(Arc::new(rec.clone())).await.unwrap();
+  let key = ("example-host".to_owned(), rec.id.clone());
+  let rev1 = mirror.state.lock().write_rev.get(&key).copied().unwrap_or(0);
+  assert!(rev1 >= 1, "store write must bump write_rev");
+  // Simulate concurrent background `flush()` draining `dirty` before pushing this session
+  mirror.state.lock().dirty.remove("example-host");
+  rec.turns.push(serde_json::from_value(json!({ "role": "agent", "blocks": [{ "type": "text", "markdown": "r1" }], "stop": "end_turn" })).unwrap());
+  rec.updated_at = "2026-10-01T00:00:02.000Z".into();
+  store.flush(Arc::new(rec.clone())).await.unwrap();
+  mirror.state.lock().dirty.remove("example-host");
+  let rev2 = mirror.state.lock().write_rev.get(&key).copied().unwrap_or(0);
+  assert!(rev2 > rev1, "draining dirty must never lose the monotonic write_rev advance");
+
+  // Verify `push_to` while holding `session_lock` (just as `push()` / `upload_for_handover()` does) completes end-to-end
+  // reconciliation when `storePut` returns `takenOver: true`, preserving local divergent work without self-deadlocking.
+  let host_root = dir.path().join("host");
+  let host_store = TranscriptStore::new(host_root.join("sessions"), Arc::new(|_| {}), None);
+  let host_owned: SessionRecord = serde_json::from_value(json!({
+    "id": rec.id,
+    "agent": "fake",
+    "cwd": "/work/proj",
+    "title": "rev-check",
+    "createdAt": "2026-10-01T00:00:00.000Z",
+    "updatedAt": "2026-10-01T00:00:05.000Z",
+    "turns": [{ "role": "user", "text": "t1" }],
+    "controls": { "modes": [], "options": [] },
+    "commands": []
+  }))
+  .unwrap();
+  host_store.flush(Arc::new(host_owned)).await.unwrap();
+
+  let guard = mirror.session_lock("example-host", &rec.id);
+  let _held = guard.lock().await;
+  let (client, _) = super::super::client::test_channel(64 * 1024, Duration::ZERO).await;
+  let res = tokio::time::timeout(
+    Duration::from_secs(5),
+    mirror.push_to(&client, "example-host", &rec.id, Some(&host_root)),
+  )
+  .await
+  .expect("push_to -> storePut(takenOver: true) -> reconcile_locked must not self-deadlock");
+  res.expect("reconcile_locked must succeed and retire the diverged local copy");
+  assert!(store.load(&rec.id).await.is_none(), "original taken-over identity must be retired locally");
+  let saved_list = store.load_index().await.unwrap();
+  assert_eq!(saved_list.len(), 1, "diverged local turn r1 must be preserved as a separate branch");
+  assert_ne!(saved_list[0].id, rec.id);
+  client.close();
+  mirror.stop();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn open_single_batch_blob_confines_symlinks_and_handles_zero_byte_blobs() {
+  use super::handover::{BatchSingleBlob, open_single_batch_blob};
+  let dir = tempfile::tempdir().unwrap();
+  let outside = dir.path().join("secret.png");
+  std::fs::write(&outside, b"\x89PNGsecret").unwrap();
+  let sessions = dir.path().join("sessions");
+  let store = TranscriptStore::new(sessions.clone(), Arc::new(|_| {}), None);
+  let sid = "01940000-0000-7000-8000-0000000000bb";
+
+  // Valid 0-byte blob opens cleanly with size == 0
+  let empty_name = crate::store::transcript_store::blob_name(".txt", b"");
+  store.put_blob(sid, &empty_name, Vec::new()).await.unwrap();
+  match open_single_batch_blob(&store, sid, &empty_name, Some(1024)).await {
+    BatchSingleBlob::Ready { size, .. } => assert_eq!(size, 0),
+    _ => panic!("expected Ready with size 0"),
+  }
+
+  // Symlink pointing outside `sessions/` must be refused by `TranscriptStore::open_blob` confinement
+  let escape_name = "deadbeefcafebabe.png";
+  std::os::unix::fs::symlink(&outside, sessions.join(sid).join(escape_name)).unwrap();
+  assert!(
+    !matches!(open_single_batch_blob(&store, sid, escape_name, Some(1024)).await, BatchSingleBlob::Ready { .. }),
+    "symlink escaping outside sessions root must never open as Ready"
+  );
 }

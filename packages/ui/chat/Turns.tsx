@@ -1015,7 +1015,9 @@ const ProcessRow = memo(function ProcessRow({ item, lazy, continuing, externalRe
   return (
     <EntranceOnce id={itemEntrance(item.id)}>
       <LazyPanelContext.Provider value={lazy || itemSettled(item)}>
-        <AutoFoldItem id={item.id}>{item.type === 'group' ? <ToolGroup kind={item.kind} blocks={item.blocks} continuing={continuing} />
+        <AutoFoldItem id={item.id}>{item.type === 'group'
+          ? item.kind === 'read' ? <ToolCall block={item.blocks[0]!} grouped readGroup={item.blocks} continuing={continuing} />
+            : <ToolGroup kind={item.kind} blocks={item.blocks} continuing={continuing} />
           : item.block.type === 'tool_call' ? <ToolCall block={item.block} grouped continuing={continuing} externalResult={externalResult} />
           : item.block.type === 'text' ? <Prose block={item.block} />
           : <LineBlock block={item.block} />}</AutoFoldItem>

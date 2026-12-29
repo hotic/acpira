@@ -18,8 +18,8 @@ import java.util.concurrent.TimeUnit
 interface EngineTransport {
   /** Frames from the engine until the wire closes (completes) or fails (throws). Collected once, before the first send */
   fun frames(): Flow<String>
-  /** False when the wire is already gone */
-  fun send(text: String): Boolean
+  /** A paired send waits for the native write; false if the wire refused the frame. */
+  suspend fun send(text: String): Boolean
   fun close()
 }
 
@@ -72,7 +72,7 @@ class WebSocketTransport(
     awaitClose { opened.cancel() }
   }
 
-  override fun send(text: String): Boolean = synchronized(this) {
+  override suspend fun send(text: String): Boolean = synchronized(this) {
     if (closedHere) return false
     val open = socket ?: run { pending.add(text); return true }
     open.send(text)

@@ -75,6 +75,33 @@ impl SessionManager {
     self.snapshot_content(id, &snap, &self.agent_name(&snap.agent), format)
   }
 
+  /// Internal peer variant of `session_markdown`: supports compact (non-pretty) JSON and fork-prefix truncation on the
+  /// host so forking an early turn of a large SSH session avoids serializing and transmitting discarded trailing turns.
+  pub async fn session_markdown_for_peer(
+    &self,
+    id: &str,
+    format: ExportFormat,
+    compact: bool,
+    fork_prefix: bool,
+    turn_index: Option<i64>,
+  ) -> Result<String> {
+    if matches!(format, ExportFormat::Json) && fork_prefix && !self.is_host_session(id) {
+      let (mut prepared, _) = self.prepare_fork_source(id, turn_index, false).await?;
+      if let Some(cut) = prepared.cut {
+        prepared.record.turns.truncate(cut + 1);
+        if let Some(ref mut subs) = prepared.record.subagents {
+          subs.retain(|n| n.core.turn_index as usize <= cut);
+        }
+      }
+      return Ok(if compact { serde_json::to_string(&prepared.record)? } else { serde_json::to_string_pretty(&prepared.record)? });
+    }
+    let snap = self.snapshot(id).await?;
+    if matches!(format, ExportFormat::Json) && compact {
+      return Ok(serde_json::to_string(&snap)?);
+    }
+    self.snapshot_content(id, &snap, &self.agent_name(&snap.agent), format)
+  }
+
   pub async fn export_session(&self, id: &str, format: ExportFormat) -> Result<std::path::PathBuf> {
     let mut exports = self.exports.lock().await;
     let snap = self.snapshot(id).await?;

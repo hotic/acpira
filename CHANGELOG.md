@@ -11,6 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.2.8] - 2026-12-29
+
+### Added
+
+- Engine-backed in-chat find and search deep links: in-chat find queries the session search index for match counts by turn and source (including collapsed tool folds), expanding folds as needed and jumping directly to match locations from in-chat navigation, the session list, and the find palette.
+- Original photo attachments on mobile (iOS, Android, and HarmonyOS): attach full-resolution original photos without re-encoding via an "Original photos" picker on iOS, size-aware original photo handling on Android, and HarmonyOS's system Original checkbox, sharing the message-size budget check across all shells (localized across all nine locales).
+- Pasted session links as chips across all shells: pasting `acpira://` session links (including same-session turn references) into the composer turns them into session chips with turn-range labels on desktop, IDE, iOS, Android, and HarmonyOS.
+
+### Changed
+
+- Faster session forking and host-side SSH fork export: builds fork snapshots directly from in-memory session state without JSON round-trips, reuses cached turn views when opening a fork, and truncates SSH fork-prefix Markdown on the host before transfer.
+- Read-group entrance, windowed diffs, and terminal output layout: animates grouped file reads as they enter, windows large diff panels with hover-only scrollbars, and adds horizontal scrolling with matching side gutters to terminal output cards.
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Agents, subagent steering, and SSH handover: queues subagent steer guidance while compaction is running and wakes pending relays after permissions or questions settle; preserves staged composer attachments and commits the typed prompt when stopping a turn before it starts; acknowledges handover journals for queue replay safety and retries SSH blob sync with backoff while masking absent blobs on pending child snapshots until they land; replaces English Antigravity auto-titles when the opening prompt is in CJK; and clarifies that `beforePermission` hook denials return a plain ACP rejection without scheduling a corrective follow-up.
+- Desktop, IDE, and Source Control: preserves list items immediately following a Git commit title in Source Control; keeps closed collapsible panels `inert` and lazy-mounts settled inline sidekick panels while keeping finished remote subagent observers subscribed until pending blobs arrive; releases bottom auto-follow on upward wheel events over widget iframes and clears stale scroll anchors on programmatic jumps; batches session-list FLIP retargeting, centers the dragged ghost mark, and stops unpicked sidekick rows in ModelPicker from spelling out inherited picks; shortens side-chat excerpt handoff labels with a dedicated composer tooltip; and fixes horizontal scrollbar gutter sizing in Context raw views.
+- Mobile (iOS, Android, and HarmonyOS): aligns iOS prompt body ink vertically in user bubbles while keeping slash-command and summon pills on their baseline, and brings session list, branch selection, and pairing transport parity across mobile shells.
+
 ## [2.2.7] - 2026-12-28
 
 ### Added

@@ -233,25 +233,39 @@ async fn a_prompt_is_visible_while_attachment_staging_is_blocked() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn cancel_while_staging_drops_the_prompt_at_once_and_a_send_meanwhile_goes_out() {
+async fn cancel_while_staging_keeps_the_message_and_sends_only_the_queued_prompt() {
   let fake = fake_or_skip!();
   let h = Harness::new(&fake, json!({}));
   let s = started(&h, "/tmp").await;
   let gate = StagingGate::new();
-  let first = tokio::spawn(s.prompt("echo blocks".into(), gate.draft(), false, None, None));
-  until(|| view(&s)["running"] == true, 5000).await;
+  // The pasted image comes after the blocked file: Stop lands before its bytes can be staged.
+  let mut items = gate.draft();
+  items.extend(drafts(json!([{ "kind": "image", "mimeType": "image/png", "data": "/9j/", "name": "shot.png" }])));
+  let first = claimed(s.prompt("echo blocks".into(), items, false, None, None));
+  let id = view(&s)["turns"][0]["id"].clone();
   prompt(&s, "hi").await;
   let queued: Vec<Value> = view(&s)["queued"].as_array().cloned().unwrap_or_default();
   assert_eq!(queued.iter().map(|q| q["text"].clone()).collect::<Vec<_>>(), [json!("hi")]);
   s.cancel().await;
   // The attachment read is still blocked: the stop does not wait for it, and the queue moves on
-  let sent = settles(|| !s.is_running() && turn_count(&s) == 2, 5000).await;
+  let sent = settles(|| !s.is_running() && last_turn(&view(&s))["stop"] == "end_turn", 5000).await;
   gate.release();
   first.await.unwrap();
   assert!(sent, "the stop waited for the staging read");
   let vw = view(&s);
-  expect_match(&vw["turns"][0], json!({ "role": "user", "text": "hi" }));
+  assert_eq!(turns_in(&vw), 4);
+  let image = blob_name(".jpg", &[0xff, 0xd8, 0xff]);
+  expect_match(&vw["turns"][0], json!({ "role": "user", "id": id, "text": "echo blocks", "attachments": [
+    { "kind": "file", "name": "gate.png" }, { "kind": "image", "name": "shot.png", "blob": image },
+  ] }));
+  assert_eq!(blob(&h, &s.id, &image).unwrap(), [0xff, 0xd8, 0xff]);
+  expect_match(&vw["turns"][1], json!({ "role": "agent", "stop": "cancelled", "blocks": [] }));
+  expect_match(&vw["turns"][2], json!({ "role": "user", "text": "hi" }));
   expect_absent(&vw, "queued");
+  let record = s.to_record();
+  s.dispose();
+  let restored = reopened(&h, record).await;
+  assert_eq!(view(&restored)["turns"], vw["turns"]);
 }
 
 #[cfg(unix)]

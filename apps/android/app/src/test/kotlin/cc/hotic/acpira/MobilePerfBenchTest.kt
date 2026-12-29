@@ -193,7 +193,7 @@ class MobilePerfBenchTest {
       }
     }
 
-    override fun send(text: String): Boolean {
+    override suspend fun send(text: String): Boolean {
       if (text.contains("\"type\":\"resync\"")) resyncs.incrementAndGet()
       if (text.contains("\"type\":\"resyncSessions\"")) resyncSessions.incrementAndGet()
       return inner.send(text)

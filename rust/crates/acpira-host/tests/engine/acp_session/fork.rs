@@ -113,14 +113,15 @@ async fn a_forks_copied_transcript_survives_its_first_prompt_being_cancelled_whi
   s.cancel().await;
   gate.release();
   sending.await.unwrap();
-  assert_eq!(turn_count(&s), 2);
+  assert_eq!(turn_count(&s), 4);
+  expect_match(&view(&s)["turns"][3], json!({ "stop": "cancelled", "blocks": [] }));
   assert!(s.to_record().history_pending);
   // The copy survived the cancel: the next attempt still hands it to the native session
   prompt(&s, "now").await;
   let vw = view(&s);
-  assert_eq!(turns_in(&vw), 4);
-  expect_match(&vw["turns"][2], json!({ "role": "user", "text": "now", "edited": true }));
-  assert!(agent_text(&vw["turns"][3]).contains("resource:acpira://history/"));
+  assert_eq!(turns_in(&vw), 6);
+  expect_match(&vw["turns"][4], json!({ "role": "user", "text": "now", "edited": true }));
+  assert!(agent_text(&vw["turns"][5]).contains("resource:acpira://history/"));
   assert!(!s.to_record().history_pending);
 }
 

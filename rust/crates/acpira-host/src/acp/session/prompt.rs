@@ -227,7 +227,7 @@ impl AcpSession {
       }
     };
     let Some((mut staging, context, droid_baseline)) = staged_turn else {
-      self.drop_staged();
+      self.stop_staging(&drafts).await;
       return;
     };
     let context = match context {
@@ -619,11 +619,33 @@ impl AcpSession {
     Staging { prepared, edited_staged, fork_history, fork_error, fork_lineage }
   }
 
-  /// The prompt being staged is not going out (a stop, or the session closed meanwhile): its claim is undone and the
-  /// queue moves on
-  pub(super) fn drop_staged(self: &Arc<Self>) {
-    self.log("prompt dropped: cancelled or closed while staging");
+  /// Stop may beat a pasted attachment's first blob write. Keep the preview visible while saving those bytes;
+  /// never wait for a path read, workspace hook or the peer to finish. Queued or edited drafts already have blobs.
+  pub(super) async fn stop_staging(self: &Arc<Self>, drafts: &[Draft]) {
+    let mut attachments = {
+      let c = self.core.lock();
+      c.phase.staging_prompt.as_ref().and_then(Turn::as_user).filter(|_| c.status == SessionStatus::Ready && c.phase.staging_aborted)
+        .and_then(|u| u.attachments.clone())
+    };
+    if let Some(items) = &mut attachments {
+      for problem in super::attachments::save_stopped_drafts(&self.id, drafts, items, &self.deps.blobs).await {
+        self.log(&problem);
+        self.notify(&problem);
+      }
+    }
+    self.finish_staging(attachments);
+  }
+
+  /// A stop commits the typed bubble and a settled, empty reply together. Closing a session still discards its preview.
+  pub(super) fn finish_staging(self: &Arc<Self>, attachments: Option<Vec<Attachment>>) {
     let mut c = self.core.lock();
+    if c.status == SessionStatus::Ready && c.phase.staging_aborted && let Some(Turn::User(mut user)) = c.phase.staging_prompt.take() {
+      user.settings = Some(capture_turn_settings(&c.state.controls));
+      user.attachments = attachments.filter(|a| !a.is_empty());
+      let now = now_ms();
+      c.state.turns.push(Turn::User(user));
+      c.state.turns.push(Turn::Agent(AgentTurn { stop: Some(TurnStop::Cancelled), started_at: Some(now), ended_at: Some(now), ..Default::default() }));
+    }
     c.phase.discard_staged();
     self.touch(&mut c);
     drop(c);
@@ -638,7 +660,7 @@ impl AcpSession {
     c.phase.staging = false;
     if c.phase.staging_aborted || c.status != SessionStatus::Ready {
       drop(c);
-      self.drop_staged();
+      self.finish_staging(Some(prepared.attachments));
       return None;
     }
     for p in &prepared.problems {
@@ -764,7 +786,7 @@ impl AcpSession {
       && c.lineage.needs_prompt_title(c.state.title.as_deref(), &c.state.turns);
     c.state.turns.push(Turn::User(std::mem::take(&mut accepted.user_turn)));
     if should_title {
-      let next = crate::util::tidy_title(&summarize_prompt(text, &accepted.prepared.attachments), TITLE_MAX);
+      let next = prompt_title(text, &accepted.prepared.attachments);
       if !next.is_empty() {
         c.state.title = Some(next);
       }
@@ -951,6 +973,10 @@ pub(crate) fn agent_turn_mut(c: &mut Core, idx: usize, started_at: i64) -> Optio
 }
 
 pub(crate) use crate::acp::transcript::merge_usage;
+
+pub(super) fn prompt_title(text: &str, attachments: &[Attachment]) -> String {
+  crate::util::tidy_title(&summarize_prompt(text, attachments), TITLE_MAX)
+}
 
 /// First line of the text, or what was attached when there is no text
 pub(crate) fn summarize_prompt(text: &str, attachments: &[Attachment]) -> String {

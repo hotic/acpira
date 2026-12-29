@@ -215,7 +215,7 @@ struct Composer: View {
       }
     }
     if bytes <= AttachmentFile.messageBytes { return true }
-    actions.toast(t("mobile.video.tooBig", ["mb": (AttachmentFile.messageBytes / 4 * 3) >> 20]), .fileVideo)
+    actions.toast(AttachmentFile.tooBig, .paperclip)
     return false
   }
 
@@ -619,9 +619,10 @@ struct Composer: View {
   /// The pasteboard's image, staged as a picked photo is (reading it asks the system's paste permission)
   private func pasteImage() {
     #if canImport(UIKit)
-    guard let data = UIPasteboard.general.image?.jpegData(compressionQuality: 0.9),
-          let image = AttachmentImage.thumbnail(data) else { return }
-    staged.append(.image(blob: image, mimeType: "image/jpeg", name: nil))
+    let pasteboard = UIPasteboard.general
+    let data = pasteboard.data(forPasteboardType: "public.png") ?? pasteboard.data(forPasteboardType: "public.jpeg")
+      ?? pasteboard.image?.pngData()
+    Task { await AttachmentImage.stage(data, in: $staged, actions: actions) }
     #endif
   }
 

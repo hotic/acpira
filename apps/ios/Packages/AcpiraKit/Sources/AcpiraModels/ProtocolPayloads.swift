@@ -288,10 +288,17 @@ public struct AccountAction: Codable, Hashable, Sendable {
   public var error: String?
 }
 
+public struct SearchLocation: Codable, Hashable, Sendable {
+  public var turn: Int
+  public var text: String
+  public var source: String
+}
+
 /// A session whose saved conversation holds every term of a history search, with the text around the first match
 public struct SessionHit: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var snippet: String
+  public var location: SearchLocation?
   public var summary: SessionSummary?
 }
 
@@ -314,6 +321,7 @@ public struct SessionFindOptions: Codable, Hashable, Sendable {
 public struct SessionMatch: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var snippet: String
+  public var location: SearchLocation?
   public var summary: SessionSummary?
   public var matched: String?
   public var scattered: Bool?

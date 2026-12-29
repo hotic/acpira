@@ -110,14 +110,14 @@ Draft contract for the engine and `plugin_guide` (`plugins/guide.rs`), pending r
 
 - Per `HookPoint`, run `.agents/hooks.json` commands then `contributes.hooks` commands, score eligible `decisions[]` together in one model round trip, then call resident `runtime.hooks`. Admission hooks stop on first block; `afterTurn` collects every blocking reason for one follow-up. Later handlers see earlier changes.
 - Keep `RUNTIME_HOOKS`, `acpira.d.ts` and `plugin_guide` aligned with `HookPoint::runtime_names`. `beforePrompt` maps to `prompt` or `prompt.before`, `beforePermission` to `permission` or `permission.before`, `beforeRelay` / `afterRelay` to `relay.before` / `relay.after`, `afterTurn` to `turn.after`, and `beforeCompact` to `compact.before`. The built-in agent's `compaction` supplies a summary separately.
-- `beforeEdit` audits use commands and rules only. External CLI permission requests reach `permission`, never MCP `tool.before` / `tool.after` (`acp/session/plugin_hooks.rs`). Hooks can deny or force a card, never approve.
+- `beforeEdit` audits use commands and rules only. External CLI permission requests reach `permission`, never MCP `tool.before` / `tool.after` (`acp/session/plugin_hooks.rs`). Hooks can deny or force a card, never approve. Permission denials answer `rejected_permission` (`reject_once`, `reject_always` or cancel); `reason` / `block` is host-only (log, toast), never the model or `hooks.denied`, so a CLI may treat it as a user rejection. `tool.before` / `shell` `{ block }` reaches the model.
 - Prompt redirects cannot redirect again. `session.mcp` hides the engine server. `agent.launch` hides account variables and precludes warm reuse.
 - `transcript` splits/retypes sealed root replies and thoughts, preserving words. Replay skips it; elicitation alone does not seal a thought (`reclassify.rs`).
 - `model/decide` takes state and 1–32 questions, never an endpoint or key. Off sends nothing. `allowHooks` gates rules and relay routing, `skillRouting.enabled` gates skill suggestions. Edit and turn rules send audited metadata only.
 
 ## Built-in agent hooks
 
-- `acpira-agent/src/plugin_hooks.rs`, asked once per turn which are declared. Answer fields replace the payload's, `block` stops the chain; nothing goes to the session log.
+- `acpira-agent/src/plugin_hooks.rs`, asked once per turn which are declared. Answer fields replace the payload's, `block` stops the chain; nothing goes to the session log. `{ block }` on `tool.before` / `shell` returns a tool error (`Refused by a plugin: ...`) to the model; the turn goes on.
 - A tool left out by `tools` does not run even if called. `context` changes defeat the prompt cache from the changed point, and a rebuilt item loses signed thinking and images.
 - The MCP server's `tool.before` / `tool.after` skip built-in agent sessions (their hooks see those calls).
 

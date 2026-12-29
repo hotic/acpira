@@ -76,6 +76,9 @@ impl PeerLink {
     let (to_inbox, mut inbox) = mpsc::unbounded_channel::<Value>();
     let task = tokio::spawn(async move {
       let mut pending: Vec<u8> = vec![];
+      // Track the already-scanned prefix so multi-megabyte envelopes scan each incoming chunk once (O(N))
+      // instead of rescanning from byte 0 on every chunk (O(N^2)).
+      let mut scanned: usize = 0;
       loop {
         tokio::select! {
           line = lines.recv() => match line {
@@ -95,11 +98,20 @@ impl PeerLink {
                   }
                 }
               }
-              while let Some(at) = pending.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = pending.drain(..=at).collect();
-                if let Ok(v) = serde_json::from_slice::<Value>(&line) {
+              let mut consumed = 0usize;
+              while let Some(rel) = pending[scanned..].iter().position(|&b| b == b'\n') {
+                let end = scanned + rel;
+                if let Ok(v) = serde_json::from_slice::<Value>(&pending[consumed..end]) {
                   let _ = to_inbox.send(v);
                 }
+                consumed = end + 1;
+                scanned = consumed;
+              }
+              if consumed > 0 {
+                pending.drain(..consumed);
+                scanned = pending.len();
+              } else {
+                scanned = pending.len();
               }
             }
             _ => break,

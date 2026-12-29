@@ -79,6 +79,15 @@ class SlashCommandsTest {
     )
   }
 
+  @Test fun pastedSessionFloorsRetainTheirTargets() {
+    val uri = "acpira://session/s1?turn=1-3&t64=eA"
+    val ide = "vscode://hotic.acpira/session/s1?turn=1-3&text=x"
+    val files = SessionLinks.pasted("$ide\n$uri") { "Example" }.orEmpty()
+    assertEquals(uri, files.single().uri)
+    assertEquals("Example (#1-3)", SessionLinks.chipLabel(files.single().name, SessionLinks.parse(uri)!!.locator))
+    assertNull(SessionLinks.pasted("$uri see above") { it })
+  }
+
   @Test fun longPastesBecomeAttachments() {
     for (text in listOf("", "你好", "/compact", "a".repeat(1999), List(19) { "line" }.joinToString("\n"))) {
       assertEquals(PastedText.Result.Inline, PastedText.collect(text))

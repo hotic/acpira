@@ -76,6 +76,7 @@ fun Root(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel? = null) {
   // The settings' hidden models reach every composer's model menu (ChatScreen.swift `.environment(\.hiddenModels)`)
   androidx.compose.runtime.CompositionLocalProvider(
     LocalPairing provides pairing,
+    LocalSessionSummary provides remember(model) { model::summary },
     LocalHiddenModels provides model.settings.hiddenOptions,
     // The transcript's folds, rails and entrances read the motion switch (the webview's motion axis)
     cc.hotic.acpira.design.LocalMotion provides model.motion,

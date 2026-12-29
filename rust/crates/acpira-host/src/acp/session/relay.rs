@@ -190,6 +190,11 @@ pub(crate) struct Relays {
   waiters: HashMap<String, usize>,
   /// Bumped whenever a summoned child opens a question card: a call waiting on its thread answers with the question
   pub(crate) asked: Arc<watch::Sender<u64>>,
+  /// Bumped when a child's temporary guidance hold may have cleared (compaction ended, card answered, or a child
+  /// update arrived after a bounced prompt-steer)
+  pub(crate) guidance_ready: Arc<watch::Sender<u64>>,
+  /// Nodes with queued guidance waiting for a hold to clear, mapped to their child-update counter
+  pub(super) guidance_waiting: HashMap<String, u64>,
   /// Child question cards a caller has been told about (by a waiting call or an automatic message), and the ones the
   /// automatic message being claimed now carries
   told: HashSet<String>,
@@ -274,6 +279,28 @@ impl Relays {
   pub(crate) fn user_prompted(&mut self) {
     self.wakes = 0;
   }
+
+  /// Wake a node's prompt loop when a temporary hold (permission / question card or stop) may have cleared
+  pub(crate) fn wake_guidance(&self, node: &str) {
+    if self.guidance_waiting.contains_key(node) {
+      self.guidance_ready.send_modify(|n| *n += 1);
+    }
+  }
+
+  /// Record a child update for a node waiting on a hold (compaction end or post-bounce activity) and wake its loop
+  pub(crate) fn note_child_update(&mut self, node: &str) {
+    if let Some(seq) = self.guidance_waiting.get_mut(node) {
+      *seq += 1;
+      self.guidance_ready.send_modify(|n| *n += 1);
+    }
+  }
+
+  /// Wake every node currently waiting on a temporary guidance hold
+  pub(crate) fn wake_all_guidance(&self) {
+    if !self.guidance_waiting.is_empty() {
+      self.guidance_ready.send_modify(|n| *n += 1);
+    }
+  }
 }
 
 impl Default for Relays {
@@ -295,6 +322,8 @@ impl Default for Relays {
       wakes: 0,
       waiters: HashMap::new(),
       asked: Arc::new(watch::channel(0).0),
+      guidance_ready: Arc::new(watch::channel(0).0),
+      guidance_waiting: HashMap::new(),
       told: HashSet::new(),
       telling: vec![],
       packs: HashMap::new(),
@@ -412,13 +441,17 @@ impl ClientHandlers for RelayHandlers {
       {
         s.fx_guidance_echo(&self.thread, self.id, &params, id);
       }
-      if let Some(activity) = params.get("update").and_then(steer::PromptActivity::of)
+      let activity = params.get("update").and_then(steer::PromptActivity::of);
+      let peer = params.get("sessionId").and_then(Value::as_str).map(str::to_owned);
+      // Apply the update to the subagent tree first so a prompt loop woken by `activity` already sees any
+      // compaction block opened or settled by this update.
+      s.on_update(self.stamp(params));
+      if let Some(activity) = activity
         && let Some(rp) = s.core.lock().relays.procs.get(&self.thread)
-        && params["sessionId"].as_str() == Some(rp.peer.as_str())
+        && peer.as_deref() == Some(rp.peer.as_str())
       {
         rp.activity.send_if_modified(|current| current.observe(activity));
       }
-      s.on_update(self.stamp(params));
     }
   }
 

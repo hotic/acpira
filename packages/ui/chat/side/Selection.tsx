@@ -71,16 +71,16 @@ export function AgentPicker({ pick, agents, onPick }: {
 }
 
 export function ShareExcerpt({ pick, mode, send }: { pick: QuoteAction; mode?: SideHandoffMode; send: (text: string, altKey: boolean) => void }) {
-  const hint = handoffButtonHint(mode);
+  const hint = handoffButtonHint(mode, true);
   return <>
     <span className={pick.divider} aria-hidden />
-    <button type="button" className={pick.button} data-action="handoff-selection" title={hint} aria-label={hint}
+    <button type="button" className={pick.button + ' min-w-0'} data-action="handoff-selection" title={hint} aria-label={hint}
       onMouseDown={e => e.preventDefault()} onClick={e => {
         window.getSelection()?.removeAllRanges();
         pick.close();
         send(pick.text, e.altKey);
       }}>
-      <CornerUpLeft strokeWidth={1.5} />{handoffButtonLabel(mode, true)}
+      <CornerUpLeft className="shrink-0" strokeWidth={1.5} /><span className="truncate">{handoffButtonLabel(mode, true)}</span>
     </button>
   </>;
 }

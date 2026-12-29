@@ -6,12 +6,10 @@ use std::sync::Arc;
 use acpira_shared::protocol::{HostMsg, SideChatOp, WebviewMsg};
 use acpira_shared::session_patch::{Delivery, DiffOptions, SentViews};
 use acpira_shared::sidecar::InitialView;
-use acpira_shared::transcript::SummaryState;
 use anyhow::{Result, anyhow, ensure};
 
 use super::{SessionManager, Viewer};
 use crate::i18n::t;
-use crate::store::record::SessionRecord;
 
 impl SessionManager {
   pub(super) fn close_side_views(&self, owner: &Viewer) {
@@ -86,23 +84,31 @@ impl SessionManager {
     self.emit_sessions();
   }
 
-  /// Load the parent session's record and running flag for side-chat forking, matching `fork_session`:
+  /// Load the parent session's prefix and running flag for side-chat forking without cloning turns past the cut:
   /// works even when the parent session is currently owned by another local engine (e.g. a draining older engine).
-  async fn load_side_parent(&self, parent: &str) -> Result<(SessionRecord, bool)> {
-    let live = self.live(parent);
-    let source = match &live {
-      Some(l) => l.to_record(),
-      None => self.deps.store.load_detailed(parent).await.map_err(|e| anyhow!(self.record_load_message(parent, &e)))?,
-    };
-    let running = live.as_ref().is_some_and(|l| l.is_running())
-      || self
-        .state
-        .lock()
-        .elsewhere
-        .values()
-        .flatten()
-        .any(|s| s.id == parent && matches!(s.state, Some(SummaryState::Working | SummaryState::Waiting)));
-    Ok((source, running))
+  async fn load_side_parent(
+    &self,
+    parent: &str,
+    blank: bool,
+    turn_index: Option<i64>,
+  ) -> Result<(super::fork::PreparedForkSource, bool)> {
+    let blank_side = blank || turn_index == Some(-1);
+    if blank_side || turn_index.is_some() {
+      return self.prepare_fork_source(parent, turn_index, blank_side).await;
+    }
+    // Omitted `turn_index` in a side chat falls back to a blank side chat only when no reply has settled yet (never on
+    // missing / corrupt store errors).
+    match self.prepare_fork_source(parent, None, false).await {
+      Ok(found) => Ok(found),
+      Err(e) => {
+        let msg = e.to_string();
+        if msg == t("host.forkEmpty") || msg == t("host.forkRunning") {
+          self.prepare_fork_source(parent, Some(-1), true).await
+        } else {
+          Err(e)
+        }
+      }
+    }
   }
 
   pub(super) async fn side_chat(self: &Arc<Self>, owner: &Arc<Viewer>, parent: &str, key: &str, op: SideChatOp) -> Result<()> {
@@ -199,21 +205,15 @@ impl SessionManager {
       && self.sessions().iter().any(|s| s.id == old_id && s.side_chat_of.as_deref() == Some(parent))
     {
       ensure!(!(self.deps.agent_prefs)().disabled.contains(agent), "{}", t("settings.mcp.disabled"));
-      let (source, running) = self.load_side_parent(parent).await?;
-      let at = if blank || turn_index == Some(-1) {
-        None
-      } else if let Some(idx) = turn_index {
-        Some(super::fork::resolve_fork_turn(&source.turns, running, Some(idx))?)
-      } else {
-        super::fork::last_forkable_turn(&source.turns, running)
-      };
+      let (prepared, running) = self.load_side_parent(parent, blank, turn_index).await?;
+      let at = prepared.cut;
       let options = super::fork::ForkOptions {
         turn_index: Some(at.map_or(-1, |i| i as i64)),
         agent: Some(agent.clone()),
         branch: Some(true),
         side_chat: true,
       };
-      let res = self.fork_record(owner, source, running, None, options).await;
+      let res = self.fork_prepared(owner, prepared, running, None, options).await;
       if res.is_ok() {
         self.discard_empty_side_chat(&old_id, None).await;
         // If another rapid agent switch superseded this fork while `start()` was still running,
@@ -248,15 +248,9 @@ impl SessionManager {
     }
     // Validate the fork turn before registering a new side view so an invalid turn_index cannot leak a subscription.
     let prepared_create = if let SideChatOp::Create { ref agent, blank, turn_index } = op {
-      let (source, running) = self.load_side_parent(parent).await?;
-      let at = if blank || turn_index == Some(-1) {
-        None
-      } else if let Some(idx) = turn_index {
-        Some(super::fork::resolve_fork_turn(&source.turns, running, Some(idx))?)
-      } else {
-        super::fork::last_forkable_turn(&source.turns, running)
-      };
-      Some((source, running, at, agent.clone()))
+      let (prepared, running) = self.load_side_parent(parent, blank, turn_index).await?;
+      let at = prepared.cut;
+      Some((prepared, running, at, agent.clone()))
     } else {
       None
     };
@@ -295,7 +289,7 @@ impl SessionManager {
     }
     let result = match op {
       SideChatOp::Create { .. } => {
-        let Some((source, running, at, agent)) = prepared_create else {
+        let Some((prepared, running, at, agent)) = prepared_create else {
           return Err(anyhow!(t("host.forkStale")));
         };
         let options = super::fork::ForkOptions {
@@ -304,7 +298,7 @@ impl SessionManager {
           branch: Some(true),
           side_chat: true,
         };
-        let res = self.fork_record(&side, source, running, None, options).await;
+        let res = self.fork_prepared(&side, prepared, running, None, options).await;
         // If the overlay closed with `discard_empty` (or switched agents) while `start()` / `start_fork()`
         // was still running, clean up the stale unprompted draft so no ghost session or process lingers.
         // Pop-out closes with `discard_empty = false` and must not race with the new OS window attaching.

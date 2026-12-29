@@ -253,6 +253,8 @@ struct SessionRow<Items: View>: View {
   /// A root folds from its agent mark or trailing metadata. Only the title area opens the chat.
   var branchRoot: BranchRootMeta? = nil
   let swipe: SessionSwipeActions
+  var drag: ListDragItem? = nil
+  var onDragStart: ((ListDragItem) -> Void)? = nil
   var onToggleBranch: (String) -> Void
   /// A search's content hit: the text around the match, a line of its own under the place
   var snippet: String?
@@ -276,118 +278,125 @@ struct SessionRow<Items: View>: View {
         let label = root.folded ? t("session.showMore", ["n": String(root.count)]) : t("session.showLess")
         let hasState = session.state != nil && session.state != .unknown
         let stateWidth = hasState ? Metrics.stateSlot + (time == nil ? 0 : Metrics.s2) : 0
-        HStack(spacing: 0) {
-          Button(action: toggle) {
-            agentMark
-              .padding(.leading, leading)
-              .padding(.trailing, Metrics.gap)
-              .frame(minHeight: minH)
-              .overlay(alignment: .bottomLeading) {
-                if !root.folded {
-                  let stem = max(0, (minH - Metrics.rowMark) / 2 - Metrics.s1)
-                  // Draw inside the parent: a lazy child cannot reliably paint across a swipe boundary.
-                  Rectangle().fill(Palette.lineStrong)
-                    .frame(width: Metrics.s0_5, height: stem)
-                    .mask {
-                      VStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                          .frame(height: min(stem, Metrics.s1))
-                        Color.black
-                      }
-                    }
-                    .padding(.leading, leading + (Metrics.rowMark - Metrics.s0_5) / 2)
-                }
-              }
-              .contentShape(Rectangle())
-          }
-          .accessibilityLabel(Text(web: label))
-
-          // The parent mark and stem share the fixed column with the children's fold targets.
+        rowContext(
           HStack(spacing: 0) {
-            Button(action: onSelect) {
-              VStack(alignment: .leading, spacing: Metrics.s0_5) {
-                title
-                subtitles
-              }
-              .frame(maxWidth: .infinity, minHeight: minH, alignment: .leading)
-              .contentShape(Rectangle())
-            }
-
-            // Keep the former chevron and the space beside the count inside the same full-height target.
             Button(action: toggle) {
-              HStack(spacing: Metrics.s2) {
-                if root.folded, let mark = root.mark {
-                  StateMark(state: mark.state, unread: mark.unread, sending: mark.sending)
-                } else if let state = session.state, state != .unknown {
-                  StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
+              agentMark
+                .padding(.leading, leading)
+                .padding(.trailing, Metrics.gap)
+                .frame(minHeight: minH)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text(web: label))
+
+            // The parent mark and stem share the fixed column with the children's fold targets.
+            HStack(spacing: 0) {
+              Button(action: onSelect) {
+                VStack(alignment: .leading, spacing: Metrics.s0_5) {
+                  title
+                  subtitles
                 }
-                if root.folded {
-                  HStack(spacing: 3) {
-                    Icon(.gitBranch, size: 11)
-                    Text(verbatim: "\(root.count)").textStyle(TypeScale.text3).monospacedDigit()
+                .frame(maxWidth: .infinity, minHeight: minH, alignment: .leading)
+                .contentShape(Rectangle())
+              }
+
+              // Keep the former chevron and the space beside the count inside the same full-height target.
+              Button(action: toggle) {
+                HStack(spacing: Metrics.s2) {
+                  if root.folded, let mark = root.mark {
+                    StateMark(state: mark.state, unread: mark.unread, sending: mark.sending)
+                  } else if let state = session.state, state != .unknown {
+                    StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
                   }
-                  .foregroundStyle(Palette.fg2)
-                  .padding(.horizontal, Metrics.s1_5)
-                  .frame(minHeight: 22)
-                  .background(RoundedRectangle(cornerRadius: Metrics.rSm, style: .continuous).fill(Palette.chip))
+                  if root.folded {
+                    HStack(spacing: 3) {
+                      Icon(.gitBranch, size: 11)
+                      Text(verbatim: "\(root.count)").textStyle(TypeScale.text3).monospacedDigit()
+                    }
+                    .foregroundStyle(Palette.fg2)
+                    .padding(.horizontal, Metrics.s1_5)
+                    .frame(minHeight: 22)
+                    .background(RoundedRectangle(cornerRadius: Metrics.rSm, style: .continuous).fill(Palette.chip))
+                  }
+                  if let time { SessionTimeLabel(text: time) }
                 }
-                if let time { SessionTimeLabel(text: time) }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.leading, root.folded ? Metrics.pad : Metrics.barCtl - stateWidth)
+                .padding(.trailing, Metrics.pad)
+                .frame(minHeight: minH)
+                .contentShape(Rectangle())
               }
-              .fixedSize(horizontal: true, vertical: false)
-              .padding(.leading, root.folded ? Metrics.pad : Metrics.barCtl - stateWidth)
-              .padding(.trailing, Metrics.pad)
-              .frame(minHeight: minH)
-              .contentShape(Rectangle())
+              .accessibilityLabel(Text(web: label), isEnabled: time == nil && !hasState && !root.folded)
+              .accessibilityHint(Text(web: label))
             }
-            .accessibilityLabel(Text(web: label), isEnabled: time == nil && !hasState && !root.folded)
-            .accessibilityHint(Text(web: label))
+            .modifier(swipe)
           }
-          .modifier(swipe)
-        }
-        .buttonStyle(.plain)
-        .overlay(alignment: .bottom) {
-          if divider {
-            Rectangle().fill(Palette.line).frame(height: Metrics.hairline)
-              .padding(.leading, Metrics.pad + (nested ? Metrics.nest : 0) + Metrics.lead + Metrics.gap)
-          }
-        }
-      } else {
-        Button(action: onSelect) {
-          // Marks sit centred on both lines: a mark on the title line read as hanging off the block
-          HStack(alignment: .center, spacing: Metrics.gap) {
-            // The bare mark, its ink fitted and centred (logos sit off-centre in their own boxes). Its column starts the
-            // slot, so the ink stands on the title's and captions' edge rather than centred a few points in
-            agentMark
-            VStack(alignment: .leading, spacing: Metrics.s0_5) {
-              HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
-                title
-                // State mark sits before a fixed-width right-aligned time column, as on the desktop, so both the trailing
-                // times and the leading marks line up on straight vertical rails regardless of time length ("1:11" vs "17:05")
-                if let state = session.state, state != .unknown {
-                  StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TypeScale.text3.size * 0.35 }
-                }
-                if let time { SessionTimeLabel(text: time) }
-              }
-              subtitles
-            }
-          }
-          .padding(.leading, branchLine == nil ? leading : 0)
-          .padding(.trailing, Metrics.pad)
-          .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
-          .frame(minHeight: minH)
+          .buttonStyle(.plain)
           .overlay(alignment: .bottom) {
             if divider {
-              // From the text column, under the lead
               Rectangle().fill(Palette.line).frame(height: Metrics.hairline)
                 .padding(.leading, Metrics.pad + (nested ? Metrics.nest : 0) + Metrics.lead + Metrics.gap)
             }
           }
-          .contentShape(Rectangle())
+        )
+        // Draw the root stem outside the context menu and drag target so lifting the root never severs the line.
+        .overlay(alignment: .bottomLeading) {
+          if !root.folded {
+            let stem = max(0, (minH - Metrics.rowMark) / 2 - Metrics.s1)
+            Rectangle().fill(Palette.lineStrong)
+              .frame(width: Metrics.s0_5, height: stem)
+              .mask {
+                VStack(spacing: 0) {
+                  LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: min(stem, Metrics.s1))
+                  Color.black
+                }
+              }
+              .padding(.leading, leading + (Metrics.rowMark - Metrics.s0_5) / 2)
+              .allowsHitTesting(false)
+          }
         }
-        .buttonStyle(ListRowStyle(active: false))
-        .modifier(swipe)
-        .padding(.leading, branchLine == nil ? 0 : leading + Metrics.lead)
+      } else {
+        rowContext(
+          Button(action: onSelect) {
+            // Marks sit centred on both lines: a mark on the title line read as hanging off the block
+            HStack(alignment: .center, spacing: Metrics.gap) {
+              // The bare mark, its ink fitted and centred (logos sit off-centre in their own boxes). Its column starts the
+              // slot, so the ink stands on the title's and captions' edge rather than centred a few points in
+              agentMark
+              VStack(alignment: .leading, spacing: Metrics.s0_5) {
+                HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
+                  title
+                  // State mark sits before a fixed-width right-aligned time column, as on the desktop, so both the trailing
+                  // times and the leading marks line up on straight vertical rails regardless of time length ("1:11" vs "17:05")
+                  if let state = session.state, state != .unknown {
+                    StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
+                      .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TypeScale.text3.size * 0.35 }
+                  }
+                  if let time { SessionTimeLabel(text: time) }
+                }
+                subtitles
+              }
+            }
+            .padding(.leading, branchLine == nil ? leading : 0)
+            .padding(.trailing, Metrics.pad)
+            .padding(.vertical, snippet == nil ? 0 : Metrics.s2)
+            .frame(minHeight: minH)
+            .overlay(alignment: .bottom) {
+              if divider {
+                // From the text column, under the lead
+                Rectangle().fill(Palette.line).frame(height: Metrics.hairline)
+                  .padding(.leading, Metrics.pad + (nested ? Metrics.nest : 0) + Metrics.lead + Metrics.gap)
+              }
+            }
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(ListRowStyle(active: false))
+          .modifier(swipe)
+          // Keep leading room inside the lifted preview while stopping clear of the branch line.
+          .padding(.leading, branchLine == nil ? 0 : Metrics.gap)
+        )
+        .padding(.leading, branchLine == nil ? 0 : leading + Metrics.lead - Metrics.gap)
         .overlay(alignment: .leading) {
           if let line = branchLine {
             ForkBranchGuide(line: line, nested: nested, onFold: onToggleBranch)
@@ -405,7 +414,29 @@ struct SessionRow<Items: View>: View {
         }
       }
     }
-    .contextMenu { menu() }
+  }
+
+  /// Keeps the context menu and drag interaction on the same row surface, outside the branch line overlays.
+  @ViewBuilder
+  private func rowContext<V: View>(_ content: V) -> some View {
+    #if canImport(UIKit)
+    content
+      .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.rLg, style: .continuous))
+      .contextMenu { menu() }
+      .listDrag(drag, onStart: { onDragStart?($0) }) {
+        ListDragPreview(title: session.title) {
+          VendorMark(brand: session.agent, name: agentName, size: Metrics.rowMark, fit: true)
+        }
+      }
+    #else
+    content
+      .contextMenu { menu() }
+      .listDrag(drag, onStart: { onDragStart?($0) }) {
+        ListDragPreview(title: session.title) {
+          VendorMark(brand: session.agent, name: agentName, size: Metrics.rowMark, fit: true)
+        }
+      }
+    #endif
   }
 
   private var agentMark: some View {

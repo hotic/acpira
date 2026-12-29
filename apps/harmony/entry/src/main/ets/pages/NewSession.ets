@@ -227,6 +227,7 @@ export struct NewSession {
           // composer: the agent's model, effort and modes as the composer's beans, set on the session it starts
           Composer({
             draft: this.model.composer.newDraft,
+            sessionTitle: (id: string): string => this.model.summary(id)?.title || id,
             pageHeight: this.pageHeight,
             placeholder: t('mobile.new.placeholder'),
             controls: this.model.composer.controlsFor(this.agent(), this.cwd()),

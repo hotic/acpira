@@ -784,7 +784,9 @@ type SidekickItem = { kind: 'none'; key: string; option: SidekickOption } | { ki
 const sidekickItemSource = (item: SidekickItem) => (item.kind === 'family' ? familySource(item.family) : undefined);
 
 // What a sidekick family row stands for: the picked family reads the live effort / Fast selects and active variant,
-// another reads the shape the engine remembers for its variant (falling back to a sibling variant in the same family)
+// another reads the shape the engine remembers for its variant (falling back to a sibling variant in the same family).
+// That shape carries the pick in use over (what a switch would land on), so its rows stay in the menu while the row
+// itself spells nothing out (RowParams `own` reads `picks`): else every never-picked row would follow the live effort
 function sidekickFamilyView(
   f: ModelFamily,
   cur: ModelFamily | undefined,
@@ -804,10 +806,8 @@ function sidekickFamilyView(
   const variant = f.variants[0]!;
   const shape = shapes?.[variant.id] ?? f.variants.map(v => shapes?.[v.id]).find(Boolean);
   if (!shape) return { variant, reasoning: [], modelConfig: [], live: false };
-  // What the engine would pick with it is this row's own, so the row spells it out (RowParams reads `picks`)
-  const picks = Object.fromEntries(shape.flatMap(c => (c.value === undefined ? [] : [[c.id, c.value]])));
   const split = composerControls(shape);
-  return { variant, reasoning: split.sidekickEffort.filter(reasoningVisible), modelConfig: split.sidekickFast, live: false, picks };
+  return { variant, reasoning: split.sidekickEffort.filter(reasoningVisible), modelConfig: split.sidekickFast, live: false };
 }
 
 // The sidekick side: none, or any model family the sidekick select offers, grouped identically to LeadPanel (collapsing

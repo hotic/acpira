@@ -157,3 +157,141 @@ async fn the_callers_mcp_tool_can_steer_and_wait_for_the_original_round() {
   assert_eq!(nodes(&s).len(), 1);
   assert!(deliveries(&s).is_empty());
 }
+
+fn child_blocks(s: &Disposing) -> Vec<Value> {
+  let list = nodes(s);
+  let Some(id) = list.first().and_then(|n| n["id"].as_str()) else { return vec![] };
+  let Some((raw, _, _)) = s.subagent_transcript(id) else { return vec![] };
+  let turns: Value = serde_json::from_str(raw.0.get()).unwrap();
+  turns.as_array().and_then(|t| t.last()).and_then(|t| t["blocks"].as_array()).cloned().unwrap_or_default()
+}
+
+fn child_compaction_status(s: &Disposing, status: &str) -> bool {
+  child_blocks(s).iter().any(|b| b["type"] == "compaction" && b["status"] == status)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guidance_during_compaction_queues_and_delivers_after_compaction_finishes() {
+  let fake = fake_or_skip!();
+  for (agent, mode) in [("codex", "codex"), ("claude", "claude"), ("antigravity", "agy"), ("fx", "fx")] {
+    let mut h = Harness::new(&fake, json!({}));
+    let mut settings = fake.setting_as("fake", json!({}));
+    settings[agent] = fake.setting_as(
+      agent,
+      json!({ "env": { "FAKE_STEERING": mode, "FAKE_AGENT_VERSION": "1.5.12", "FAKE_SLOW_STEP_MS": "40" } }),
+    )[agent]
+      .clone();
+    h.deps.registry = Arc::new(acpira_host::acp::agents::registry::AgentRegistry::new(&settings));
+    let roster = worker(h.dir.path(), agent).await;
+    let s = Disposing(h.session("/tmp"));
+    s.start().await;
+    let (_, sent) = last_text(&run(&s, &roster, 0, send_off("worker", "slow compacting")).await);
+    let thread = thread_of(&sent);
+    until(|| child_compaction_status(&s, "in_progress"), 5000).await;
+
+    let (ok1, r1) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread.clone()), ..send_off("", "first shift") }).await);
+    assert!(ok1 && r1.contains("Guidance queued") && r1.contains("compacting"), "{mode}: {r1}");
+    let (ok2, r2) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread.clone()), ..send_off("", "second shift") }).await);
+    assert!(ok2 && r2.contains("Guidance queued") && r2.contains("compacting"), "{mode}: {r2}");
+
+    let (ok, reply) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "") }).await);
+    assert!(ok, "{mode}: {reply}");
+    assert!(reply.contains("steered:second shift"), "{mode}: {reply}");
+    assert!(!reply.contains("queued guidance was not delivered"), "{mode}: {reply}");
+
+    let blocks = child_blocks(&s);
+    // `relay_reply` returns only the last text block, while agy's second steer splits the first reply into an earlier
+    // text block; inspect all text blocks to verify both steers were processed in order.
+    let all_text: String = blocks
+      .iter()
+      .filter(|b| b["type"] == "text")
+      .filter_map(|b| b["markdown"].as_str())
+      .collect::<Vec<_>>()
+      .join("\n");
+    let first_reply = all_text.find("steered:first shift").unwrap_or_else(|| panic!("{mode}: missing first reply in {all_text:?}"));
+    let second_reply = all_text.find("steered:second shift").unwrap_or_else(|| panic!("{mode}: missing second reply in {all_text:?}"));
+    assert!(first_reply < second_reply, "{mode}: expected first reply before second in {all_text:?}");
+    let comp_at = blocks.iter().position(|b| b["type"] == "compaction" && b["status"] == "completed").expect("compaction completed without aborting");
+    let first_at = blocks.iter().position(|b| b["type"] == "steer" && b["text"] == "first shift").expect("first steer recorded");
+    let second_at = blocks.iter().position(|b| b["type"] == "steer" && b["text"] == "second shift").expect("second steer recorded");
+    assert!(comp_at < first_at && first_at < second_at, "{mode}: expected compaction < first < second, got {comp_at}, {first_at}, {second_at}");
+  }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guidance_with_wait_during_compaction_queues_and_returns_steered_reply() {
+  let fake = fake_or_skip!();
+  let mut h = Harness::new(&fake, json!({}));
+  let mut settings = fake.setting_as("fake", json!({}));
+  settings["codex"] = fake.setting_as("codex", json!({ "env": { "FAKE_STEERING": "codex", "FAKE_SLOW_STEP_MS": "40" } }))["codex"].clone();
+  h.deps.registry = Arc::new(acpira_host::acp::agents::registry::AgentRegistry::new(&settings));
+  let roster = worker(h.dir.path(), "codex").await;
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+  let (_, sent) = last_text(&run(&s, &roster, 0, send_off("worker", "slow compacting")).await);
+  let thread = thread_of(&sent);
+  until(|| child_compaction_status(&s, "in_progress"), 5000).await;
+
+  let (ok, reply) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "move heavy work to pc") }).await);
+  assert!(ok && reply.contains("steered:move heavy work to pc"), "{reply}");
+  assert!(child_compaction_status(&s, "completed"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guidance_queued_during_compaction_reports_note_when_not_taken() {
+  let fake = fake_or_skip!();
+  let h = Harness::for_agent(&fake, "fake", json!({ "env": { "FAKE_STEERING": "idle", "FAKE_SLOW_STEP_MS": "40" } }));
+  let roster = worker(h.dir.path(), "fake").await;
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+  let (_, sent) = last_text(&run(&s, &roster, 0, send_off("worker", "slow compacting")).await);
+  let thread = thread_of(&sent);
+  until(|| child_compaction_status(&s, "in_progress"), 5000).await;
+
+  let (ok, queued) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread.clone()), ..send_off("", "missed guidance") }).await);
+  assert!(ok && queued.contains("Guidance queued"), "{queued}");
+
+  let (ok, reply) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "") }).await);
+  assert!(ok && reply.contains("queued guidance was not delivered"), "{reply}");
+  assert!(child_compaction_status(&s, "completed"));
+  assert!(!child_blocks(&s).iter().any(|b| b["type"] == "steer" && b["text"] == "missed guidance"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agy_guidance_during_permission_card_or_bounce_queues_and_delivers_after_approval() {
+  let fake = fake_or_skip!();
+  for prompt_text in ["slow perm", "slow perm bounce"] {
+    let mut h = Harness::new(&fake, json!({}));
+    let mut settings = fake.setting_as("fake", json!({}));
+    settings["antigravity"] = fake.setting_as(
+      "antigravity",
+      json!({ "env": { "FAKE_STEERING": "agy", "FAKE_AGENT_VERSION": "1.5.12", "FAKE_SLOW_STEP_MS": "30" } }),
+    )["antigravity"]
+      .clone();
+    h.deps.registry = Arc::new(acpira_host::acp::agents::registry::AgentRegistry::new(&settings));
+    let roster = worker(h.dir.path(), "antigravity").await;
+    let s = Disposing(h.session("/tmp"));
+    s.start().await;
+    let (_, sent) = last_text(&run(&s, &roster, 0, send_off("worker", prompt_text)).await);
+    let thread = thread_of(&sent);
+    let perm_block = |s: &Disposing| {
+      child_blocks(s).into_iter().find(|b| b["type"] == "permission").and_then(|b| b["id"].as_str().map(str::to_owned))
+    };
+    if prompt_text.contains("bounce") {
+      until(|| child_blocks(&s).iter().any(|b| b["type"] == "tool_call" && b["id"] == "agy-perm"), 5000).await;
+    } else {
+      until(|| perm_block(&s).is_some(), 5000).await;
+    }
+
+    let (ok, queued) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread.clone()), ..send_off("", "after approval") }).await);
+    assert!(ok && queued.contains("Guidance queued") && queued.contains("waiting for an answer"), "{prompt_text}: {queued}");
+
+    until(|| perm_block(&s).is_some(), 5000).await;
+    let block_id = perm_block(&s).expect("permission block open");
+    s.resolve_permission(&block_id, "allow");
+
+    let (ok, reply) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "") }).await);
+    assert!(ok && reply.contains("steered:after approval"), "{prompt_text}: {reply}");
+    assert!(child_blocks(&s).iter().any(|b| b["type"] == "steer" && b["text"] == "after approval"), "{prompt_text}");
+  }
+}

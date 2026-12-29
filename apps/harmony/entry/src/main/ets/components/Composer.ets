@@ -1,12 +1,13 @@
 import { Attachment, FileHit, SessionControls, SessionOption, SlashCommand, Usage } from '../wire/Wire';
 import { Cmp, Metrics, Type } from '../design/Tokens';
 import { draftBytes, MESSAGE_BYTES, PastedText } from '../logic/Composing';
+import { pastedSessionFiles } from '../logic/SessionLinks';
 import { ComposerControls } from '../logic/ModelCatalog';
 import { ModelChoices } from '../logic/ModelChoices';
 import { modeIcon, modeName } from '../logic/Modes';
 import { MentionPersona, PromptEdit, SigilSpan, SlashCommands } from '../logic/SlashCommands';
 import { AttachSource, ComposerDraft, FileSearch, Goo } from '../store/Composing';
-import { pickFiles, pickPhotos, takePhoto } from '../store/AttachPickers';
+import { attachmentsTooBig, pickFiles, pickPhotos, takePhoto } from '../store/AttachPickers';
 import { t } from '../store/L10n';
 import { AgentMark, Lucide } from './Glyphs';
 import { ContextRing, FastGlyph, SendButton } from './composer/ComposerBits';
@@ -47,6 +48,7 @@ export struct Composer {
   /** Screenshots (`-popup` on iOS): focus, context, quotes, expand */
   @Param popup: string = '';
   @Event onSend: (text: string, staged: Attachment[]) => void = () => {};
+  @Event sessionTitle: (id: string) => string = (id: string): string => id;
   @Event onStop: () => void = () => {};
   @Event onCompact: () => void = () => {};
   /** A working mode entered from the `/` list, or the resting one when the pill leaves it */
@@ -125,8 +127,9 @@ export struct Composer {
     }
     goo.source = undefined;
     const context = this.getUIContext().getHostContext() as Context;
-    const picked: Promise<Attachment[]> = source === AttachSource.Photos ? pickPhotos() :
-      source === AttachSource.Camera ? takePhoto(context) : pickFiles(context);
+    const warn = (message: string): void => this.toast(message);
+    const picked: Promise<Attachment[]> = source === AttachSource.Photos ? pickPhotos(warn) :
+      source === AttachSource.Camera ? takePhoto(context, warn) : pickFiles(context, warn);
     picked.then((more: Attachment[]) => this.stage(more)).catch(() => {});
   }
 
@@ -137,7 +140,7 @@ export struct Composer {
     }
     const next = this.d().staged.concat(more);
     if (draftBytes(this.d().text, next) > MESSAGE_BYTES) {
-      this.toast(t('mobile.video.tooBig', new Map<string, string>([['mb', `${Math.floor(MESSAGE_BYTES / 4 * 3 / 1048576)}`]])));
+      this.toast(attachmentsTooBig());
       return;
     }
     this.d().staged = next;
@@ -166,7 +169,7 @@ export struct Composer {
       return;
     }
     if (draftBytes(d.text, d.staged) > MESSAGE_BYTES) {
-      this.toast(t('mobile.video.tooBig', new Map<string, string>([['mb', `${Math.floor(MESSAGE_BYTES / 4 * 3 / 1048576)}`]])));
+      this.toast(attachmentsTooBig());
       return;
     }
     const text = d.text;
@@ -305,8 +308,14 @@ export struct Composer {
     this.files?.close();
   }
 
-  /** A long paste becomes a text attachment before it reaches the field */
+  /** Consume session links before the long-text fallback. Leave mixed prose to the field. */
   private paste(value: string, event: PasteEvent): void {
+    const files = pastedSessionFiles(value, (id: string): string => this.sessionTitle(id));
+    if (files !== undefined) {
+      event.preventDefault?.();
+      this.stage(files.filter((f: Attachment) => !this.d().staged.some((a: Attachment) => a.kind === 'file' && a.uri === f.uri)));
+      return;
+    }
     const kind = PastedText.classify(value);
     if (kind === 'inline') {
       return;

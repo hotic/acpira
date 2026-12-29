@@ -462,8 +462,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // becomes an attachment, the rest is typed at the caret when `insert` is set or left to the textarea. True when the paste was taken
   const typeText = (pasted: string, insert: boolean): boolean => {
     if (attachmentsOn) {
-      // Copied session links become session chips, the same as dragging the rows in; this session's own link stays text
-      const sessions = titleOf && pastedSessions(pasted, id => (id === p.sessionId ? undefined : titleOf(id)));
+      // A copied floor in this session is a reference too.
+      const sessions = pastedSessions(pasted, titleOf);
       if (sessions) {
         setDrafts(current => [...current, ...sessions.filter(s => !current.some(d => d.kind === 'file' && s.kind === 'file' && d.uri === s.uri))]);
         return true;

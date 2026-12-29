@@ -453,6 +453,9 @@ impl AcpSession {
     let p = c.perms.pending.remove(i);
     remove_perm_blocks(c, Some(block_id));
     let _ = p.tx.send(json!({ "outcome": { "outcome": "selected", "optionId": option_id } }));
+    if let Some(node) = p.node_id.as_deref() {
+      c.relays.wake_guidance(node);
+    }
     self.touch(c);
   }
 
@@ -481,6 +484,7 @@ impl AcpSession {
       let _ = p.tx.send(cancelled_permission());
     }
     remove_perm_blocks(c, None);
+    c.relays.wake_all_guidance();
   }
 
   pub(crate) fn cancel_permissions_for(&self, c: &mut Core, node_id: &str) {
@@ -494,6 +498,7 @@ impl AcpSession {
       remove_perm_blocks(c, Some(&p.block_id));
       let _ = p.tx.send(cancelled_permission());
     }
+    c.relays.wake_guidance(node_id);
   }
 
   /// The pending card approving a plan, if one is waiting: (block id, options)

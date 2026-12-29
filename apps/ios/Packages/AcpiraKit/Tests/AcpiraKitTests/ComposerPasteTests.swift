@@ -60,6 +60,15 @@ import UIKit
       return PastedText.inline(blob)
     }
     #expect(originals == [pasted, second, third])
+
+    let link = "vscode://hotic.acpira/session/s1?turn=1-3&t64=eA"
+    editor.paste(itemProviders: [NSItemProvider(object: link as NSString)])
+    for _ in 0..<100 where draft.staged.count == 3 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(draft.staged.last == .file(uri: "acpira://session/s1?turn=1-3&t64=eA", name: "s1"))
+    editor.insertText(link)
+    await Task.yield()
+    #expect(draft.staged.count == 4)
+    #expect(draft.text == "a!d")
   }
 
   /// A draft alone cannot preserve an IME's in-progress text. The same native editor must keep focus through init.

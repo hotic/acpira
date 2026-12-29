@@ -30,16 +30,15 @@ export function carriesDrafts(dt: DataTransfer | null): boolean {
 }
 
 // A paste of nothing but session links (a session's Copy link) attaches those sessions as a drag from the list does,
-// named by their titles. Any link `titleOf` cannot name (not listed here, or the composer's own session) leaves the
-// whole paste as text: the agent still reads a bare link with read_session
-export function pastedSessions(text: string, titleOf: (id: string) => string | undefined): Draft[] | undefined {
+// using the id when the session list has not supplied a title yet. Mixed prose stays in the field.
+export function pastedSessions(text: string, titleOf?: (id: string) => string | undefined): Draft[] | undefined {
   const parts = text.trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return undefined;
   const drafts: Draft[] = [];
   for (const part of parts) {
     const parsed = parseSessionLink(part);
-    const title = parsed ? titleOf(parsed.id) : undefined;
-    if (!parsed || !title) return undefined;
+    if (!parsed) return undefined;
+    const title = titleOf?.(parsed.id) || parsed.id;
     const uri = sessionLink(parsed.id, undefined, parsed);
     if (!drafts.some(d => d.kind === 'file' && d.uri === uri)) drafts.push({ kind: 'file', uri, name: title });
   }

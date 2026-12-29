@@ -159,7 +159,7 @@ function collectReminders(files) {
     if (unchecked.length > 0) {
       const lines = [
         `[parity] Changed paths: ${touched.join(', ')}.`,
-        `         Check equivalent behavior in ${unchecked.join(', ')}.`,
+        `         Check equivalent behavior in ${unchecked.join(', ')} and fix clear same-bug duplicates unless scoped to one shell.`,
       ];
       if (sharedUi) lines.push('         Shared UI may cover multiple desktop shells; verify each host and report gaps or N/A.');
       if (desktopChanged) lines.push('         Desktop native changes: check macOS, Windows and Linux branches.');
@@ -171,7 +171,7 @@ function collectReminders(files) {
 
   if (acpChanged) {
     reminders.push(
-      '[parity] ACP behavior changed. Check equivalent capabilities in sibling adapters and shared control handling.',
+      '[parity] ACP behavior changed. Check sibling adapters and shared control handling, and fix equivalent bugs unless scoped to one.',
     );
   }
 

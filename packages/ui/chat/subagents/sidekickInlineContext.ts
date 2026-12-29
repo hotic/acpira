@@ -7,6 +7,7 @@ import type { FullDiffSource, Turn } from '@acpira/shared/transcript';
 export interface ChildTranscript {
   rev: number;
   running: boolean;
+  pendingBlobs?: boolean;
   turns: Turn[];
   catchingUp?: boolean;
   bytes?: number;
@@ -48,6 +49,7 @@ export function parkTranscript(
 // past sidekick relays cannot saturate or evict live observer slots on the engine.
 export class SnapshotFetchQueue {
   private inflight = new Map<string, { sessionId: string; subagentId: string }>();
+  private waiting = new Map<string, ReturnType<typeof setTimeout>>();
   private queued = new Map<string, { sessionId: string; subagentId: string }>();
   private readonly maxInflight: number;
   private readonly onStart: (sessionId: string, subagentId: string) => void;
@@ -70,35 +72,39 @@ export class SnapshotFetchQueue {
   request(sessionId: string, subagentId: string): void {
     const key = `${sessionId}:${subagentId}`;
     if (this.inflight.has(key) || this.queued.has(key)) return;
-    if (this.inflight.size < this.maxInflight) {
-      this.inflight.set(key, { sessionId, subagentId });
-      this.onStart(sessionId, subagentId);
-      return;
-    }
     this.queued.set(key, { sessionId, subagentId });
+    this.drain();
+  }
+
+  // File uploads can trail the final text by minutes. Release a fetch slot but keep a bounded
+  // observation for late media. A permanently missing file can be retried on the next open.
+  waitForBlobs(key: string): void {
+    if (!this.inflight.has(key) || this.waiting.has(key)) return;
+    this.waiting.set(key, setTimeout(() => this.complete(key), 210_000));
+    this.drain();
   }
 
   complete(key: string): void {
     const entry = this.inflight.get(key);
     if (!entry) return;
     this.inflight.delete(key);
+    clearTimeout(this.waiting.get(key));
+    this.waiting.delete(key);
     this.onStop(entry.sessionId, entry.subagentId);
     this.drain();
   }
 
   cancel(key: string): void {
     if (this.queued.delete(key)) return;
-    const entry = this.inflight.get(key);
-    if (!entry) return;
-    this.inflight.delete(key);
-    this.onStop(entry.sessionId, entry.subagentId);
-    this.drain();
+    this.complete(key);
   }
 
   // Promote a queued/inflight snapshot entry to a live observer without sending an unobserve.
   promote(key: string): boolean {
     this.queued.delete(key);
     if (!this.inflight.delete(key)) return false;
+    clearTimeout(this.waiting.get(key));
+    this.waiting.delete(key);
     this.drain();
     return true;
   }
@@ -111,12 +117,14 @@ export class SnapshotFetchQueue {
   }
 
   clear(): void {
+    for (const timer of this.waiting.values()) clearTimeout(timer);
+    this.waiting.clear();
     this.inflight.clear();
     this.queued.clear();
   }
 
   private drain(): void {
-    while (this.inflight.size < this.maxInflight && this.queued.size > 0) {
+    while (this.inflight.size < this.maxInflight + Math.min(this.waiting.size, this.maxInflight) && this.queued.size > 0) {
       const next = this.queued.entries().next().value as [string, { sessionId: string; subagentId: string }] | undefined;
       if (!next) break;
       const [key, entry] = next;
@@ -188,6 +196,7 @@ export interface SubagentWholeMessage {
   subagentId: string;
   rev: number;
   running: boolean;
+  pendingBlobs?: boolean;
   turns: Turn[];
 }
 
@@ -227,7 +236,7 @@ export class SubagentObserverController {
       this.snapshotCounts.set(key, (this.snapshotCounts.get(key) ?? 0) + 1);
       if (this.liveCounts.has(key)) return;
       const cached = this.wire[key];
-      if (cached && !cached.running && !cached.catchingUp) {
+      if (cached && !cached.running && !cached.catchingUp && !cached.pendingBlobs) {
         const { bytes: _, ...pinned } = cached;
         this.wire = { ...this.wire, [key]: pinned };
         this.store.set(key, pinned);
@@ -278,9 +287,10 @@ export class SubagentObserverController {
       this.liveCounts.delete(key);
       this.resync.delete(key);
       const cached = this.wire[key];
-      if (this.snapshotCounts.has(key) && (!cached || cached.running || cached.catchingUp)) {
+      if (this.snapshotCounts.has(key) && (!cached || cached.running || cached.catchingUp || cached.pendingBlobs)) {
         // Keep the in-flight server observation alive under the snapshot queue until the reply lands.
         this.snapshots.adopt(sessionId, subagentId);
+        if (cached?.pendingBlobs && !cached.running) this.snapshots.waitForBlobs(key);
         return;
       }
       this.sendUnobserve(sessionId, subagentId);
@@ -313,13 +323,15 @@ export class SubagentObserverController {
       const entry: ChildTranscript = {
         rev: m.rev,
         running: m.running,
+        ...(m.pendingBlobs ? { pendingBlobs: true } : {}),
         turns: prev !== undefined ? reuse(prev.turns, m.turns) : m.turns,
       };
       this.wire = { ...this.wire, [key]: entry };
       this.store.set(key, entry);
     }
     if (isSnap && !isLive) {
-      this.finishSnapshotIfSettled(key, m.running);
+      if (!m.running && m.pendingBlobs) this.snapshots.waitForBlobs(key);
+      else this.finishSnapshotIfSettled(key, m.running);
     }
   }
 

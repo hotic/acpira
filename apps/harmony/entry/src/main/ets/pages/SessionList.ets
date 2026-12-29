@@ -1,6 +1,6 @@
 import { SessionFindBar } from '../components/SessionFindBar';
 import { ProjectMeta, SessionFindOptions, SessionSection, SessionSummary } from '../wire/Wire';
-import { GLASS_PILL } from '../design/Glass';
+import { GLASS_PILL, systemGlass } from '../design/Glass';
 import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
@@ -29,6 +29,7 @@ import { ForkBranchGuide, ProjectHeader, SectionCaptionHeader, SessionRowItem } 
 // holds settings and the engine.
 
 const SEARCH_PROGRESS_MS: number = 150;
+const SIDEBAR_FADE_HEIGHT: number = ListMetrics.footH + ListMetrics.topFadeTail;
 const NO_TERMS: string[] = [];
 
 /** One line of the list: what it draws and the facts it draws from */
@@ -40,6 +41,7 @@ class ListEntry {
   place: string | undefined = undefined;
   time: string | undefined = undefined;
   snippet: string | undefined = undefined;
+  hitRound: number | undefined = undefined;
   divider: boolean = false;
   nested: boolean = false;
   branch: BranchLine | undefined = undefined;
@@ -89,13 +91,6 @@ export struct SessionList {
   /** The paired computers page, from the bar's computer name */
   @Event onComputers: () => void = () => {};
 
-  /** What the sidebar's foot names: the engine by address or the paired computer followed; the demo has none */
-  footName(): string | undefined {
-    if (this.model.paired) {
-      return this.model.pairing?.selected?.name;
-    }
-    return this.model.engineAddress.length > 0 ? this.model.engineAddress : undefined;
-  }
   @Local query: string = '';
   @Local filters: SessionFindOptions = {};
   @Local findHeight: number = ListMetrics.footH;
@@ -272,9 +267,10 @@ export struct SessionList {
       e.terms = literal === undefined ? terms : [literal];
       e.exact = request.exact;
       e.snippet = snippets?.get(s.id) || undefined;
+      e.hitRound = snippets !== undefined ? lists.hitRounds.get(s.id) : undefined;
       e.key = `${group}:${rowKey(s)}:${e.place ?? ''}:${formattedTime ?? ''}:${divider}:${nested}:${bSig}:${rSig}:${active}`;
       if (searching) {
-        e.key += `:${queryKey}:${literal ?? ''}:${e.snippet ?? ''}`;
+        e.key += `:${queryKey}:${literal ?? ''}:${e.snippet ?? ''}:${e.hitRound ?? ''}`;
       } else if (branch === undefined && branchRoot === undefined) {
         memo.set(s, { group: group, showPlace: showPlace, active: active, entry: e });
       }
@@ -668,7 +664,10 @@ export struct SessionList {
                       branchRoot: e.branchRoot,
                       onToggleBranch: (rootId: string) => this.toggleBranchFold(rootId),
                       active: this.sidebar && e.session.id === this.openId,
-                      onOpen: (id: string) => this.onOpen(id)
+                      onOpen: (id: string) => {
+                        this.model.branches.target = e.hitRound === undefined ? undefined : { id: id, turn: e.hitRound };
+                        this.onOpen(id);
+                      }
                     })
                   }
                   .swipeAction({
@@ -712,7 +711,13 @@ export struct SessionList {
             .position({ x: 0, y: 0 })
         }
         if (this.sidebar) {
-          this.foot()
+          // Fade to solid above the controls so a row never peeks through the gap between them.
+          Column()
+            .width('100%')
+            .height(SIDEBAR_FADE_HEIGHT)
+            .linearGradient(footFade(ListMetrics.topFadeTail / SIDEBAR_FADE_HEIGHT))
+            .hitTestBehavior(HitTestMode.None)
+          SidebarFoot({ model: this.model, onSettings: this.onSettings, onComputers: this.onComputers })
         } else {
           Column() {
             this.findBar()
@@ -1020,49 +1025,75 @@ export struct SessionList {
         if (!this.sidebar) this.findHeight = Number(area.height);
       })
   }
+}
 
-  /** The sidebar's foot, as the desktop's session column ends: settings, then the engine followed and its state */
-  @Builder
-  foot() {
+/** Settings and the followed computer at the bottom of a wide window's session list. */
+@ComponentV2
+struct SidebarFoot {
+  @Require @Param model: AppModel;
+  @Event onSettings: () => void = () => {};
+  @Event onComputers: () => void = () => {};
+
+  /** A paired computer or the engine by address; the demo has neither. */
+  @Computed
+  get computerName(): string | undefined {
+    if (this.model.paired) return this.model.pairing?.selected?.name;
+    return this.model.engineAddress.length > 0 ? this.model.engineAddress : undefined;
+  }
+
+  build() {
     Row({ space: Metrics.gap }) {
-      GlassButton({ icon: 'settings', tag: 'sidebar.settings', onTap: () => this.onSettings() })
-      // The followed engine, as iOS shows the selected computer; the demo has none
-      if (this.footName() !== undefined) {
-        Row({ space: ListMetrics.s1_5 }) {
-          Lucide({ name: 'laptop', tint: $r('app.color.fg2'), extent: Metrics.icon })
-          Text(this.footName())
-            .fontSize(Type.text2)
-            .fontColor($r('app.color.fg1'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-          Circle()
-            .width(ListMetrics.footDot)
-            .height(ListMetrics.footDot)
-            .fill(this.model.connection === Connection.Live ? $r('app.color.ok') : $r('app.color.fg3'))
+      Stack() {
+        GlassButton({ icon: 'settings', tag: 'sidebar.settings', onTap: this.onSettings })
+      }
+      .footPlate()
+      if (this.computerName !== undefined) {
+        Stack() {
+          Row({ space: ListMetrics.s1_5 }) {
+            Lucide({ name: 'laptop', tint: $r('app.color.fg2'), extent: Metrics.icon })
+            Text(this.computerName)
+              .fontSize(Type.text2)
+              .fontColor($r('app.color.fg1'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            Circle()
+              .width(ListMetrics.footDot)
+              .height(ListMetrics.footDot)
+              .fill(this.model.connection === Connection.Live ? $r('app.color.ok') : $r('app.color.fg3'))
+          }
+          .id('sidebar.engine')
+          .padding({ left: Metrics.pad, right: Metrics.pad })
+          .width('100%')
+          .height(Metrics.barCtl)
+          .borderRadius(Metrics.barCtl / 2)
+          .attributeModifier(GLASS_PILL)
+          .onClick(() => this.model.paired ? this.onComputers() : this.onSettings())
         }
-        .id('sidebar.engine')
-        .padding({ left: Metrics.pad, right: Metrics.pad })
-        .height(Metrics.barCtl)
         .layoutWeight(1)
-        .borderRadius(Metrics.barCtl / 2)
-        .attributeModifier(GLASS_PILL)
-        .onClick(() => this.model.paired ? this.onComputers() : this.onSettings())
+        .footPlate()
       }
     }
     .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s2, bottom: Metrics.s2 })
     .width('100%')
-    .linearGradient(footFade())
   }
 }
 
-/**
- * The page colour fading up into the list under the bottom bar and the sidebar's foot (apps/ios SidebarFoot.swift
- * FootFade's stops): clear at the top, half a fifth of the way down, whole from the middle
- */
-function footFade(): LinearGradientOptions {
+// System glass can be clear over a flat page and owns its node's fill and border. Back it on a separate
+// layer so the circle and capsule remain visible. The fallback already draws both on the control itself.
+@Extend(Stack)
+function footPlate() {
+  .borderRadius(Metrics.barCtl / 2)
+  .backgroundColor(systemGlass() ? $r('app.color.glass_bg') : Color.Transparent)
+  .outline(systemGlass() ? {
+    width: Metrics.hairline, color: $r('app.color.glass_line'), radius: Metrics.barCtl / 2 + Metrics.hairline
+  } : undefined)
+}
+
+/** The iOS FootFade curve: half strength two fifths of the way to solid. */
+function footFade(solidAt: number = 0.5): LinearGradientOptions {
   return {
     direction: GradientDirection.Bottom,
-    colors: [[$r('app.color.bg0_clear'), 0], [$r('app.color.bg0_half'), 0.2], [$r('app.color.bg0'), 0.5], [$r('app.color.bg0'), 1]]
+    colors: [[$r('app.color.bg0_clear'), 0], [$r('app.color.bg0_half'), solidAt * 0.4], [$r('app.color.bg0'), solidAt], [$r('app.color.bg0'), 1]]
   };
 }

@@ -27,6 +27,8 @@ pub(super) struct ListHistory {
 }
 
 /// Single-lock snapshot of every session metadata field `SessionManager::process_change` inspects.
+pub use super::fork_snapshot::ForkParentSeed;
+
 pub struct ChangeSnapshot {
   pub status: SessionStatus,
   pub running: bool,
@@ -463,9 +465,8 @@ impl AcpSession {
     serde_json::from_str(self.view_json().0.get()).expect("view round trip")
   }
 
-  #[expect(clippy::expect_used, reason = "reads back this build's own serialization of the same type; its numbers all came from finite JSON numbers")]
   pub fn to_record(&self) -> SessionRecord {
-    serde_json::from_slice(&self.record_json()).expect("record round trip")
+    self.to_record_up_to(None).0
   }
 
   pub fn subagent_transcript(&self, id: &str) -> Option<(RawJson, i64, bool)> {
@@ -508,6 +509,7 @@ impl AcpSession {
       subagent_id: parts.subagent_id.clone(),
       rev,
       running: parts.running,
+      pending_blobs: false,
       turns: acpira_shared::protocol::SubagentTurnsJson::of(parts.clone()),
       parts: Some(parts),
     };

@@ -451,8 +451,16 @@ function ThreadContent(props: ThreadProps) {
   const window = useExchangeWindow(exchangeSlots, ref, follow, opening);
   const rewrapping = useCallback(() => follow.inRewrap(), [follow]);
   const resetEarlierIntent = useEarlierReach(ref, window.start === 0, rewrapping, props);
-  const releaseFollow = useCallback(() => { resetEarlierIntent(); follow.release(); }, [resetEarlierIntent, follow]);
+  const releaseFollow = useCallback(() => {
+    resetEarlierIntent();
+    // An explicit jump can move by exactly the height of the page just prepended. Don't let the
+    // Chromium wheel-override guard in landSlice mistake that jump for a lost scroll correction.
+    if (ref.current) resetReaderScroll(ref.current);
+    follow.release();
+  }, [resetEarlierIntent, follow]);
   const [finding, setFinding] = useState(false);
+  const [findTarget, setFindTarget] = useState<SessionLinkTarget>();
+  const findSeq = useRef(0);
 
   // Per-exchange subagent slices reused by slot key so ticks on one turn's subagents never invalidate historical exchanges.
   const exchangeSubagentsRef = useRef<Map<number, ExchangeSubagents> | undefined>(undefined);
@@ -560,6 +568,9 @@ function ThreadContent(props: ThreadProps) {
   }, [showFrom, reveal]);
   if (searchBridge) {
     searchBridge.current = {
+      seek: (search, ordinal) => {
+        setFindTarget(search && session ? { sessionId: session, seq: --findSeq.current, locator: search, search, ordinal } : undefined);
+      },
       mountAll: () => { window.showFrom(0); recycler.revealAll(); },
       setFinding,
       releaseFollow,
@@ -588,7 +599,8 @@ function ThreadContent(props: ThreadProps) {
   useReportLink(ref, body, { session, enabled: appearance.reportLink !== 'off', turns, turnOffset, starts, showFrom: revealExchange, release: releaseFollow });
   useLinkJump(ref, body, {
     session,
-    target: props.linkTarget,
+    // The find bar owns palette targets, including cancellation on query change or Escape.
+    target: findTarget ?? (props.linkTarget?.search ? undefined : props.linkTarget),
     active: props.viewActive,
     turns,
     earlier,
@@ -626,7 +638,7 @@ function ThreadContent(props: ThreadProps) {
   // The tail clearance equals the message gap, so the last message sits as far from the composer as from the message above it,
   // plus the floating connecting row's room when the tail holds no action row (`--thread-tail-room`, chat.css)
   return (
-    <div ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex w-full shrink-0 flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><StaticProseScrollContext.Provider value={captureStaticProseScroll}><QuietEntranceContext.Provider value={window.quiet}>
+    <div ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex w-full shrink-0 flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding || !!findTarget}><StaticProseScrollContext.Provider value={captureStaticProseScroll}><QuietEntranceContext.Provider value={window.quiet}>
       {renderedExchanges}
     </QuietEntranceContext.Provider></StaticProseScrollContext.Provider></RecyclePauseContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
   );

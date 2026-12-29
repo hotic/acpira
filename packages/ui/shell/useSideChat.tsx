@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { Check, CornerUpLeft } from 'lucide-react';
 import { launchable } from '@acpira/shared/agentOrder';
 import { firstPlainLine } from '@acpira/shared/subagents';
@@ -301,19 +301,18 @@ export function useSideChat(p: ShellProps, on: ShellHandlers, agents: AgentInfo[
       rename={on.renameSession} suggest={on.suggestSessionTitle} detach={on.detachBranch ? detachSide : undefined} remove={removeSide} />
     : null), [active, showListEntry, entries, parent, targets, showSide, on.renameSession, on.suggestSessionTitle, on.detachBranch, detachSide, removeSide]);
   const extra = useCallback((pick: QuoteAction) => {
-    let excerpt: ReactNode = null;
+    const list = sessionsRef.current;
+    const current = list.find(s => s.id === parentRef.current);
+    const inChild = current && list.some(s => s.id === current.sideChatOf || s.id === current.branchOf);
+    if (!inChild) return <AgentPicker pick={pick} agents={forkList} onPick={agent => client?.create(parentRef.current!, agent, pick.text)} />;
     const index = pick.index;
     if (activeFloatParentRef.current && index !== undefined && index > forkCutRef.current) {
       const turn = turnsRef.current[index - baseRef.current];
       if (turn?.role === 'agent' && turn.stop && !['error', 'cancelled'].includes(turn.stop)
         && (sideHandoffModeRef.current !== 'send' || !mainDeliveredRef.current.has(`${index}:${pick.text}`))) {
-        excerpt = <ShareExcerpt pick={pick} mode={sideHandoffModeRef.current} send={(text, altKey) => sendMainHandoff(index, text, altKey)} />;
+        return <ShareExcerpt pick={pick} mode={sideHandoffModeRef.current} send={(text, altKey) => sendMainHandoff(index, text, altKey)} />;
       }
     }
-    return <>
-      {excerpt}
-      <AgentPicker pick={pick} agents={forkList} onPick={agent => client?.create(parentRef.current!, agent, pick.text)} />
-    </>;
   }, [client, forkList, sendMainHandoff]);
   const windows = useMemo(() => (active && client && parent
     ? <SideWindows key={parent} parent={parent} client={client} host={host} sent={sent} viewHidden={!!p.viewHidden} />

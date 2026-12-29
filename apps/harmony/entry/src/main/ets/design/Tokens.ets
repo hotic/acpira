@@ -319,7 +319,7 @@ export class Cmp {
   static readonly quoteCommentLines: number = 4;
   /** The thread's own controls: a queued bubble's text inset */
   static readonly queuedPadX: number = 14;
-  /** Picked photos: at most this many at once, the longest side cut to this many px, the JPEG quality */
+  /** Photo picker count, compressed edge in px (short edge for long screenshots), JPEG quality */
   static readonly maxPhotos: number = 4;
   static readonly imageSide: number = 1024;
   static readonly jpegQuality: number = 80;

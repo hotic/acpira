@@ -256,6 +256,36 @@ impl BridgeCore {
   /// Failures are logged, never thrown at the transport: a bad message must not take the view down
   pub async fn handle(self: Arc<Self>, raw: Value) {
     let kind = WebviewMsg::raw_type(&raw).to_owned();
+    let mut raw = raw;
+    if kind == "handOverSession" && raw.get("ack").and_then(Value::as_bool) == Some(true) {
+      if let (Some(id), Some(machine)) = (raw.get("id").and_then(Value::as_str), raw.get("machine").and_then(Value::as_str)) {
+        let queued_ids: Vec<String> = raw
+          .get("queuedIds")
+          .and_then(Value::as_array)
+          .into_iter()
+          .flatten()
+          .filter_map(Value::as_str)
+          .map(str::to_owned)
+          .collect();
+        self.manager.ack_hand_over(id, machine, &queued_ids).await;
+      }
+      return;
+    }
+    let handover_journal_ack = if kind == "handOverSession" {
+      let ack_cap = raw.get("journalAck").and_then(Value::as_bool) == Some(true);
+      if let Some(obj) = raw.as_object_mut() {
+        obj.remove("journalAck");
+      }
+      ack_cap
+    } else {
+      false
+    };
+    let md_opts = (kind == "sessionMarkdown").then(|| {
+      let compact = raw.get("compact").and_then(Value::as_bool) == Some(true);
+      let fork_prefix = raw.get("forkPrefix").and_then(Value::as_bool) == Some(true);
+      let turn_index = raw.get("turnIndex").and_then(Value::as_i64);
+      (compact, fork_prefix, turn_index)
+    });
     let m: WebviewMsg = match serde_json::from_value(raw) {
       Ok(m) => m,
       Err(e) => {
@@ -263,6 +293,39 @@ impl BridgeCore {
         return;
       }
     };
+    if let (WebviewMsg::SessionMarkdown { id, seq, format }, Some((compact, fork_prefix, turn_index))) = (&m, md_opts)
+      && (compact || fork_prefix)
+    {
+      let (markdown, error) = match self
+        .manager
+        .session_markdown_for_peer(id, format.unwrap_or(ExportFormat::Markdown), compact, fork_prefix, turn_index)
+        .await
+      {
+        Ok(text) => (Some(text), None),
+        Err(e) => (None, Some(e.to_string())),
+      };
+      self.post_now(HostMsg::SessionMarkdown { seq: *seq, markdown, error });
+      return;
+    }
+    if let WebviewMsg::HandOverSession { id, seq, machine, name, force, only_copy } = &m {
+      let msg = match self
+        .manager
+        .hand_over_to_copy(id, machine, name, *force == Some(true), *only_copy == Some(true), handover_journal_ack)
+        .await
+      {
+        crate::session_manager::hosts::HandOverOutcome::Done { record, queued } => {
+          HostMsg::SessionHandOver { seq: *seq, record: Some(record), queued: (!queued.is_empty()).then_some(queued), skipped: None, error: None }
+        }
+        crate::session_manager::hosts::HandOverOutcome::Skipped => {
+          HostMsg::SessionHandOver { seq: *seq, record: None, queued: None, skipped: Some(true), error: None }
+        }
+        crate::session_manager::hosts::HandOverOutcome::Error(e) => {
+          HostMsg::SessionHandOver { seq: *seq, record: None, queued: None, skipped: None, error: Some(e) }
+        }
+      };
+      self.post_now(msg);
+      return;
+    }
     if let Err(e) = self.route(m).await {
       self.platform.log(&format!("webview {kind} failed: {e}"));
     }
@@ -596,7 +659,7 @@ impl BridgeCore {
         self.post_now(HostMsg::SessionMarkdown { seq, markdown, error });
       }
       W::HandOverSession { id, seq, machine, name, force, only_copy } => {
-        let msg = match manager.hand_over_to_copy(&id, &machine, &name, force == Some(true), only_copy == Some(true)).await {
+        let msg = match manager.hand_over_to_copy(&id, &machine, &name, force == Some(true), only_copy == Some(true), false).await {
           crate::session_manager::hosts::HandOverOutcome::Done { record, queued } => {
             HostMsg::SessionHandOver { seq, record: Some(record), queued: (!queued.is_empty()).then_some(queued), skipped: None, error: None }
           }

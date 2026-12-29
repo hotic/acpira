@@ -488,6 +488,7 @@ impl SessionManager {
         if elsewhere {
           m.want_handover(&id);
         }
+        m.refresh_feed_blobs(&id);
         // Re-read only when the other engine saved since the last look (or its pushed view just ended)
         let forced = m.state.lock().refresh.remove(&id);
         let stamp = m.deps.store.record_stamp(&id).await;

@@ -297,6 +297,9 @@ impl AcpSession {
       QuestionReply::Caller => json!({ "skipped": skip || empty, "answers": given }),
     };
     let _ = p.tx.send(reply);
+    if let Some(node) = p.node_id.as_deref() {
+      c.relays.wake_guidance(node);
+    }
     self.touch(&mut c);
   }
 
@@ -318,6 +321,9 @@ impl AcpSession {
     let Some(i) = c.questions.pending.iter().position(|p| p.block_id == block_id) else { return };
     let p = c.questions.pending.remove(i);
     settle_question(&mut c, &p, outcome, None, None);
+    if let Some(node) = p.node_id.as_deref() {
+      c.relays.wake_guidance(node);
+    }
     self.touch(&mut c);
   }
 
@@ -328,6 +334,7 @@ impl AcpSession {
       let reply = cancel_reply(&p);
       let _ = p.tx.send(reply);
     }
+    c.relays.wake_all_guidance();
   }
 
   pub(crate) fn cancel_questions_for(&self, c: &mut Core, node_id: &str) {
@@ -342,6 +349,7 @@ impl AcpSession {
       let reply = cancel_reply(&p);
       let _ = p.tx.send(reply);
     }
+    c.relays.wake_guidance(node_id);
   }
 }
 

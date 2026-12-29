@@ -49,26 +49,25 @@ class EngineClient(
   private val initial: InitialView? = InitialView.Empty,
   /** How long helloOk may take before the wire is given up (an engine that refuses a hello may not close it) */
   private val helloTimeoutMs: Long = HELLO_TIMEOUT_MS,
+  private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
   /** Buffered without bound, so nothing emitted before the app starts collecting is lost; collected once */
   private val _events = Channel<EngineEvent>(Channel.UNLIMITED)
   val events: Flow<EngineEvent> = _events.receiveAsFlow()
   /** Actions in the order they were posted; drained once the view is attached */
-  private val outbox = Channel<WebviewMsg>(Channel.UNLIMITED)
+  private val outbox = Channel<Posted>(Channel.UNLIMITED)
+  private data class Posted(val sequence: Long, val message: WebviewMsg)
   private var reader: Job? = null
   private var writer: Job? = null
   private var helloDeadline: Job? = null
   @Volatile private var helloTimedOut = false
-  /** The wire ended: what is still queued goes to [unsent] instead of out */
-  @Volatile private var ended = false
   /** What this wire may not have delivered ([unsent]) */
   private val ledger = Ledger()
 
   private class Ledger {
-    /** Posted after the wire ended */
-    val late = ArrayList<WebviewMsg>()
-    /** Queued but never written */
-    val leftover = ArrayList<WebviewMsg>()
+    var sequence = 0L
+    /** Kept in posting order until the native write finishes, including a post during handover. */
+    val pending = linkedMapOf<Long, WebviewMsg>()
     /** Written actions carrying a clientId, newest last, with when (monotonic ms) */
     val written = ArrayDeque<Pair<Long, WebviewMsg>>()
     var endedAt: Long? = null
@@ -86,7 +85,11 @@ class EngineClient(
    */
   fun post(message: WebviewMsg) {
     val stamped = message.stamped { UUID.randomUUID().toString() }
-    if (outbox.trySend(stamped).isFailure) synchronized(ledger) { ledger.late.add(stamped) }
+    synchronized(ledger) {
+      val sequence = ++ledger.sequence
+      if (stamped.replayable) ledger.pending[sequence] = stamped
+      if (ledger.endedAt == null) outbox.trySend(Posted(sequence, stamped))
+    }
   }
 
   /**
@@ -95,13 +98,17 @@ class EngineClient(
    * runs each clientId once, so a resend that did arrive changes nothing
    */
   fun unsent(): List<WebviewMsg> = synchronized(ledger) {
-    val end = ledger.endedAt
-    val unsure = if (end == null) emptyList() else ledger.written.filter { end - it.first <= UNSURE_WINDOW_MS }.map { it.second }
-    (unsure + ledger.leftover + ledger.late).filter { it.replayable }
+    val end = ledger.endedAt ?: now()
+    ledger.written.filter { end - it.first <= UNSURE_WINDOW_MS }.map { it.second } + ledger.pending.values
+  }
+
+  private fun endWrites() {
+    synchronized(ledger) { if (ledger.endedAt == null) ledger.endedAt = now() }
+    outbox.cancel()
   }
 
   fun stop() {
-    outbox.close()
+    endWrites()
     transport.close()
   }
 
@@ -132,15 +139,8 @@ class EngineClient(
     helloDeadline?.cancel()
     helloDeadline = null
     if (helloTimedOut) failure = "The engine did not answer the hello within ${helloTimeoutMs / 1000} s"
-    ended = true
-    outbox.close()
+    endWrites()
     writer?.cancel()
-    // Whatever the writer had not taken (or everything, never attached) stays for the next wire
-    while (true) {
-      val left = outbox.tryReceive().getOrNull() ?: break
-      synchronized(ledger) { ledger.leftover.add(left) }
-    }
-    synchronized(ledger) { ledger.endedAt = now() }
     _events.send(EngineEvent.Closed(failure))
     _events.close()
   }
@@ -183,22 +183,25 @@ class EngineClient(
   }
 
   /** Writes one queued action; once the wire ended it stays in the ledger instead */
-  private fun deliver(action: WebviewMsg) {
-    if (ended) {
-      synchronized(ledger) { ledger.leftover.add(action) }
+  private suspend fun deliver(action: Posted) {
+    if (synchronized(ledger) { ledger.endedAt != null }) return
+    if (!write(ShellMsg.WebviewMessage(viewId, action.message))) {
+      stop()
       return
     }
-    if (action.clientId != null) synchronized(ledger) {
-      ledger.written.addLast(now() to action)
-      while (ledger.written.size > WRITTEN_KEPT) ledger.written.removeFirst()
+    synchronized(ledger) {
+      // A late native completion belongs to the old wire. Its handover must not change.
+      if (ledger.endedAt != null) return
+      val message = ledger.pending.remove(action.sequence) ?: return
+      if (message.clientId != null) {
+        ledger.written.addLast(now() to message)
+        while (ledger.written.size > WRITTEN_KEPT) ledger.written.removeFirst()
+      }
     }
-    write(ShellMsg.WebviewMessage(viewId, action))
   }
 
-  private fun now() = System.nanoTime() / 1_000_000
-
   /** Returns whether the transport accepted the frame; handshake writes fail closed when false */
-  private fun write(message: ShellMsg): Boolean =
+  private suspend fun write(message: ShellMsg): Boolean =
     transport.send(WireJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), message.toJson()))
 
   companion object {

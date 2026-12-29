@@ -56,11 +56,14 @@ function Section({ open, className, children }: { open: boolean; className?: str
 function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'>, 'children'> & { open: boolean; children?: PanelChildren }) {
   const lazy = useContext(LazyPanelContext);
   const frame = useRef<HTMLDivElement>(null);
-  const [kept, setKept] = useState(open || !lazy);
+  // Preserve the last mounted state through release. A live row can finish while already
+  // closed: removing inert then would put its hidden controls back in the Tab order.
+  const active = open ? 'open' : lazy ? undefined : 'inert';
+  const [kept, setKept] = useState(active);
   // Track whether this panel was unmounted in its settled closed state so reopening animates via @starting-style.
-  const wasUnmounted = useRef(!kept && !open && lazy);
+  const wasUnmounted = useRef(!kept);
   // Mount synchronously on open (no empty first frame); the release below waits for the close animation.
-  if ((open || !lazy) && !kept) setKept(true);
+  if (active && active !== kept) setKept(active);
   useEffect(() => {
     if (open || !lazy || !kept) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -70,22 +73,19 @@ function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'
       const el = frame.current;
       // The shipped stylesheet is minified to `.32s`: read the token with its unit (cssTime.ts)
       const close = el ? cssTimeVar(el, '--dur-close', DEFAULT_CLOSE_MS) : DEFAULT_CLOSE_MS;
-      timer = setTimeout(() => setKept(false), close + RELEASE_SLACK_MS);
+      timer = setTimeout(() => setKept(undefined), close + RELEASE_SLACK_MS);
     });
     return () => { cancelAnimationFrame(wait); clearTimeout(timer); };
   }, [open, lazy, kept]);
-  // Inert replaces hidden so nested rails can keep measuring their mounted DOM. A lazy body on its way out is released
-  // right after the close, so it skips the flag: inert reaches every descendant's style, a restyle of the whole body
-  // in the frame the close starts in.
+  // An open lazy body closes without adding inert: that would restyle every descendant on the first frame.
   // The ref sits on the inner clip: `attributes` carries Base UI's own ref for the panel element.
-  const show = kept || open || !lazy;
-  const closing = !open && lazy && kept;
-  if (!show) {
+  const mounted = active ?? kept;
+  if (!mounted) {
     wasUnmounted.current = true;
     return null;
   }
   const enterOpen = open && wasUnmounted.current;
-  return <div {...attributes} data-closing={closing || undefined} data-enter-open={enterOpen ? '' : undefined} inert={!open && !closing}>
+  return <div {...attributes} data-closing={!active || undefined} data-enter-open={enterOpen ? '' : undefined} inert={mounted === 'inert'}>
     <div ref={frame} className="min-h-0 min-w-0 overflow-clip">{typeof children === 'function' ? children() : children}</div>
   </div>;
 }

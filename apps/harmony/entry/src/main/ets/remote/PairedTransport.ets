@@ -79,7 +79,7 @@ export class PairedTransport implements EngineTransport {
   /** When the link last brought anything in */
   private heard: number = now();
   /** Writes in posting order: each waits for the one before it */
-  private sending: Promise<void> = Promise.resolve();
+  private sending: Promise<boolean> = Promise.resolve(true);
 
   constructor(link: Link, computerId: string, hooks: TransportHooks) {
     this.link = link;
@@ -102,16 +102,18 @@ export class PairedTransport implements EngineTransport {
     this.pump(handlers);
   }
 
-  send(text: string): boolean {
-    if (this.ended) {
+  send(text: string): boolean | Promise<boolean> {
+    if (this.ended) return false;
+    this.sending = this.sending.then(async (): Promise<boolean> => {
+      // A late native completion must not start another upload on a replaced link.
+      if (this.ended || this.closedHere) return false;
+      await this.link.send(text);
+      return true;
+    }).catch((e: Object): boolean => {
+      if (!this.ended && !this.closedHere) this.fail(connectionError(e));
       return false;
-    }
-    this.sending = this.sending.then(() => this.link.send(text)).catch((e: Object) => {
-      if (!this.ended && !this.closedHere) {
-        this.fail(connectionError(e));
-      }
     });
-    return true;
+    return this.sending;
   }
 
   close(reason?: string): void {

@@ -367,7 +367,7 @@ impl AcpSession {
     self.after_prompt(auto, settled.stop);
   }
 
-  /// Name an external-agent session (when `autoTitle` is on and the CLI sent no title of its own) or a child-branch
+  /// Name an external-agent session (when `autoTitle` is on and the CLI title is missing or needs translation) or a child-branch
   /// session once after its first finished turn using the built-in fast model. Follows `sent_by` so SSH host sessions
   /// driven from a client carrying its model settings use that client's fast model.
   fn maybe_auto_title(self: &Arc<Self>) {
@@ -380,7 +380,7 @@ impl AcpSession {
       if !auto_allowed || c.lineage.auto_title_tried {
         return;
       }
-      if c.lineage.renamed || (!is_branch && c.lineage.agent_title_muted) || c.lineage.agent_titled {
+      if c.lineage.renamed || (!is_branch && c.lineage.agent_title_muted) || (c.lineage.agent_titled && !self.needs_agy_title_translation(&c)) {
         c.lineage.auto_title_tried = true;
         return;
       }
@@ -418,7 +418,13 @@ impl AcpSession {
           Some(id) => current_first.and_then(Turn::as_user).and_then(|u| u.id.as_deref()) == Some(id),
           None => current_first.is_some_and(|t| t.as_user().and_then(|u| u.id.as_deref()).is_none()),
         };
-        if c.lineage.renamed || c.lineage.agent_titled || c.state.title != prompt_title || !same_source {
+        // agy's summary may have arrived during generation. Only trade it for a localized result.
+        let replaceable = if c.lineage.agent_titled {
+          me.needs_agy_title_translation(&c) && antigravity::has_cjk(&title)
+        } else {
+          c.state.title == prompt_title
+        };
+        if c.lineage.renamed || !same_source || !replaceable {
           false
         } else {
           c.state.title = Some(title.clone());

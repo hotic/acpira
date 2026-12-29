@@ -302,6 +302,8 @@ impl AcpSession {
     c.relays.closed = true;
     c.relays.rounds.clear();
     c.relays.inputs.clear();
+    c.relays.wake_all_guidance();
+    c.relays.guidance_waiting.clear();
     for (_, cancel) in c.relays.cancels.drain() {
       cancel.cancel();
     }
@@ -340,6 +342,7 @@ impl AcpSession {
       if let Some(cancel) = c.relays.cancels.get(id) {
         cancel.cancel();
       }
+      c.relays.wake_guidance(id);
       self.cancel_permissions_for(c, id);
       self.cancel_questions_for(c, id);
       if let Some((proc, sid)) = Self::relay_target(c, id) {

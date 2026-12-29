@@ -75,6 +75,41 @@ pub(super) fn preview_attachment(draft: &Draft) -> Attachment {
   }
 }
 
+/// Finish only missing, composer-owned bytes after Stop. File paths and quotes already carry their content or reference;
+/// a saved image stays intact even if the path it came from is blocked or no longer exists.
+pub(super) async fn save_stopped_drafts(session_id: &str, drafts: &[Draft], attachments: &mut [Attachment], blobs: &TranscriptStore) -> Vec<String> {
+  use std::borrow::Cow;
+
+  let mut problems = Vec::new();
+  for (draft, attachment) in drafts.iter().zip(attachments) {
+    let (ext, bytes, label): (String, Cow<'_, [u8]>, &str) = match (draft, &mut *attachment) {
+      (Draft::Image { data, name, .. }, Attachment::Image { blob: None, mime_type, .. }) if base64_bytes(data) <= MAX_IMAGE_BYTES => {
+        let Ok(bytes) = B64.decode(data) else { continue };
+        if let Some(mime) = sniff_image_mime(&bytes) { *mime_type = mime.to_owned(); }
+        (ext_of_mime(mime_type).to_owned(), bytes.into(), name.as_deref().unwrap_or(mime_type))
+      }
+      (Draft::Text { name, text, .. }, Attachment::Text { blob: None, .. })
+      | (Draft::Selection { name, text, .. }, Attachment::Selection { blob: None, .. }) if text.len() <= MAX_TEXT_BYTES => {
+        (".txt".into(), text.as_bytes().into(), name)
+      }
+      (Draft::File { data: Some(data), name, uri, .. }, Attachment::File { uri: preview, .. }) if uri == preview && base64_bytes(data) <= MAX_FILE_BYTES => {
+        let Ok(bytes) = B64.decode(data) else { continue };
+        (ext_of_name(name), bytes.into(), name)
+      }
+      _ => continue,
+    };
+    match blobs.save_blob(session_id, &ext, &bytes).await {
+      Ok((name, path)) => match attachment {
+        Attachment::Image { blob, .. } | Attachment::Text { blob, .. } | Attachment::Selection { blob, .. } => *blob = Some(name),
+        Attachment::File { uri, .. } => *uri = path_to_file_url(&path.to_string_lossy()),
+        Attachment::Quote { .. } => {}
+      },
+      Err(e) => problems.push(tp("host.attachStageFailed", &[("label", label), ("error", &e.to_string())])),
+    }
+  }
+  problems
+}
+
 pub async fn prepare_prompt(
   session_id: &str,
   text: &str,

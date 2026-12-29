@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigControl } from '@acpira/shared/transcript';
-import { ModelOptions } from '../chat/ModelPicker';
+import { ModelControl, ModelOptions } from '../chat/ModelPicker';
 import { ShellLayerContext } from '../ui/Popover';
 
 const opt = (id: string, name: string) => ({ id, name });
@@ -131,5 +131,196 @@ describe('ModelPicker embedded speed tiers', () => {
       await Promise.resolve();
     });
     expect(onSelect).toHaveBeenCalledWith('claude-opus-4-8-fast', { reasoning_effort: 'medium' });
+  });
+});
+
+describe('ModelPicker sidekick rows', () => {
+  let root: ReturnType<typeof createRoot> | undefined;
+  let host: HTMLDivElement | undefined;
+
+  afterEach(() => {
+    if (root) act(() => root!.unmount());
+    host?.remove();
+    root = undefined;
+    host = undefined;
+  });
+
+  const model: ConfigControl = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    value: 'claude-opus-5-6',
+    options: [opt('claude-opus-5-6', 'Claude Opus 5.6'), opt('claude-opus-5-5', 'Claude Opus 5.5')],
+  };
+
+  const levels = (id: string, value: string): ConfigControl => ({
+    id,
+    name: 'Sidekick effort',
+    category: '_sidekick_effort',
+    value,
+    options: [opt('low', 'Low'), opt('high', 'High'), opt('max', 'Max')],
+  });
+
+  const speed = (value: string): ConfigControl => ({
+    id: 'sidekick_fast',
+    name: 'Sidekick fast',
+    category: '_sidekick_fast',
+    type: 'boolean',
+    value,
+    options: [opt('false', 'Off'), opt('true', 'On')],
+  });
+
+  type ControlProps = {
+    control: ConfigControl;
+    sidekick: ConfigControl;
+    sidekickEffort?: ConfigControl;
+    sidekickFast?: ConfigControl;
+    sidekickShapes?: Parameters<typeof ModelControl>[0]['sidekickShapes'];
+    onSetConfig?: (id: string, value: string, also?: Record<string, string>) => void;
+  };
+
+  function renderControl(container: HTMLDivElement, props: ControlProps) {
+    act(() => {
+      root!.render(createElement(ShellLayerContext.Provider, { value: { current: container } }, createElement(ModelControl, {
+        agent: 'claude', onSetConfig: () => {}, onOpenChange: () => {}, ...props,
+      })));
+    });
+  }
+
+  function mount(props: ControlProps) {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    renderControl(host, props);
+    return host;
+  }
+
+  // The panel opens on the lead; the sidekick side is the switch's second button
+  async function openSidekick(container: HTMLDivElement) {
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-land="models"]')!.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      [...container.querySelectorAll<HTMLElement>('.pair-side')][1]!.click();
+      await Promise.resolve();
+    });
+  }
+
+  const sidekickRow = (container: HTMLDivElement, name: string) =>
+    [...container.querySelectorAll<HTMLElement>('.pair-view[data-side="sidekick"] [data-family]')].find(r => r.textContent?.startsWith(name));
+
+  it('keeps carried-over effort out of unpicked host sidekick rows while its menu still picks a level', async () => {
+    const sidekick = (value: string): ConfigControl => ({
+      id: 'sidekick',
+      name: 'Sidekick',
+      category: '_sidekick',
+      value,
+      options: [
+        opt('none', 'No sidekick'),
+        { id: 'claude/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', group: { id: 'claude', name: 'Claude Code' } },
+        { id: 'claude/kimi-k3.2-flash', name: 'Kimi K3.2 Flash', group: { id: 'claude', name: 'Claude Code' } },
+        { id: 'claude/claude-sonnet-5-6', name: 'Claude Sonnet 5.6', group: { id: 'claude', name: 'Claude Code' } },
+      ],
+    });
+    const shapes = (value: string) => ({
+      'claude/kimi-k3.2-flash': [levels('host_sidekick_effort', value)],
+      'claude/claude-sonnet-5-6': [levels('host_sidekick_effort', value)],
+    });
+    const onSetConfig = vi.fn();
+    const props = (value: string): ControlProps => ({
+      control: model,
+      sidekick: sidekick('claude/deepseek-v4.1-flash'),
+      sidekickEffort: levels('host_sidekick_effort', value),
+      sidekickShapes: shapes(value),
+      onSetConfig,
+    });
+    const container = mount(props('high'));
+    await openSidekick(container);
+
+    expect(sidekickRow(container, 'DeepSeek V4.1 Flash')!.textContent).toContain('High');
+    for (const name of ['Kimi K3.2 Flash', 'Claude Sonnet 5.6']) {
+      expect(sidekickRow(container, name)!.textContent?.trim()).toBe(name);
+    }
+
+    const kimi = sidekickRow(container, 'Kimi K3.2 Flash')!;
+    expect(kimi.hasAttribute('data-has-params')).toBe(true);
+    const chevron = kimi.querySelector<HTMLElement>('[role="button"]');
+    expect(chevron).not.toBeNull();
+    await act(async () => {
+      chevron!.click();
+      await Promise.resolve();
+    });
+    const radios = [...container.querySelectorAll<HTMLElement>('[role="radio"]')];
+    expect(radios.map(r => r.textContent?.trim())).toEqual(['Low', 'High', 'Max']);
+    const high = radios.find(r => r.textContent?.trim() === 'High')!;
+    expect(high.getAttribute('aria-checked')).toBe('true');
+    await act(async () => {
+      high.click();
+      await Promise.resolve();
+    });
+    expect(onSetConfig).toHaveBeenLastCalledWith('sidekick', 'claude/kimi-k3.2-flash', { host_sidekick_effort: 'high' });
+    const max = radios.find(r => r.textContent?.trim() === 'Max')!;
+    await act(async () => {
+      max.click();
+      await Promise.resolve();
+    });
+    expect(onSetConfig).toHaveBeenLastCalledWith('sidekick', 'claude/kimi-k3.2-flash', { host_sidekick_effort: 'max' });
+
+    // Closing the menu and flipping the live effort moves only the picked row's tag
+    await act(async () => {
+      chevron!.click();
+      await Promise.resolve();
+    });
+    renderControl(container, props('max'));
+    expect(sidekickRow(container, 'DeepSeek V4.1 Flash')!.textContent).toContain('Max');
+    for (const name of ['Kimi K3.2 Flash', 'Claude Sonnet 5.6']) {
+      expect(sidekickRow(container, name)!.textContent?.trim()).toBe(name);
+    }
+  });
+
+  it('keeps carried-over Fast and effort out of unpicked built-in sidekick rows', async () => {
+    const sidekick = (value: string): ConfigControl => ({
+      id: 'sidekick',
+      name: 'Sidekick',
+      category: '_sidekick',
+      value,
+      options: [opt('none', 'No sidekick'), opt('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'), opt('kimi-k3.2-flash', 'Kimi K3.2 Flash')],
+    });
+    const shapes = (value: string) => ({
+      'kimi-k3.2-flash': [levels('sidekick_effort', value), speed('true')],
+    });
+    const onSetConfig = vi.fn();
+    const container = mount({
+      control: model,
+      sidekick: sidekick('deepseek-v4.1-flash'),
+      sidekickEffort: levels('sidekick_effort', 'max'),
+      sidekickFast: speed('true'),
+      sidekickShapes: shapes('max'),
+      onSetConfig,
+    });
+    await openSidekick(container);
+
+    const picked = sidekickRow(container, 'DeepSeek V4.1 Flash')!;
+    expect(picked.textContent).toContain('Max');
+    expect(picked.querySelector('svg[aria-label="Fast"]')).not.toBeNull();
+    const kimi = sidekickRow(container, 'Kimi K3.2 Flash')!;
+    expect(kimi.textContent?.trim()).toBe('Kimi K3.2 Flash');
+    expect(kimi.querySelector('svg[aria-label="Fast"]')).toBeNull();
+
+    expect(kimi.hasAttribute('data-has-params')).toBe(true);
+    const chevron = kimi.querySelector<HTMLElement>('[role="button"]');
+    expect(chevron).not.toBeNull();
+    await act(async () => {
+      chevron!.click();
+      await Promise.resolve();
+    });
+    const sw = container.querySelector<HTMLElement>('[role="switch"]');
+    expect(sw).not.toBeNull();
+    expect(sw!.getAttribute('aria-checked')).toBe('true');
+    expect(sw!.textContent).toContain('Fast');
+    const radios = [...container.querySelectorAll<HTMLElement>('[role="radio"]')];
+    expect(radios.map(r => r.textContent?.trim())).toEqual(['Low', 'High', 'Max']);
+    expect(radios.find(r => r.textContent?.trim() === 'Max')!.getAttribute('aria-checked')).toBe('true');
   });
 });

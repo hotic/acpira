@@ -1,10 +1,11 @@
-import { Draft, SessionSummary, SessionView, Turn } from '../wire/Wire';
+import { Attachment, Draft, SessionSummary, SessionView, Turn } from '../wire/Wire';
 
 export const SESSION_LINK_EVENT: string = 'acpira.sessionLink';
 
 export interface SessionLink {
   id: string;
   turn?: number;
+  to?: number;
 }
 
 /** Accept canonical and IDE links. A range opens on its first round. */
@@ -20,13 +21,41 @@ export function parseSessionLink(value: string): SessionLink | undefined {
   if (range !== null) {
     const a = Number(range[1]);
     const b = Number(range[2] ?? range[1]);
-    if (Math.min(a, b) >= 1 && Math.max(a, b) <= 4294967295) link.turn = Math.min(a, b);
+    if (Math.min(a, b) >= 1 && Math.max(a, b) <= 4294967295) {
+      link.turn = Math.min(a, b);
+      if (a !== b) link.to = Math.max(a, b);
+    }
   }
   return link;
 }
 
 export function sessionLink(id: string, round?: number): string {
   return 'acpira://session/' + id + (round === undefined ? '' : '?turn=' + round);
+}
+
+/** Keep the complete query (including excerpt anchors) when changing an IDE link to the canonical scheme. */
+export function pastedSessionFiles(value: string, title: (id: string) => string): Attachment[] | undefined {
+  if (!value.includes('://')) return undefined;
+  const files: Attachment[] = [];
+  const seen = new Set<string>();
+  for (const part of value.trim().split(/\s+/)) {
+    const raw = ((part.startsWith('<') && part.endsWith('>')) || (part.startsWith('`') && part.endsWith('`'))) ? part.slice(1, -1) : part;
+    const link = parseSessionLink(raw);
+    if (link === undefined) return undefined;
+    const beforeHash = raw.split('#')[0];
+    const query = beforeHash.indexOf('?');
+    const uri = sessionLink(link.id) + (query < 0 ? '' : beforeHash.slice(query));
+    if (!seen.has(uri)) {
+      seen.add(uri);
+      files.push({ kind: 'file', uri: uri, name: title(link.id) });
+    }
+  }
+  return files;
+}
+
+export function sessionChipLabel(name: string, uri: string): string {
+  const link = parseSessionLink(uri);
+  return link?.turn === undefined ? name : `${name} (#${link.turn}${link.to === undefined ? '' : '-' + link.to})`;
 }
 
 /** shared/sessionLinks.ts roundNumbers, resuming the window's counter. */

@@ -60,7 +60,7 @@ class PairingModelTest {
     }
 
     override fun frames(): Flow<String> = frameChannel.receiveAsFlow()
-    override fun send(text: String): Boolean = !closed
+    override suspend fun send(text: String): Boolean = !closed
     override fun paths(): Flow<PathKind> = pathChannel.receiveAsFlow()
     override fun endReason(): ConnectionError? = reason
 

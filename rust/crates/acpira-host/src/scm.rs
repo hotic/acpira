@@ -275,16 +275,19 @@ async fn status(dir: &Path) -> Result<ScmStatus, String> {
 async fn log(dir: &Path, limit: Option<u32>) -> Vec<ScmCommit> {
   let n = limit.unwrap_or(LOG_DEFAULT).clamp(1, LOG_MAX).to_string();
   // Include local branches and the current upstream alongside HEAD so branch forks and merges appear in the history graph
-  let mut args = vec!["log", "--topo-order", "-n", &n, "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1f%ae%x1f%b%x1e", "HEAD", "--branches"];
+  let mut args = vec!["log", "--topo-order", "-n", &n, "-z", "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%D%x1f%ae%x1f%B", "HEAD", "--branches"];
   let upstream = read(dir, &["rev-parse", "--verify", "-q", "@{upstream}"]).await.is_some();
   if upstream {
     args.push("@{upstream}");
   }
   let Some(out) = read(dir, &args).await else { return vec![] };
   let mut commits = vec![];
-  for record in String::from_utf8_lossy(&out).split('\x1e') {
-    let f: Vec<&str> = record.trim_start_matches(['\r', '\n']).split('\x1f').collect();
-    let [hash, short, parents, author, time, refs, subject, email, body] = f[..] else { continue };
+  for record in String::from_utf8_lossy(&out).split_terminator('\0') {
+    let f: Vec<&str> = record.splitn(8, '\x1f').collect();
+    let [hash, short, parents, author, time, refs, email, message] = f[..] else { continue };
+    // Git's %s folds the whole first paragraph, swallowing lists that start right below the title.
+    let message = message.trim_start();
+    let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
     commits.push(ScmCommit {
       hash: hash.to_owned(),
       short: short.to_owned(),
@@ -292,7 +295,7 @@ async fn log(dir: &Path, limit: Option<u32>) -> Vec<ScmCommit> {
       author: author.to_owned(),
       time: time.parse().unwrap_or(0),
       refs: refs.split(", ").filter(|r| !r.is_empty() && !r.ends_with("/HEAD")).map(|r| r.replace("HEAD -> ", "").replace("tag: ", "")).collect(),
-      subject: subject.to_owned(),
+      subject: subject.trim_end().to_owned(),
       email: email.to_owned(),
       body: cap_body(body.trim()),
     });
@@ -1107,6 +1110,20 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     // Invalid hash or outside path is rejected
     assert!(run(std::slice::from_ref(root), ScmAsk::CommitFiles { repo: dir.clone(), hash: "--all".into() }, false).await.is_err());
     assert_eq!(run(std::slice::from_ref(root), ScmAsk::CommitFile { repo: dir, hash: head.clone(), path: "../x".into(), from: None }, false).await, Err("outside".into()));
+  }
+
+  #[tokio::test]
+  async fn log_keeps_list_items_in_the_body_with_or_without_a_blank_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    repo(root, &["a.txt"]);
+    let body = "- first\n- second\n\nMore details";
+    sh(root, &["commit", "-q", "--allow-empty", "-m", "spaced", "-m", body]);
+    sh(root, &["commit", "-q", "--allow-empty", "-m", &format!("compact\n{body}")]);
+
+    let commits = log(root, None).await;
+    let messages: Vec<_> = commits.iter().map(|c| (c.subject.as_str(), c.body.as_str())).collect();
+    assert_eq!(messages, [("compact", body), ("spaced", body), ("base", "")]);
   }
 
   #[tokio::test]

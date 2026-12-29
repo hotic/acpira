@@ -8,11 +8,14 @@ import UIKit
 struct TextAttachmentChip: View {
   var blob: String?
   var name: String
+  var isHandoff = false
   var onRemove: (() -> Void)? = nil
   @State private var open = false
 
   var body: some View {
-    AttachmentPill(name: name, icon: .fileText, onOpen: { open = true }, onRemove: onRemove)
+    // A sub-session title can be a whole prompt. Keep it in the sheet, off the scrolling strip.
+    AttachmentPill(name: isHandoff ? t("sideChat.from") : name, icon: isHandoff ? .cornerUpLeft : .fileText,
+                   onOpen: { open = true }, onRemove: onRemove)
       .sheet(isPresented: $open) { TextAttachmentSheet(blob: blob, name: name) }
   }
 }

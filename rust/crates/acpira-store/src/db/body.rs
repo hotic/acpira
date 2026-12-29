@@ -82,12 +82,43 @@ pub enum Saved {
 /// Save one body and its catalogue summary in one transaction. Hashes cover the uncompressed JSON, so compression and
 /// page layout never make an unchanged row look dirty
 pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, cache: &mut SaveCache) -> Result<Saved> {
+  save_with_fork_seed(connection, id, parts, cache, None)
+}
+
+/// `save`, optionally seeding a brand-new fork's `item` rows directly from a database-backed parent (`source_id`) in
+/// SQLite via `INSERT INTO item ... SELECT` so inherited large blocks reuse their existing zstd payloads and hashes
+pub(super) fn save_with_fork_seed(
+  connection: &mut Connection,
+  id: &str,
+  parts: &RecordParts,
+  cache: &mut SaveCache,
+  fork_seed: Option<(&str, &[usize])>,
+) -> Result<Saved> {
+  use rusqlite::OptionalExtension;
   let version: i64 = connection.query_row("PRAGMA data_version", [], |row| row.get(0))?;
   if cache.version != Some(version) {
     cache.loaded = false;
     cache.version = Some(version);
   }
-  if !cache.loaded {
+  let can_seed_from = if !cache.loaded
+    && let Some((source_id, _)) = fork_seed
+    && source_id != id
+  {
+    let parent_in_db = connection
+      .prepare("SELECT body FROM session WHERE id = ?1")?
+      .query_row([source_id], |row| row.get::<_, String>(0))
+      .optional()?
+      .is_some_and(|b| b == "db");
+    parent_in_db
+      && connection
+        .prepare("SELECT 1 FROM item WHERE session_id = ?1 LIMIT 1")?
+        .query_row([id], |_| Ok(()))
+        .optional()?
+        .is_none()
+  } else {
+    false
+  };
+  if !cache.loaded && !can_seed_from {
     let mut statement = connection.prepare("SELECT subagent, turn, block, hash FROM item WHERE session_id = ?1")?;
     cache.rows = statement
       .query_map([id], |row| {
@@ -110,14 +141,48 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
   let tx = connection.transaction()?;
   // The catalogue row comes first: the item rows refer to it. A session that is saved is listed: a mark left by a
   // reconcile that missed its file goes, or the search would skip the body until the next reconcile
-  if summary_changed {
+  if summary_changed || can_seed_from {
     tx.execute(
       "INSERT INTO session (id, summary, body) VALUES (?1, ?2, 'db')
        ON CONFLICT(id) DO UPDATE SET summary = excluded.summary, body = 'db', trashed_at = NULL",
       params![id, summary],
     )?;
   }
-  let mut stats = SaveStats { summary_changed, ..Default::default() };
+  let mut seeded_rows: u64 = 0;
+  if can_seed_from && let Some((source_id, subagent_sources)) = fork_seed {
+    let max_root_turns = parts.turns.len() as i64;
+    if max_root_turns > 0 {
+      seeded_rows += tx.execute(
+        "INSERT OR IGNORE INTO item (session_id, subagent, turn, block, codec, hash, payload)
+         SELECT ?2, -1, turn, block, codec, hash, payload
+         FROM item
+         WHERE session_id = ?1 AND subagent = -1 AND turn >= 0 AND turn < ?3",
+        params![source_id, id, max_root_turns],
+      )? as u64;
+    }
+    if !subagent_sources.is_empty() {
+      let mut copy_sub = tx.prepare(
+        "INSERT OR IGNORE INTO item (session_id, subagent, turn, block, codec, hash, payload)
+         SELECT ?2, ?4, turn, block, codec, hash, payload
+         FROM item
+         WHERE session_id = ?1 AND subagent = ?3",
+      )?;
+      for (dst_idx, &src_idx) in subagent_sources.iter().enumerate() {
+        seeded_rows += copy_sub.execute(params![source_id, id, src_idx as i64, dst_idx as i64])? as u64;
+      }
+    }
+    let mut statement = tx.prepare("SELECT subagent, turn, block, hash FROM item WHERE session_id = ?1")?;
+    cache.rows = statement
+      .query_map([id], |row| {
+        let key = ItemKey { subagent: row.get(0)?, turn: row.get(1)?, block: row.get(2)? };
+        Ok((key, read_hash(row, 3)?.unwrap_or_default()))
+      })?
+      .collect::<rusqlite::Result<_>>()?;
+    cache.summary.clear();
+    cache.subagents.clear();
+    cache.loaded = true;
+  }
+  let mut stats = SaveStats { summary_changed: summary_changed || can_seed_from, changed: seeded_rows, ..Default::default() };
   let mut written: Vec<(ItemKey, RowHash)> = vec![];
   {
     let mut upsert = None;
@@ -508,6 +573,77 @@ pub(super) fn load(connection: &Connection, id: &str) -> Result<SessionRecord> {
     return Err(anyhow!("session {id}: body holds session {}", record.id));
   }
   Ok(record)
+}
+
+/// Load only the prefix up to `max_turn` (inclusive) and subagents whose `turnIndex <= max_turn`, returning the
+/// Read only root turns up to `max_turn` (inclusive) and subagents whose `turnIndex <= max_turn` in one snapshot,
+/// returning `(record, retained_subagent_indices, has_more_root_turns)`.
+pub(super) fn load_up_to(connection: &Connection, id: &str, max_turn: usize) -> Result<(SessionRecord, Vec<usize>, bool)> {
+  use rusqlite::OptionalExtension;
+  #[derive(serde::Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  struct SubTurnHead {
+    #[serde(default)]
+    turn_index: u64,
+  }
+  let max_t = i64::try_from(max_turn).unwrap_or(i64::MAX);
+  let mut decompressor = None;
+  let mut stored: Vec<StoredRow> = Vec::new();
+  let has_more_turns: bool = connection
+    .prepare("SELECT 1 FROM item WHERE session_id = ?1 AND subagent = -1 AND turn > ?2 LIMIT 1")?
+    .query_row(params![id, max_t], |_| Ok(true))
+    .optional()?
+    .unwrap_or(false);
+  {
+    let mut stmt = connection.prepare(
+      "SELECT subagent, turn, block, codec, payload, hash FROM item WHERE session_id = ?1 AND subagent = -1 AND turn <= ?2 ORDER BY turn, block",
+    )?;
+    let rows = stmt
+      .query_map(params![id, max_t], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, read_hash(row, 5)?)))?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (subagent, turn, block, codec, payload, expected) in rows {
+      let raw = decoded(id, codec, payload, expected, ItemKey { subagent, turn, block }, &mut decompressor)?;
+      stored.push((subagent, turn, block, raw));
+    }
+  }
+  let mut kept_sub_indices: Vec<usize> = Vec::new();
+  {
+    let mut head_stmt = connection.prepare(
+      "SELECT subagent, codec, payload, hash FROM item WHERE session_id = ?1 AND subagent >= 0 AND turn = -1 AND block = -1 ORDER BY subagent",
+    )?;
+    let sub_heads = head_stmt
+      .query_map([id], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?, row.get(2)?, read_hash(row, 3)?)))?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !sub_heads.is_empty() {
+      let mut sub_turns_stmt = connection.prepare(
+        "SELECT turn, block, codec, payload, hash FROM item WHERE session_id = ?1 AND subagent = ?2 AND turn >= 0 ORDER BY turn, block",
+      )?;
+      for (sub_idx, codec, payload, expected) in sub_heads {
+        let head_raw = decoded(id, codec, payload, expected, ItemKey { subagent: sub_idx, turn: HEADER, block: HEADER }, &mut decompressor)?;
+        let within = serde_json::from_slice::<SubTurnHead>(&head_raw).is_ok_and(|h| h.turn_index as usize <= max_turn);
+        if !within {
+          continue;
+        }
+        if let Ok(idx) = usize::try_from(sub_idx) {
+          kept_sub_indices.push(idx);
+        }
+        stored.push((sub_idx, HEADER, HEADER, head_raw));
+        let sub_rows = sub_turns_stmt
+          .query_map(params![id, sub_idx], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, read_hash(row, 4)?)))?
+          .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (turn, block, c, p, exp) in sub_rows {
+          let raw = decoded(id, c, p, exp, ItemKey { subagent: sub_idx, turn, block }, &mut decompressor)?;
+          stored.push((sub_idx, turn, block, raw));
+        }
+      }
+    }
+  }
+  let items = stored
+    .into_iter()
+    .map(|(subagent, turn, block, raw)| Ok(BodyRow { key: ItemKey { subagent, turn, block }, value: serde_json::from_slice(&raw)? }))
+    .collect::<Result<Vec<_>>>()?;
+  let record = join(id, items)?;
+  Ok((record, kept_sub_indices, has_more_turns))
 }
 
 #[derive(Default)]

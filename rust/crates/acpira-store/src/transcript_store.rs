@@ -283,20 +283,22 @@ pub enum RecordChange<'a> {
 pub type ChangeHook = Arc<dyn Fn(&str, RecordChange) + Send + Sync>;
 
 /// A record's `updatedAt`, folder and native-log owner alone, the transcript skipped over by the parser
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Stamped {
+pub struct CopyHeader {
   #[serde(default)]
-  updated_at: String,
+  pub updated_at: String,
   #[serde(default)]
-  cwd: String,
+  pub cwd: String,
   #[serde(default)]
-  copy_of: Option<CopyOf>,
+  pub copy_of: Option<CopyOf>,
   #[serde(default)]
-  agent: String,
+  pub agent: String,
   #[serde(default)]
-  acp_session_id: Option<String>,
+  pub acp_session_id: Option<String>,
 }
+
+type Stamped = CopyHeader;
 
 /// The folder a record file names, empty when it cannot be read
 async fn cwd_of(path: &Path) -> String {

@@ -171,6 +171,10 @@ function AgentWidget({ blob, uri, title }: { blob: string; uri?: string; title?:
     const onMessage = (e: MessageEvent) => {
       if (!frame.current || e.source !== frame.current.contentWindow) return;
       const data = e.data as { [WIDGET_MESSAGE]?: string; height?: unknown; text?: unknown } | null;
+      if (data?.[WIDGET_MESSAGE] === 'wheelUp') {
+        follow?.noteWidgetWheelUp?.();
+        return;
+      }
       if (data?.[WIDGET_MESSAGE] === 'prompt') {
         // The frame's own check (user activation) runs in the widget's code, which could post this itself: the page also
         // wants the frame focused, which a click or key inside it does and a script alone cannot

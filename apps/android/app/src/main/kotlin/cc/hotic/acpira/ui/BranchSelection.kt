@@ -23,8 +23,10 @@ internal fun branchSelection(index: Int, unavailable: Boolean): BranchSelection?
   val view = model.views[id] ?: return null
   val direct = model.directHandoff(id, index)
   val canHandOff = view.handoffParent(index, model::summary) != null && (!direct || model.chat.pendingHandoff == null)
-  val agents = remember(model, model.agents, view.agent, model.supportsForkBranch) {
-    if (model.supportsForkBranch) model.forkTargets(view.agent).filter { it.available != false } else emptyList()
+  val session = model.summary(id)
+  val canFork = model.supportsForkBranch && session?.sideChatOf?.let(model::summary) == null && session?.branchOf?.let(model::summary) == null
+  val agents = remember(model, model.agents, view.agent, canFork) {
+    if (canFork) model.forkTargets(view.agent).filter { it.available != false } else emptyList()
   }
   var excerpt by remember(id, index) { mutableStateOf<String?>(null) }
   excerpt?.let { text ->

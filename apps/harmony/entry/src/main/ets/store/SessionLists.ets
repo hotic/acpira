@@ -89,6 +89,7 @@ export class SessionLists {
   @Trace hits: Map<string, string> | undefined = undefined;
   @Trace hitsQuery: string = '';
   @Trace literals: Map<string, string> = new Map<string, string>();
+  @Trace hitRounds: Map<string, number> = new Map<string, number>();
   @Trace invalid: boolean = false;
   /** Summaries a content search brought that the list does not hold */
   @Trace hitSummaries: SessionSummary[] = [];
@@ -188,16 +189,19 @@ export class SessionLists {
         const found = new Map<string, string>();
         const extra: SessionSummary[] = [];
         const literals = new Map<string, string>();
+        const rounds = new Map<string, number>();
         (message.hits ?? []).forEach((h: SessionHit) => {
           if (found.has(h.id)) return;
           found.set(h.id, h.snippet);
           if (h.matched !== undefined) literals.set(h.id, h.matched);
+          if (h.location !== undefined) rounds.set(h.id, h.location.turn);
           if (h.summary !== undefined) {
             extra.push(h.summary);
           }
         });
         this.hitsQuery = request.key;
         this.literals = literals;
+        this.hitRounds = rounds;
         this.invalid = message.filtered === false;
         this.hitSummaries = extra;
         this.hits = found;
@@ -777,6 +781,7 @@ export class SessionLists {
   search(request: SessionQuery): void {
     this.searchSeq++;
     this.searchQuery = request;
+    this.hitRounds = new Map<string, number>();
     if (!request.needsSearch) {
       this.hitsQuery = '';
       this.hits = undefined;
