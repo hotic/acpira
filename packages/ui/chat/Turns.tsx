@@ -118,8 +118,13 @@ export function UserMessage({ turn, blobUrl, onEdit, commands, summons }: {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return;
     const rawRange = sel.getRangeAt(0);
-    if (!e.currentTarget.contains(rawRange.commonAncestorContainer)) return;
+    if (!rawRange.intersectsNode(e.currentTarget)) return;
     const range = rawRange.cloneRange();
+    if (!e.currentTarget.contains(rawRange.commonAncestorContainer)) {
+      if (!e.currentTarget.contains(range.startContainer)) range.setStart(e.currentTarget, 0);
+      if (!e.currentTarget.contains(range.endContainer)) range.setEnd(e.currentTarget, e.currentTarget.childNodes.length);
+      if (rawRange.toString().trim() !== range.toString().trim()) return;
+    }
     const closestBtn = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest('[data-inline-ref-index]');
     const startBtn = closestBtn(range.startContainer);
     const endBtn = closestBtn(range.endContainer);
@@ -144,11 +149,11 @@ export function UserMessage({ turn, blobUrl, onEdit, commands, summons }: {
       }
       btn.replaceWith(document.createTextNode(token));
     }
-    if (!entries.length) return;
     const plain = frag.textContent ?? '';
     if (!plain) return;
     e.preventDefault();
-    writeInlineClipboard(e.clipboardData, plain, entries);
+    if (entries.length) writeInlineClipboard(e.clipboardData, plain, entries);
+    else e.clipboardData.setData('text/plain', plain);
   };
   return (
     <div className={cn('flex w-full min-w-0 flex-col', userMessage === 'bubble' && 'self-end max-w-[88%]')}>

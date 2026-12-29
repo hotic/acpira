@@ -281,7 +281,17 @@ export function restoreStashedDraft(draftKey: string) {
     if (typeof parsed.ts === 'number' && Date.now() - parsed.ts > HANDOFF_TTL_MS) return;
     const text = typeof parsed.text === 'string' ? parsed.text : '';
     const drafts = Array.isArray(parsed.drafts) ? parsed.drafts : [];
+    const inline = Array.isArray(parsed.inline) ? parsed.inline : [];
+    const skills = Array.isArray(parsed.skills) ? parsed.skills.filter((s): s is string => typeof s === 'string') : [];
     const command = parsed.command === 'goal' || parsed.command === 'swarm' ? parsed.command : undefined;
-    if (text || drafts.length || command) DRAFTS.set(draftKey, { text, drafts, command });
+    if (text || drafts.length || inline.length || skills.length || command) {
+      DRAFTS.set(draftKey, {
+        text,
+        drafts,
+        ...(inline.length ? { inline } : {}),
+        ...(skills.length ? { skills } : {}),
+        ...(command ? { command } : {}),
+      });
+    }
   } catch { /* ignore malformed entry */ }
 }

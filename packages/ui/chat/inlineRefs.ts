@@ -25,7 +25,7 @@ const ASCII_SEP_NEXT = /[A-Za-z0-9_/-]/;
 const UNICODE_TAIL = /[\p{L}\p{N}_/@-]/u;
 const UNICODE_SEP_NEXT = /[\p{L}\p{N}_/-]/u;
 
-function continuesToken(token: string, rest: string): boolean {
+export function continuesToken(token: string, rest: string): boolean {
   const nextChar = rest[0] ?? '';
   if (!nextChar) return false;
   const last = token[token.length - 1] ?? '';
@@ -309,7 +309,7 @@ export function insertTokenAt(
   const clampedEnd = Math.max(clampedStart, Math.min(replaceEnd, text.length));
   const before = text.slice(0, clampedStart);
   const after = text.slice(clampedEnd);
-  const lead = before.length > 0 && !/[\s([{"']$/.test(before) ? ' ' : '';
+  const lead = before.length > 0 && !sigilLeads(before, before.length) ? ' ' : '';
   const trail = after.length === 0 || !/^\s/.test(after) ? ' ' : '';
   const start = before.length + lead.length;
   const end = start + token.length;
@@ -498,6 +498,8 @@ export function isPillGuardSpace(
   if (atomicSpans.some(s => s.start === spacePos + 1) && !sigilLeads(text, spacePos)) return true;
   const prevBare = bareRefSpans.find(s => !s.token.startsWith('@[') && s.end === spacePos);
   if (prevBare && continuesToken(prevBare.token, text.slice(spacePos + 1))) return true;
+  const prevCmd = atomicSpans.find(s => s.end === spacePos && text[s.start] === '/');
+  if (prevCmd && spacePos + 1 < text.length && !/^\s/.test(text.slice(spacePos + 1))) return true;
   return false;
 }
 

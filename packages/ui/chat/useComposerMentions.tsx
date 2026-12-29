@@ -34,21 +34,28 @@ import {
   findInlineRefs,
   insertTokenAt,
   isBoundRefToken,
-  isPillGuardSpace,
   moveSpanTo,
-  padPlainInsert,
   prepareInlinePaste,
   reconcileInlineTokens,
   refLabel,
   removeSpanAt,
-  snapCaret,
   upsertDraft,
   type InlineRefSpan,
   type TextSpan,
   type UnifiedMark,
 } from './inlineRefs';
+import {
+  atomicArrowMove,
+  atomicDeletePlan,
+  atomicPlainInsert,
+  createSelectionTracker,
+  normalizeAtomicSelection,
+  type AtomicSpan,
+  type SelectionDir,
+  type SelectionTrackerState,
+  type TextSelection,
+} from './inlineAtomic';
 import { contextDrafts, selectionDraft, type LiveContext } from './editorContext';
-import { sigilLeads } from './slashCommands';
 import {
   MentionList,
   matchScopeAlias,
@@ -146,11 +153,15 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
   textRef.current = text;
   const caretRef = useRef(caret);
   caretRef.current = caret;
-  const prevCaretRef = useRef(caret);
+  const trackerRef = useRef<SelectionTrackerState>(createSelectionTracker());
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
   const inlineRef = useRef(inline);
   inlineRef.current = inline;
+
+  useEffect(() => {
+    trackerRef.current = createSelectionTracker();
+  }, [resetKey]);
 
   // Retained attachments from a history edit are matched alongside newly created inline drafts
   const combinedItems = useMemo<(Draft | Attachment)[]>(() => {
@@ -166,13 +177,22 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
     .filter(m => m.kind === 'command')
     .map(m => ({ start: m.start, end: m.start + m.name.length + 1 })), [marks]);
   // Both `@ref` pills and `/skill` pills behave as atomic single objects for caret jumping, selection, and deletion
-  const atomicSpans = useMemo<TextSpan[]>(() => (
-    commandSpans.length
-      ? [...inlineSpans, ...commandSpans].sort((a, b) => a.start - b.start)
-      : inlineSpans
-  ), [inlineSpans, commandSpans]);
-  const atomicSpansRef = useRef(atomicSpans);
-  atomicSpansRef.current = atomicSpans;
+  const atomicMetaSpans = useMemo<AtomicSpan[]>(() => {
+    const refs: AtomicSpan[] = inlineSpans.map(s => ({
+      start: s.start,
+      end: s.end,
+      kind: 'ref',
+      bracketed: s.token.startsWith('@['),
+      token: s.token,
+    }));
+    if (!commandSpans.length) return refs;
+    const cmds: AtomicSpan[] = marks
+      .filter(m => m.kind === 'command')
+      .map(m => ({ start: m.start, end: m.start + m.name.length + 1, kind: 'command', token: `/${m.name}` }));
+    return [...refs, ...cmds].sort((a, b) => a.start - b.start);
+  }, [inlineSpans, commandSpans, marks]);
+  const atomicSpansRef = useRef<readonly AtomicSpan[]>(atomicMetaSpans);
+  atomicSpansRef.current = atomicMetaSpans;
 
   const span = collapsed ? mentionAt(text, caret) : undefined;
   // Never reopen the `@` picker when the caret sits inside or flush against an already-bound inline pill
@@ -238,7 +258,7 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
   });
 
   const placeCaret = useCallback((pos: number) => {
-    prevCaretRef.current = pos;
+    trackerRef.current = { anchor: pos, prevRaw: { start: pos, end: pos } };
     setCaret(pos);
     requestAnimationFrame(() => {
       textarea.current?.focus();
@@ -249,15 +269,20 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
   const normalizeSelection = useCallback((el: HTMLTextAreaElement): { caret: number; collapsed: boolean } => {
     const start = el.selectionStart;
     const end = el.selectionEnd;
-    if (start === end && atomicSpansRef.current.length) {
-      const snapped = snapCaret(atomicSpansRef.current, start, prevCaretRef.current);
-      if (snapped !== start) {
-        el.setSelectionRange(snapped, snapped);
-        prevCaretRef.current = snapped;
-        return { caret: snapped, collapsed: true };
+    const spans = atomicSpansRef.current;
+    if (spans.length) {
+      const { next, changed, tracker } = normalizeAtomicSelection(
+        spans,
+        { start, end, direction: (el.selectionDirection ?? 'none') as SelectionDir },
+        trackerRef.current,
+      );
+      trackerRef.current = tracker;
+      if (changed) {
+        el.setSelectionRange(next.start, next.end, next.direction);
       }
+      return { caret: next.start, collapsed: next.start === next.end };
     }
-    prevCaretRef.current = start;
+    trackerRef.current = { anchor: start === end ? start : null, prevRaw: { start, end } };
     return { caret: start, collapsed: start === end };
   }, []);
 
@@ -485,44 +510,62 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
     moveInlineSkillToTray(target, name);
   }, [moveInlineSkillToTray]);
 
+  const notifyRetainedInRange = useCallback((start: number, end: number) => {
+    if (!retainedBridge) return;
+    for (const s of inlineSpans) {
+      if (s.end > start && s.start < end && s.index >= inline.length) {
+        const attIndex = retainedBridge.retained[s.index - inline.length];
+        if (attIndex !== undefined) retainedBridge.onRemove(attIndex);
+      }
+    }
+  }, [retainedBridge, inlineSpans, inline.length]);
+
   // Native-undo-friendly atomic deletion of an inline pill range (collapsing redundant double/leading spaces
   // while preserving a leading space after prose like `3. ` when deleting at end of line)
-  const deleteRangeWithUndo = useCallback((rawStart: number, rawEnd: number, removedSpans: readonly InlineRefSpan<Draft | Attachment>[]) => {
+  const deleteRangeWithUndo = useCallback((rawStart: number, rawEnd: number) => {
     const cur = textRef.current;
-    let start = rawStart;
+    const start = rawStart;
     let end = rawEnd;
     if (start > 0 && cur[start - 1] === ' ' && cur[end] === ' ') end += 1;
     else if ((start === 0 || cur[start - 1] === '\n') && cur[end] === ' ') end += 1;
-    const notifyRetained = () => {
-      if (!retainedBridge) return;
-      for (const s of removedSpans) {
-        if (s.index >= inline.length) {
-          const attIndex = retainedBridge.retained[s.index - inline.length];
-          if (attIndex !== undefined) retainedBridge.onRemove(attIndex);
-        }
-      }
-    };
     const el = textarea.current;
     if (el) {
       el.focus();
       el.setSelectionRange(start, end);
       if (document.execCommand('delete')) {
-        prevCaretRef.current = start;
+        trackerRef.current = { anchor: start, prevRaw: { start, end: start } };
         setCaret(start);
-        notifyRetained();
+        notifyRetainedInRange(rawStart, rawEnd);
         return;
       }
     }
     const next = cur.slice(0, start) + cur.slice(end);
+    textRef.current = next;
     setText(next);
     placeCaret(start);
-    notifyRetained();
-  }, [textarea, inline.length, retainedBridge, setCaret, setText, placeCaret]);
+    notifyRetainedInRange(rawStart, rawEnd);
+  }, [textarea, notifyRetainedInRange, setCaret, setText, placeCaret]);
 
-  const deleteSpanWithUndo = useCallback((hit: TextSpan) => {
-    const matchedRefs = inlineSpans.filter(s => s.start >= hit.start && s.end <= hit.end);
-    deleteRangeWithUndo(hit.start, hit.end, matchedRefs);
-  }, [inlineSpans, deleteRangeWithUndo]);
+  const replaceRangeWithUndo = useCallback((start: number, end: number, replacement: string, nextCaret: number) => {
+    const cur = textRef.current;
+    const el = textarea.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(start, end);
+      if (document.execCommand('insertText', false, replacement)) {
+        el.setSelectionRange(nextCaret, nextCaret);
+        trackerRef.current = { anchor: nextCaret, prevRaw: { start: nextCaret, end: nextCaret } };
+        setCaret(nextCaret);
+        notifyRetainedInRange(start, end);
+        return;
+      }
+    }
+    const next = cur.slice(0, start) + replacement + cur.slice(end);
+    textRef.current = next;
+    setText(next);
+    placeCaret(nextCaret);
+    notifyRetainedInRange(start, end);
+  }, [textarea, notifyRetainedInRange, setCaret, setText, placeCaret]);
 
   const handleKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     if (mentionOpen) {
@@ -577,148 +620,70 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
         return true;
       }
     }
-    if (!atomicSpans.length) return false;
+    if (!atomicMetaSpans.length) return false;
 
-    const noMods = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
-    const altOnly = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey;
-    const shiftOnly = e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+    const curSel: TextSelection = {
+      start,
+      end,
+      direction: (el.selectionDirection ?? 'none') as SelectionDir,
+    };
 
-    // Atomic deletion for both `@ref` and `/skill` pills: never split a pill or expose raw `@img` text
-    if ((noMods || altOnly) && e.key === 'Backspace') {
-      if (start !== end) {
-        const expanded = expandSelectionOverRefs(atomicSpans, start, end);
-        if (expanded.spans.length && (expanded.start !== start || expanded.end !== end)) {
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      const mode = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+        ? 'char'
+        : (e.altKey || e.ctrlKey) && !e.metaKey && !e.shiftKey
+          ? 'word'
+          : e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'Backspace'
+            ? 'line'
+            : undefined;
+      if (mode) {
+        const plan = atomicDeletePlan(text, atomicMetaSpans, curSel, e.key, mode);
+        if (plan) {
           e.preventDefault();
-          const refs = inlineSpans.filter(s => s.end > expanded.start && s.start < expanded.end);
-          deleteRangeWithUndo(expanded.start, expanded.end, refs);
-          return true;
-        }
-        return false;
-      }
-      const hit = adjacentRef(atomicSpans, start, end, 'before');
-      if (hit) { e.preventDefault(); deleteSpanWithUndo(hit); return true; }
-      // Keep a sole separating space / newline before an atomic pill (`together |@img1` or `line1\n|@img1`) from fusing onto it
-      if (noMods && start > 0 && atomicSpans.some(s => s.start === start)) {
-        if (text[start - 1] === '\n' && !sigilLeads(text, start - 1)) {
-          e.preventDefault();
-          el.setSelectionRange(start - 1, start);
-          if (!document.execCommand('insertText', false, ' ')) {
-            setText(`${text.slice(0, start - 1)} ${text.slice(start)}`);
+          if (plan.action === 'delete') {
+            deleteRangeWithUndo(plan.start, plan.end);
+          } else if (plan.action === 'caret') {
+            el.setSelectionRange(plan.pos, plan.pos);
+            trackerRef.current = { anchor: plan.pos, prevRaw: { start: plan.pos, end: plan.pos } };
+            setCaret(plan.pos);
+          } else {
+            replaceRangeWithUndo(plan.start, plan.end, plan.text, plan.caret);
           }
-          el.setSelectionRange(start - 1, start - 1);
-          prevCaretRef.current = start - 1;
-          setCaret(start - 1);
-          return true;
-        }
-        if (isPillGuardSpace(text, atomicSpans, inlineSpans, start - 1)) {
-          e.preventDefault();
-          el.setSelectionRange(start - 1, start - 1);
-          prevCaretRef.current = start - 1;
-          setCaret(start - 1);
-          return true;
-        }
-      }
-      if (altOnly && start > 0 && text[start - 1] === ' ') {
-        const prevHit = adjacentRef(atomicSpans, start - 1, start - 1, 'before');
-        if (prevHit) {
-          e.preventDefault();
-          const refs = inlineSpans.filter(s => s.start >= prevHit.start && s.end <= start);
-          deleteRangeWithUndo(prevHit.start, start, refs);
-          return true;
-        }
-      }
-      return false;
-    }
-    if (noMods && e.key === 'Delete') {
-      if (start !== end) {
-        const expanded = expandSelectionOverRefs(atomicSpans, start, end);
-        if (expanded.spans.length && (expanded.start !== start || expanded.end !== end)) {
-          e.preventDefault();
-          const refs = inlineSpans.filter(s => s.end > expanded.start && s.start < expanded.end);
-          deleteRangeWithUndo(expanded.start, expanded.end, refs);
           return true;
         }
         return false;
       }
-      const hit = adjacentRef(atomicSpans, start, end, 'after');
-      if (hit) { e.preventDefault(); deleteSpanWithUndo(hit); return true; }
-      // Step over a sole separating space before/after a pill rather than fusing surrounding text onto the pill
-      if (isPillGuardSpace(text, atomicSpans, inlineSpans, start)) {
-        e.preventDefault();
-        el.setSelectionRange(start + 1, start + 1);
-        prevCaretRef.current = start + 1;
-        setCaret(start + 1);
-        return true;
-      }
-      return false;
     }
 
-    // Atomic horizontal caret movement across `@ref` and `/skill` pills (plain arrows and Opt+Arrow word jumps)
-    if ((noMods || altOnly) && start === end) {
-      if (e.key === 'ArrowLeft') {
-        const hit = adjacentRef(atomicSpans, start, end, 'before');
-        if (hit) {
-          e.preventDefault();
-          el.setSelectionRange(hit.start, hit.start);
-          prevCaretRef.current = hit.start;
-          setCaret(hit.start);
-          return true;
-        }
-      } else if (e.key === 'ArrowRight') {
-        const hit = adjacentRef(atomicSpans, start, end, 'after');
-        if (hit) {
-          e.preventDefault();
-          el.setSelectionRange(hit.end, hit.end);
-          prevCaretRef.current = hit.end;
-          setCaret(hit.end);
-          return true;
-        }
-      }
-    }
-
-    // Atomic Shift+Arrow selection expansion so selection boundaries never land inside a pill
-    if (shiftOnly && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-      const dir = start === end ? (e.key === 'ArrowLeft' ? 'backward' : 'forward') : (el.selectionDirection === 'backward' ? 'backward' : 'forward');
-      const focus = dir === 'backward' ? start : end;
-      const anchor = dir === 'backward' ? end : start;
-      const hit = e.key === 'ArrowLeft'
-        ? atomicSpans.find(s => focus > s.start && focus <= s.end)
-        : atomicSpans.find(s => focus >= s.start && focus < s.end);
-      if (hit) {
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey && !(e.ctrlKey && e.altKey)) {
+      const next = atomicArrowMove(text, atomicMetaSpans, curSel, e.key, {
+        word: e.altKey || e.ctrlKey,
+        extend: e.shiftKey,
+      });
+      if (next) {
         e.preventDefault();
-        const nextFocus = e.key === 'ArrowLeft' ? hit.start : hit.end;
-        const lo = Math.min(anchor, nextFocus);
-        const hi = Math.max(anchor, nextFocus);
-        el.setSelectionRange(lo, hi, nextFocus < anchor ? 'backward' : 'forward');
-        prevCaretRef.current = lo;
-        setCaret(lo);
+        el.setSelectionRange(next.start, next.end, next.direction);
+        trackerRef.current = {
+          anchor: next.start === next.end ? next.start : (next.direction === 'backward' ? next.end : next.start),
+          prevRaw: { start: next.start, end: next.end },
+        };
+        setCaret(next.start);
+        el.dispatchEvent(new Event('select', { bubbles: true }));
         return true;
       }
     }
 
-    // Guard against typing a printable character flush before ANY atomic pill (`|@img1` + `a` -> `a| @img1`) or
-    // flush after a bare `@ref` pill (`@img1|` + `a` -> `@img1 a`). Right-side stays scoped to `inlineSpans` (not
-    // `/skill`) so typing a longer command like `/review-security` from scratch stays uninterrupted.
-    if (start === end && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1) {
-      const padded = padPlainInsert(atomicSpans, inlineSpans, e.key, start, end);
-      if (padded) {
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1) {
+      const plan = atomicPlainInsert(text, atomicMetaSpans, curSel, e.key);
+      if (plan) {
         e.preventDefault();
-        const nextPos = start + padded.caretDelta;
-        if (!document.execCommand('insertText', false, padded.text)) {
-          const next = text.slice(0, start) + padded.text + text.slice(end);
-          setText(next);
-          placeCaret(nextPos);
-        } else {
-          el.setSelectionRange(nextPos, nextPos);
-          prevCaretRef.current = nextPos;
-          setCaret(nextPos);
-        }
+        replaceRangeWithUndo(plan.start, plan.end, plan.text, plan.caret);
         return true;
       }
     }
 
     return false;
-  }, [mentionOpen, menu, span, scope, dismissMention, pickEntry, inlineSpans, atomicSpans, marks, text, moveInlineToTray, moveInlineSkillToTray, deleteRangeWithUndo, deleteSpanWithUndo, setCaret, setText, placeCaret]);
+  }, [mentionOpen, menu, span, scope, dismissMention, pickEntry, inlineSpans, atomicMetaSpans, marks, text, moveInlineToTray, moveInlineSkillToTray, deleteRangeWithUndo, replaceRangeWithUndo, setCaret]);
 
   // Click-to-inspect popover + hover image thumbnail + Lightbox / TextPeek for inline pills inside the composer
   const [lightbox, setLightbox] = useState<{ src: string; name?: string; mimeType?: string }>();
@@ -885,7 +850,7 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
     const rawStart = el.selectionStart;
     const rawEnd = el.selectionEnd;
     if (rawStart === rawEnd) return;
-    const expanded = expandSelectionOverRefs(atomicSpans, rawStart, rawEnd);
+    const expanded = expandSelectionOverRefs(atomicMetaSpans, rawStart, rawEnd);
     const lo = expanded.start;
     const hi = expanded.end;
     const copied = textRef.current.slice(lo, hi);
@@ -902,15 +867,15 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
     if (entries.length) {
       e.preventDefault();
       writeInlineClipboard(e.clipboardData, copied, entries);
-      if (isCut) deleteRangeWithUndo(lo, hi, refsInSlice);
+      if (isCut) deleteRangeWithUndo(lo, hi);
       return;
     }
     if (lo !== rawStart || hi !== rawEnd) {
       e.preventDefault();
       e.clipboardData.setData('text/plain', copied);
-      if (isCut) deleteRangeWithUndo(lo, hi, []);
+      if (isCut) deleteRangeWithUndo(lo, hi);
     }
-  }, [atomicSpans, inlineSpans, blobUrl, deleteRangeWithUndo]);
+  }, [atomicMetaSpans, inlineSpans, blobUrl, deleteRangeWithUndo]);
 
   const onCopy = useCallback((e: ClipboardEvent<HTMLTextAreaElement>) => copyOrCut(e, false), [copyOrCut]);
   const onCut = useCallback((e: ClipboardEvent<HTMLTextAreaElement>) => copyOrCut(e, true), [copyOrCut]);
@@ -956,11 +921,19 @@ export function useComposerMentions(opts: UseComposerMentionsOptions) {
 
   const padPlainPaste = useCallback((pasted: string): { text: string; caret: number } | undefined => {
     const el = textarea.current;
-    if (!el || !atomicSpans.length) return undefined;
-    const padded = padPlainInsert(atomicSpans, inlineSpans, pasted, el.selectionStart, el.selectionEnd);
-    if (!padded) return undefined;
-    return { text: padded.text, caret: el.selectionStart + padded.caretDelta };
-  }, [textarea, atomicSpans, inlineSpans]);
+    if (!el || !atomicMetaSpans.length) return undefined;
+    const sel: TextSelection = {
+      start: el.selectionStart,
+      end: el.selectionEnd,
+      direction: (el.selectionDirection ?? 'none') as SelectionDir,
+    };
+    const plan = atomicPlainInsert(textRef.current, atomicMetaSpans, sel, pasted);
+    if (!plan) return undefined;
+    if (plan.start !== sel.start || plan.end !== sel.end) {
+      el.setSelectionRange(plan.start, plan.end);
+    }
+    return { text: plan.text, caret: plan.caret };
+  }, [textarea, atomicMetaSpans]);
 
   return {
     marks,

@@ -287,7 +287,6 @@ describe('PromptInput atomic selection, bleed-through, and editing', () => {
     expect(ta.value).toBe('/review fefwe.');
   });
 
-  // (a) No hidden text bleed-through on selection
   it('marks textarea with prompt-input-marked without selection:text-fg-strong when pills are present', async () => {
     const ta = await mount('@img1 /review fefwe.');
     expect(host.querySelector('mark.prompt-img-pill img.prompt-img-pill-thumb')).not.toBeNull();
@@ -303,7 +302,6 @@ describe('PromptInput atomic selection, bleed-through, and editing', () => {
     expect(match![1]).toMatch(/(?:^|[;\s])-webkit-text-fill-color\s*:\s*transparent\b/);
   });
 
-  // (b) Atomic non-collapsed selection & visual selected state on image pill
   it('expands partial selection [2, 20] atomically to [0, 20] and marks .prompt-img-pill with data-selected', async () => {
     const ta = await mount('@img1 /review fefwe.');
     await setSelection(ta, 2, 20);
@@ -322,7 +320,6 @@ describe('PromptInput atomic selection, bleed-through, and editing', () => {
     expect(imgPill!.hasAttribute('data-selected')).toBe(false);
   });
 
-  // (c) Shift+Click on .prompt-ref-hit pill
   it('extends selection atomically to [0, 20] on Shift+Click of @img1 hit span without opening InlineRefPopover', async () => {
     const ta = await mount('@img1 /review fefwe.');
     await setSelection(ta, 20, 20);
@@ -346,7 +343,6 @@ describe('PromptInput atomic selection, bleed-through, and editing', () => {
     expect(host.querySelector('[data-palette="widget"]')).toBeNull();
   });
 
-  // (d) Atomic right-side space guards on Backspace and Delete
   it('steps caret to 5 on Backspace at @img1 |now without fusing @img1now', async () => {
     const ta = await mount('@img1 now');
     await setSelection(ta, 6, 6);
@@ -371,7 +367,6 @@ describe('PromptInput atomic selection, bleed-through, and editing', () => {
     expect([ta.selectionStart, ta.selectionEnd]).toEqual([8, 8]);
   });
 
-  // (e) Atomic word-delete & word-selection modifiers
   it.each([
     { label: '@img1|', initial: '@img1', offset: 5 },
     { label: '/review|', initial: '/review', offset: 7 },
@@ -408,7 +403,6 @@ describe('PromptInput atomic selection, bleed-through, and editing', () => {
     expect([ta.selectionStart, ta.selectionEnd]).toEqual(expected);
   });
 
-  // (f) Non-collapsed selection typing adjacent to pill
   it('preserves a separating space when typing over a non-collapsed selection adjacent to @img1', async () => {
     const ta = await mount('hello world @img1');
     await setSelection(ta, 6, 12);

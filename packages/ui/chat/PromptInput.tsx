@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
 import { useMergedRefs } from '../ui/mergeRefs';
 import { cn } from '../ui/cn';
 import { markRoom, type CommandMark } from './slashCommands';
-import type { UnifiedMark } from './inlineRefs';
+import type { TextSpan, UnifiedMark } from './inlineRefs';
+import { createSelectionTracker, extendSelectionToSpan, normalizeAtomicSelection, type SelectionDir, type SelectionTrackerState, type TextSelection } from './inlineAtomic';
 import { dropCaretFromPoint, endRefDrag, getActiveRefDrag, setInlineDragPreview, useActiveRefDrag, type ActiveRefDrag, type DropCaret } from './inlineDrag';
 
 // The pill's horizontal overhang comes from `.prompt-mark` (--mark-room, see markRoom)
@@ -22,6 +23,7 @@ const isInteractiveMark = (m: AnyMark): m is UnifiedMark => isRefMark(m) || isCo
 export interface SegmentOptions {
   hoveredStart?: number;
   draggingStart?: number;
+  selectedRange?: { start: number; end: number };
   onRefClick?: (mark: UnifiedMark, el: HTMLElement) => void;
   // Optional thumbnail src rendered inside inline image pills
   refThumb?: (mark: UnifiedMark) => string | undefined;
@@ -76,12 +78,15 @@ export function commandSegments(value: string, marks: readonly AnyMark[], opts?:
       } else if (thumb && !m.name.includes(' ') && m.name.length <= 10) {
         // In the composer mirror, keep the invisible token so textarea caret & wrapping stay subpixel-identical,
         // and paint a tight edge-to-edge cropped image preview directly over its bounding box.
+        const end = m.start + m.name.length + 1;
+        const selected = !!opts?.selectedRange && opts.selectedRange.start < end && opts.selectedRange.end > m.start;
         segments.push(
           value.slice(at, m.start),
           <mark
             key={m.start}
             data-mark-start={m.start}
             data-hover={hovered || undefined}
+            data-selected={selected || undefined}
             className={cn('prompt-img-pill py-0.5 [box-decoration-break:clone]', dimmed && 'opacity-40')}
           >
             <span className="invisible">{sigil}{m.name}</span>
@@ -116,6 +121,7 @@ function refHitSegments(
   handlers: {
     onHover: (mark?: UnifiedMark, el?: HTMLElement) => void;
     onClick: (mark: UnifiedMark, el: HTMLElement) => void;
+    onShiftClick: (mark: UnifiedMark) => void;
     onDragStart: (mark: UnifiedMark, e: DragEvent<HTMLElement>) => void;
     onWheel: (dx: number, dy: number) => void;
   },
@@ -138,12 +144,20 @@ function refHitSegments(
           onMouseEnter={e => handlers.onHover(m, e.currentTarget)}
           onMouseLeave={() => handlers.onHover(undefined, undefined)}
           onMouseDown={e => {
+            if (e.button !== 0) return;
+            if (e.shiftKey) {
+              e.preventDefault();
+              e.stopPropagation();
+              handlers.onShiftClick(m);
+              return;
+            }
             // Keep textarea focus intact on simple click; dragging still initiates natively
-            if (e.button === 0) e.stopPropagation();
+            e.stopPropagation();
           }}
           onClick={e => {
             e.preventDefault();
             e.stopPropagation();
+            if (e.shiftKey) return;
             handlers.onClick(m, e.currentTarget);
           }}
           onDragStart={e => { handlers.onHover(undefined, undefined); handlers.onDragStart(m, e); }}
@@ -172,7 +186,7 @@ export interface PromptInputProps extends TextareaHTMLAttributes<HTMLTextAreaEle
 // Keep the native textarea for selection, IME, undo, paste, and accessibility.
 // Its mirror paints command, summon, and inline reference pills without changing any character's geometry.
 // When inline references exist, a synchronized transparent hit overlay enables click-to-inspect and drag-to-tray/reorder.
-export function PromptInput({ ref, marks, className, value, onScroll, onPointerDown, refThumb, onRefHover, onRefClick, onRefDragStart, onRefDrop, ...props }: PromptInputProps) {
+export function PromptInput({ ref, marks, className, value, onScroll, onPointerDown, onSelect, onBlur, refThumb, onRefHover, onRefClick, onRefDragStart, onRefDrop, ...props }: PromptInputProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const hitLayer = useRef<HTMLDivElement>(null);
@@ -181,12 +195,94 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
   const [hoveredStart, setHoveredStart] = useState<number>();
   const [selecting, setSelecting] = useState(false);
   const [dropCaret, setDropCaret] = useState<DropCaret>();
+  const [selectedRange, setSelectedRange] = useState<{ start: number; end: number }>();
+  const trackerRef = useRef<SelectionTrackerState>(createSelectionTracker());
   const activeDrag = useActiveRefDrag();
 
   const hasMarks = !!marks?.length;
-  const hasRefMarks = !!marks?.some(isInteractiveMark) && !!onRefClick && !!onRefDragStart;
+  const interactiveSpans = useMemo<TextSpan[]>(
+    () => (marks ?? []).filter(isInteractiveMark).map(m => ({ start: m.start, end: m.start + m.name.length + 1 })),
+    [marks],
+  );
+  const interactiveSpansRef = useRef(interactiveSpans);
+  interactiveSpansRef.current = interactiveSpans;
+  const hasRefMarks = interactiveSpans.length > 0 && !!onRefClick && !!onRefDragStart;
   const needMirror = hasMarks || (!!activeDrag && !!onRefDrop);
   const draggingStart = activeDrag && (activeDrag.from === 'inline' || activeDrag.from === 'inlineSkill') ? activeDrag.span.start : undefined;
+
+  const updateSelectedRange = useCallback((start: number, end: number) => {
+    setSelectedRange(cur => {
+      if (start >= end) return cur === undefined ? cur : undefined;
+      if (cur && cur.start === start && cur.end === end) return cur;
+      return { start, end };
+    });
+  }, []);
+
+  const syncSelection = useCallback((el: HTMLTextAreaElement) => {
+    const spans = interactiveSpansRef.current;
+    const rawStart = el.selectionStart;
+    const rawEnd = el.selectionEnd;
+    if (!spans.length) {
+      updateSelectedRange(rawStart, rawEnd);
+      return;
+    }
+    const { next, changed, tracker } = normalizeAtomicSelection(
+      spans,
+      { start: rawStart, end: rawEnd, direction: (el.selectionDirection ?? 'none') as SelectionDir },
+      trackerRef.current,
+    );
+    trackerRef.current = tracker;
+    if (changed) {
+      el.setSelectionRange(next.start, next.end, next.direction);
+    }
+    updateSelectedRange(next.start, next.end);
+  }, [updateSelectedRange]);
+
+  const handleShiftClick = useCallback((mark: UnifiedMark) => {
+    const el = input.current;
+    if (!el) return;
+    const end = mark.start + mark.name.length + 1;
+    let direction = (el.selectionDirection ?? 'none') as SelectionDir;
+    const start = el.selectionStart;
+    const selEnd = el.selectionEnd;
+    if (direction === 'none' && start < selEnd && trackerRef.current.anchor !== null) {
+      if (trackerRef.current.anchor === selEnd) direction = 'backward';
+      else if (trackerRef.current.anchor === start) direction = 'forward';
+    }
+    const cur: TextSelection = { start, end: selEnd, direction };
+    const next = extendSelectionToSpan(interactiveSpansRef.current, cur, { start: mark.start, end });
+    el.focus();
+    el.setSelectionRange(next.start, next.end, next.direction);
+    trackerRef.current = {
+      anchor: next.direction === 'backward' ? next.end : next.start,
+      prevRaw: { start: next.start, end: next.end },
+    };
+    updateSelectedRange(next.start, next.end);
+    el.dispatchEvent(new Event('select', { bubbles: true }));
+  }, [updateSelectedRange]);
+
+  useEffect(() => {
+    if (!hasMarks) {
+      setSelectedRange(undefined);
+      return;
+    }
+    const onSelectionChange = () => {
+      const el = input.current;
+      if (el && document.activeElement === el) syncSelection(el);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, [hasMarks, syncSelection]);
+
+  useLayoutEffect(() => {
+    const el = input.current;
+    if (!selectedRange || !el) return;
+    if (document.activeElement !== el || el.selectionStart === el.selectionEnd) {
+      setSelectedRange(undefined);
+    } else if (el.selectionStart !== selectedRange.start || el.selectionEnd !== selectedRange.end) {
+      updateSelectedRange(el.selectionStart, el.selectionEnd);
+    }
+  }, [value, selectedRange, updateSelectedRange]);
 
   // Clear hover highlight if marks vanish
   useEffect(() => {
@@ -207,7 +303,10 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
   // While dragging a text selection starting on the textarea, disable pill hit-targets so selection sweeps across pills
   useEffect(() => {
     if (!selecting) return;
-    const stop = () => setSelecting(false);
+    const stop = () => {
+      if (hitLayer.current) delete hitLayer.current.dataset.selecting;
+      setSelecting(false);
+    };
     window.addEventListener('pointerup', stop, true);
     window.addEventListener('pointercancel', stop, true);
     return () => {
@@ -316,7 +415,7 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
             !hasMarks && 'invisible',
           )}
         >
-          {hasMarks ? commandSegments(value, marks!, { hoveredStart, draggingStart, refThumb }) : value}
+          {hasMarks ? commandSegments(value, marks!, { hoveredStart, draggingStart, selectedRange, refThumb }) : value}
           {value.endsWith('\n') ? '\u200b' : null}
         </div>
       ) : null}
@@ -324,9 +423,24 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
         {...props}
         ref={merged}
         value={value}
-        onPointerDown={e => { if (hasRefMarks && e.button === 0) setSelecting(true); onPointerDown?.(e); }}
+        onPointerDown={e => {
+          if (!e.shiftKey) trackerRef.current = createSelectionTracker();
+          if (hasRefMarks && e.button === 0) {
+            if (hitLayer.current) hitLayer.current.dataset.selecting = '';
+            setSelecting(true);
+          }
+          onPointerDown?.(e);
+        }}
+        onSelect={e => {
+          syncSelection(e.currentTarget);
+          onSelect?.(e);
+        }}
+        onBlur={e => {
+          setSelectedRange(undefined);
+          onBlur?.(e);
+        }}
         onScroll={e => { sync(); onScroll?.(e); }}
-        className={cn(className, 'relative block w-full', hasMarks && 'text-transparent caret-fg-strong selection:text-fg-strong')}
+        className={cn(className, 'relative block w-full', hasMarks && 'prompt-input-marked text-transparent caret-fg-strong')}
       />
       {hasRefMarks && !props.disabled ? (
         <div
@@ -341,6 +455,7 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
           {refHitSegments(value, marks!, {
             onHover: handleHover,
             onClick: onRefClick!,
+            onShiftClick: handleShiftClick,
             onDragStart: handleDragStart,
             onWheel: forwardWheel,
           })}

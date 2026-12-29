@@ -375,6 +375,11 @@
     .dock-card-body[data-foot] .dock-card-alt { margin-right: auto; }
   }
 
+  .prompt-input-marked::selection {
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    background: color-mix(in srgb, var(--focus) 35%, transparent);
+  }
   /* Command / summon / inline reference pill: margin and padding cancel, so glyphs stay where the composer's textarea has them */
   .prompt-mark {
     --mark-reach: max(0px, var(--mark-room, var(--mark-overhang)));
@@ -419,6 +424,9 @@
   }
   .prompt-img-pill[data-hover]::after {
     box-shadow: inset 0 0 0 1.5px var(--reference);
+  }
+  .prompt-img-pill[data-selected]::after {
+    box-shadow: inset 0 0 0 1.5px var(--focus);
   }
   /* Live vertical caret rendered inside PromptInput while dragging a top-tray or inline reference over text */
   .prompt-drop-caret {

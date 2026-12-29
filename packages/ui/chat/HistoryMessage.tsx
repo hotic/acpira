@@ -107,7 +107,7 @@ export const HistoryMessage = memo(function HistoryMessage(p: {
 
 // An unsent history edit closed by a click elsewhere keeps its picks here (its text and new attachments park in the composer's
 // draft store under the same key) and reopens with them; only Cancel / Escape or a send drops them. Webview memory only
-const EDIT_PICKS = new Map<string, { controls: ComposerProps['controls']; retained: number[] }>();
+const EDIT_PICKS = new Map<string, { controls: ComposerProps['controls']; retained: number[]; inlineRetained: number[] }>();
 
 function editKey(sessionId: string, turn: UserTurn, turnIndex: number) {
   return `edit:${sessionId}:${turn.id ?? `${turnIndex}:${turn.text}`}`;
@@ -134,8 +134,10 @@ function HistoryEditor({ turn, turnIndex, blobUrl, context: c, onSubmitting, onS
   const [picks, setControls] = useState(() => EDIT_PICKS.get(key)?.controls ?? openTurnControls(composer.controls, turn.settings, c.shapes));
   const controls = useMemo(() => refreshTurnControls(picks, composer.controls, c.shapes), [picks, composer.controls, c.shapes]);
   const [retained, setRetained] = useState(() => EDIT_PICKS.get(key)?.retained ?? (turn.attachments ?? []).map((_, i) => i));
-  const [inlineRetained, setInlineRetained] = useState<number[]>(() => [...referencedIndices(turn.text, turn.attachments ?? [])]);
-  useEffect(() => { EDIT_PICKS.set(key, { controls, retained }); }, [key, controls, retained]);
+  const [inlineRetained, setInlineRetained] = useState<number[]>(
+    () => EDIT_PICKS.get(key)?.inlineRetained ?? [...referencedIndices(parkedDraft(key)?.text ?? turn.text, turn.attachments ?? [])],
+  );
+  useEffect(() => { EDIT_PICKS.set(key, { controls, retained, inlineRetained }); }, [key, controls, retained, inlineRetained]);
   const trayRetained = useMemo(() => retained.filter(i => !inlineRetained.includes(i)), [retained, inlineRetained]);
   const retainedBridge = useMemo(() => ({
     attachments: turn.attachments ?? [],
