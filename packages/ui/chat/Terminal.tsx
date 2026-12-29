@@ -11,6 +11,11 @@ import { looksLikeMarkdown } from './markdownGuess';
 import { t } from '../i18n';
 import { isPaneResizing, notifyScrollerRewrap, onPaneResizeEnd, reanchorScrollers } from '../ui/paneResize';
 
+// Like CodeSurface, keep the gutter inside the bottom inset. In compact mode the gutter is taller
+// than command-y, so match it on both sides. A share capture drops the bottom override with the bar.
+const TERMINAL_INSET = '[--terminal-y:max(--theme(--spacing-command-y_inline),var(--scrollbar-thin))] py-(--terminal-y)';
+export const TERMINAL_INSET_BAR = 'pb-[calc(var(--terminal-y)-var(--scrollbar-thin))]';
+
 // Command output (Codex-style "Shell" card). The row above names the program only; the full command heads the card behind a
 // muted `$` when `command` is given, and the output area below sticks to the bottom while running until the user scrolls up
 // inside it. Height is capped by --code-output-max.
@@ -31,7 +36,7 @@ export function TerminalOutput({ block, command }: { block: ToolCallBlock; comma
       {command && <CommandPrompt command={command} />}
       {/* Output under the command keeps only a half gap above it */}
       {text && <OutputPane text={text} follow={follow} label={t('code.commandOutput')}
-        className={cn('terminal-scroll whitespace-pre', command && 'pt-gap-half')}>
+        className={cn('terminal-scroll whitespace-pre overflow-x-scroll', TERMINAL_INSET, TERMINAL_INSET_BAR, command && 'pt-gap-half')}>
         {/* The inline-block wrapper and tail keep WebKit from appending an
             extra newline when selecting the whole pane. Carry its end padding past the longest line. */}
         <span className="inline-block w-max min-w-full box-content pe-command-x -me-command-x">
@@ -146,7 +151,7 @@ export function OutputPane({ text, follow, label, copyLabel, className, prose = 
   const setRef = useCallback((element: HTMLElement | null) => {
     ref.current = element;
     const unfade = fade(element);
-    const unroom = scrollbarRoom(element);
+    const unroom = element?.classList.contains('overflow-x-scroll') ? undefined : scrollbarRoom(element);
     return () => { unfade?.(); unroom?.(); };
   }, [fade]);
   const pinned = useRef(true);
