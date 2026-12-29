@@ -69,6 +69,9 @@ export function resolveSessionPath(path: string, cwd?: string, home?: string): s
 // their texts, a copy of the source asks for them
 export const DiffSourceContext = createContext<((toolCallId: string, nth: number) => Promise<FullDiffSource | undefined>) | undefined>(undefined);
 
+// True while in-thread find (ChatFind) is open so expanded windowed diffs mount all rows for DOM text search
+export const DiffSearchActiveContext = createContext(false);
+
 // AIR asyncTasks: the stop affordance on a tool row asks the adapter to stop the task on the session that owns it
 export const AsyncTaskStopContext = createContext<((taskId: string) => void) | undefined>(undefined);
 

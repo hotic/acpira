@@ -1,9 +1,8 @@
 import { memo, useContext, useState, type ReactNode } from 'react';
 import { Clock, MessagesSquare, MousePointerClick, Terminal } from 'lucide-react';
 import { splitSessionTarget } from '@acpira/shared/sessionLinks';
-import { toolImages } from '@acpira/shared/imageTools';
 import type { ToolCallBlock } from '@acpira/shared/transcript';
-import { Collapsible } from '../ui/Collapsible';
+import { Collapsible, LazyPanelContext, type PanelChildren } from '../ui/Collapsible';
 import { Disclosure, DisclosureRow } from '../ui/Disclosure';
 import { EntranceOnce, Row, RowTarget } from '../ui/Row';
 import { Shimmer } from '../ui/Shimmer';
@@ -11,11 +10,12 @@ import { t, useLocale } from '../i18n';
 import { TOOL_ICON } from './icons';
 import { DiffBlock } from '../markdown/CodeBlock';
 import { ToolOutput } from './Terminal';
-import { Aside, ComputerSteps, DiffStat, FileRef, ResultList } from './ToolCall';
-import { sessionReadLabel, toolVerb } from './folding';
-import { ToolLabel } from './ToolLabel';
+import { Aside, ComputerSteps, DiffStat, FileRef } from './ToolCall';
+import { sessionReadLabel } from './folding';
+import { namesLabel, ToolLabel } from './ToolLabel';
 import { SessionTitleContext } from '../markdown/fileLinks';
-import { diffIndex, toolFiles, visibleToolContents } from './toolDetails';
+import { diffIndex, visibleToolContents } from './toolDetails';
+import { RecyclePauseContext } from './exchangeRecycle';
 import { useAutoFold } from './autoFold';
 import { CommandOutcome } from './CommandOutcome';
 import { commandDuration } from './commandDuration';
@@ -25,19 +25,13 @@ import { diffStatOf, editEntries, editReference, editSpan, fileName, filePath, g
 
 const live = (block: ToolCallBlock) => block.status === 'pending' || block.status === 'in_progress';
 
-// The files a head names: two by name, the rest as a count
-function namesLabel(names: string[]): string {
-  const sep = t('turns.nameSep');
-  return names.length <= 2 ? names.join(sep) : t('turns.groupFiles', { names: names.slice(0, 2).join(sep), n: names.length });
-}
-
-// A run of consecutive reads, edits or session reads under one head: the verb, the files (sessions) it touched, an edit
+// A run of consecutive edits or session reads under one head: the verb, the files (sessions) it touched, an edit
 // run's total change. A wait group is the checks of one background command: the head names the command, the body
 // stacks what each check printed. A session group reads one session: the head names it and counts the turns read in the same text a
 // read group counts its files with, one entry per turn.
 // Entries hang on the head's rail; each takes its first call's entrance identity, so the row that was a single call
 // before the group formed keeps still. The grouping array is rebuilt on every render, so compare its members
-export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = false }: { kind: GroupKind; blocks: ToolCallBlock[]; continuing?: boolean }) {
+export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = false }: { kind: Exclude<GroupKind, 'read'>; blocks: ToolCallBlock[]; continuing?: boolean }) {
   // memo keeps a row from rendering again; the locale context still reaches it after a language change
   useLocale();
   const fold = useAutoFold();
@@ -53,8 +47,6 @@ export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = fa
   const waitText = kind === 'wait' ? waitOutput(blocks) : '';
   const body = kind === 'wait' ? waitText && <ToolOutput block={blocks.at(-1)!} text={waitText} /> : <div className="tool-results flex flex-col">{kind === 'computer'
     ? blocks.map(block => <EntranceOnce key={block.id} id={itemEntrance(block.id)}><ComputerEntry block={block} /></EntranceOnce>)
-    : kind === 'read'
-    ? blocks.map(block => <EntranceOnce key={block.id} id={itemEntrance(block.id)}><ReadEntry block={block} /></EntranceOnce>)
     : kind === 'session'
       ? reads!.entries.map(entry => <EntranceOnce key={entry.key} id={`${itemEntrance(entry.blocks[0]!.id)}:${entry.key}`}><SessionReadEntry entry={entry} /></EntranceOnce>)
       : editEntries(blocks).map(entry => <EntranceOnce key={entry.key} id={itemEntrance(entry.blocks[0]!.id)}><EditEntry blocks={entry.blocks} /></EntranceOnce>)}
@@ -78,7 +70,7 @@ export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = fa
     <div data-calls={blocks.map(b => b.id).join(' ')} className="contents">{kind === 'wait' && !waitText
       ? <Row tone="action" lead={lead} trailing={trailing}>{label}</Row>
       : <Disclosure className="action-details" bodyClassName="pt-0" tone="action" lead={lead} trailing={trailing}
-          indent={kind === 'wait'} rail={kind === 'wait' ? 'body' : kind === 'read' ? 'files' : 'rows'} open={fold?.open} onToggle={fold?.onToggle} body={body}>{label}</Disclosure>}
+          indent={kind === 'wait'} rail={kind === 'wait' ? 'body' : 'rows'} open={fold?.open} onToggle={fold?.onToggle} body={body}>{label}</Disclosure>}
     </div>
   );
 }, (a, b) => a.kind === b.kind && a.continuing === b.continuing && a.blocks.length === b.blocks.length && a.blocks.every((block, i) => block === b.blocks[i]));
@@ -98,14 +90,6 @@ function TurnsTarget({ title, n }: { title: string; n: number }) {
 function useLead(kind: GroupKind, timer = false) {
   const Icon = kind === 'session' ? MessagesSquare : kind === 'wait' ? (timer ? Clock : Terminal) : kind === 'computer' ? MousePointerClick : TOOL_ICON[kind];
   return <Icon className="size-icon" strokeWidth={1.5} />;
-}
-
-// A read in a group: its file references, or the target while the call has none yet
-function ReadEntry({ block }: { block: ToolCallBlock }) {
-  const lead = useLead('read');
-  const files = toolFiles(block);
-  if (files.length) return <ResultList items={files} kind="read" rail={false} images={toolImages(block)} />;
-  return <Row tone="action" dense lead={lead}><RowTarget mono className="text-fg-2"><Shimmer active={live(block)}>{block.target ?? toolVerb(block)}</Shimmer></RowTarget></Row>;
 }
 
 // One call of a computer run: what it did, under its own icon
@@ -145,6 +129,7 @@ function SessionReadEntry({ entry }: { entry: SessionEntry }) {
 
 // One file of an edit group: its first to last changed line and total change; the diffs open only on a click
 function EditEntry({ blocks }: { blocks: ToolCallBlock[] }) {
+  const pause = useContext(RecyclePauseContext);
   const lead = useLead('edit');
   const stat = diffStatOf(blocks);
   const span = editSpan(blocks);
@@ -158,16 +143,19 @@ function EditEntry({ blocks }: { blocks: ToolCallBlock[] }) {
   </span>;
   const trailing = stat && <DiffStat {...stat} />;
   if (!items.length) return <Row tone="action" dense lead={lead} trailing={trailing} title={filePath(blocks[0]!)}>{label}</Row>;
-  return <EntryFold independentAction={!!file} lead={lead} trailing={trailing} body={<div className="flex flex-col gap-gap">{items.map(({ block, item, nth }, i) => item.type === 'diff'
-    ? <DiffBlock key={i} lines={item.lines} source={item.source} path={item.source?.path ?? filePath(block)} locate={{ toolCallId: block.id, nth }} />
+  return <EntryFold independentAction={!!file} lead={lead} trailing={trailing} body={() => <div className="flex flex-col gap-gap">{items.map(({ block, item, nth }, i) => item.type === 'diff'
+    ? <DiffBlock key={i} lines={item.lines} source={item.source} path={item.source?.path ?? filePath(block)} locate={{ toolCallId: block.id, nth }} mountAll={pause} />
     : item.type === 'text' && <ToolOutput key={i} block={block} text={item.text} />)}</div>}>{label}</EntryFold>;
 }
 
-// An expandable entry with no rail root of its own, so the group's rail keeps running through its icon
-function EntryFold({ lead, trailing, body, children, independentAction }: { lead?: ReactNode; trailing?: ReactNode; body: ReactNode; children: ReactNode; independentAction?: boolean }) {
+// An expandable entry with no rail root of its own, so the group's rail keeps running through its icon.
+// Always lazy: keeping the outer running group mounted preserves `open`, while closed entries avoid mounting hidden diffs.
+function EntryFold({ lead, trailing, body, children, independentAction }: { lead?: ReactNode; trailing?: ReactNode; body: PanelChildren; children: ReactNode; independentAction?: boolean }) {
   const [open, setOpen] = useState(false);
   return <Collapsible.Root open={open} onOpenChange={setOpen} render={<div className="group flex min-w-0 flex-col" data-open={open || undefined} />}>
     <DisclosureRow independentAction={independentAction} tone="action" dense lead={lead} trailing={trailing}>{children}</DisclosureRow>
-    <Collapsible.Panel className="-mx-hit [&>div]:px-hit"><div className="pt-1 pb-1.5">{body}</div></Collapsible.Panel>
+    <LazyPanelContext.Provider value={true}>
+      <Collapsible.Panel className="-mx-hit [&>div]:px-hit">{() => <div className="pt-1 pb-1.5">{typeof body === 'function' ? body() : body}</div>}</Collapsible.Panel>
+    </LazyPanelContext.Provider>
   </Collapsible.Root>;
 }

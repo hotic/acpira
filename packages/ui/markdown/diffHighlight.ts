@@ -152,8 +152,8 @@ export function trimDiffSourceForWorker(lines: DiffLine[], source: DiffSource | 
   return { ...source, oldText, newText };
 }
 
-export function requestDiffHighlight(lines: DiffLine[], source: DiffSource | undefined, path: string, theme: CodeTheme, signal?: AbortSignal): Promise<CodeDiffRow[]> {
-  return request({ kind: 'diff', lines, source: trimDiffSourceForWorker(lines, source), path, theme }, signal) as Promise<CodeDiffRow[]>;
+export function requestDiffHighlight(lines: DiffLine[], source: DiffSource | undefined, path: string, theme: CodeTheme, signal?: AbortSignal, first = false): Promise<CodeDiffRow[]> {
+  return request({ kind: 'diff', lines, source: trimDiffSourceForWorker(lines, source), path, theme }, signal, first) as Promise<CodeDiffRow[]>;
 }
 
 // One token array per source line, coloured for `theme`. `signal` withdraws the request (and stops it in the worker);

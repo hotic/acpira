@@ -6,10 +6,11 @@ import { imageMimeOf } from '@acpira/shared/attachments';
 import { toolTodoEntries } from '@acpira/shared/todoTools';
 import { isImageGenTool, isImageResultBlock, isShowVideoTool, isShowWidgetTool, toolImages, toolTexts } from '@acpira/shared/imageTools';
 import { useAppearance } from '../appearance';
+import { LazyPanelContext } from '../ui/Collapsible';
 import { Disclosure } from '../ui/Disclosure';
-import { EntranceOnce, Row, RowTarget } from '../ui/Row';
+import { EntranceOnce, Row, RowEntranceContext, RowTarget } from '../ui/Row';
 import { cn } from '../ui/cn';
-import { ConnectedRail } from '../ui/ConnectedRail';
+import { Shimmer } from '../ui/Shimmer';
 import { IconButton } from '../ui/Button';
 import { t, useLocale } from '../i18n';
 import { toolIcon } from './icons';
@@ -21,9 +22,9 @@ import { GeneratedImages } from './GeneratedImage';
 import { ShownWidget } from './AgentWidget';
 import { ShownVideos } from './AgentVideo';
 import { TerminalOutput, ToolOutput } from './Terminal';
-import { clampTarget, isSkillTool, isWorkflowRun, toolTarget } from './folding';
+import { clampTarget, isSkillTool, isWorkflowRun, toolTarget, toolVerb } from './folding';
 import { computerApp, computerNote, computerStepParts, computerSteps, isComputerTool } from './computerTools';
-import { ToolLabel } from './ToolLabel';
+import { namesLabel, ToolLabel } from './ToolLabel';
 import { AsyncTaskStopContext, CommandStopContext, OpenToolFileContext, SessionTitleContext, SkillDescriptionContext, ToolFileActionsContext, WorkflowProgressContext } from '../markdown/fileLinks';
 import { isSessionTool, splitSessionTarget } from '@acpira/shared/sessionLinks';
 import { compactTokens } from './goalText';
@@ -32,8 +33,9 @@ import { useToolSeconds } from './useToolSeconds';
 import { CommandOutcome } from './CommandOutcome';
 import { commandDuration } from './commandDuration';
 import { formatScheduleMeta, isScheduleTool } from './scheduleTime';
+import { RecyclePauseContext } from './exchangeRecycle';
 import { useAutoFold } from './autoFold';
-import { editReference, editSpan } from './processGroups';
+import { editReference, editSpan, groupNames, itemEntrance } from './processGroups';
 
 export { OpenToolFileContext } from '../markdown/fileLinks';
 
@@ -44,15 +46,26 @@ export { OpenToolFileContext } from '../markdown/fileLinks';
 // Memoized on the block reference: a live turn re-renders on every chunk, and only the tool that changed should pay for it.
 // The rows enter once per tool id: the branch below changes shape as the call progresses, and a remount must not replay it.
 // The id rides on a box-less wrapper for the context report to find the row by (chat/reportLink.ts)
-export const ToolCall = memo(function ToolCall({ block, grouped = false, continuing = false, externalResult = false }: {
-  block: ToolCallBlock; grouped?: boolean; continuing?: boolean; externalResult?: boolean;
+export const ToolCall = memo(function ToolCall({ block, readGroup, grouped = false, continuing = false, externalResult = false }: {
+  block: ToolCallBlock; readGroup?: ToolCallBlock[]; grouped?: boolean; continuing?: boolean; externalResult?: boolean;
 }) {
   // memo keeps a row from rendering again; the locale context still reaches it after a language change
   useLocale();
-  return <div data-calls={block.id} data-row-card={(!externalResult && rowCard(block)) || undefined} className="contents">
-    <EntranceOnce id={`${block.id}:tool`}><ToolCallRows block={block} grouped={grouped} continuing={continuing} externalResult={externalResult} /></EntranceOnce>
+  const calls = readGroup ? readGroup.map(b => b.id).join(' ') : block.id;
+  return <div ref={block.kind === 'read' ? markReadEntrance : undefined} data-calls={calls} data-row-card={(!externalResult && rowCard(block)) || undefined} className="contents">
+    <EntranceOnce id={`${block.id}:tool`}><ToolCallRows block={block} readGroup={readGroup} grouped={grouped} continuing={continuing} externalResult={externalResult} /></EntranceOnce>
   </div>;
 });
+
+// Refs run after the commit has inserted its siblings. Mark only the tool already following this
+// new list, so a later stream update never waits for an earlier entrance to finish.
+function markReadEntrance(call: HTMLDivElement | null) {
+  const list = call?.firstElementChild;
+  if (!call || !list?.matches('.read-list[data-open]') || !list.querySelector(':scope > .process-row-enter')) return;
+  call.dataset.readEnter = list.classList.contains('read-group') ? 'group' : 'list';
+  const next = call.nextElementSibling;
+  if (next?.hasAttribute('data-calls')) next.setAttribute('data-after-read', '');
+}
 
 // A row whose result card hangs under it (generated or shown images, a video, a widget): the item after it stands a
 // prose gap off the card (chat.css [data-row-card]).
@@ -64,7 +77,7 @@ export function ToolResult({ block }: { block: ToolCallBlock }) {
   return <GeneratedImages block={block} />;
 }
 
-function ToolCallRows({ block, grouped, continuing, externalResult }: { block: ToolCallBlock; grouped: boolean; continuing: boolean; externalResult: boolean }) {
+function ToolCallRows({ block, readGroup, grouped, continuing, externalResult }: { block: ToolCallBlock; readGroup?: ToolCallBlock[]; grouped: boolean; continuing: boolean; externalResult: boolean }) {
   const { toolLine, toolInput } = useAppearance();
   const running = block.status === 'in_progress' && block.observation !== 'unknown';
   const execute = block.kind === 'execute';
@@ -172,6 +185,16 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
         ? <FileRef hit={editFile.path} line={editFile.line} aside={span}>{target}</FileRef>
         : span ? <span className="flex min-w-0 items-baseline gap-1">{target}<Aside>{span}</Aside></span> : target)}
   </>;
+  if (readGroup) {
+    const current = [...readGroup].reverse().find(b => b.status === 'pending' || b.status === 'in_progress') ?? readGroup.at(-1)!;
+    const names = groupNames(readGroup);
+    return <Disclosure className="action-details read-list read-group" tone="action" lead={<FileText className="size-icon" strokeWidth={1.5} />}
+      indent={false} rail="files" open={fold?.open} onToggle={fold?.onToggle}
+      body={open => <ReadFiles block={block} group={readGroup} open={open} />}>
+      <ToolLabel block={current} continuing={continuing} />
+      {names.length > 0 && <RowTarget mono>{namesLabel(names)}</RowTarget>}
+    </Disclosure>;
+  }
   if (todos !== undefined) return <PlanDetails entries={todos} label={label} trailing={trailing} />;
   // A skill load is one row naming the skill; only a failure opens to its message below
   if (isSkillTool(block) && !(block.status === 'failed' && visibleContent.length)) return <Row tone="action" lead={lead} trailing={trailing}>{label}</Row>;
@@ -210,10 +233,8 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
   }
   // Read and search responses expose references only, including failures and empty results.
   if (files.length) return (
-    <ConnectedRail endAtLastRow className="action-details flex flex-col">
-      <Row tone="action" lead={lead} trailing={trailing}>{label}</Row>
-      <EntranceOnce id={`${block.id}:files`}><ResultList items={files} kind={block.kind} images={images} /></EntranceOnce>
-    </ConnectedRail>
+    <Disclosure className="action-details read-list" tone="action" lead={lead} trailing={trailing} fixedOpen
+      indent={false} rail="files" body={<ReadFiles block={block} open />}>{label}</Disclosure>
   );
   // File-less responses must not fall through to the generic raw-output disclosure. A verbatim command is the exception
   // to the no-content rule: its card already holds the command, so a running one opens before any output arrives and
@@ -224,18 +245,60 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
   // Opening a process fold reveals action rows; outputs only expand on an explicit click.
   // A command card sits in the label column on the row's rail; the space after it stays outside the rail so the end dot meets the card.
   // A tool that returned only text (or an MCP call showing its input JSON) gets the same card; diffs, lists and images stay full width
-  if (execute || (mcpInput && !visibleContent.length) || (visibleContent.length && visibleContent.every(item => item.type === 'text'))) return (
-    <Disclosure independentAction={!!editFile} className="action-details data-open:mb-command-after" bodyClassName="pt-gap-half" tone="action" lead={lead} trailing={trailing} defaultOpen={execute && !grouped && running}
-      open={fold?.open} onToggle={fold?.onToggle}
-      body={<><TaskMeta task={block.asyncTask} /><ToolBody block={block} items={visibleContent} command={command} input={mcpInput} /></>}>
+  const lazyEdit = block.kind === 'edit' && !task;
+  if (execute || (mcpInput && !visibleContent.length) || (visibleContent.length && visibleContent.every(item => item.type === 'text'))) {
+    const row = (
+      <Disclosure independentAction={!!editFile} className="action-details data-open:mb-command-after" bodyClassName="pt-gap-half" tone="action" lead={lead} trailing={trailing} defaultOpen={execute && !grouped && running}
+        open={fold?.open} onToggle={fold?.onToggle}
+        body={() => <><TaskMeta task={block.asyncTask} /><ToolBody block={block} items={visibleContent} command={command} input={mcpInput} /></>}>
+        {label}
+      </Disclosure>
+    );
+    return lazyEdit ? <LazyPanelContext.Provider value={true}>{row}</LazyPanelContext.Provider> : row;
+  }
+  const row = (
+    <Disclosure independentAction={!!editFile} className="action-details" tone="action" lead={lead} trailing={trailing} indent={false} rail={block.content?.type === 'list' ? 'rows' : false} open={fold?.open} onToggle={fold?.onToggle}
+      body={() => <><TaskMeta task={block.asyncTask} /><ToolBody block={block} items={visibleContent} input={mcpInput} /></>}>
       {label}
     </Disclosure>
   );
-  return (
-    <Disclosure independentAction={!!editFile} className="action-details" tone="action" lead={lead} trailing={trailing} indent={false} rail={block.content?.type === 'list' ? 'rows' : false} open={fold?.open} onToggle={fold?.onToggle} body={<><TaskMeta task={block.asyncTask} /><ToolBody block={block} items={visibleContent} input={mcpInput} /></>}>
-      {label}
-    </Disclosure>
-  );
+  return lazyEdit ? <LazyPanelContext.Provider value={true}>{row}</LazyPanelContext.Provider> : row;
+}
+
+// A multi-file read and the group it becomes share one panel. Keep its last visible contents while it
+// closes: adding the next call to a shrinking grid would kick the rows below it down before they rise.
+function ReadFiles({ block, group, open }: { block: ToolCallBlock; group?: ToolCallBlock[]; open: boolean }) {
+  const content = group ?? block;
+  const [fromSingle] = useState(!group);
+  const [shown, setShown] = useState(open ? content : null);
+  if (open && shown !== content) setShown(content);
+  if (!shown) return null;
+  return <EntranceOnce id={`${block.id}:files`}>{Array.isArray(shown) ? <ReadEntries blocks={shown} fromSingle={fromSingle} />
+    : <ResultList items={toolFiles(shown)} kind="read" images={toolImages(shown)} />}</EntranceOnce>;
+}
+
+// The panel itself reveals its initial rows. Only calls appended to a visible list enter separately.
+function ReadEntries({ blocks, fromSingle }: { blocks: ToolCallBlock[]; fromSingle: boolean }) {
+  const reveal = useContext(RowEntranceContext);
+  const [initial] = useState(() => new Set(blocks.map(b => b.id)));
+  return <div className="tool-results flex flex-col" data-read-reveal={reveal || undefined}>{blocks.map(block => {
+    const first = initial.has(block.id);
+    // A list already on screen keeps its height when it gains a fold. Grow only the new calls.
+    const append = !first || (fromSingle && block !== blocks[0]);
+    const entry = <ReadEntry block={block} />;
+    return <EntranceOnce key={block.id} id={itemEntrance(block.id)} skip={first}>
+      {append ? <div className="read-append">{entry}</div> : entry}
+    </EntranceOnce>;
+  })}</div>;
+}
+
+function ReadEntry({ block }: { block: ToolCallBlock }) {
+  const files = toolFiles(block);
+  if (files.length) return <ResultList items={files} kind="read" rail={false} images={toolImages(block)} />;
+  const live = block.status === 'pending' || block.status === 'in_progress';
+  return <Row tone="action" dense lead={<FileText className="size-icon" strokeWidth={1.5} />}>
+    <RowTarget mono className="text-fg-2"><Shimmer active={live}>{block.target ?? toolVerb(block)}</Shimmer></RowTarget>
+  </Row>;
 }
 
 const TASK_STATE_KEY: Record<AsyncTaskState, MsgKey> = {
@@ -308,6 +371,7 @@ function TaskFile({ path, children }: { path: string; children: ReactNode }) {
 }
 
 function ToolBody({ block, items, command, input }: { block: ToolCallBlock; items: ReturnType<typeof visibleToolContents>; command?: string; input?: string }) {
+  const pause = useContext(RecyclePauseContext);
   // Command output owns the execute body; an image it produced (screenshot tools) renders below the text
   if (block.kind === 'execute') {
     const images = block.contents?.filter((i): i is Extract<typeof i, { type: 'image' }> => i.type === 'image') ?? [];
@@ -324,7 +388,7 @@ function ToolBody({ block, items, command, input }: { block: ToolCallBlock; item
       {input && <ToolOutput block={block} input={input} />}
       {items.map((item, i) => {
         if (item.type === 'diff') return <DiffBlock key={i} lines={item.lines} source={item.source} path={item.source?.path ?? block.locations?.[0]?.path ?? block.target}
-          locate={{ toolCallId: block.id, nth: diffIndex(items, i) }} />;
+          locate={{ toolCallId: block.id, nth: diffIndex(items, i) }} mountAll={pause} />;
         if (item.type === 'list') return <ResultList key={i} items={item.items} kind={block.kind} />;
         if (item.type === 'image') return <AgentImage key={i} image={item} />;
         return <ToolOutput key={i} block={block} text={item.text} />;
@@ -334,7 +398,7 @@ function ToolBody({ block, items, command, input }: { block: ToolCallBlock; item
   const c = items[0];
   if (!c || c.type === 'text') return null;
   const single = c.type === 'diff'
-    ? <DiffBlock lines={c.lines} source={c.source} path={block.locations?.[0]?.path ?? block.target} locate={{ toolCallId: block.id, nth: 0 }} />
+    ? <DiffBlock lines={c.lines} source={c.source} path={block.locations?.[0]?.path ?? block.target} locate={{ toolCallId: block.id, nth: 0 }} mountAll={pause} />
     : c.type === 'list' ? <ResultList items={c.items} kind={block.kind} />
     : <AgentImage image={c} />;
   return input ? <div className="flex flex-col gap-gap"><ToolOutput block={block} input={input} />{single}</div> : single;

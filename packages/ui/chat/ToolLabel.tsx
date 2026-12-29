@@ -1,4 +1,5 @@
 import type { ToolCallBlock } from '@acpira/shared/transcript';
+import { t } from '../i18n';
 import { RowLabel } from '../ui/Row';
 import { toolVerb } from './folding';
 
@@ -9,4 +10,10 @@ export function ToolLabel({ block, continuing = false }: { block: ToolCallBlock;
   return <RowLabel shimmer={status === 'in_progress' && block.observation !== 'unknown'} syncShimmer>
     {toolVerb(block, status)}
   </RowLabel>;
+}
+
+// The files a head names: two by name, the rest as a count
+export function namesLabel(names: string[]): string {
+  const sep = t('turns.nameSep');
+  return names.length <= 2 ? names.join(sep) : t('turns.groupFiles', { names: names.slice(0, 2).join(sep), n: names.length });
 }
