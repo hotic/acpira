@@ -152,17 +152,17 @@ impl AcpSession {
     tokio::pin!(stopped);
     stopped.as_mut().enable();
     let edited = staged.as_ref().is_some_and(|s| s.edited);
-    if self.core.lock().phase.staging_aborted { self.drop_staged(); return None; }
+    if self.core.lock().phase.staging_aborted { self.stop_staging(drafts).await; return None; }
     let prepared = tokio::select! {
       biased;
-      () = &mut stopped => { self.drop_staged(); return None },
+      () = &mut stopped => { self.stop_staging(drafts).await; return None },
       p = async { match staged { Some(s) => s.prepared, None => self.stage(&text, drafts).await } } => p,
     };
     let id = {
       let mut c = self.core.lock();
       if c.phase.staging_aborted || c.status != SessionStatus::Ready {
         drop(c);
-        self.drop_staged();
+        self.finish_staging(Some(prepared.attachments));
         return None;
       }
       let mut user = match c.phase.staging_prompt.take() { Some(Turn::User(u)) => u, _ => UserTurn::default() };
@@ -226,21 +226,65 @@ impl AcpSession {
   /// Queue a prompt behind the running turn (or while starting); staged now so the row can show attachments.
   /// Returns the new entry's id, or None when nothing was queued
   pub(crate) async fn enqueue(self: &Arc<Self>, text: String, drafts: Vec<Draft>, staged: Option<PreparedPrompt>) -> Option<String> {
-    self.enqueue_as(text, drafts, staged, false).await
+    self.enqueue_as(None, text, drafts, staged, false).await
+  }
+
+  /// Like `enqueue`, but preserves `explicit_id` (when non-empty) and skips adding a duplicate if that prompt id is
+  /// already queued, in flight, or committed in `state.turns`.
+  pub(crate) async fn enqueue_with_id(
+    self: &Arc<Self>,
+    explicit_id: Option<String>,
+    text: String,
+    drafts: Vec<Draft>,
+    staged: Option<PreparedPrompt>,
+  ) -> Option<String> {
+    self.enqueue_as(explicit_id, text, drafts, staged, false).await
+  }
+
+  /// True once every id in `ids` has reached `state.turns` (as a `UserTurn` or injected `SteerBlock`).
+  pub(crate) fn committed_prompt_ids(&self, ids: &std::collections::HashSet<String>) -> bool {
+    if ids.is_empty() {
+      return true;
+    }
+    let c = self.core.lock();
+    ids.iter().all(|qid| {
+      c.state.turns.iter().rev().any(|t| match t {
+        Turn::User(u) => u.id.as_deref() == Some(qid.as_str()),
+        Turn::Agent(a) => a.blocks.iter().any(|b| matches!(b, AgentBlock::Steer(st) if &st.id == qid)),
+      })
+    })
   }
 
   /// hidden: the entry stays out of the published rows (`PromptQueue::hidden_id`), set under the same lock as the push so
   /// no view carries it as a plain queued row
-  async fn enqueue_as(self: &Arc<Self>, text: String, drafts: Vec<Draft>, staged: Option<PreparedPrompt>, hidden: bool) -> Option<String> {
+  async fn enqueue_as(
+    self: &Arc<Self>,
+    explicit_id: Option<String>,
+    text: String,
+    drafts: Vec<Draft>,
+    staged: Option<PreparedPrompt>,
+    hidden: bool,
+  ) -> Option<String> {
+    let explicit_id = explicit_id.filter(|s| !s.is_empty());
     let prepared = match staged {
       Some(p) => p,
       None => self.stage(&text, &drafts).await,
     };
-    let id = random_uuid();
+    let id = explicit_id.clone().unwrap_or_else(random_uuid);
     let flush = {
       let mut c = self.core.lock();
       if prepared.blocks.is_empty() || !matches!(c.status, SessionStatus::Ready | SessionStatus::Starting) {
         return None;
+      }
+      if let Some(ref eid) = explicit_id
+        && (c.queue.entries.iter().any(|e| &e.id == eid)
+          || c.pending_prompt.as_ref().is_some_and(|t| matches!(t, Turn::User(u) if u.id.as_deref() == Some(eid.as_str())))
+          || c.state.turns.iter().rev().any(|t| match t {
+            Turn::User(u) => u.id.as_deref() == Some(eid.as_str()),
+            Turn::Agent(a) => a.blocks.iter().any(|b| matches!(b, AgentBlock::Steer(st) if &st.id == eid)),
+          }))
+      {
+        return Some(eid.clone());
       }
       let queued_rev = c.rev;
       c.queue.entries.push(QueuedEntry { id: id.clone(), text, prepared, queued_rev });
@@ -303,7 +347,7 @@ impl AcpSession {
       self.prompt(text, drafts, false, None, None).await;
       return Ok(());
     }
-    let Some(id) = self.enqueue_as(text, drafts, None, true).await else { return Ok(()) };
+    let Some(id) = self.enqueue_as(None, text, drafts, None, true).await else { return Ok(()) };
     let res = self.steer_entry(&id, false).await;
     // Decided: injected or sent it is gone, otherwise it waits in the queue as an ordinary follow-up and shows as one
     let mut c = self.core.lock();
@@ -868,6 +912,17 @@ impl AcpSession {
     queue.sync_pending(pending_prompt, id);
     self.touch(&mut c);
     Ok(())
+  }
+
+  /// Snapshot one queued entry by id so `local-queue-<session>.json` stays in sync across `editQueued`.
+  pub(crate) fn queued_prompt(&self, id: &str) -> Option<QueuedPrompt> {
+    let c = self.core.lock();
+    c.queue.entries.iter().find(|q| q.id == id).map(|q| QueuedPrompt {
+      id: q.id.clone(),
+      text: q.text.clone(),
+      attachments: q.prepared.attachments.clone(),
+      sending: None,
+    })
   }
 }
 
