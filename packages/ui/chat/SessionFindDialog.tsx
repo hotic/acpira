@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CaseSensitive, Folder, MessageSquare, Regex, Search, SlidersHorizontal, WholeWord, X } from 'lucide-react';
-import type { SessionFindOptions, SessionMatch } from '@acpira/shared/protocol';
+import type { SearchLocation, SessionFindOptions, SessionMatch } from '@acpira/shared/protocol';
 import type { AgentInfo, SessionCategories, SessionSummary } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
@@ -23,7 +23,7 @@ type Props = {
   chats?: string;
   initial?: SessionFindDraft;
   search?: ShellHandlers['findSessions'];
-  onSelect: (id: string) => void;
+  onSelect: (id: string, location?: SearchLocation) => void;
   onClose: (draft: SessionFindDraft) => void;
 };
 
@@ -104,7 +104,7 @@ export function SessionFindDialog({ sessions, agents, activeId, cwd, categories,
   const selected = index >= 0 ? index : text && rows.length ? 0 : -1;
 
   const close = () => onClose({ query, filters });
-  const pick = (row: SessionResult) => { close(); onSelect(row.session.id); };
+  const pick = (row: SessionResult) => { close(); onSelect(row.session.id, row.hit?.location); };
   const reset = () => {
     pointer.current = false;
     setActive(undefined);

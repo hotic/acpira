@@ -23,7 +23,7 @@ use serde::de::value::{BorrowedStrDeserializer, MapAccessDeserializer, SeqAccess
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
-use acpira_shared::protocol::{SearchSource, SessionHit};
+use acpira_shared::protocol::{SearchLocation, SearchSource, SessionHit};
 
 use crate::db::SessionDb;
 use crate::session_digest::TurnCounter;
@@ -236,7 +236,7 @@ pub(super) struct Entry {
   pub(super) turns: Vec<u32>,
   pub(super) sources: Vec<SearchSource>,
   // Kept separate so tool targets cannot leak into the conversation-only APIs.
-  pub(super) tools: Vec<String>,
+  pub(super) tools: Vec<(u32, String)>,
   pub(super) tools_folded: Vec<String>,
   /// Bitmask of present sources: bit 0 = User, bit 1 = Reply, bit 2 = Tool.
   pub(super) source_mask: u8,
@@ -253,7 +253,7 @@ impl Entry {
     folded: Vec<String>,
     turns: Vec<u32>,
     sources: Vec<SearchSource>,
-    tools: Vec<String>,
+    tools: Vec<(u32, String)>,
   ) -> Self {
     let mut source_mask = 0u8;
     for &src in &sources {
@@ -266,9 +266,9 @@ impl Entry {
     if !tools.is_empty() {
       source_mask |= 4;
     }
-    let tools_folded: Vec<String> = tools.iter().map(|t| fold(t)).collect();
+    let tools_folded: Vec<String> = tools.iter().map(|(_, t)| fold(t)).collect();
     let has_exotic_fold = messages.iter().any(|m| !m.is_ascii() && m.chars().any(index::is_exotic_fold))
-      || tools.iter().any(|t| !t.is_ascii() && t.chars().any(index::is_exotic_fold));
+      || tools.iter().any(|(_, t)| !t.is_ascii() && t.chars().any(index::is_exotic_fold));
     let mut entry = Self {
       stamp,
       title,
@@ -332,7 +332,7 @@ struct EntryDraft {
   folded: Vec<String>,
   turns: Vec<u32>,
   sources: Vec<SearchSource>,
-  tools: Vec<String>,
+  tools: Vec<(u32, String)>,
 }
 
 impl EntryDraft {
@@ -371,7 +371,7 @@ fn push_block(draft: &mut EntryDraft, turn: u32, block: LiteBlock) {
     LiteBlock::Steer(steer) => push_message(draft, turn, SearchSource::User, &steer.text),
     LiteBlock::ToolCall(tool) => {
       if let Some(text) = tool.search_text() {
-        draft.tools.push(text);
+        draft.tools.push((turn, text));
       }
     }
     LiteBlock::Other => {}
@@ -466,10 +466,7 @@ fn entry_of_db_rows(
       let steer: LiteSteer = serde_json::from_slice(raw)?;
       push_message(&mut draft, n, SearchSource::User, &steer.text);
     } else if raw.starts_with(b"{\"type\":\"tool_call\"") {
-      let tool: LiteTool = serde_json::from_slice(raw)?;
-      if let Some(text) = tool.search_text() {
-        draft.tools.push(text);
-      }
+      push_block(&mut draft, n, LiteBlock::ToolCall(serde_json::from_slice(raw)?));
     } else {
       let Indexed(parsed) = serde_json::from_slice::<Indexed<LiteBlock>>(raw)?;
       push_block(&mut draft, n, parsed);
@@ -561,7 +558,7 @@ fn numbered_hit_finders(id: &str, e: &Entry, terms: &[String], finders: &[memchr
   if !finders.iter().all(|f| f.find(e.title.as_bytes()).is_some() || e.folded.iter().any(|m| f.find(m.as_bytes()).is_some())) {
     return None;
   }
-  for ((message, folded), turn) in e.messages.iter().zip(&e.folded).zip(&e.turns) {
+  for (((message, folded), &turn), &source) in e.messages.iter().zip(&e.folded).zip(&e.turns).zip(&e.sources) {
     let first = terms
       .iter()
       .zip(finders)
@@ -569,13 +566,12 @@ fn numbered_hit_finders(id: &str, e: &Entry, terms: &[String], finders: &[memchr
       .min_by_key(|(pos, _)| *pos);
     if let Some((pos, term)) = first {
       return Some((
-        *turn,
+        turn,
         SessionHit {
           id: id.to_owned(),
           snippet: snippet(message, folded, pos, term),
-          matched: None,
-          scattered: None,
-          summary: None,
+          location: Some(SearchLocation { turn, source, text: term.clone() }),
+          ..Default::default()
         },
       ));
     }

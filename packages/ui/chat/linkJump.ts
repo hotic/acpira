@@ -1,18 +1,24 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { hasSessionLocator, isRoundLoaded, normalizeSessionLocator, turnIndicesOfRound, type SessionLocator } from '@acpira/shared/sessionLinks';
 import type { Turn, ViewEarlier } from '@acpira/shared/transcript';
+import type { SearchLocation } from '@acpira/shared/protocol';
+import { collectTextMatches, rangeSource } from './chatMatches';
 import { repaintClearedRange } from '../ui/selection';
 
 export interface SessionLinkTarget {
   sessionId: string;
   seq: number;
   locator: SessionLocator;
+  search?: SearchLocation;
+  ordinal?: number;
 }
 
 /** Build a normalized jump target when `locator` names a turn or excerpt, else undefined */
-export function makeSessionLinkTarget(sessionId: string, locator: SessionLocator | undefined, nextSeq: () => number): SessionLinkTarget | undefined {
+export function makeSessionLinkTarget(sessionId: string, locator: SessionLocator | SearchLocation | undefined, nextSeq: () => number): SessionLinkTarget | undefined {
   if (!hasSessionLocator(locator)) return undefined;
-  return { sessionId, seq: nextSeq(), locator: normalizeSessionLocator(locator) };
+  const target: SessionLinkTarget = { sessionId, seq: nextSeq(), locator: normalizeSessionLocator(locator) };
+  if (locator && 'source' in locator && locator.text) target.search = locator;
+  return target;
 }
 
 const LINK_HIGHLIGHT = 'acpira-link-target';
@@ -147,7 +153,7 @@ function scrollNestedPorts(thread: HTMLElement, range: Range, startEl: Element |
   }
 }
 
-function scrollRangeIntoView(thread: HTMLElement, range: Range, instant: boolean) {
+export function scrollRangeIntoView(thread: HTMLElement, range: Range, instant: boolean) {
   const startEl = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
   clearContentSkip(thread, startEl);
   scrollNestedPorts(thread, range, startEl);
@@ -194,6 +200,28 @@ function exchangeIndexAt(starts: readonly number[], turn: number): number {
   return from - 1;
 }
 
+// Only open disclosures belonging to the requested message. Other exchanges and unrelated tool
+// groups keep their state. A nested tool row may not exist until the outer process is open.
+function openSearchFold(roots: HTMLElement[], turns: readonly Turn[], offset: number, search: SearchLocation): boolean {
+  const text = search.text.toLowerCase();
+  const contains = (s?: string) => s?.toLowerCase().replace(/\s+/g, ' ').includes(text);
+  for (const root of roots) {
+    const turn = turns[Number(root.dataset.turn) - offset];
+    if (turn?.role !== 'agent') continue;
+    const calls = turn.blocks.filter(b => b.type === 'tool_call' && (contains(b.target) || contains(b.mcpServer) || b.locations?.some(l => contains(l.path))));
+    if (search.source === 'tool' ? !calls.length : !turn.blocks.some(b => b.type === 'text' && contains(b.markdown))) continue;
+    const head = root.querySelector<HTMLElement>('[data-process-fold]:not([data-open]) [data-fold-head] button[aria-expanded="false"]');
+    if (head) { head.click(); return true; }
+    if (search.source !== 'tool') continue;
+    for (const call of calls) {
+      if (call.type !== 'tool_call') continue;
+      const trigger = root.querySelector<HTMLElement>(`[data-calls~="${CSS.escape(call.id)}"] .action-details button[aria-expanded="false"]`);
+      if (trigger) { trigger.click(); return true; }
+    }
+  }
+  return false;
+}
+
 interface LinkJumpOptions {
   session?: string;
   target?: SessionLinkTarget;
@@ -215,9 +243,12 @@ export function useLinkJump(
   bodyRef: RefObject<HTMLElement | null>,
   opts: LinkJumpOptions,
 ): void {
-  const doneSeq = useRef<number>(undefined);
+  // Clearing a find selection must not replay the deep link that originally opened the session.
+  const doneLink = useRef<number>(undefined);
+  const doneSearch = useRef<number>(undefined);
+  const doneSeq = opts.target?.search ? doneSearch : doneLink;
   const expandedStaticSeq = useRef<number>(undefined);
-  const loads = useRef<{ seq: number; count: number }>({ seq: -1, count: 0 });
+  const loads = useRef({ seq: -1, count: 0, opened: 0 });
   const clearHighlightRef = useRef<(() => void) | undefined>(undefined);
   const fadeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const [staticTick, setStaticTick] = useState(0);
@@ -240,7 +271,7 @@ export function useLinkJump(
     // Wait until the thread is actually visible (e.g. leaving Settings / overlay inspector) and caught up with the host
     if (!active || catchingUp || thread.clientHeight === 0) return;
 
-    if (loads.current.seq !== target.seq) loads.current = { seq: target.seq, count: 0 };
+    if (loads.current.seq !== target.seq) loads.current = { seq: target.seq, count: 0, opened: 0 };
     const { turn, to, text, end } = target.locator;
 
     const clearCurrent = () => {
@@ -359,15 +390,25 @@ export function useLinkJump(
       const exchangeEl = body.querySelector<HTMLElement>(`[data-exchange-start="${starts[k]}"]`);
       if (text) {
         const searchRoots = turnEls.length ? turnEls : exchangeEl ? [exchangeEl] : [];
-        const matched = findExcerptRange(searchRoots, text, end);
+        const search = target.search;
+        const matched = search
+          ? searchRoots.flatMap(el => collectTextMatches(el, text)).filter(range => rangeSource(range) === search.source)[target.ordinal ?? 0]
+          : findExcerptRange(searchRoots, text, end);
         if (matched) {
           doneSeq.current = target.seq;
           releaseFollow();
-          scrollRangeIntoView(thread, matched, windowStart > 0);
-          paintExcerpt(matched);
+          // Search must move before a prepend can re-arm bottom follow. ChatFind owns its highlight.
+          scrollRangeIntoView(thread, matched, !!search || windowStart > 0);
+          if (!search) paintExcerpt(matched);
           return;
         }
         if (expandStaticMore(searchRoots)) return;
+        if (search && loads.current.opened < 4 && openSearchFold(searchRoots, turns, earlier?.turns ?? 0, search)) {
+          loads.current.opened++;
+          releaseFollow();
+          queueMicrotask(() => setStaticTick(n => n + 1));
+          return;
+        }
       }
       doneSeq.current = target.seq;
       releaseFollow();
@@ -389,5 +430,5 @@ export function useLinkJump(
       if (expandStaticMore([body])) return;
       doneSeq.current = target.seq;
     }
-  }, [threadRef, bodyRef, session, target, active, turns, earlier, catchingUp, starts, windowStart, recycled, revealExchange, releaseFollow, onLoadEarlier, staticTick]);
+  }, [threadRef, bodyRef, session, target, active, turns, earlier, catchingUp, starts, windowStart, recycled, revealExchange, releaseFollow, onLoadEarlier, staticTick, doneSeq]);
 }

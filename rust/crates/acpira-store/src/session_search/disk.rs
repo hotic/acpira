@@ -20,8 +20,8 @@ use super::{Entry, Stamp, fold};
 const SEARCH_DIR: &str = ".search";
 const INDEX_FILE: &str = "index.db";
 /// Bump whenever `Entry` extraction semantics or the binary blob layout change.
-const SCHEMA_VERSION: u32 = 1;
-const BLOB_FORMAT_VERSION: u8 = 1;
+const SCHEMA_VERSION: u32 = 2;
+const BLOB_FORMAT_VERSION: u8 = 2;
 const COMPRESS_AT: usize = 2048;
 const ZSTD_LEVEL: i32 = 1;
 const ZSTD_BULK_LIMIT: u64 = 16 * 1024 * 1024;
@@ -367,7 +367,8 @@ fn encode_entry(entry: &Entry, out: &mut Vec<u8>) {
     push_str(out, msg);
   }
   push_varint(out, entry.tools.len() as u64);
-  for tool in &entry.tools {
+  for (turn, tool) in &entry.tools {
+    push_varint(out, u64::from(*turn));
     push_str(out, tool);
   }
 }
@@ -403,7 +404,8 @@ fn decode_entry(stamp: Stamp, mut input: &[u8]) -> Result<Entry> {
   let tool_count = usize::try_from(read_varint(&mut input)?)?;
   let mut tools = Vec::with_capacity(tool_count);
   for _ in 0..tool_count {
-    tools.push(read_str(&mut input)?);
+    let turn = u32::try_from(read_varint(&mut input)?)?;
+    tools.push((turn, read_str(&mut input)?));
   }
   Ok(Entry::from_parts(stamp, title, messages, folded, turns, sources, tools))
 }

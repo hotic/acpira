@@ -267,17 +267,27 @@ export interface SessionFindOptions {
   matchCase?: boolean;
   wholeWord?: boolean;
   regex?: boolean;
+  // Single-session literal search. Return counts by round instead of one preview per session.
+  inChat?: boolean;
 }
 
 // A session whose saved conversation contains every term of a history search, with the text around the first match
 export interface SessionHit {
   id: string;
   snippet: string;
+  location?: SearchLocation;
   // Remote results outside the project's subscription live only for this search.
   summary?: SessionSummary;
 }
 
+export interface SearchLocation {
+  turn: number; // 1-based session round, as in SessionLocator
+  source: NonNullable<SessionFindOptions['source']>;
+  text: string;
+}
+
 export interface SessionMatch extends SessionHit {
+  occurrences?: [turn: number, source: SearchLocation['source'], count: number][];
   // A literal matched by the engine's regex, never a pattern to run on the UI thread.
   matched?: string;
   scattered?: boolean;
@@ -442,7 +452,7 @@ export type HostMsg =
   // Only to pages that said `listPatches` in ready: the session list as runs over the list sent last (sessions_patch.rs)
   | { type: 'sessionsPatch'; patch: SessionsPatch }
   // One observed subagent's transcript, pushed to the viewer that asked for it; rev grows with every change
-  | { type: 'subagent'; sessionId: string; subagentId: string; rev: number; running: boolean; turns: Turn[] }
+  | { type: 'subagent'; sessionId: string; subagentId: string; rev: number; running: boolean; pendingBlobs?: boolean; turns: Turn[] }
   // Only to pages that said `subagentPatches` in ready: incremental tail patch against the previous rev (sessionPatch.ts)
   | { type: 'subagentPatch'; patch: SubagentPatch }
   | { type: 'accounts'; accounts: AccountInfo[] }

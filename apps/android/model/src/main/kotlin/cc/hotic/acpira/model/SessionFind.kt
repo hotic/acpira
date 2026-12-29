@@ -12,7 +12,11 @@ data class SessionFindOptions(
   val matchCase: Boolean? = null,
   val wholeWord: Boolean? = null,
   val regex: Boolean? = null,
+  val inChat: Boolean? = null,
 )
+
+@Serializable
+data class SearchLocation(val turn: Long, val text: String, val source: String)
 
 /** A regex result carries literal text to highlight; the pattern runs on the engine only. */
 @Serializable
@@ -22,4 +26,5 @@ data class SessionMatch(
   val summary: SessionSummary? = null,
   val matched: String? = null,
   val scattered: Boolean? = null,
+  val location: SearchLocation? = null,
 )

@@ -278,7 +278,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, act
           <Popover.Trigger render={<IconButton data-part="header-history" title={t('session.history')} aria-label={t('session.history')}><History strokeWidth={1.5} /></IconButton>} />
           <Popover.Portal><Popover.Positioner side="bottom" align="end" width="xl"><Popover.Popup initialFocus={interaction => interaction === 'keyboard'}>
             <SessionList sessions={sessions} agents={agents} forkAgentsFor={forkAgentsFor} activeId={activeSessionId} workspace={workspace} scope={sessionScope}
-              onSelect={id => { on.selectSession(id); setHistoryOpen(false); }}
+              onSelect={(id, location) => { on.selectSession(id, location); setHistoryOpen(false); }}
               onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread}
               onFork={on.forkSession ? (id, target, branch) => {
                 const row = sessions.find(s => s.id === id);
