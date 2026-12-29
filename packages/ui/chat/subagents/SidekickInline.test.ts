@@ -122,6 +122,28 @@ describe('Sidekick inline expansion & multi-node store', () => {
     expect(html).not.toContain('data-arrive');
   });
 
+  it('keeps a running command live without mounting finished outputs and thoughts in the same round', () => {
+    const store = new SubagentTranscriptStore();
+    const node = sidekickNode('live', { state: 'running', endedAt: undefined, result: undefined });
+    store.set('s1:live', { rev: 1, running: true, turns: [{ role: 'agent', blocks: [
+      { type: 'thought', text: 'Finished reasoning', startedAt: 1100 },
+      { type: 'tool_call', id: 'done', kind: 'execute', verb: 'Run', target: 'git status', targetMono: true,
+        status: 'completed', content: { type: 'text', text: 'Finished output' } },
+      { type: 'tool_call', id: 'live', kind: 'execute', verb: 'Run', target: 'pnpm test', targetMono: true,
+        status: 'in_progress', content: { type: 'text', text: 'Streaming output' } },
+    ] }] });
+
+    const html = renderToStaticMarkup(
+      createElement(SidekickInlineContext.Provider, { value: { sessionId: 's1', store } },
+        createElement(SidekickInlineBody, { node, open: true, id: 'detail-live' })),
+    );
+    expect(html).toContain('thought-row');
+    expect(html).toContain('git status');
+    expect(html).not.toContain('Finished reasoning');
+    expect(html).not.toContain('Finished output');
+    expect(html).toContain('Streaming output');
+  });
+
   it('SnapshotFetchQueue bounds concurrent historical snapshot fetches and drains cleanly', () => {
     const started: string[] = [];
     const stopped: string[] = [];
@@ -152,6 +174,26 @@ describe('Sidekick inline expansion & multi-node store', () => {
     expect(q.promote('s1:h2')).toBe(true);
     expect(stopped).toEqual(['s1:h1']);
     expect(q.isInflight('s1:h2')).toBe(false);
+  });
+
+  it('keeps a finished remote child subscribed for late media without blocking the next snapshot', () => {
+    const store = new SubagentTranscriptStore();
+    const sent: string[] = [];
+    const ctrl = new SubagentObserverController(store, (_, id) => sent.push('+' + id), (_, id) => sent.push('-' + id), 1);
+    const settled = { settled: true };
+    const first = { sessionId: 's', subagentId: 'movie', rev: -3, running: false, turns: [], pendingBlobs: true };
+    ctrl.observe('s', 'movie', settled);
+    ctrl.observe('s', 'next', settled);
+    ctrl.receiveWhole(first);
+    expect(sent).toEqual(['+movie', '+next']);
+    ctrl.receiveWhole({ ...first, subagentId: 'next', pendingBlobs: false });
+    ctrl.unobserve('s', 'movie', settled);
+    ctrl.observe('s', 'movie', settled);
+    expect(sent).toEqual(['+movie', '+next', '-next', '-movie', '+movie']);
+    ctrl.receiveWhole({ ...first, rev: -2 });
+    ctrl.receiveWhole({ ...first, rev: -1, pendingBlobs: false, turns: [{ role: 'user', text: 'ready' }] });
+    expect(store.get('s:movie')?.turns).toEqual([{ role: 'user', text: 'ready' }]);
+    expect(sent.at(-1)).toBe('-movie');
   });
 
   it('SubagentObserverController keeps live observers intact when a snapshot consumer unmounts', () => {
