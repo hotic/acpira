@@ -17,6 +17,8 @@ export class FollowState {
   readonly onNextResize = new Set<() => void>();
   // Stop following as a reader's own scroll would, before the page moves the view itself (a plugin's scrollTo)
   release: () => void = () => this.set(false);
+  // A widget wheel can scroll the transcript without its DOM event ever reaching the parent.
+  noteWidgetWheelUp?: () => void;
   // The height change about to land is a re-wrap, not growth: what the reader has stays put through it as through a
   // width change (exchangeSkip.ts lays the exchanges out of sight out again once the width has settled)
   rewrap = () => { this.rewrapAt = performance.now(); this.rewrapDue = true; };
@@ -250,8 +252,13 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       return follow.inRewrap();
     };
     const metrics = { clientHeight: 0, scrollHeight: 0, scrollTop: 0 };
+    let widgetWheelAt = -Infinity;
+    follow.noteWidgetWheelUp = () => { widgetWheelAt = performance.now(); };
     const onScroll = () => {
-      const user = intent();
+      // An inner list may take the entire wheel. Its input counts only if the native thread offset moved up.
+      const fromWidget = performance.now() - widgetWheelAt < SCROLL_INTENT_MS && el.scrollTop < lastTop;
+      if (fromWidget) { clearDownWheel(); anchor = undefined; }
+      const user = intent() || fromWidget;
       // Skip all async scroll events emitted by our own pin() / restoreSliceScroll() while untouched at the tail:
       // cleared immediately on real user input.
       if (pinned.current && !user && untouched.current && !anchor) {
@@ -315,7 +322,17 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       clamping = false;
       seenTop = el.scrollTop;
     };
-    follow.release = () => { anchor = undefined; touched(); pinned.current = false; follow.set(false); };
+    follow.release = () => {
+      // A programmatic jump replaces the reading anchor too. A pending resize from the prepend
+      // would otherwise restore the old screen immediately after the jump.
+      clearRead();
+      reading = undefined;
+      heldTop = undefined;
+      anchor = undefined;
+      touched();
+      pinned.current = false;
+      follow.set(false);
+    };
     // Submitting an inline edit happens inside the scroller, leaving recent key/pointer intent, anchors and a stale
     // pre-truncation lastTop. Reset all of them so clamp or editor-close scroll events never release bottom follow.
     jumpToTail.current = () => {
@@ -381,6 +398,12 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     // downward scroll. Release on upward wheel intent itself, but only when the thread takes the vertical gesture.
     // Conversely, a downward wheel whose travel reaches the bottom re-attaches even while a stream keeps growing.
     const moved = (event: WheelEvent | TouchEvent) => {
+      // WebKit may retarget a wheel consumed inside the widget to its iframe in the parent document.
+      const target = event.target as Element | null;
+      if ('deltaY' in event && target?.tagName === 'IFRAME' && target.closest('[data-share-widget]')) {
+        if (!event.ctrlKey && event.deltaY < 0 && -event.deltaY >= Math.abs(event.deltaX)) widgetWheelAt = performance.now();
+        return;
+      }
       clearSelfPin();
       clearSelfScroll(el);
       const now = performance.now();
@@ -518,6 +541,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       roObservingRef.current = false;
       markSelfPinned.current = undefined;
       jumpToTail.current = undefined;
+      follow.noteWidgetWheelUp = undefined;
       clearSelfPin();
       clearSelfScroll(el);
       clearRead();
