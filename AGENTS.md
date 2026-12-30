@@ -4,7 +4,7 @@ A chat shell for VS Code / Cursor, IntelliJ, desktop and mobile that drives offi
 
 ## Working rules
 
-- Scope checks to the change: iterate narrowly (`swift test --filter`, `:app:compileDebugKotlin`, `pnpm check --changed --fast`), then run `pnpm check --changed` once to finish (parallel across areas; `--print` / `--serial`; never `--rerun-tasks`, `clean`, or extra `DerivedData*`). Reserve full workspace runs (`pnpm test`, `cargo test --workspace`, workspace clippy) for release validation unless asked; check visual changes in `pnpm harness` or LAB when a browser is available, else say they were not.
+- Multiple sessions share this worktree: run only targeted checks for your edits (`swift test --filter`, single `vitest`/`cargo test`, `:app:compileDebugKotlin`, `pnpm check --files <paths>`). Skip `pnpm check --changed` and heavy suites (`--full`, `pnpm test`, `cargo test --workspace`) unless asked or committing; never use `--rerun-tasks`, `clean`, or extra `DerivedData*`. Check UI changes in `pnpm harness`/LAB when available, else note skipped.
 - Keep going while the next step needs no decision. Stop and ask before: deleting files this task did not create, force-pushing or rewriting history, deleting/rewriting data outside the repo (`~/.acpira`, CLI stores), or sending real prompts to a CLI (probe scripts, evals — they spend model calls).
 - Read the area's doc from the table below before changing it; recorded wire behaviour outranks the ACP spec and memory of it.
 - For fixes or behavior changes, trace sibling shells and ACP adapters and fix the same bug there too unless scoped to one; report parity, gaps or N/A.

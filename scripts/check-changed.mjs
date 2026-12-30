@@ -1,12 +1,16 @@
 #!/usr/bin/env node
-// Scope-aware check runner: always runs the fast repository/doc invariant suites, and with
-// `--changed [base]` adds the checks scoped to modified paths (TS/Rust/IntelliJ/iOS/Android/Harmony/Desktop).
-// Independent platform lanes run in parallel by default (`--serial` runs one at a time, `--fast` runs the inner-loop
-// mobile checks, `--print` lists the selected commands without running them).
+// Scope-aware check runner:
+//   - `pnpm check` (default): fast repository/doc invariant suites only.
+//   - `pnpm check --files <paths...>`: checks scoped strictly to the listed files (safe when multiple sessions share
+//     one worktree; skips repo-wide rules unless docs/rule files are listed or `--rules` is passed).
+//   - `pnpm check --changed [base]`: repo rules plus checks for all dirty/untracked paths vs `base` (default `HEAD`).
+// Fast mode is the default (skips iOS simulator xcodebuild, Android assembleDebug, Rust clippy, and Desktop smoke);
+// pass `--full` for the complete pre-commit/release check. A per-worktree lock prevents concurrent runs from colliding
+// on shared cargo/DerivedData/Gradle caches (`--wait` queues behind an active run; `--no-lock` bypasses).
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, writeSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -22,16 +26,82 @@ const UI_BOOT_TESTS = [
   'packages/ui/test/appBoot.test.ts',
   'packages/ui/test/errorResilience.test.ts',
 ];
+const RULE_TRIGGER_PATHS = new Set(['AGENTS.md', 'CHANGELOG.md', ...RULE_TESTS]);
+
+function parseArgs(args) {
+  const opts = {
+    printOnly: false,
+    serial: false,
+    full: false,
+    fastExplicit: false,
+    withChanged: false,
+    base: 'HEAD',
+    explicitFiles: null,
+    forceRules: false,
+    noRules: false,
+    waitLock: false,
+    noLock: false,
+  };
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--print') {
+      opts.printOnly = true;
+    } else if (arg === '--serial') {
+      opts.serial = true;
+    } else if (arg === '--full') {
+      opts.full = true;
+    } else if (arg === '--fast') {
+      opts.fastExplicit = true;
+    } else if (arg === '--rules') {
+      opts.forceRules = true;
+    } else if (arg === '--no-rules') {
+      opts.noRules = true;
+    } else if (arg === '--wait') {
+      opts.waitLock = true;
+    } else if (arg === '--no-lock') {
+      opts.noLock = true;
+    } else if (arg === '--changed') {
+      opts.withChanged = true;
+      const next = args[i + 1];
+      if (next && !next.startsWith('-')) {
+        opts.base = next;
+        i++;
+      }
+    } else if (arg === '--files' || arg === '--file') {
+      opts.explicitFiles ??= [];
+      while (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        opts.explicitFiles.push(...args[++i].split(',').filter(Boolean));
+      }
+    } else if (arg.startsWith('--files=') || arg.startsWith('--file=')) {
+      opts.explicitFiles ??= [];
+      opts.explicitFiles.push(...arg.slice(arg.indexOf('=') + 1).split(',').filter(Boolean));
+    } else if (arg === '--') {
+      opts.explicitFiles ??= [];
+      opts.explicitFiles.push(...args.slice(i + 1));
+      break;
+    }
+  }
+
+  return opts;
+}
 
 const argv = process.argv.slice(2);
-const printOnly = argv.includes('--print');
-const serial = argv.includes('--serial');
-const fast = argv.includes('--fast');
-const changedIdx = argv.indexOf('--changed');
-const withChanged = changedIdx >= 0;
-const base = withChanged && argv[changedIdx + 1] && !argv[changedIdx + 1].startsWith('-')
-  ? argv[changedIdx + 1]
-  : 'HEAD';
+const opts = parseArgs(argv);
+const fast = !opts.full || opts.fastExplicit;
+const hasExplicitFiles = opts.explicitFiles !== null;
+const hasScope = opts.withChanged || hasExplicitFiles;
+
+if (hasExplicitFiles && opts.explicitFiles.length === 0) {
+  console.error('[check] --files requires at least one file path.');
+  process.exit(1);
+}
+
+function normalizePath(input) {
+  const abs = isAbsolute(input) ? input : resolve(process.cwd(), input);
+  const rel = relative(ROOT, abs).replace(/\\/g, '/').replace(/^\.\//, '');
+  return rel;
+}
 
 function gitLines(args) {
   const out = execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
@@ -39,21 +109,35 @@ function gitLines(args) {
 }
 
 function changedFiles() {
-  const files = new Set([
-    ...gitLines(['diff', '--name-only', base]),
-    ...gitLines(['ls-files', '--others', '--exclude-standard']),
-  ]);
+  const files = new Set();
+  if (opts.withChanged) {
+    for (const f of gitLines(['diff', '--name-only', opts.base])) files.add(f);
+    for (const f of gitLines(['ls-files', '--others', '--exclude-standard'])) files.add(f);
+  }
+  if (hasExplicitFiles) {
+    for (const raw of opts.explicitFiles) {
+      const rel = normalizePath(raw);
+      if (rel && !rel.startsWith('..')) files.add(rel);
+    }
+  }
   return [...files].sort();
 }
 
+function shouldRunRules(files) {
+  if (opts.noRules) return false;
+  if (opts.forceRules || !hasExplicitFiles || opts.withChanged) return true;
+  return files.some(f => RULE_TRIGGER_PATHS.has(f) || f.startsWith('docs/'));
+}
+
 function selectLanes(files) {
-  const lanes = [
-    {
+  const lanes = [];
+  if (shouldRunRules(files)) {
+    lanes.push({
       name: 'rules',
       steps: [{ label: 'repo rules', cmd: 'pnpm', args: ['exec', 'vitest', 'run', ...RULE_TESTS], cwd: ROOT }],
-    },
-  ];
-  if (!withChanged) return lanes;
+    });
+  }
+  if (!hasScope) return lanes;
 
   const tsChanged = files.some(f => /^(packages|apps\/vscode|test|scripts)\//.test(f) && /\.(ts|tsx|mts|mjs|json)$/.test(f));
   if (tsChanged) {
@@ -82,13 +166,13 @@ function selectLanes(files) {
     const rustCwd = join(ROOT, 'rust');
     const runner = process.env.ACPIRA_RUST_RUNNER?.trim();
     const wrap = (cmd, args) => (runner ? { cmd: runner, args: [cmd, ...args] } : { cmd, args });
-    lanes.push({
-      name: 'rust',
-      steps: [
-        { label: `cargo test (${list})`, ...wrap('cargo', ['test', ...pkgFlags, '--lib']), cwd: rustCwd },
-        { label: `cargo clippy (${list})`, ...wrap('cargo', ['clippy', ...pkgFlags, '--', '-D', 'warnings']), cwd: rustCwd },
-      ],
-    });
+    const rustSteps = [
+      { label: `cargo test (${list})`, ...wrap('cargo', ['test', ...pkgFlags, '--lib']), cwd: rustCwd },
+    ];
+    if (!fast) {
+      rustSteps.push({ label: `cargo clippy (${list})`, ...wrap('cargo', ['clippy', ...pkgFlags, '--', '-D', 'warnings']), cwd: rustCwd });
+    }
+    lanes.push({ name: 'rust', steps: rustSteps });
   }
 
   if (files.some(f => f.startsWith('apps/intellij/'))) {
@@ -143,7 +227,7 @@ const isAcpBehaviorFile = f =>
   (/^packages\/shared\/(composerControls|agents|protocol|transcript)\.ts$/.test(f));
 
 function collectReminders(files) {
-  if (!withChanged || fast) return [];
+  if (!hasScope || fast) return [];
   const prod = files.filter(f => !IGNORED_REMINDER_PATH.test(f));
   if (prod.length === 0) return [];
 
@@ -197,11 +281,130 @@ function printReminders(reminders) {
   for (const note of reminders) console.log(note);
 }
 
-const files = withChanged ? changedFiles() : [];
+function resolveLockPath() {
+  try {
+    const gitDir = execFileSync('git', ['rev-parse', '--git-dir'], { cwd: ROOT, encoding: 'utf8' }).trim();
+    return join(isAbsolute(gitDir) ? gitDir : resolve(ROOT, gitDir), 'acpira-check.lock');
+  } catch {
+    return join(ROOT, '.git', 'acpira-check.lock');
+  }
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function formatAge(startedAt) {
+  const secs = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  return `${mins}m ${secs % 60}s`;
+}
+
+function readLock(lockPath) {
+  try {
+    const raw = readFileSync(lockPath, 'utf8').trim();
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+let heldLockPath = null;
+
+function releaseLock() {
+  if (!heldLockPath) return;
+  const target = heldLockPath;
+  heldLockPath = null;
+  const info = readLock(target);
+  if (!info || info.pid === process.pid) {
+    try { rmSync(target, { force: true }); } catch {}
+  }
+}
+
+async function acquireLock(lanes) {
+  const lockPath = resolveLockPath();
+  const payload = JSON.stringify({
+    pid: process.pid,
+    startedAt: Date.now(),
+    lanes: lanes.map(l => l.name),
+    args: argv,
+  });
+  let announcedWait = false;
+
+  while (true) {
+    try {
+      const fd = openSync(lockPath, 'wx');
+      try {
+        writeSync(fd, `${payload}\n`);
+      } finally {
+        closeSync(fd);
+      }
+      heldLockPath = lockPath;
+      process.on('exit', releaseLock);
+      return;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+    }
+
+    const holder = readLock(lockPath);
+    if (!holder) {
+      let recent = false;
+      try {
+        recent = Date.now() - statSync(lockPath).mtimeMs < 2000;
+      } catch {
+        continue;
+      }
+      if (recent) {
+        await sleep(50);
+        continue;
+      }
+      try { rmSync(lockPath, { force: true }); } catch {}
+      continue;
+    }
+
+    if (!isPidAlive(holder.pid)) {
+      try { rmSync(lockPath, { force: true }); } catch {}
+      continue;
+    }
+
+    const laneText = Array.isArray(holder.lanes) && holder.lanes.length > 0 ? holder.lanes.join(', ') : 'unknown';
+    const ageText = typeof holder.startedAt === 'number' ? formatAge(holder.startedAt) : 'unknown';
+    if (!opts.waitLock) {
+      console.error(`[check] skipped: another check run is active (pid ${holder.pid}, lanes: ${laneText}, started ${ageText} ago).`);
+      console.error('[check] Avoid overlapping repo checks in a shared worktree; run a targeted test for your own edits or pass --wait.');
+      process.exit(2);
+    }
+
+    if (!announcedWait) {
+      console.log(`[check] waiting for active check run (pid ${holder.pid}, lanes: ${laneText}, started ${ageText} ago)...`);
+      announcedWait = true;
+    }
+    await sleep(2000);
+  }
+}
+
+const files = hasScope ? changedFiles() : [];
 const lanes = selectLanes(files);
 const reminders = collectReminders(files);
 
-if (printOnly) {
+if (lanes.length === 0) {
+  console.log('[check] no lanes matched the given files');
+  process.exit(0);
+}
+
+if (opts.printOnly) {
   for (const lane of lanes) {
     for (const step of lane.steps) console.log(`[check:${lane.name}] ${fmt(step)}`);
   }
@@ -209,7 +412,29 @@ if (printOnly) {
   process.exit(0);
 }
 
-if (serial || lanes.length <= 1) {
+const needsLock = !opts.noLock && lanes.some(l => l.name !== 'rules');
+const activeChildren = new Set();
+let stopping = false;
+
+function forwardSignal(sig) {
+  if (stopping) return;
+  stopping = true;
+  for (const child of activeChildren) {
+    try { child.kill(sig); } catch {}
+  }
+  if (activeChildren.size === 0) {
+    releaseLock();
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  }
+}
+process.on('SIGINT', () => forwardSignal('SIGINT'));
+process.on('SIGTERM', () => forwardSignal('SIGTERM'));
+
+if (needsLock) {
+  await acquireLock(lanes);
+}
+
+if (opts.serial || lanes.length <= 1) {
   for (const lane of lanes) {
     for (const step of lane.steps) {
       console.log(`[check] ${fmt(step)}`);
@@ -221,19 +446,7 @@ if (serial || lanes.length <= 1) {
   process.exit(0);
 }
 
-console.log(`[check] running ${lanes.length} lanes in parallel: ${lanes.map(l => l.name).join(', ')}`);
-const activeChildren = new Set();
-let stopping = false;
-
-function forwardSignal(sig) {
-  if (stopping) return;
-  stopping = true;
-  for (const child of activeChildren) {
-    try { child.kill(sig); } catch {}
-  }
-}
-process.on('SIGINT', () => forwardSignal('SIGINT'));
-process.on('SIGTERM', () => forwardSignal('SIGTERM'));
+console.log(`[check] running ${lanes.length} lanes in parallel (${fast ? 'fast' : 'full'}): ${lanes.map(l => l.name).join(', ')}`);
 
 function runStepBuffered(step) {
   return new Promise(resolve => {
