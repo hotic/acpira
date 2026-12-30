@@ -365,8 +365,10 @@ export const Thread = memo(function Thread(props: ThreadProps) {
   // The right padding gives the scrollbar gutter back, aligning the transcript with the header and dock.
   // Focusable so a press takes focus from the composer: VS Code refocuses the last focused element before ⌘C
   // when the body has focus (pre/index.html, 1.143), which moved the selection into the composer and copied nothing.
+  // Size and layout containment makes the host a layout boundary: its box is the column's to give, never the content's.
+  // Without it every layout in here started at the root, and WebKit repainted the sheet and the window behind it too.
   return (
-    <div data-fade-host className="thread-fade relative z-0 flex min-h-0 min-w-0 flex-1 flex-col">
+    <div data-fade-host className="thread-fade relative z-0 flex min-h-0 min-w-0 flex-1 flex-col [contain:size_layout]">
       <div data-thread tabIndex={-1} className="scroll-stable relative z-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-y-none pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
         <Fragment key={props.session}>
           <SectionBoundary name="thread" resetKey={props.session} className="m-auto max-w-(--chat-w)">

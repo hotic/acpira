@@ -527,7 +527,7 @@ export function App() {
         case 'agents': {
           const flipped = m.agents.filter(a => {
             const was = lastAgents.current.find(p => p.id === a.id);
-            return was?.available !== a.available || was?.update !== a.update;
+            return was?.available !== a.available || was?.update !== a.update || was?.nativeMissing !== a.nativeMissing;
           }).map(a => a.id);
           lastAgents.current = m.agents;
           setAgents(m.agents);

@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { createContext, startTransition, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Collapsible as Base } from '@base-ui/react/collapsible';
 import { cn, cnState } from './cn';
 import { cssTimeVar } from './cssTime';
+import { FOLD_MOTION_MS, FoldOpeningContext, markFoldMotion } from './foldMotion';
 import { QuietEntranceContext } from './Row';
 
 // Settled transcript content: a panel under `true` mounts its body only while open. Finished turns keep almost all of
@@ -17,7 +18,10 @@ const RELEASE_SLACK_MS = 80;
 
 // Use minmax(0, 1fr) / minmax(0, 0fr) rather than bare 1fr / 0fr: WebKit skips re-measuring an auto-min flex row
 // track on inline-width resizes when its clip carries min-height: 0, clipping wrapped text at the old height.
-const PANEL = 'acp-collapsible-panel grid min-w-0 grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out data-[open]:grid-rows-[minmax(0,1fr)] data-[open]:opacity-100 data-[closed]:grid-rows-[minmax(0,0fr)] data-[closed]:opacity-0 data-[closed]:duration-(--dur-close) data-[closed]:ease-(--ease-close)';
+// The panel clips and the body keeps its full height (items-start). An fr sum below 1 takes that share of the panel's
+// height, itself already that share of the body: at half way a stretched body was a quarter tall inside a half-open
+// panel, and the rows below slid away from a card that lagged behind them.
+const PANEL = 'acp-collapsible-panel grid min-w-0 items-start overflow-clip grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out data-[open]:grid-rows-[minmax(0,1fr)] data-[open]:opacity-100 data-[closed]:grid-rows-[minmax(0,0fr)] data-[closed]:opacity-0 data-[closed]:duration-(--dur-close) data-[closed]:ease-(--ease-close)';
 
 const OpenContext = createContext(false);
 
@@ -53,7 +57,7 @@ function Section({ open, className, children }: { open: boolean; className?: str
   return <PanelFrame open={open} data-quiet={quiet || undefined} className={cn(PANEL, className, quiet && 'transition-none')} data-open={open ? '' : undefined} data-closed={open ? undefined : ''}>{children}</PanelFrame>;
 }
 
-function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'>, 'children'> & { open: boolean; children?: PanelChildren }) {
+function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'>, 'children'> & { open: boolean; 'data-quiet'?: boolean; children?: PanelChildren }) {
   const lazy = useContext(LazyPanelContext);
   const frame = useRef<HTMLDivElement>(null);
   // Preserve the last mounted state through release. A live row can finish while already
@@ -64,6 +68,12 @@ function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'
   const wasUnmounted = useRef(!kept);
   // Mount synchronously on open (no empty first frame); the release below waits for the close animation.
   if (active && active !== kept) setKept(active);
+  const was = useRef(open);
+  useLayoutEffect(() => {
+    if (was.current === open) return;
+    was.current = open;
+    markFoldMotion(frame.current);
+  }, [open]);
   useEffect(() => {
     if (open || !lazy || !kept) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -78,7 +88,7 @@ function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'
     return () => { cancelAnimationFrame(wait); clearTimeout(timer); };
   }, [open, lazy, kept]);
   // An open lazy body closes without adding inert: that would restyle every descendant on the first frame.
-  // The ref sits on the inner clip: `attributes` carries Base UI's own ref for the panel element.
+  // The ref sits on the body: `attributes` carries Base UI's own ref for the panel element.
   const mounted = active ?? kept;
   if (!mounted) {
     wasUnmounted.current = true;
@@ -86,8 +96,20 @@ function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'
   }
   const enterOpen = open && wasUnmounted.current;
   return <div {...attributes} data-closing={!active || undefined} data-enter-open={enterOpen ? '' : undefined} inert={mounted === 'inert'}>
-    <div ref={frame} className="min-h-0 min-w-0 overflow-clip">{typeof children === 'function' ? children() : children}</div>
+    <div ref={frame} className="min-w-0"><OpeningScope opening={enterOpen && !attributes['data-quiet']}>{typeof children === 'function' ? children() : children}</OpeningScope></div>
   </div>;
+}
+
+// Holds the flag apart from the frame, so its end renders the readers of the context and not the whole body
+function OpeningScope({ opening, children }: { opening: boolean; children: ReactNode }) {
+  const outer = useContext(FoldOpeningContext);
+  const [moving, setMoving] = useState(opening);
+  useEffect(() => {
+    if (!moving) return;
+    const timer = setTimeout(() => startTransition(() => setMoving(false)), FOLD_MOTION_MS);
+    return () => clearTimeout(timer);
+  }, [moving]);
+  return <FoldOpeningContext.Provider value={moving || outer}>{children}</FoldOpeningContext.Provider>;
 }
 
 export const Collapsible = { Root, Trigger: Base.Trigger, Panel, Section };
