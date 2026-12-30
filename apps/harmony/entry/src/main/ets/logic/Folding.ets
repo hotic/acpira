@@ -763,11 +763,15 @@ export function clockStart(turn: TurnX): number | undefined {
   return (turn.blocks ?? []).length > 0 || turn.endedAt !== undefined ? turn.startedAt : undefined;
 }
 
-/** folding.ts durationText: "5m 35s" for a span in ms */
+/** folding.ts durationText: at most two units for a span in ms ("5m 35s", then "1h 5m") */
 export function durationText(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
-  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
   const rest = seconds % 60;
+  if (hours > 0) {
+    return minutes > 0 ? tp('schedule.hm', 'h', `${hours}`, 'm', `${minutes}`) : tp('schedule.h', 'h', `${hours}`);
+  }
   if (minutes > 0) {
     return rest > 0 ? tp('turns.elapsed.ms', 'm', `${minutes}`, 's', `${rest}`) : tp('turns.elapsed.m', 'm', `${minutes}`);
   }

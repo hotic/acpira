@@ -477,15 +477,16 @@ public func clockStart(_ turn: AgentTurn) -> Double? {
 /// folding.ts durationText: "5m 35s" for a span in ms, shared by the finished head and the live counter
 public func durationText(ms: Double) -> String {
   let seconds = max(0, Int((ms / 1000).rounded()))
-  let minutes = seconds / 60, rest = seconds % 60
+  let hours = seconds / 3600, minutes = seconds / 60 % 60, rest = seconds % 60
+  if hours > 0 { return minutes > 0 ? t("schedule.hm", ["h": hours, "m": minutes]) : t("schedule.h", ["h": hours]) }
   if minutes > 0 { return rest > 0 ? t("turns.elapsed.ms", ["m": minutes, "s": rest]) : t("turns.elapsed.m", ["m": minutes]) }
   return t("turns.elapsed.s", ["s": rest])
 }
 
-/// folding.ts elapsedDuration: `precise` keeps tenths under ten seconds, like a finished command row
-public func elapsedDuration(_ turn: AgentTurn, precise: Bool = false) -> String {
+/// folding.ts elapsedDuration: from the first streamed block to the end
+public func elapsedDuration(_ turn: AgentTurn) -> String {
   guard let start = clockStart(turn), let end = turn.endedAt else { return "" }
-  return precise ? commandDuration(ms: end - start) : durationText(ms: end - start)
+  return durationText(ms: end - start)
 }
 
 /// The finished head's time: the bare duration ("5m 35s"), as the webview dropped its "took {t}" wrapper key

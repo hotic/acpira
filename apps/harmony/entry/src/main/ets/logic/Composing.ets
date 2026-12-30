@@ -1,6 +1,6 @@
 import { util } from '@kit.ArkTS';
 import {
-  AgentBlock, Attachment, ConfigControl, Draft, EditTurnRequest, PlanEntry, SessionControls, SessionGoal, SessionView,
+  AgentBlock, Attachment, ConfigControl, Draft, EditTurnRequest, PlanEntry, SessionControls, SessionGoal, SessionOption, SessionView,
   Turn, TurnError, TurnSettings, Usage
 } from '../wire/Wire';
 import { t } from '../store/L10n';
@@ -157,6 +157,15 @@ export interface TurnEdit {
 
 export function isModelControl(c: ConfigControl): boolean {
   return c.category === 'model' || (c.category === undefined && c.id === 'model');
+}
+
+/** modelShapes.ts offeredModel: match a saved or reported id exactly, else by a unique `[…]` hint variant. */
+export function offeredOption(options: SessionOption[], id: string): SessionOption | undefined {
+  const exact = options.find((o: SessionOption) => o.id === id);
+  if (exact !== undefined) return exact;
+  const bare = (s: string): string => s.endsWith(']') && s.lastIndexOf('[') > 0 ? s.substring(0, s.lastIndexOf('[')) : s;
+  const same = options.filter((o: SessionOption) => bare(o.id) === bare(id));
+  return same.length === 1 ? same[0] : undefined;
 }
 
 /** captureTurnSettings: wire ids, never display names */

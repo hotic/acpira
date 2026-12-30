@@ -203,6 +203,13 @@ export interface UsageContext {
 export interface TurnUsage {
   input?: number;
   output?: number;
+  cachedRead?: number;
+  cachedWrite?: number;
+  reasoning?: number;
+  total?: number;
+  /** The model calls the counts cover, and the streaming time an agent measured itself (ms) */
+  modelCalls?: number;
+  decodeMs?: number;
   model?: string;
   requestId?: string;
   context?: UsageContext;
@@ -223,6 +230,8 @@ export interface TurnX extends Turn {
   // agent
   observation?: string;
   respondedAt?: number;
+  /** Time the turn only waited on background work (ms): the output speed leaves it out */
+  idleMs?: number;
   error?: TurnError;
   retry?: TurnRetry;
   usage?: TurnUsage;

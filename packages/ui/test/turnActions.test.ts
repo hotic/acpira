@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentInfo, AgentTurn, SessionControls, ToolCallBlock, TurnUsage } from '@acpira/shared/transcript';
-import { forkTargets, modelLabel, replyMarkdown, turnOutputTps, turnShareMeta, turnTtft } from '../chat/turnActionHelpers';
+import { forkTargets, modelLabel, replyMarkdown, turnDuration, turnOutputTps, turnShareMeta, turnTtft } from '../chat/turnActionHelpers';
 
 const text = (markdown: string) => ({ type: 'text' as const, markdown });
 const read: ToolCallBlock = { type: 'tool_call', id: 'r1', kind: 'read', verb: 'Read', target: 'a.ts', status: 'completed' };
@@ -70,6 +70,17 @@ describe('modelLabel', () => {
   });
 });
 
+describe('turnDuration', () => {
+  it('runs from the send, so the first-token time beside it is never longer', () => {
+    const reply = { ...turn([text('hi')]), startedAt: 0, respondedAt: 6_688, endedAt: 9_400 };
+    expect(turnDuration(reply)).toBe('9.4s');
+    expect(turnTtft(reply)).toBe('6.7s');
+    expect(turnDuration({ ...reply, endedAt: 10_605 })).toBe('11s');
+    expect(turnDuration({ ...reply, endedAt: 3_600_000 })).toBe('1h');
+    expect(turnDuration({ ...reply, startedAt: undefined })).toBeUndefined();
+  });
+});
+
 describe('turnTtft', () => {
   it('formats the latency from startedAt to respondedAt', () => {
     expect(turnTtft({ ...turn([text('hi')]), startedAt: 1_000, respondedAt: 1_580 })).toBe('0.6s');
@@ -83,42 +94,45 @@ describe('turnTtft', () => {
 });
 
 describe('turnOutputTps', () => {
-  it('computes decode throughput after respondedAt using (tokens - 1) / decodeSeconds', () => {
-    // 167 tokens over 1100 ms decode window -> 166 / 1.1s ≈ 151 tok/s
+  it('counts the time before the first block, where Claude already spent part of the output on thinking', () => {
+    // A recorded Opus 5.6 reply: 469 of the 962 tokens were thinking, done before the first block landed at 6.7 s.
+    // Timed from that block it read 245 tok/s
     expect(turnOutputTps({
       ...turn([text('hi')]),
-      startedAt: 1_000, respondedAt: 1_600, endedAt: 2_700,
-      usage: { input: 18_951, output: 167, total: 19_118 },
-    })).toBe(151);
+      startedAt: 0, respondedAt: 6_688, endedAt: 10_605,
+      usage: { input: 44_223, output: 962, total: 45_185, context: { used: 45_185, size: 1_000_000 } },
+    })).toBe(91);
+    // A reply that lands in one piece at the end is timed the same way
+    expect(turnOutputTps({ ...turn([text('buffered')]), startedAt: 0, respondedAt: 1_990, endedAt: 2_000, usage: { output: 200 } })).toBe(100);
   });
 
   it('includes separate reasoning tokens without double-counting inclusive ones', () => {
     // OpenAI-style: input (100) + output (101) === total (201), reasoning (60) is already inside output
     expect(turnOutputTps({
       ...turn([text('hi')]),
-      startedAt: 0, respondedAt: 500, endedAt: 1_500,
+      startedAt: 0, respondedAt: 500, endedAt: 1_010,
       usage: { input: 100, output: 101, reasoning: 60, total: 201 },
     })).toBe(100);
     // Separate thoughtTokens: reasoning (150) > output (51) -> 201 generated tokens over 2s = 100 tok/s
     expect(turnOutputTps({
       ...turn([text('hi')]),
-      startedAt: 0, respondedAt: 500, endedAt: 2_500,
+      startedAt: 0, respondedAt: 500, endedAt: 2_010,
       usage: { input: 100, output: 51, reasoning: 150 },
     })).toBe(100);
   });
 
   it('subtracts merged foreground tool execution spans and ignores background tools', () => {
-    // Decode window [1000, 7000] = 6000 ms, minus merged foreground tools [2000, 5000] U [3000, 6000] = 4000 ms -> 2000 ms active
+    // Window [1000, 7000] = 6000 ms, minus merged foreground tools [2000, 5000] U [3000, 6000] = 4000 ms -> 2000 ms active
     expect(turnOutputTps({
       role: 'agent',
-      startedAt: 500, respondedAt: 1_000, endedAt: 7_000,
+      startedAt: 1_000, respondedAt: 1_500, endedAt: 7_000,
       blocks: [
         { ...read, startedAt: 2_000, endedAt: 5_000 },
         { ...run, startedAt: 3_000, endedAt: 6_000 },
         { ...run, id: 'bg', background: true, startedAt: 1_000, endedAt: 7_000 },
         text('done'),
       ],
-      usage: { output: 201 },
+      usage: { output: 200 },
     })).toBe(100);
   });
 
@@ -126,8 +140,8 @@ describe('turnOutputTps', () => {
     // Window [1000, 61000] = 60000 ms, minus a 58000 ms wait on a background task -> 2000 ms active
     expect(turnOutputTps({
       ...turn([text('hi')]),
-      startedAt: 500, respondedAt: 1_000, endedAt: 61_000, idleMs: 58_000,
-      usage: { output: 201 },
+      startedAt: 1_000, respondedAt: 1_500, endedAt: 61_000, idleMs: 58_000,
+      usage: { output: 200 },
     })).toBe(100);
   });
 
@@ -151,23 +165,23 @@ describe('turnOutputTps', () => {
     // input + output equals the end-of-turn context: one call's tally, window [6000, 8000] = 2000 ms
     expect(turnOutputTps({
       role: 'agent', startedAt: 500, respondedAt: 1_000, endedAt: 8_000, blocks,
-      usage: { input: 99_799, output: 201, total: 100_000, context: { used: 100_000, size: 200_000 } },
+      usage: { input: 99_800, output: 200, total: 100_000, context: { used: 100_000, size: 200_000 } },
     })).toBe(100);
     // An explicit single model call does the same without a context snapshot
     expect(turnOutputTps({
       role: 'agent', startedAt: 500, respondedAt: 1_000, endedAt: 8_000, blocks,
-      usage: { output: 201, modelCalls: 1 },
+      usage: { output: 200, modelCalls: 1 },
     })).toBe(100);
     // A per-turn tally far above the context keeps the whole window minus tools: 7000 - 4000 = 3000 ms
     expect(turnOutputTps({
-      role: 'agent', startedAt: 500, respondedAt: 1_000, endedAt: 8_000, blocks,
-      usage: { input: 400_000, output: 301, total: 400_301, context: { used: 100_000, size: 200_000 } },
+      role: 'agent', startedAt: 1_000, respondedAt: 1_500, endedAt: 8_000, blocks,
+      usage: { input: 400_000, output: 300, total: 400_300, context: { used: 100_000, size: 200_000 } },
     })).toBe(100);
   });
 
-  it('is undefined for tiny token counts, sub-200ms single-chunk dumps, or missing respondedAt', () => {
+  it('is undefined for tiny token counts, sub-200ms windows, or missing respondedAt', () => {
     expect(turnOutputTps({ ...turn([text('ok')]), startedAt: 0, respondedAt: 500, endedAt: 1_500, usage: { output: 3 } })).toBeUndefined();
-    expect(turnOutputTps({ ...turn([text('buffered')]), startedAt: 0, respondedAt: 1_450, endedAt: 1_500, usage: { output: 100 } })).toBeUndefined();
+    expect(turnOutputTps({ ...turn([text('instant')]), startedAt: 0, respondedAt: 100, endedAt: 150, usage: { output: 100 } })).toBeUndefined();
     expect(turnOutputTps({ ...turn([text('legacy')]), startedAt: 0, endedAt: 2_000, usage: { output: 100 } })).toBeUndefined();
   });
 });

@@ -58,10 +58,10 @@ import cc.hotic.acpira.logic.ModelCatalog
 import cc.hotic.acpira.logic.SyntaxHighlighter
 import cc.hotic.acpira.logic.fenceLanguage
 import cc.hotic.acpira.logic.isFusion
+import cc.hotic.acpira.logic.offeredOption
 import cc.hotic.acpira.logic.splitCodexBlocks
 import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.SessionControls
-import cc.hotic.acpira.model.SessionOption
 import cc.hotic.acpira.model.TextBlock
 import cc.hotic.acpira.model.ToolCallBlock
 import cc.hotic.acpira.model.TurnSettings
@@ -87,16 +87,6 @@ import kotlin.math.sqrt
 
 /** The watermark line's facts (turnActionHelpers.ts ShareMeta) */
 class ShareMeta(val title: String, val agent: String, val agentName: String, val model: String?, val brand: String?)
-
-/**
- * The option a reported id stands for: an exact match, else the only one differing by its `[…]` hint (Claude reports
- * `fable[1m]` for an offered `fable`), as the webview's offeredModel matches it
- */
-private fun offeredOption(options: List<SessionOption>, id: String): SessionOption? {
-  options.firstOrNull { it.id == id }?.let { return it }
-  val bare = { s: String -> if (s.endsWith("]") && s.lastIndexOf('[') > 0) s.substring(0, s.lastIndexOf('[')) else s }
-  return options.filter { bare(it.id) == bare(id) }.singleOrNull()
-}
 
 /**
  * turnShareMeta: the session's title and the model that answered with its vendor. The peer's own id when it reported

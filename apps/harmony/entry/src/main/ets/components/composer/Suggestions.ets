@@ -115,7 +115,7 @@ export struct MentionList {
           }
           .suggestionRow()
           .onClick(() => this.pick(hit))
-        }, (hit: FileHit) => hit.uri)
+        }, (hit: FileHit) => `${hit.uri}:${SlashCommands.personaOf(hit, this.personas)?.model ?? ''}`)
       }
       .padding({ top: Cmp.s1_5, bottom: Cmp.s1_5 })
     }

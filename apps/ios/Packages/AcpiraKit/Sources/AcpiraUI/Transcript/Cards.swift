@@ -801,7 +801,7 @@ struct TurnStats: View {
       ForEach(Array(tiles.enumerated()), id: \.offset) { i, tile in
         if i > 0 { Rectangle().fill(Palette.line).frame(width: Metrics.hairline) }
         VStack(alignment: .leading, spacing: Metrics.s0_5) {
-          figure(tile.value).lineLimit(1).minimumScaleFactor(0.8)
+          figure(tile.value).lineLimit(1).minimumScaleFactor(0.7)
           Text(web: tile.label).textStyle(WebType.text4).foregroundStyle(Palette.popFg3).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
