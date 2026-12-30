@@ -1849,6 +1849,7 @@ export const ja = {
   'settings.loading': 'スキャン中…',
   'mobile.attach': '添付を追加',
   'mobile.attach.photos': '写真',
+  'mobile.attach.preview': 'プレビュー',
   'mobile.attach.originals': '元の画質で送信',
   'mobile.attach.camera': 'カメラ',
   'mobile.share': '共有',

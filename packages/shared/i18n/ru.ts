@@ -1882,6 +1882,7 @@ export const ru = {
   'settings.loading': 'Сканирование…',
   'mobile.attach': 'Добавить вложение',
   'mobile.attach.photos': 'Фото',
+  'mobile.attach.preview': 'Просмотр',
   'mobile.attach.originals': 'Оригиналы фото',
   'mobile.attach.camera': 'Камера',
   'mobile.share': 'Поделиться',

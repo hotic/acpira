@@ -1845,6 +1845,7 @@ export const fr = {
   'settings.loading': 'Analyse…',
   'mobile.attach': 'Ajouter une pièce jointe',
   'mobile.attach.photos': 'Photos',
+  'mobile.attach.preview': 'Aperçu',
   'mobile.attach.originals': 'Photos originales',
   'mobile.attach.camera': 'Appareil photo',
   'mobile.share': 'Partager',

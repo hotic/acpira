@@ -96,6 +96,8 @@ struct ChatScreen: View {
                       sent: [Outgoing], held: SessionView) -> some View {
     // The unsent prompt and attachments live in the app model, so leaving the chat and coming back keeps them
     let draft = model.draft(for: id)
+    let personas = model.personas(cwd: session.cwd)
+    let personaAgents = personas.compactMap { $0.model == nil ? nil : $0.agent }
     let bindings = draftMemo("\(memoKey):\(ObjectIdentifier(draft).hashValue)") { DraftBindings(draft) }
     return Thread(session: held)
       .environment(\.liveStage, heldStage(session, outgoing: sent, agent: agent.name))
@@ -158,7 +160,10 @@ struct ChatScreen: View {
     // A subagent row pushes that child's inspector
     .environment(\.inspectSubagent, SubagentInspect(session: id, model: model))
     .modifier(MediaLayer(session: id, loader: model.media))
-    .environment(\.mentionPersonas, model.personas)
+    .environment(\.mentionPersonas, personas)
+    .task(id: ControlsPrefetch(agents: personaAgents, cwd: session.cwd, wire: ObjectIdentifier(model))) {
+      model.prefetchControls(personaAgents, cwd: session.cwd)
+    }
     .environment(\.promptCommands, session.commands.map(\.name))
     .environment(\.compactAt, model.compactAt)
     .environment(\.hiddenModels, model.settings?.hiddenOptions[session.agent] ?? [:])

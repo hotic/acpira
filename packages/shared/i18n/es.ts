@@ -1847,6 +1847,7 @@ export const es = {
   'settings.loading': 'Analizando…',
   'mobile.attach': 'Añadir adjunto',
   'mobile.attach.photos': 'Fotos',
+  'mobile.attach.preview': 'Vista previa',
   'mobile.attach.originals': 'Fotos originales',
   'mobile.attach.camera': 'Cámara',
   'mobile.share': 'Compartir',

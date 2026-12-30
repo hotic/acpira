@@ -1897,6 +1897,7 @@ export const en = {
   // The phone app (apps/ios/): composer, project and agent sheets, session actions, settings, the demo reply
   'mobile.attach': 'Add attachment',
   'mobile.attach.photos': 'Photos',
+  'mobile.attach.preview': 'Preview',
   'mobile.attach.originals': 'Original photos',
   'mobile.attach.camera': 'Camera',
   'mobile.share': 'Share',

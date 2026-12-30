@@ -234,7 +234,7 @@ export struct NewSession {
             agentId: this.agent(),
             hidden: this.model.composer.hiddenFor(this.agent()),
             commands: this.model.composer.commandsFor(this.agent(), this.cwd()),
-            personas: this.model.composer.personas,
+            personas: this.model.composer.personas(this.cwd()),
             goo: this.model.composer.newGoo,
             onSend: (text: string, staged: Attachment[]) => {
               this.model.composer.prepareStart(this.agent(), staged, this.cwd());

@@ -199,7 +199,9 @@ extension AppModel {
 
 
   /// The personas the composer offers for `@` summons (settings → Subagents)
-  var personas: [MentionPersona] { MentionPersona.from(settings, agents: agents) }
+  func personas(cwd: String) -> [MentionPersona] {
+    MentionPersona.from(settings, agents: agents) { knownControls($0, cwd: cwd) }
+  }
 
   /// The auto-compact threshold the context ring marks (App.tsx compactAt); the demo reads the defaults
   var compactAt: Int? {

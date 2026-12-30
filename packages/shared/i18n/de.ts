@@ -1843,6 +1843,7 @@ export const de = {
   'settings.loading': 'Wird durchsucht…',
   'mobile.attach': 'Anhang hinzufügen',
   'mobile.attach.photos': 'Fotos',
+  'mobile.attach.preview': 'Vorschau',
   'mobile.attach.originals': 'Originalfotos',
   'mobile.attach.camera': 'Kamera',
   'mobile.share': 'Teilen',

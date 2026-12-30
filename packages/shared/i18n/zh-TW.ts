@@ -1878,6 +1878,7 @@ export const zhTW = {
   'settings.loading': '正在掃描…',
   'mobile.attach': '新增附件',
   'mobile.attach.photos': '照片',
+  'mobile.attach.preview': '預覽',
   'mobile.attach.originals': '原圖',
   'mobile.attach.camera': '拍照',
   'mobile.share': '分享',

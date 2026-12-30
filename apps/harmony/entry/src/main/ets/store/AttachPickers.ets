@@ -130,8 +130,12 @@ async function stagePicked(uris: string[], mode: PickMode, warn: (message: strin
   return out;
 }
 
-/** Photos from the system photo picker, up to Cmp.maxPhotos */
-export async function pickPhotos(warn: (message: string) => void): Promise<Attachment[]> {
+/** Both pickers grant read access to just the chosen photos. Only an explicit opt-in keeps original bytes. */
+export async function pickPhotos(warn: (message: string) => void, selected?: string[], originals: boolean = false): Promise<Attachment[]> {
+  if (selected !== undefined) {
+    return stagePicked(selected, originals ? 'original' : 'jpeg', warn);
+  }
+  // Standalone system picker on devices without the embedded component.
   const options = new photoAccessHelper.PhotoSelectOptions();
   options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
   options.maxSelectNumber = Cmp.maxPhotos;

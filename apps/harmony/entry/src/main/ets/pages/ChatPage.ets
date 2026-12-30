@@ -295,7 +295,7 @@ export struct ChatPage {
   private beans(): Bean[] {
     const goo = this.model.composer.goo;
     if (goo.last === 'attach') {
-      return attachBeans(goo, false, this.model.composer.personas, (p: MentionPersona) => this.summon(p));
+      return attachBeans(goo, false, this.model.composer.personas(this.model.view?.cwd), (p: MentionPersona) => this.summon(p));
     }
     const model = this.model;
     const choices = new ModelChoices(this.controls(), model.composer.hiddenFor(model.view?.agent ?? ''),
@@ -481,7 +481,7 @@ export struct ChatPage {
             usage: this.model.view.usage,
             compactAt: this.model.composer.compactAt,
             commands: this.model.view.commands ?? [],
-            personas: this.model.composer.personas,
+            personas: this.model.composer.personas(this.model.view.cwd),
             files: this.model.composer.files,
             goo: this.model.composer.goo,
             popup: this.popup,

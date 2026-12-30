@@ -9,7 +9,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -71,7 +70,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Where an attach bean sends the reader: the photo picker, the camera, the file picker */
-private enum class AttachSource { Photos, Originals, Camera, Files, Paste }
+private enum class AttachSource { Photos, Camera, Files, Paste }
 
 /** The source a bean asked for, picked up by [AttachPickers] */
 private val pendingSource = mutableStateOf<AttachSource?>(null)
@@ -86,7 +85,6 @@ internal fun attachBeans(staged: List<Staged>, onStaged: (List<Staged>) -> Unit,
   )
   return listOf(
     source("photos", "image", t("mobile.attach.photos"), AttachSource.Photos),
-    source("originals", "imagePlus", t("mobile.attach.originals"), AttachSource.Originals),
     source("camera", "camera", t("mobile.attach.camera"), AttachSource.Camera),
     source("files", "paperclip", t("mobile.attach.files"), AttachSource.Files),
   ) + listOfNotNull(
@@ -97,7 +95,7 @@ internal fun attachBeans(staged: List<Staged>, onStaged: (List<Staged>) -> Unit,
 
 /**
  * The system pickers behind the attach beans: photos through the photo picker (no permission), the camera into a
- * file this app shares with it, any file through the document picker. Only the explicit Originals action sends
+ * file this app shares with it, any file through the document picker. Only opting in inside the photo picker sends
  * photo bytes unchanged. Both the inline and file paths share the paired message budget.
  */
 @Composable
@@ -143,15 +141,12 @@ internal fun AttachPickers(goo: Goo, onStaged: (List<Staged>) -> Unit, staged: L
     }
   }
   // Videos take their tile at once and fill it as they compress; photos arrive as they load (VideoAttach.swift)
-  val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { uris ->
-    val (videos, images) = uris.partition { context.contentResolver.getType(it)?.startsWith("video/") == true }
+  val pickPhotos = rememberPhotoPicker { videos, images, originals ->
     val pending = ArrayList<Staged>()
     for (v in videos) VideoJobs.start(context, v, stage = { pending += it }, replace = replace, failed = onToast)
     if (pending.isNotEmpty()) onStaged(current + pending)
-    if (images.isNotEmpty()) scope.launch { add(images.mapNotNull { stageImage(context, it, onToast) }) }
-  }
-  val originals = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { uris ->
-    stageBytes(uris, originals = true)
+    if (originals) stageBytes(images, originals = true)
+    else if (images.isNotEmpty()) scope.launch { add(images.mapNotNull { stageImage(context, it, onToast) }) }
   }
   var shot by remember { mutableStateOf<Uri?>(null) }
   val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -175,8 +170,7 @@ internal fun AttachPickers(goo: Goo, onStaged: (List<Staged>) -> Unit, staged: L
   val source by pendingSource
   LaunchedEffect(source) {
     when (source ?: return@LaunchedEffect) {
-      AttachSource.Photos -> photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-      AttachSource.Originals -> originals.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+      AttachSource.Photos -> pickPhotos()
       AttachSource.Camera -> {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) takePicture()
         else cameraGrant.launch(Manifest.permission.CAMERA)
@@ -391,7 +385,6 @@ private fun StagedText(s: Staged, onDismiss: () -> Unit) {
   TextAttachmentSheet(s.name, text = draft?.takeIf { source == null }?.text, blob = source?.blob, onDismiss = onDismiss)
 }
 
-private const val MAX_PHOTOS = 4
 private const val JPEG_QUALITY = 80
 /** AttachmentFile.messageBytes: one message on the paired link holds at most this much base64 */
 private const val MESSAGE_BYTES = 60 * (1 shl 20)

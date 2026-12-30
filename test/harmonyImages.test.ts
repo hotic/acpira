@@ -32,9 +32,10 @@ async function gallery(original: boolean, width: number, height: number, mimeTyp
     encodeToString(data: Uint8Array) { return Buffer.from(data).toString('base64'); }
   };
   const warn = vi.fn();
-  const send = async (source: 'photos' | 'files' = 'photos') => {
+  const send = async (source: 'photos' | 'files' | string[] = 'photos') => {
     const { outgoing } = new AppModelMod.AppModel().composer;
-    const staged = source === 'photos' ? await pickPhotos(warn) : await pickFiles({}, warn);
+    const staged = source === 'files' ? await pickFiles({}, warn)
+      : source === 'photos' ? await pickPhotos(warn) : await pickPhotos(warn, source, original);
     return outgoing.send({ id: 's', turns: [] }, '', staged, false).attachments;
   };
   return { send, bytes, fileIo, select, decode, read, warn };
@@ -46,6 +47,15 @@ it('honours the system Original checkbox without sending a JPEG preview instead'
   expect(select).toHaveBeenCalledWith(expect.objectContaining({ isOriginalSupported: true }));
   expect(drafts).toEqual([{ kind: 'image', name: 'shot.png', mimeType: 'image/png', data: bytes.toString('base64') }]);
   expect(decode).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('applies the embedded picker quality to the whole selection (original=%s)', async original => {
+  const { send, select, bytes } = await gallery(original, 1080, 11880);
+  const drafts = await send(['file:///first.png', 'file:///second.png']);
+  expect(select).not.toHaveBeenCalled();
+  expect(drafts).toEqual(['first.png', 'second.png'].map(name => ({
+    kind: 'image', name, mimeType: original ? 'image/png' : 'image/jpeg', data: original ? bytes.toString('base64') : 'AQI=',
+  })));
 });
 
 it.each([
