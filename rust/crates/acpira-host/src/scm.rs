@@ -561,6 +561,36 @@ async fn commit(dir: &Path, message: &str, all: bool, amend: bool) -> Result<(),
   git(dir, &args, WRITE_WAIT).await.map(drop)
 }
 
+/// Only split a pull for a single tracked remote branch. Git's @{upstream} alone hides additional merge targets.
+async fn single_upstream(dir: &Path, head: &str) -> Option<(String, String, String)> {
+  let branch = head.strip_prefix("refs/heads/")?;
+  let source = text(read(dir, &["config", "--get-all", &format!("branch.{branch}.merge")]).await?);
+  if !source.starts_with("refs/heads/") || source.contains('\n') {
+    return None;
+  }
+  let info = text(read(dir, &["for-each-ref", "--format=%(upstream:remotename)%09%(upstream)", head]).await?);
+  let (remote, tracking) = info.split_once('\t')?;
+  if remote.is_empty() || !tracking.starts_with("refs/remotes/") {
+    return None;
+  }
+  Some((remote.to_owned(), source, tracking.to_owned()))
+}
+
+async fn pull(dir: &Path) -> Result<(), String> {
+  let head = text(read(dir, &["symbolic-ref", "-q", "HEAD"]).await.unwrap_or_default());
+  let Some((remote, source, tracking)) = single_upstream(dir, &head).await else {
+    return git(dir, &["pull", "--ff-only", "-q"], NET_WAIT).await.map(drop);
+  };
+  // Concurrent fetches can leave even the same branch twice in FETCH_HEAD. Use the tracking ref instead,
+  // naming the source explicitly so a deleted remote branch fails rather than merging a stale local ref.
+  let refspec = format!("{source}:{tracking}");
+  git(dir, &["fetch", "-q", "--no-write-fetch-head", "--", &remote, &refspec], NET_WAIT).await?;
+  if text(git(dir, &["symbolic-ref", "-q", "HEAD"], READ_WAIT).await?) != head {
+    return Err("branch changed during fetch".into());
+  }
+  git(dir, &["merge", "--ff-only", "-q", "--", &tracking], WRITE_WAIT).await.map(drop)
+}
+
 async fn push(dir: &Path) -> Result<(), String> {
   if read(dir, &["rev-parse", "--verify", "-q", "@{upstream}"]).await.is_some() {
     return git(dir, &["push"], NET_WAIT).await.map(drop);
@@ -783,7 +813,7 @@ pub async fn run(folders: &[PathBuf], ask: ScmAsk, trash: bool) -> Result<ScmRep
     }
     ScmAsk::Pull { repo } => {
       let dir = resolve(folders, &repo).await?;
-      git(&dir, &["pull", "--ff-only", "-q"], NET_WAIT).await?;
+      pull(&dir).await?;
       changed(dir).await
     }
     ScmAsk::Push { repo } => {
@@ -793,7 +823,7 @@ pub async fn run(folders: &[PathBuf], ask: ScmAsk, trash: bool) -> Result<ScmRep
     }
     ScmAsk::Fetch { repo } => {
       let dir = resolve(folders, &repo).await?;
-      git(&dir, &["fetch", "-q", "--prune"], NET_WAIT).await?;
+      git(&dir, &["fetch", "-q", "--prune", "--no-write-fetch-head"], NET_WAIT).await?;
       changed(dir).await
     }
     ScmAsk::Checkout { repo, branch, create } => {
@@ -893,6 +923,57 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     sh(&root, &["remote", "add", "publish", "https://example.com/fork.git"]);
     sh(&root, &["config", "branch.main.pushRemote", "publish"]);
     assert_eq!(http_remote(&root, true).await, Some(true));
+  }
+
+  #[tokio::test]
+  async fn fetch_and_pull_leave_another_fetch_head_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("remote");
+    repo(&remote, &["file"]);
+    sh(&remote, &["branch", "other"]);
+    sh(tmp.path(), &["clone", "-q", "-o", "source", "remote", "work"]);
+    let root = &tmp.path().join("work");
+    let dir = root.to_string_lossy().into_owned();
+    sh(root, &["branch", "-m", "local"]);
+    sh(root, &["fetch", "-q", "source", "other"]);
+    let fetch_head = root.join(".git/FETCH_HEAD");
+    let previous = std::fs::read_to_string(&fetch_head).unwrap();
+
+    std::fs::write(remote.join("file"), "incoming\n").unwrap();
+    sh(&remote, &["commit", "-qam", "incoming"]);
+    let pulled = ask(root, ScmAsk::Pull { repo: dir.clone() }).await;
+    assert_eq!(pulled.repo.upstream.as_deref(), Some("source/main"));
+    assert_eq!(std::fs::read_to_string(root.join("file")).unwrap(), "incoming\n");
+    assert_eq!(std::fs::read_to_string(&fetch_head).unwrap(), previous);
+
+    sh(&remote, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+    let fetched = ask(root, ScmAsk::Fetch { repo: dir }).await;
+    assert_eq!(fetched.repo.behind, 1);
+    assert_eq!(std::fs::read_to_string(fetch_head).unwrap(), previous);
+  }
+
+  #[tokio::test]
+  async fn pull_refuses_multiple_targets_a_missing_branch_and_divergence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tmp.path().join("remote");
+    repo(&remote, &["file"]);
+    sh(tmp.path(), &["clone", "-q", "remote", "work"]);
+    let root = &tmp.path().join("work");
+    let before = read(root, &["rev-parse", "HEAD"]).await.unwrap();
+    sh(&remote, &["branch", "other"]);
+    sh(&remote, &["commit", "-q", "--allow-empty", "-m", "incoming"]);
+    sh(root, &["config", "--add", "branch.main.merge", "refs/heads/other"]);
+    assert!(pull(root).await.is_err());
+    sh(root, &["config", "--unset", "branch.main.merge", "refs/heads/other"]);
+    sh(&remote, &["branch", "-m", "retired"]);
+    assert!(pull(root).await.is_err());
+    assert_eq!(read(root, &["rev-parse", "HEAD"]).await.unwrap(), before);
+
+    sh(&remote, &["branch", "-m", "main"]);
+    sh(root, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "local"]);
+    assert!(pull(root).await.is_err());
+    let repo = status(root).await.unwrap().repo;
+    assert_eq!((repo.ahead, repo.behind), (1, 1));
   }
 
   #[tokio::test]
