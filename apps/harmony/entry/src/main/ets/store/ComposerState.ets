@@ -70,8 +70,12 @@ export class ComposerState {
   // What both composers read
 
   /** The personas `@` summons (settings → Subagents); none until the engine's settings name some */
-  get personas(): MentionPersona[] {
-    return personasOf(this.host.settings, this.host.agents);
+  personas(cwd?: string): MentionPersona[] {
+    return personasOf(this.host.settings, this.host.agents, (agent: string): ConfigControl[] | undefined => {
+      const known = this.agentControls.get(this.draftKey(agent, cwd));
+      if (known === undefined && this.host.synced) this.askControls(agent, cwd, true);
+      return known;
+    });
   }
 
   /** The agent's hidden model families by control id (settings → Agents → Models) */
@@ -121,10 +125,12 @@ export class ComposerState {
     return cwd?.startsWith('ssh://') ? `${cwd}\n${agent}` : agent;
   }
 
-  private askControls(agent: string, cwd?: string): void {
+  private askControls(agent: string, cwd?: string, cacheOnly: boolean = false): void {
     const key = this.draftKey(agent, cwd);
-    if (this.host.live && !this.controlsAsked.has(key)) {
-      this.controlsAsked.add(key);
+    // Only a draft pick should trigger a fresh CLI probe if the engine has no models for it yet.
+    const request = cacheOnly ? `persona:${key}` : key;
+    if (this.host.live && !this.controlsAsked.has(key) && !this.controlsAsked.has(request)) {
+      this.controlsAsked.add(request);
       this.host.post({ type: 'controls', agent: agent, cwd: key === agent ? undefined : cwd });
     }
   }

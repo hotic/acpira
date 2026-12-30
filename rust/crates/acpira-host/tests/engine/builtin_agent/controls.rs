@@ -2,6 +2,47 @@
 
 use super::*;
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_pinned_model_blocks_new_and_continued_rounds_until_restored() {
+  let env = Env::new();
+  let path = env.root.path().join("providers.json");
+  let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  file["providers"][0]["models"].as_array_mut().unwrap().push(json!({ "id": "pinned" }));
+  std::fs::write(&path, file.to_string()).unwrap();
+  let roster = Arc::new(Roster::new(env.root.path()));
+  roster.save(&json!([{ "name": "Review", "agent": "acpira", "model": "mock/pinned" }])).await.unwrap();
+  let s = env.session().await;
+  let ask = |thread: Option<String>| {
+    let (session, roster) = (s.0.clone(), roster.clone());
+    async move {
+      let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+      let args = AskArgs { agent: "review".into(), thread, prompt: "review".into(), wait: Some(true), ..Default::default() };
+      session.relay_ask(roster, None, 0, args, tx).await;
+      let mut last = None;
+      while let Some(reply) = rx.recv().await {
+        last = Some(reply);
+      }
+      last.unwrap()
+    }
+  };
+  env.server.push(mock::text("First."));
+  let reply = ask(None).await;
+  assert!(matches!(&reply, HubReply::Done(t) if t.contains("First.")), "{reply:?}");
+  let thread = view(&s)["subagents"][0]["harness"]["thread"].as_str().unwrap().to_owned();
+  file["providers"][0]["models"][1]["enabled"] = json!(false);
+  std::fs::write(&path, file.to_string()).unwrap();
+  assert!(matches!(ask(None).await, HubReply::Error(_)));
+  assert!(matches!(ask(Some(thread.clone())).await, HubReply::Error(_)));
+  assert_eq!(env.server.requests().len(), 1);
+  file["providers"][0]["models"][1]["enabled"] = json!(true);
+  std::fs::write(path, file.to_string()).unwrap();
+  env.server.push(mock::text("Back."));
+  let reply = ask(Some(thread)).await;
+  assert!(matches!(&reply, HubReply::Done(t) if t.contains("Back.")), "{reply:?}");
+  assert_eq!(env.server.requests().iter().map(|r| r.body["model"].as_str().unwrap()).collect::<Vec<_>>(), ["pinned", "pinned"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn switching_between_disjoint_effort_scales_sends_the_level_shown_by_the_controls() {
   let env = Env::new();

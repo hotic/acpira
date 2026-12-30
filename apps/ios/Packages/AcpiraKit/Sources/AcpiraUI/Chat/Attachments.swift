@@ -21,10 +21,6 @@ import UIKit
 struct AttachPickers: ViewModifier {
   @Binding var staged: [Attachment]
   @Binding var source: AttachSource?
-  #if canImport(PhotosUI)
-  @State private var picked: [PhotosPickerItem] = []
-  @State private var originals: [PhotosPickerItem] = []
-  #endif
   @Environment(\.sessionActions) private var actions
   @Environment(\.composerBare) private var bare
 
@@ -41,6 +37,27 @@ struct AttachPickers: ViewModifier {
   }
 
   #if canImport(PhotosUI)
+  private func stagePhotos(_ items: [PhotosPickerItem], originals: Bool) {
+    // The quality choice applies only to photos. Videos take their tile immediately, even in a mixed selection.
+    let photos = items.filter { !$0.isVideo }
+    for item in items where item.isVideo { stageVideo(item) }
+    Task {
+      for item in photos {
+        if originals {
+          guard let photo = try? await item.loadTransferable(type: PickedOriginal.self) else {
+            actions.toast(t("attach.loadFailed", ["name": t("common.image")]), .image)
+            continue
+          }
+          if let attachment = photo.attachment { staged.append(attachment) }
+          else { actions.toast(AttachmentFile.tooBig, .image) }
+        } else {
+          let data = try? await item.loadTransferable(type: Data.self)
+          await AttachmentImage.stage(data, in: $staged, actions: actions)
+        }
+      }
+    }
+  }
+
   /// A Photos video: staged at once under its compressed copy's path, named after the original once it has loaded
   private func stageVideo(_ item: PhotosPickerItem) {
     let folder = AttachmentFile.folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -73,41 +90,7 @@ struct AttachPickers: ViewModifier {
     } else {
       content
         #if canImport(PhotosUI)
-        // `.current` keeps the original encoding: a video is compressed here anyway (VideoCompressor), and asking for
-        // `.compatible` would have Photos transcode it once more first
-        .photosPicker(isPresented: shown(.photos), selection: $picked, maxSelectionCount: 4,
-                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .onChange(of: picked) { _, items in
-          guard !items.isEmpty else { return }
-          picked = []
-          // Videos take their pill at once and fill it as they compress; photos arrive as they load
-          for item in items where item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-            stageVideo(item)
-          }
-          Task {
-            for item in items where !item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-              let data = try? await item.loadTransferable(type: Data.self)
-              await AttachmentImage.stage(data, in: $staged, actions: actions)
-            }
-          }
-        }
-        // Dismissal can clear `source` before the result arrives. Keep the two selections separate.
-        .photosPicker(isPresented: shown(.originals), selection: $originals, maxSelectionCount: 4,
-                      matching: .images, preferredItemEncoding: .current)
-        .onChange(of: originals) { _, items in
-          guard !items.isEmpty else { return }
-          originals = []
-          Task {
-            for item in items {
-              guard let photo = try? await item.loadTransferable(type: PickedOriginal.self) else {
-                actions.toast(t("attach.loadFailed", ["name": t("common.image")]), .image)
-                continue
-              }
-              if let attachment = photo.attachment { staged.append(attachment) }
-              else { actions.toast(AttachmentFile.tooBig, .image) }
-            }
-          }
-        }
+        .modifier(FullEditorCover(open: shown(.photos), onDismiss: {}) { PhotoAttachmentPicker(onAdd: stagePhotos) })
         #endif
         .fileImporter(isPresented: shown(.files), allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
           guard case .success(let urls) = result else { return }
@@ -131,7 +114,7 @@ struct AttachPickers: ViewModifier {
 }
 
 /// Where an attachment comes from
-enum AttachSource: Equatable { case photos, originals, camera, files }
+enum AttachSource: Equatable { case photos, camera, files }
 
 /// A picked file is readable only while the picker's grant lasts, so it is copied into the app's temporary folder at
 /// once; the send reads the copy and hands its bytes to the engine (AppModel.drafts)

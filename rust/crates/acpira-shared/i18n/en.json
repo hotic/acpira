@@ -1886,6 +1886,7 @@
   "settings.loading": "Scanning…",
   "mobile.attach": "Add attachment",
   "mobile.attach.photos": "Photos",
+  "mobile.attach.preview": "Preview",
   "mobile.attach.originals": "Original photos",
   "mobile.attach.camera": "Camera",
   "mobile.share": "Share",

@@ -3,6 +3,8 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { Block, ImageRef, TurnX } from '../wire/Blocks';
+import { SessionOption } from '../wire/Wire';
+import { offeredOption } from '../logic/Composing';
 import { splitCodexBlocks } from '../logic/Folding';
 import { MdBlock, MdInline, parseMarkdownCached, parseMarkdownSlice } from '../logic/Markdown';
 import { ModelCatalog, vendorBrand } from '../logic/ModelCatalog';
@@ -25,29 +27,14 @@ export class ShareMeta {
   brand: string = '';
 }
 
-interface ShareOption {
-  id: string;
-  name: string;
-}
-
 interface ShareConfig {
   category?: string;
   value?: string;
-  options?: ShareOption[];
+  options?: SessionOption[];
 }
 
 interface ShareControls {
   options?: ShareConfig[];
-}
-
-/** The option a reported id stands for: an exact match, else the only one differing by its `[…]` hint (Claude reports
- * `fable[1m]` for an offered `fable`), as the webview's offeredModel matches it */
-function offeredOption(options: ShareOption[], id: string): ShareOption | undefined {
-  const exact = options.find((o: ShareOption) => o.id === id);
-  if (exact !== undefined) return exact;
-  const bare = (s: string): string => s.endsWith(']') && s.lastIndexOf('[') > 0 ? s.substring(0, s.lastIndexOf('[')) : s;
-  const same = options.filter((o: ShareOption) => bare(o.id) === bare(id));
-  return same.length === 1 ? same[0] : undefined;
 }
 
 /** turnShareMeta: the peer's own model id when it reported one, else the session's current model, named by its family */

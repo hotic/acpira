@@ -287,7 +287,11 @@ fn antigravity() -> StandProfile {
                list_dir, run_command) target this machine and are blocked for project files; always call the mcp_acpira_* \
                tools above instead. Your own artifacts, scratch files and skills under ~/.gemini stay on this machine, \
                and you can read staged user attachments (such as videos, audio or documents under Acpira's sessions folder) \
-               directly with read_file."
+               directly with read_file.\n\n\
+               When delegating remote project work via invoke_subagent, skip TypeName=\"self\" because it can lack MCP access. \
+               Before the first invocation, define a type with define_subagent and EnableMCPTools: true, or reuse such a type. \
+               Set EnableWriteTools: true only for authorized edits or commands. Pass the defined Name as TypeName and tell \
+               the child to use mcp_acpira_* or call_mcp_tool with ServerName=\"acpira\" for project access."
       .into(),
   }
 }

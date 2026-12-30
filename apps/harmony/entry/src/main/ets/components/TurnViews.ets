@@ -246,7 +246,8 @@ export struct AgentMessage {
       }, (section: PlanSection) => sectionSig(section))
       if (showsTurnActions(this.turnX(), this.running)) {
         TurnActions({
-          index: this.index, turn: this.turnX(), retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
+          index: this.index, turn: this.turnX(), thread: this.thread,
+          retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
           onRetry: () => this.onRetry(), onFork: () => this.onFork(this.index), onShare: () => this.share()
         })
       }
@@ -905,7 +906,8 @@ export struct AgentTailItem {
       }
       if (showsTurnActions(asTurn(this.turn), false)) {
         TurnActions({
-          index: this.index, turn: asTurn(this.turn), retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
+          index: this.index, turn: asTurn(this.turn), thread: this.thread,
+          retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
           onRetry: () => this.onRetry(), onFork: () => this.onFork(this.index), onShare: () => this.share()
         })
       }

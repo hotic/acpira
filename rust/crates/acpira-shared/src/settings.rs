@@ -137,6 +137,9 @@ pub struct SettingsView {
   /// Cross-harness subagents (`~/.acpira/subagents.json`, not a host setting: every window and IDE shares the file)
   #[serde(default)]
   pub subagents: Vec<crate::subagents::SubagentPersona>,
+  /// Persona ids whose pinned model is unavailable. Derived from the model sources, never persisted.
+  #[serde(default)]
+  pub unavailable_subagents: Vec<String>,
   /// Groups of those personas, summoned together (the same file's `groups`)
   #[serde(default)]
   pub subagent_groups: Vec<crate::subagents::SubagentGroup>,

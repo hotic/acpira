@@ -1868,6 +1868,7 @@ export const ko = {
   'settings.loading': '검색 중…',
   'mobile.attach': '첨부 추가',
   'mobile.attach.photos': '사진',
+  'mobile.attach.preview': '미리보기',
   'mobile.attach.originals': '원본 사진',
   'mobile.attach.camera': '카메라',
   'mobile.share': '공유',

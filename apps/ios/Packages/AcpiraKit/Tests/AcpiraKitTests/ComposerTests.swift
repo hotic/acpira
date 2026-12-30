@@ -132,6 +132,33 @@ private let commands: [SlashCommand] = decode(#"""
     off.subagents[0].enabled = false
     // A group whose members are all off goes with them
     #expect(MentionPersona.from(off, agents: []).isEmpty)
+
+    var unavailable = settings
+    unavailable.unavailableSubagents = ["review"]
+    #expect(MentionPersona.from(unavailable, agents: []).isEmpty)
+    unavailable.subagents.append(SubagentPersona(id: "other", name: "Other", agent: "acpira"))
+    unavailable.subagentGroups[0].members.append("other")
+    let remaining = MentionPersona.from(unavailable, agents: [])
+    #expect(remaining.map(\.id) == ["other", "panel"])
+    #expect(remaining.last?.cli == "Other")
+  }
+
+  @Test(arguments: ["opus", "opus[1m]"])
+  func pinnedModelUsesItsOwnCLIsLabelWithoutChangingTheMention(offered: String) {
+    let model = AppModel(options: LaunchOptions.current(["app"]))
+    var settings = SettingsView.defaults
+    settings.subagents = [SubagentPersona(id: "writer", name: "Writer", agent: "claude", model: "opus", effort: "xhigh")]
+    model.settings = settings
+    let option = SessionOption(id: offered, name: "Opus 5.5")
+    let control = ConfigControl(id: "pick", name: "Model", category: "model", options: [option], value: "sonnet")
+    model.agentControls["other"] = [control]
+    #expect(model.personas(cwd: "").first?.model == "opus")
+    model.agentControls["claude"] = [control]
+    let rows = model.personas(cwd: "")
+    #expect(rows.first?.model == "Opus 5.5" && rows.first?.effort == "XHigh")
+    #expect(MentionPersona.hits(rows, query: "wr").first?.path == "Writer")
+    #expect(model.settings?.subagents.first?.model == "opus")
+    #expect(model.personas(cwd: "ssh://example.com/w").first?.model == "opus")
   }
 
   @Test func hitsLeadTheFileList() {
@@ -232,7 +259,7 @@ private let commands: [SlashCommand] = decode(#"""
   @Test func demoDefaults() {
     let m = model()
     #expect(m.compactAt == 300_000)
-    #expect(m.personas.isEmpty)
+    #expect(m.personas(cwd: "").isEmpty)
   }
 }
 

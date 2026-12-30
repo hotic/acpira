@@ -65,6 +65,7 @@ interface PageProps {
 export function SubagentsPage({ page, onPage, onReplace, settings, agents, controls, shapes, providers, on }: PageProps) {
   useEffect(() => { if (!providers) on.providers?.(); }, [providers, on]);
   const list = settings.subagents;
+  const unavailable = (p: SubagentPersona) => settings.unavailableSubagents?.includes(p.id) ?? false;
   const groups = settings.subagentGroups ?? [];
   const open = page.persona;
   const toList = () => onReplace({ kind: 'subagents' });
@@ -122,12 +123,14 @@ export function SubagentsPage({ page, onPage, onReplace, settings, agents, contr
           canDrag={adding === undefined && !dialogOpen && ordered.length > 1}
           dataAttr="data-persona-row"
           onReorder={commitOrder}
-          renderRow={(p, { dragging, keyShortcuts }) => (
-            <ItemRow onEdit={() => onPage({ kind: 'subagents', persona: p.id })} editLabel={p.name}
-              dragging={dragging} editKeyShortcuts={keyShortcuts}
-              lead={<AgentMark id={p.agent} name={p.name} />} title={p.name} desc={metaOf(p, agents, controls[p.agent])}
-              trailing={<span data-no-drag className="flex shrink-0 items-center"><Switch checked={p.enabled} label={t('subagents.page.enabledNamed', { name: p.name })} onChange={enabled => update(p.id, { enabled })} /></span>} />
-          )}
+          renderRow={(p, { dragging, keyShortcuts }) => {
+            const blocked = unavailable(p);
+            return <ItemRow onEdit={() => onPage({ kind: 'subagents', persona: p.id })} editLabel={p.name}
+              dragging={dragging} editKeyShortcuts={keyShortcuts} dim={blocked}
+              lead={<AgentMark id={p.agent} name={p.name} />} title={p.name} desc={metaOf(p, agents, controls[p.agent], blocked)}
+              trailing={<span data-no-drag className="flex shrink-0 items-center"><Switch checked={p.enabled} disabled={blocked}
+                label={t('subagents.page.enabledNamed', { name: p.name })} onChange={enabled => update(p.id, { enabled })} /></span>} />;
+          }}
         />
       )}
     </Section>
@@ -157,11 +160,11 @@ export function SubagentsPage({ page, onPage, onReplace, settings, agents, contr
         <DecisionModelFields view={{ ...providers.view, ...providers.picks }} saved={providers.view} probes={providers.probes} on={on} />
       </Section>
     )}
-    {current && <PersonaDialog key={current.id} persona={current} agents={agents} controls={controls[current.agent]} shapes={shapes?.[current.agent]} onClose={close}
+    {current && <PersonaDialog key={current.id} persona={current} unavailable={unavailable(current)} agents={agents} controls={controls[current.agent]} shapes={shapes?.[current.agent]} onClose={close}
       onChange={patch => update(current.id, patch)} onDelete={() => { toList(); save(ordered.filter(p => p.id !== current.id)); }} />}
     {group.current && (() => {
       const g = group.current;
-      return <GroupDialog group={g} personas={ordered} agents={agents} onClose={close}
+      return <GroupDialog group={g} personas={ordered} unavailable={unavailable} agents={agents} onClose={close}
         onChange={patch => saveGroups(group.ordered.map(x => (x.id === g.id ? { ...x, ...patch } : x)))}
         onDelete={() => { toList(); saveGroups(group.ordered.filter(x => x.id !== g.id)); }} />;
     })()}
@@ -213,9 +216,10 @@ function membersOf(g: SubagentGroup, personas: SubagentPersona[]): string {
 
 // One group in a dialog: its name and when to summon it on the form, then every subagent with a switch for membership
 // (members join at the end, and once the group is full the others' switches wait until one leaves)
-function GroupDialog({ group: g, personas, agents, onClose, onChange, onDelete }: {
+function GroupDialog({ group: g, personas, unavailable, agents, onClose, onChange, onDelete }: {
   group: SubagentGroup;
   personas: SubagentPersona[];
+  unavailable: (p: SubagentPersona) => boolean;
   agents: AgentInfo[];
   onClose: () => void;
   onChange: (patch: Partial<SubagentGroup>) => void;
@@ -245,8 +249,9 @@ function GroupDialog({ group: g, personas, agents, onClose, onChange, onDelete }
           <Section title={t('subagents.groups.members')} count={g.members.length} desc={t('subagents.groups.membersDesc', { n: GROUP_MEMBERS_MAX })}>
             {personas.map(p => {
               const member = g.members.includes(p.id);
-              return <ItemRow key={p.id} lead={<AgentMark id={p.agent} name={p.name} />} title={p.name}
-                desc={agents.find(a => a.id === p.agent)?.name ?? p.agent}
+              const blocked = unavailable(p);
+              return <ItemRow key={p.id} dim={blocked} lead={<AgentMark id={p.agent} name={p.name} />} title={p.name}
+                desc={blocked ? t('host.executorUnavailable') : agents.find(a => a.id === p.agent)?.name ?? p.agent}
                 trailing={<Switch checked={member} disabled={!member && full} label={p.name} onChange={on => toggle(p.id, on)} />} />;
             })}
           </Section>
@@ -258,8 +263,9 @@ function GroupDialog({ group: g, personas, agents, onClose, onChange, onDelete }
 
 // One subagent in a dialog: the switch in its head, the fields on the form (each edit is saved as it is made), then how
 // its read-only access works and the handoff switches as rows. The footer deletes it or closes
-function PersonaDialog({ persona: p, agents, controls, shapes, onClose, onChange, onDelete }: {
+function PersonaDialog({ persona: p, unavailable, agents, controls, shapes, onClose, onChange, onDelete }: {
   persona: SubagentPersona;
+  unavailable: boolean;
   agents: AgentInfo[];
   controls?: ConfigControl[];
   shapes?: ModelShapes;
@@ -268,8 +274,8 @@ function PersonaDialog({ persona: p, agents, controls, shapes, onClose, onChange
   onDelete: () => void;
 }) {
   return (
-    <SettingsDialog icon={<AgentMark id={p.agent} name={p.name} />} title={p.name} sub={t('subagents.page.kind')} onClose={onClose}
-      control={<Switch checked={p.enabled} label={t('subagents.page.enabled')} onChange={enabled => onChange({ enabled })} />}
+    <SettingsDialog icon={<AgentMark id={p.agent} name={p.name} />} title={p.name} sub={unavailable ? t('host.executorUnavailable') : t('subagents.page.kind')} onClose={onClose}
+      control={<Switch checked={p.enabled} disabled={unavailable} label={t('subagents.page.enabled')} onChange={enabled => onChange({ enabled })} />}
       footer={<>
         <DangerAction onClick={onDelete}>{t('subagents.page.delete')}</DangerAction>
         <span className="flex-1" />
@@ -357,11 +363,11 @@ export function PersonaForm({ persona: p, agents, controls, shapes, onChange }: 
 }
 
 // Match the dialog's model name; keep the stored id visible until the CLI lists it.
-function metaOf(p: SubagentPersona, agents: AgentInfo[], controls: ConfigControl[] | undefined): string {
+function metaOf(p: SubagentPersona, agents: AgentInfo[], controls: ConfigControl[] | undefined, unavailable: boolean): string {
   const cli = agents.find(a => a.id === p.agent)?.name ?? p.agent;
   const model = p.model && (modelControlOf(controls)?.options.find(o => o.id === p.model)?.name ?? p.model);
   return [
-    cli, model,
+    unavailable && t('host.executorUnavailable'), cli, model,
     p.effort && effortLabel({ id: p.effort, name: p.effort }),
     p.speed === 'fast' ? 'Fast' : p.speed === 'ultrafast' && 'Ultra Fast',
     p.duty && p.duty !== 'general' && t(`subagents.page.duty${DUTY_KEY[p.duty]}`),

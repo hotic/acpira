@@ -395,13 +395,17 @@ private let command = block(#"{"type":"tool_call","id":"x","kind":"execute","ver
     #expect(commandDuration(ms: 61_500, whole: true) == "1 分钟 1 秒")
   }
 
-  // folding.test.ts elapsedDuration, precise form
+  // turnActions.test.ts turnDuration, beside the fold head's whole seconds
   @Test func statsDurationKeepsTenthsUnderTenSeconds() {
     let quick: AgentTurn = decode(#"{"startedAt":0,"endedAt":1400,"blocks":[]}"#)
-    #expect(elapsedDuration(quick, precise: true) == "1.4 秒")
+    #expect(turnDuration(quick) == "1.4 秒")
     #expect(elapsedDuration(quick) == "1 秒")
     let long: AgentTurn = decode(#"{"startedAt":0,"endedAt":286000,"blocks":[]}"#)
-    #expect(elapsedDuration(long, precise: true) == "4 分钟 46 秒")
+    #expect(turnDuration(long) == "4 分钟 46 秒")
+    // Two units at most, on the card and the fold head alike
+    let hours: AgentTurn = decode(#"{"startedAt":0,"endedAt":13257000,"blocks":[]}"#)
+    #expect(turnDuration(hours) == "3 小时 40 分钟")
+    #expect(elapsedDuration(hours) == "3 小时 40 分钟")
   }
 
   func display(_ label: String, _ kind: PermissionKind = .allow_always) -> DisplayOption {

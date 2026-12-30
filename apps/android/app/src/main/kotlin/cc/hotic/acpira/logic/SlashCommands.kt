@@ -1,5 +1,6 @@
 package cc.hotic.acpira.logic
 
+import cc.hotic.acpira.model.ConfigControl
 import cc.hotic.acpira.model.FileHit
 import cc.hotic.acpira.model.SettingsView
 import cc.hotic.acpira.model.SlashCommand
@@ -255,15 +256,18 @@ data class MentionPersona(
     const val SCHEME = "acpira-agent:"
 
     /** App.tsx personas: the enabled personas, then the enabled groups with an enabled member */
-    fun from(settings: SettingsView, agents: List<AgentInfo>, listSep: String): List<MentionPersona> {
-      val on = settings.subagents.filter { it.enabled }
+    fun from(
+      settings: SettingsView, agents: List<AgentInfo>, listSep: String, controls: (String) -> List<ConfigControl>?,
+    ): List<MentionPersona> {
+      val on = settings.subagents.filter { it.enabled && it.id !in settings.unavailableSubagents }
       val groups = settings.subagentGroups.mapNotNull { g ->
         val names = g.members.mapNotNull { m -> on.firstOrNull { it.id == m }?.name }
         if (!g.enabled || names.isEmpty()) null else MentionPersona(g.id, g.name, "", names.joinToString(listSep), group = true)
       }
       return on.map { p ->
         MentionPersona(
-          p.id, p.name, p.agent, agents.firstOrNull { it.id == p.agent }?.name ?: p.agent, p.model,
+          p.id, p.name, p.agent, agents.firstOrNull { it.id == p.agent }?.name ?: p.agent,
+          p.model?.let { id -> controls(p.agent)?.firstOrNull(::isModelControl)?.let { offeredOption(it.options, id) }?.name ?: id },
           p.effort?.let { ComposerControls.effortLabel(SessionOption(id = it, name = it)) },
         )
       } + groups

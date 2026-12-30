@@ -1,4 +1,4 @@
-import { ConfigControl, earlierTurns, SessionControls, SessionOption, SessionView, SlashCommand, Turn } from '../wire/Wire';
+import { ConfigControl, earlierTurns, SessionControls, SessionOption, SessionView, SlashCommand, Turn, TurnSettings } from '../wire/Wire';
 import { asView, SubagentHarness, SubagentSummary } from '../wire/Blocks';
 import { isContextLengthError, liveTail, shortStop } from '../logic/Composing';
 import { accessibility } from '@kit.AccessibilityKit';
@@ -101,6 +101,7 @@ export class ThreadContext {
   /** The screen reader's touch guide is on: a tap to open a row is no gesture it offers, so every reply keeps its row */
   @Trace touchGuide: boolean = false;
   private viewId: string = '';
+  private view: SessionView | undefined = undefined;
   private guideCheckedAt: number = 0;
 
   /** A tap on an older reply: opens its action row, closes it again, or moves it there from another reply */
@@ -108,7 +109,21 @@ export class ThreadContext {
     this.revealed = this.revealed === turn ? -1 : turn;
   }
 
+  /** The selections captured on the prompt a reply answers; `turn` counts from the session's first turn */
+  promptSettings(turn: number): TurnSettings | undefined {
+    if (this.view === undefined) {
+      return undefined;
+    }
+    for (let i: number = turn - earlierTurns(this.view); i >= 0; i--) {
+      if (this.view.turns[i]?.role === 'user') {
+        return this.view.turns[i].settings;
+      }
+    }
+    return undefined;
+  }
+
   follow(view: SessionView | undefined): void {
+    this.view = view;
     const viewId: string = view?.id ?? '';
     const switched: boolean = viewId !== this.viewId;
     if (switched) {

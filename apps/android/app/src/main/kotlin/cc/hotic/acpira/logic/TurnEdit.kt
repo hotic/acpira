@@ -6,6 +6,7 @@ import cc.hotic.acpira.model.Draft
 import cc.hotic.acpira.model.EditTurnRequest
 import cc.hotic.acpira.model.ModelShapes
 import cc.hotic.acpira.model.SessionControls
+import cc.hotic.acpira.model.SessionOption
 import cc.hotic.acpira.model.SessionStatus
 import cc.hotic.acpira.model.SessionView
 import cc.hotic.acpira.model.TurnSettings
@@ -17,6 +18,13 @@ import cc.hotic.acpira.model.UserTurn
 
 /** modelShapes.ts isModelControl */
 fun isModelControl(c: ConfigControl): Boolean = c.category == "model" || (c.category == null && c.id == "model")
+
+/** modelShapes.ts offeredModel: match a saved or reported id exactly, else by a unique `[…]` hint variant. */
+fun offeredOption(options: List<SessionOption>, id: String): SessionOption? {
+  options.firstOrNull { it.id == id }?.let { return it }
+  val bare = { s: String -> if (s.endsWith("]") && s.lastIndexOf('[') > 0) s.substring(0, s.lastIndexOf('[')) else s }
+  return options.filter { bare(it.id) == bare(id) }.singleOrNull()
+}
 
 /** shapeFor: a model's remembered dependent controls; an id never seen borrows a sibling's from its family */
 fun shapeFor(shapes: ModelShapes?, model: ConfigControl, value: String): List<ConfigControl>? {

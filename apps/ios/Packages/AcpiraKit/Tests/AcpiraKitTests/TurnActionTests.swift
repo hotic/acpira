@@ -21,19 +21,25 @@ private func agentTurns(_ view: SessionView) -> [AgentTurn] {
 
   @Test func outputSpeedLeavesBackgroundToolsOut() {
     let turn = agentTurns(Fixtures.session("goal")!).last!
-    // 4120 tokens over the 116.4 s after the first block, less the 1 s foreground edit; the background tasks ran beside
+    // 4120 tokens over the 120 s from the send, less the 1 s foreground edit; the background tasks ran beside
     // the model, so their minutes do not count against it
-    #expect(turnOutputTps(turn) == 36)
+    #expect(turnOutputTps(turn) == 35)
+  }
+
+  @Test func outputSpeedCountsTheTimeBeforeTheFirstBlock() {
+    // A recorded Opus 5.6 reply: half its tokens were thinking, done before the first block landed
+    let turn: AgentTurn = decode(#"{"startedAt":0,"respondedAt":6688,"endedAt":10605,"usage":{"input":44223,"output":962},"blocks":[]}"#)
+    #expect(turnOutputTps(turn) == 91)
   }
 
   @Test func aTallyOfTheLastCallIsTimedFromTheLastTool() {
     // Input + output matches the context the turn left: the tally is the last request's own, timed after the last tool
-    let turn: AgentTurn = decode(#"{"startedAt":0,"respondedAt":1000,"endedAt":21000,"usage":{"input":9000,"output":1001,"context":{"used":10000,"size":200000}},"blocks":[{"type":"tool_call","id":"a","kind":"execute","verb":"Run","status":"completed","startedAt":2000,"endedAt":11000}]}"#)
+    let turn: AgentTurn = decode(#"{"startedAt":0,"respondedAt":1000,"endedAt":21000,"usage":{"input":9000,"output":1000,"context":{"used":10000,"size":200000}},"blocks":[{"type":"tool_call","id":"a","kind":"execute","verb":"Run","status":"completed","startedAt":2000,"endedAt":11000}]}"#)
     #expect(turnOutputTps(turn) == 100)
     // A peer that says it counted several calls is timed over the whole stretch, tool time taken out
     var counted = turn
     counted.usage?.modelCalls = 3
-    #expect(turnOutputTps(counted) == 91)
+    #expect(turnOutputTps(counted) == 83)
     // Too few tokens to time
     var tiny = turn
     tiny.usage?.output = 4
@@ -42,7 +48,7 @@ private func agentTurns(_ view: SessionView) -> [AgentTurn] {
 
   @Test func outputSpeedLeavesWaitsOutAndTakesAMeasuredDecode() {
     // 60 s window less a 58 s wait on background work: 200 tokens over 2 s
-    let waited: AgentTurn = decode(#"{"startedAt":0,"respondedAt":1000,"endedAt":61000,"idleMs":58000,"usage":{"output":201},"blocks":[]}"#)
+    let waited: AgentTurn = decode(#"{"startedAt":0,"respondedAt":1000,"endedAt":60000,"idleMs":58000,"usage":{"output":200},"blocks":[]}"#)
     #expect(turnOutputTps(waited) == 100)
     // The agent timed its own streaming: 3 calls, one first token each outside the 2 s
     let measured: AgentTurn = decode(#"{"startedAt":0,"respondedAt":500,"endedAt":600000,"usage":{"output":203,"modelCalls":3,"decodeMs":2000},"blocks":[]}"#)

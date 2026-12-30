@@ -66,10 +66,9 @@ extension AppModel {
     }
   }
 
-  /// Asks for every agent not answered yet, so a switch on the new session page finds the agent's models at once
-  /// instead of dropping the model chip for the round trip (hundreds of milliseconds over a paired link)
+  /// The agent ring and `@` list share one cached read per CLI, even for several personas on it.
   func prefetchControls(_ agents: [AgentId], cwd: String = "") {
-    for agent in agents where knownControls(agent, cwd: cwd) == nil { loadControls(agent, cwd: cwd) }
+    for agent in Set(agents) where knownControls(agent, cwd: cwd) == nil { loadControls(agent, cwd: cwd) }
   }
 
   /// The engine's last answer for a new session of `agent` in `cwd`, nil before one came
@@ -104,6 +103,13 @@ extension AppModel {
     probedControls.insert(key)
     loadControls(agent, fresh: true, cwd: cwd)
   }
+}
+
+/// A new wire must retry any requests the old one did not answer.
+struct ControlsPrefetch: Equatable {
+  var agents: [AgentId]
+  var cwd: String
+  var wire: ObjectIdentifier
 }
 
 /// The engine's `controls` answer for a new session in a folder on an SSH host

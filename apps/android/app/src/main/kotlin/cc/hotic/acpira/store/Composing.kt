@@ -13,8 +13,8 @@ import cc.hotic.acpira.ui.quoteStaged
 // personas, a new session's `/` commands, and quotes from the transcript.
 
 /** The personas the composer offers for `@` summons (settings → Subagents) */
-val AppModel.personas: List<MentionPersona>
-  get() = MentionPersona.from(settings, agents, t("common.listSep"))
+fun AppModel.personas(cwd: String?): List<MentionPersona> =
+  MentionPersona.from(settings, agents, t("common.listSep")) { knownControls(it, cwd) }
 
 /**
  * The `/` commands a new session of [agent] in [cwd] offers before its CLI runs (AppModel.commands): the engine's

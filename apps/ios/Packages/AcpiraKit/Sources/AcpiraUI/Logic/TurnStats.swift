@@ -15,11 +15,21 @@ func modelLabel(_ usage: TurnUsage?, settings: TurnSettings?, controls: SessionC
   return parsed.lead == nil ? parsed.family : name
 }
 
+/// A tile's time: tenths under ten seconds, then at most two units ("5m 35s", "1h 5m")
+private func tileDuration(ms: Double) -> String { ms < 10_000 ? commandDuration(ms: ms) : durationText(ms: ms) }
+
+/// turnDuration: the whole reply, from the prompt going out to its end, so it is never shorter than the first-token time
+/// beside it (the fold head counts from the first block instead)
+func turnDuration(_ turn: AgentTurn) -> String? {
+  guard let started = turn.startedAt, let ended = turn.endedAt else { return nil }
+  return tileDuration(ms: ended - started)
+}
+
 /// turnTtft: from the prompt going out to the first streamed block. Imported history has neither stamp, and a turn
 /// that failed before streaming has no `respondedAt`
 func turnTtft(_ turn: AgentTurn) -> String? {
   guard let started = turn.startedAt, let responded = turn.respondedAt, responded >= started else { return nil }
-  return commandDuration(ms: responded - started)
+  return tileDuration(ms: responded - started)
 }
 
 /// The turn's generated tokens: `output` already holds `reasoning` on OpenAI-style peers (input + output = total), while
@@ -62,11 +72,11 @@ private func tallyIsLastCall(_ u: TurnUsage) -> Bool {
   return abs(Double(total - context.used)) <= Double(context.used) * 0.02
 }
 
-/// turnOutputTps: decode throughput, `(tokens - 1) / seconds`. An agent that timed its own streaming (`decodeMs`, the
-/// built-in agent) is taken at its word, one first token per call left out. Otherwise the window runs from the first
-/// streamed block to the end, foreground tool time and the engine's background waits (`idleMs`) taken out; a tally of
-/// the last call alone is timed from the last foreground tool's end. Left out below 5 tokens or a 200 ms window (a
-/// buffered dump)
+/// turnOutputTps: output speed. An agent that timed its own streaming (`decodeMs`, the built-in agent) is taken at its
+/// word, one first token per call left out. Otherwise the tokens are divided by the model's whole time: from the prompt
+/// going out to the end, foreground tool time and the engine's background waits (`idleMs`) taken out. The first block
+/// cannot open the window: Claude's thought summary lands only once the thinking is over. A tally of the last call alone
+/// is timed from the last foreground tool's end. Left out below 5 tokens or a 200 ms window
 func turnOutputTps(_ turn: AgentTurn) -> Int? {
   guard let usage = turn.usage, let tokens = generatedTokens(usage), tokens >= 5 else { return nil }
   if let decode = usage.decodeMs {
@@ -74,12 +84,12 @@ func turnOutputTps(_ turn: AgentTurn) -> Int? {
     let tps = Int((Double(tokens - (usage.modelCalls ?? 1)) * 1000 / Double(decode)).rounded())
     return tps > 0 ? tps : nil
   }
-  guard let responded = turn.respondedAt, let ended = turn.endedAt else { return nil }
-  let lastToolEnd = tallyIsLastCall(usage) ? foregroundSpans(turn, from: responded, to: ended).map(\.1).max() : nil
+  guard let started = turn.startedAt, turn.respondedAt != nil, let ended = turn.endedAt else { return nil }
+  let lastToolEnd = tallyIsLastCall(usage) ? foregroundSpans(turn, from: started, to: ended).map(\.1).max() : nil
   let active = lastToolEnd.map { ended - $0 }
-    ?? ended - responded - foregroundToolMs(turn, from: responded, to: ended) - (turn.idleMs ?? 0)
+    ?? ended - started - foregroundToolMs(turn, from: started, to: ended) - (turn.idleMs ?? 0)
   guard active >= 200 else { return nil }
-  let tps = Int((Double(tokens - 1) * 1000 / active).rounded())
+  let tps = Int((Double(tokens) * 1000 / active).rounded())
   return tps > 0 ? tps : nil
 }
 
@@ -114,7 +124,7 @@ func turnStatsContent(_ turn: AgentTurn) -> TurnStatsContent {
     (floor(Double(part) / Double(whole) * 100) / 100).formatted(.percent.precision(.fractionLength(0)).locale(locale))
   }
   var out = TurnStatsContent()
-  if turn.startedAt != nil && turn.endedAt != nil { out.tiles.append(StatLine(label: t("stats.duration"), value: elapsedDuration(turn, precise: true))) }
+  if let duration = turnDuration(turn) { out.tiles.append(StatLine(label: t("stats.duration"), value: duration)) }
   if let ttft = turnTtft(turn) { out.tiles.append(StatLine(label: t("stats.firstToken"), value: ttft)) }
   if let tps = turnOutputTps(turn) { out.tiles.append(StatLine(label: t("stats.outputShort"), value: "\(number(tps)) tok/s")) }
   // A stopped turn whose counts are all zero reported nothing (claude-agent-acp answers a cancel with zeros)

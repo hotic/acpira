@@ -31,6 +31,9 @@ struct NewSessionScreen: View {
   var body: some View {
     @Bindable var composer = form.composer
     let agent = model.agent(draft.agent)
+    let personas = model.personas(cwd: draft.cwd)
+    let personaAgents = personas.compactMap { $0.model == nil ? nil : $0.agent }
+    let others = (launchable(model.agents).map(\.id) + personaAgents).filter { $0 != draft.agent }
     let covered = composerTop < heroHeight + Metrics.s3 * 2
     return VStack(spacing: 0) {
       // Keep the resting position until the space above the draft has a higher centre.
@@ -105,10 +108,9 @@ struct NewSessionScreen: View {
     .task(id: ControlsAsk(agent: draft.agent, cwd: draft.cwd, wire: ObjectIdentifier(model))) {
       model.loadControls(draft.agent, cwd: draft.cwd)
     }
-    // The ring's other agents too, so a switch finds their models in hand rather than dropping the chip meanwhile.
-    // Skip `draft.agent` here since the task above already asks for it.
-    .task(id: RingAsk(agents: launchable(model.agents).map(\.id).filter { $0 != draft.agent }, cwd: draft.cwd, wire: ObjectIdentifier(model))) {
-      model.prefetchControls(launchable(model.agents).map(\.id).filter { $0 != draft.agent }, cwd: draft.cwd)
+    // The ring and `@` list need the other agents' models. The task above already asks for `draft.agent`.
+    .task(id: ControlsPrefetch(agents: others, cwd: draft.cwd, wire: ObjectIdentifier(model))) {
+      model.prefetchControls(others, cwd: draft.cwd)
     }
     // Re-fetch SSH controls if the target host comes back online while this page is open without options yet.
     .onChange(of: model.connections) { _, _ in
@@ -150,7 +152,7 @@ struct NewSessionScreen: View {
     .environment(\.sessionActions, SessionActions(toast: { model.show($0, icon: $1) }))
     // `@` summons the personas before the first prompt too; file search stays off: the engine searches the shown
     // session's folder and there is no session yet
-    .environment(\.mentionPersonas, model.personas)
+    .environment(\.mentionPersonas, personas)
     // Staged photos open in a Lightbox, as in a chat (the draft has no blobs of its own: they are inline pixels)
     .modifier(MediaLayer(session: draft.id, loader: model.media))
   }
@@ -168,13 +170,6 @@ struct NewSessionScreen: View {
   /// What the controls are asked for: the agent and folder, on this wire's app model (every wire brings a new one)
   private struct ControlsAsk: Equatable {
     var agent: AgentId
-    var cwd: String
-    var wire: ObjectIdentifier
-  }
-
-  /// The agents the ring offers in the folder, on this wire's app model
-  private struct RingAsk: Equatable {
-    var agents: [AgentId]
     var cwd: String
     var wire: ObjectIdentifier
   }

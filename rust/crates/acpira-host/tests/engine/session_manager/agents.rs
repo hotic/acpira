@@ -224,6 +224,26 @@ async fn the_builtin_agents_known_controls_follow_its_settings_and_a_save_pushes
   m.dispose().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn new_chat_replaces_only_a_stale_empty_session_when_the_cli_cannot_resume() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let config = |models: &str| fake.setting(json!({ "env": { "FAKE_NO_RESTORE": "1", "FAKE_MODELS": models } }));
+  let m = Mgr::new(dir.path(), Opts::with_agents(config("old"), "fake"));
+  m.init().await;
+  m.new_session(None).await;
+  let original = m.active_id().unwrap();
+  for models in ["old", "other,more", "old,new"] {
+    m.m.set_registry(Arc::new(AgentRegistry::new(&config(models))));
+    m.m.probe_controls("fake").await;
+    m.new_session(None).await;
+    assert_eq!(m.active_id().unwrap() == original, models != "old,new", "{models}");
+  }
+  let s = m.m.live_session(&m.active_id().unwrap()).unwrap();
+  assert_eq!(model_ids(&s.agent_controls().options), ["m1", "m2", "old", "new"]);
+  m.dispose().await;
+}
+
 // The refresh button: a throwaway spawn runs initialize + session/new so a CLI config change (FAKE_MODELS here) shows up without a
 // real session; knownControls prefers the probed list until the next real session reads its own
 #[tokio::test(flavor = "multi_thread")]

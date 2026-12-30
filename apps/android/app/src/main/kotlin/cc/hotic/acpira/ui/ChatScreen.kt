@@ -262,7 +262,10 @@ fun ChatScreen(model: AppModel, id: String) {
   val retryAt = remember(held) { held?.let(::retryableTurn) }
   // Selected reply text quotes into this chat's composer; `@` offers the personas and the engine's file search
   val quote = remember(id, model) { { text: String -> model.quote(id, text) } }
-  val personas = remember(model.settings, model.agents) { model.personas }
+  val cwd = view?.cwd ?: summary?.cwd
+  val personas by remember(model, cwd) { derivedStateOf { model.personas(cwd) } }
+  val personaAgents = remember(personas) { personas.filter { it.model != null }.map { it.agent }.distinct() }
+  LaunchedEffect(model, model.connection, personaAgents, cwd) { model.prefetchControls(personaAgents, cwd) }
   // The sent prompts paint the tokens the composer paints: the session's commands and the personas (PromptMarks.swift)
   val marks = remember(view?.commands, personas) { PromptMarkNames(view?.commands.orEmpty().map { it.name }, personas.map { it.name }) }
   // Each child reaches only the turn that announced it; the sidekick's rounds are the lead's own relay, not subagents:

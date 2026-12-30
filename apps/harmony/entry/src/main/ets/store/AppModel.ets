@@ -874,7 +874,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       defaultAgent: s.defaultAgent, agentOrder: s.agentOrder, disabledAgents: s.disabledAgents, autoCompact: s.autoCompact,
       compactAtTokens: s.compactAtTokens, accountSwitch: s.accountSwitch, steerQueued: s.steerQueued,
       planAutoApprove: s.planAutoApprove, hiddenOptions: s.hiddenOptions, subagents: s.subagents,
-      subagentGroups: s.subagentGroups, sideHandoffMode: s.sideHandoffMode
+      subagentGroups: s.subagentGroups, unavailableSubagents: s.unavailableSubagents, sideHandoffMode: s.sideHandoffMode
     };
     change(next);
     return next;

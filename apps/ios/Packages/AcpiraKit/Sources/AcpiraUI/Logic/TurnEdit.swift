@@ -8,6 +8,15 @@ import Foundation
 /// modelShapes.ts isModelControl
 func isModelControl(_ c: ConfigControl) -> Bool { c.category == "model" || (c.category == nil && c.id == "model") }
 
+/// The option a reported or saved id stands for: an exact match, else the only one differing by its `[…]` hint
+/// (Claude lists `fable[1m]` or `fable` depending on the session), as the webview's offeredModel matches it
+func offeredOption(_ options: [SessionOption], _ id: String) -> SessionOption? {
+  if let exact = options.first(where: { $0.id == id }) { return exact }
+  let bare = { (s: String) -> Substring in s.hasSuffix("]") ? (s.lastIndex(of: "[").map { s[..<$0] } ?? Substring(s)) : Substring(s) }
+  let same = options.filter { bare($0.id) == bare(id) }
+  return same.count == 1 ? same[0] : nil
+}
+
 /// shapeFor: a model's remembered dependent controls; an id never seen borrows a sibling's from its family
 func shapeFor(_ shapes: ModelShapes?, model: ConfigControl, value: String) -> [ConfigControl]? {
   guard let shapes else { return nil }

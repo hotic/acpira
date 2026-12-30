@@ -80,6 +80,7 @@ impl SettingsCenter {
     let read = |k: &str| self.read_on(wire, k);
     let str_of = |k: &str| read(k).as_str().unwrap_or("").to_owned();
     let list = |k: &str| serde_json::from_value(read(k)).unwrap_or_default();
+    let (subagents, subagent_groups, unavailable_subagents) = self.deps.roster.view();
     SettingsView {
       language: Language::parse(&str_of("language")).unwrap_or(Language::Auto),
       locale: self.locale_for(wire),
@@ -107,8 +108,9 @@ impl SettingsCenter {
       plan_auto_approve: list("planAutoApprove"),
       antigravity_fork_cache: read("antigravityForkCache").as_bool().unwrap_or(false),
       ssh_local_agents: serde_json::from_value(read("sshLocalAgents")).unwrap_or_default(),
-      subagents: self.deps.roster.list(),
-      subagent_groups: self.deps.roster.groups(),
+      subagents,
+      subagent_groups,
+      unavailable_subagents,
       agent_cpu_cap: read("agentCpuCap").as_i64().unwrap_or(acpira_shared::settings::AGENT_CPU_CAP.2),
       agent_priority: str_of("agentPriority"),
       proxy: str_of("proxy"),
@@ -260,7 +262,13 @@ impl SettingsCenter {
   }
 
   pub async fn provider_action(&self, action: ProviderAction) -> Result<()> {
-    self.deps.providers.apply(action).await
+    let sources_changed = matches!(action, ProviderAction::Save { .. } | ProviderAction::Delete { .. });
+    let result = self.deps.providers.apply(action).await;
+    // A provider can have been written even if saving its key failed. Refresh @ menus in every connected view.
+    if sources_changed {
+      self.emit();
+    }
+    result
   }
 
   pub async fn provider_probe(&self, probe: acpira_shared::providers::ProviderProbe) -> acpira_shared::providers::ProbeOutcome {

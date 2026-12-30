@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 
+use acpira_shared::model_shapes::is_model_control;
 use acpira_shared::protocol::HostMsg;
 use acpira_shared::transcript::*;
 use acpira_shared::turn_settings::capture_turn_settings;
@@ -12,19 +13,16 @@ use acpira_shared::turn_settings::capture_turn_settings;
 use super::leases::LeaseHold;
 use super::{SessionManager, Viewer};
 use crate::acp::session::AcpSession;
+use crate::acp::session::lifecycle::models_added;
 use crate::acp::transport::rpc::BoxFuture;
 use crate::i18n::{t, tp};
 use crate::store::session_lease::Claim;
 use crate::store::transcript_store::{RecordLoadError, is_session_id};
 
-fn keep_empty(cur: &AcpSession, agent: &str, account: Option<&str>, cwd: &str) -> bool {
-  if cur.agent != agent || cur.account_id().as_deref() != account || cur.cwd != cwd {
-    return false;
-  }
-  if cur.turn_count() > 0 || cur.is_running() {
-    return false;
-  }
-  matches!(cur.status(), SessionStatus::Starting | SessionStatus::Ready)
+// The first prompt can still be queued behind a catalog refresh. Neither reuse nor discard its chat.
+fn empty(cur: &AcpSession) -> bool {
+  let c = cur.core.lock();
+  c.state.turns.is_empty() && c.pending_prompt.is_none() && !c.phase.running && c.queue.entries.is_empty()
 }
 
 /// One record's lifecycle operation. Dropping it also wakes waiters after cancellation or an early error.
@@ -99,6 +97,28 @@ pub(super) fn render_view_note(note: &ViewNote) -> String {
 }
 
 impl SessionManager {
+  fn keep_empty(&self, cur: &AcpSession, agent: &str, account: Option<&str>, cwd: &str) -> bool {
+    if cur.agent != agent || cur.cwd != cwd || !empty(cur) {
+      return false;
+    }
+    // A CLI without resume/load cannot refresh in place. A newer probe for this exact login still
+    // lets New Chat replace its empty session. Never hold the manager lock across a session lock.
+    let model = self.state.lock().probed.get(agent)
+      .filter(|p| p.account_id.as_deref() == account)
+      .and_then(|p| p.controls.options.iter().find(|o| is_model_control(o))).cloned();
+    let c = cur.core.lock();
+    if c.account_id.as_deref() != account {
+      return false;
+    }
+    match c.status {
+      // A refresh already claimed the session or is waiting for its picks. Let it finish.
+      SessionStatus::Starting => true,
+      SessionStatus::Ready if c.picks.adopt_pending || !c.picks.values.is_empty() => true,
+      SessionStatus::Ready => !c.adapter_stale && !model.is_some_and(|m| models_added(cur.vendor, &c.state.controls, &m)),
+      _ => false,
+    }
+  }
+
   pub(super) async fn session_op<'a>(&'a self, id: &'a str) -> SessionOp<'a> {
     loop {
       let pending = {
@@ -193,7 +213,7 @@ impl SessionManager {
       let category = me.category_for(category, &cwd).flatten();
       // A draft awaits the id of the chat it creates; reusing the previous empty chat returns no new id.
       if draft.is_none() && let Some(cur) = me.current(&v)
-        && keep_empty(&cur, &id, acc.as_deref(), &cwd)
+        && me.keep_empty(&cur, &id, acc.as_deref(), &cwd)
       {
         cur.sent_by(&v.sent_from());
         cur.set_last_wire(v.wire());
@@ -254,7 +274,6 @@ impl SessionManager {
       // The holds override the inherited values. Their differences (including later clicks) are remembered as picks.
       let picked = s.adopt_controls(last).await;
       me.remember_picked(&s, &picked);
-      me.check_session_models(&s);
       Ok(())
     })
   }
@@ -268,7 +287,7 @@ impl SessionManager {
   /// Drop a local empty session currently shown only by `v`
   pub(super) async fn drop_empty_local_current(&self, v: &Viewer) {
     let Some(cur) = self.current(v) else { return };
-    if cur.turn_count() > 0 || cur.is_running() || !self.viewers_on(&cur.id, Some(v)).is_empty() {
+    if !empty(&cur) || !self.viewers_on(&cur.id, Some(v)).is_empty() {
       return;
     }
     self.forget(&cur.id);
@@ -645,7 +664,6 @@ impl SessionManager {
       s.adopt_controls(settings).await
     };
     self.remember_picked(&s, &picked);
-    self.check_session_models(&s);
     // A draining engine keeps the lease of every live agent: synced before the load's own hold goes
     self.sync_leases();
     drop(hold);

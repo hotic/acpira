@@ -31,6 +31,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,7 +87,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
   val composer = draft.composer
   val goo = remember { Goo() }
   // `@` and the summon beans offer the personas before the first prompt too (ChatScreen)
-  val personas = remember(model.settings, model.agents) { model.personas }
+  val personas by remember(model, cwd) { derivedStateOf { model.personas(cwd) } }
   val info = model.agent(agent)
   // The agent ring (AgentRing): out or not, the picked agent while its mark flies in, and the hero's name and folder
   // held back until that mark lands or the bubbles are home
@@ -104,8 +105,9 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
   // The agent's new-session controls (asked again on every wire, whose answer a lost one never brings), and the ring's
   // other agents' too, so a switch finds their models in hand rather than dropping the model chip meanwhile
   LaunchedEffect(model, model.connection, agent, cwd) { model.loadControls(agent, cwd) }
-  val otherRingIds = agents.map { it.id }.filter { it != agent }
-  LaunchedEffect(model, model.connection, otherRingIds, cwd) { model.prefetchControls(otherRingIds, cwd) }
+  val personaAgents = personas.filter { it.model != null }.map { it.agent }
+  val others = (agents.map { it.id } + personaAgents).distinct().filter { it != agent }
+  LaunchedEffect(model, model.connection, others, cwd) { model.prefetchControls(others, cwd) }
   // Preserve the first prompt while newSession is in flight so a wire drop or model swap restores it instead of losing it
   var pendingStart by remember { mutableStateOf<Triple<AppModel, String, List<Staged>>?>(null) }
   LaunchedEffect(model, model.connection) {

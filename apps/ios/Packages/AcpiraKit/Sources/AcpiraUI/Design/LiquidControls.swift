@@ -71,7 +71,6 @@ struct LiquidAttach: View {
   private func sources() -> [Source] {
     var out = [
       Source(key: "photos", icon: .image, label: t("mobile.attach.photos")) { onPick(.photos) },
-      Source(key: "originals", icon: .imagePlus, label: t("mobile.attach.originals")) { onPick(.originals) },
       Source(key: "camera", icon: .camera, label: t("mobile.attach.camera")) { onPick(.camera) },
       Source(key: "files", icon: .paperclip, label: t("mobile.attach.files")) { onPick(.files) },
     ]

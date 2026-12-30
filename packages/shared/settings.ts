@@ -146,6 +146,8 @@ export interface SettingsView {
   sshLocalAgents: SshLocalMap;
   // Cross-harness subagents: kept in ~/.acpira/subagents.json (shared by every window and IDE), not a host setting
   subagents: SubagentPersona[];
+  // Persona ids with an unavailable pinned model. Derived by the engine, separate from the saved switches.
+  unavailableSubagents: string[];
   // Groups of those personas, summoned together (the same file's `groups`)
   subagentGroups: SubagentGroup[];
   // CPU hard cap over every agent process tree, percent of all cores (AGENT_CPU_CAP)
@@ -224,6 +226,7 @@ export const DEFAULT_SETTINGS: SettingsView = {
   // Installed external ACPs default to running here on SSH hosts; the built-in agent defaults to the host
   sshLocalAgents: {},
   subagents: [],
+  unavailableSubagents: [],
   subagentGroups: [],
   agentCpuCap: AGENT_CPU_CAP.default,
   agentPriority: 'belowNormal',

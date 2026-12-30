@@ -46,6 +46,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import cc.hotic.acpira.ui.prose.LocalSelectionScreenshot
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -786,6 +787,13 @@ private fun TurnStatsCard(turn: AgentTurn, model: String?, modifier: Modifier = 
     }
     // Inset like the web's mx-1.5, so the tile sheet sits inside the token lines instead of running edge to edge
     if (content.tiles.isNotEmpty()) {
+      // The tiles stay equal thirds: a figure wider than its tile ("12 分钟 24 秒") is drawn smaller instead of cut
+      val measurer = rememberTextMeasurer()
+      val figureStyle = tabular
+      val room = with(LocalDensity.current) {
+        val sheet = Metrics.popWide - Metrics.s2 * 2 - Metrics.s1_5 * 2 - Metrics.hairline * (content.tiles.size - 1)
+        (sheet / content.tiles.size - Metrics.s2 * 2).toPx()
+      }
       Row(
         Modifier.padding(horizontal = Metrics.s1_5).fillMaxWidth().height(IntrinsicSize.Min)
           .background(Palette.active, RoundedCornerShape(Metrics.rMd)),
@@ -796,7 +804,10 @@ private fun TurnStatsCard(turn: AgentTurn, model: String?, modifier: Modifier = 
             Modifier.weight(1f).padding(horizontal = Metrics.s2, vertical = Metrics.s1_5),
             verticalArrangement = Arrangement.spacedBy(Metrics.s0_5),
           ) {
-            Text(figure(tile.value), maxLines = 1, overflow = TextOverflow.Ellipsis, style = tabular)
+            val width = measurer.measure(figure(tile.value), figureStyle, softWrap = false, maxLines = 1).size.width
+            // A hair under the exact fit, since glyph widths round up; never under 0.7, still readable
+            val scale = if (width > room) (room / width * 0.97f).coerceAtLeast(0.7f) else 1f
+            Text(figure(tile.value, scale), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = figureStyle, lineHeight = Type.text2Line)
             Text(tile.label, color = Palette.fg3, fontSize = Type.text4, lineHeight = Type.text4Line, maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
         }
@@ -823,9 +834,9 @@ private fun StatDivider(modifier: Modifier = Modifier) {
 
 /** Figure: the digits large, the unit words between them small and faint ("2 分钟 24 秒", "33 tok/s") */
 @Composable
-private fun figure(text: String): AnnotatedString {
-  val unit = SpanStyle(color = Palette.fg3, fontSize = Type.text4)
-  val digits = SpanStyle(color = Palette.fg1, fontSize = Type.text2, fontWeight = FontWeight.SemiBold)
+private fun figure(text: String, scale: Float = 1f): AnnotatedString {
+  val unit = SpanStyle(color = Palette.fg3, fontSize = Type.text4 * scale)
+  val digits = SpanStyle(color = Palette.fg1, fontSize = Type.text2 * scale, fontWeight = FontWeight.SemiBold)
   return buildAnnotatedString {
     var at = 0
     for (m in FIGURE_DIGITS.findAll(text)) {

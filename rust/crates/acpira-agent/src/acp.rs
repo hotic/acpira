@@ -172,7 +172,7 @@ pub const SUMMONED_META: &str = "acpira/summoned";
 /// Taken when a turn starts, so a running turn never switches (`Server::follow_settings`)
 pub const CLIENT_SETTINGS_META: &str = "acpira/clientSettings";
 
-/// A Sidekick prompt can require the exact provider/model pick, rather than allow reconciliation onto a default.
+/// A summoned child can require the exact provider/model pick, preventing reconciliation onto a default.
 pub const REQUIRED_MODEL_META: &str = "acpira/requiredModel";
 
 /// `_meta` of `session/prompt`: skip the agent's own first-prompt fast-model title call when the host mutes or owns

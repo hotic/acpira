@@ -188,6 +188,8 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     export * as LazyMod from ${JSON.stringify(join(etsRoot, 'store/LazyDataSource.ets'))};
     export * as TurnViewsMod from ${JSON.stringify(join(etsRoot, 'components/TurnViews.ets'))};
     export * as FoldingMod from ${JSON.stringify(join(etsRoot, 'logic/Folding.ets'))};
+    export * as L10nMod from ${JSON.stringify(join(etsRoot, 'store/L10n.ets'))};
+    export * as TurnStatsMod from ${JSON.stringify(join(etsRoot, 'logic/TurnStats.ets'))};
     export * as ProseMod from ${JSON.stringify(join(etsRoot, 'components/Prose.ets'))};
     export * as MarkdownMod from ${JSON.stringify(join(etsRoot, 'logic/Markdown.ets'))};
     export * as ReplyPiecesMod from ${JSON.stringify(join(etsRoot, 'logic/ReplyPieces.ets'))};

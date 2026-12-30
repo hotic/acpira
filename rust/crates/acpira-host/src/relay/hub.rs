@@ -199,10 +199,16 @@ impl RelayHub {
     match req.op {
       HubOp::List => {
         // A grant at the depth limit has the entry for its caller and the session tools, but nobody to summon
-        let (mut personas, groups) = if depth >= crate::relay::MAX_DEPTH { (vec![], vec![]) } else { (self.roster.enabled(), self.roster.enabled_groups()) };
+        let session = session.upgrade();
+        let (mut personas, groups) = if depth >= crate::relay::MAX_DEPTH {
+          (vec![], vec![])
+        } else {
+          let from = session.as_ref().and_then(|s| s.settings_from());
+          self.roster.for_sender(from.as_deref()).offered()
+        };
         // The root's own sidekick goes first: the executor its built-in agent picked, not a persona of the roster
         if caller.is_none()
-          && let Some(p) = session.upgrade().and_then(|s| s.sidekick_persona())
+          && let Some(p) = session.and_then(|s| s.sidekick_persona())
         {
           personas.insert(0, p);
         }

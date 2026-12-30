@@ -1928,6 +1928,7 @@ export const zhCN = {
   'settings.loading': '正在扫描…',
   'mobile.attach': '添加附件',
   'mobile.attach.photos': '照片',
+  'mobile.attach.preview': '预览',
   'mobile.attach.originals': '原图',
   'mobile.attach.camera': '拍照',
   'mobile.share': '分享',
