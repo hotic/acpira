@@ -943,7 +943,8 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     sh(&remote, &["commit", "-qam", "incoming"]);
     let pulled = ask(root, ScmAsk::Pull { repo: dir.clone() }).await;
     assert_eq!(pulled.repo.upstream.as_deref(), Some("source/main"));
-    assert_eq!(std::fs::read_to_string(root.join("file")).unwrap(), "incoming\n");
+    // Git for Windows checks text out with CRLF by default
+    assert_eq!(std::fs::read_to_string(root.join("file")).unwrap().trim_end(), "incoming");
     assert_eq!(std::fs::read_to_string(&fetch_head).unwrap(), previous);
 
     sh(&remote, &["commit", "-q", "--allow-empty", "-m", "newer"]);

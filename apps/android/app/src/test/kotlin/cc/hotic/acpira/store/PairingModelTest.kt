@@ -42,7 +42,6 @@ class PairingModelTest {
   private class FakeWire(
     initialPath: PathKind = PathKind.relay,
     var probeResult: Boolean = true,
-    var probeDelayMs: Long = 0L,
   ) : PairedConnection {
     private val pathChannel = Channel<PathKind>(Channel.UNLIMITED)
     private val frameChannel = Channel<String>(Channel.UNLIMITED)
@@ -68,7 +67,6 @@ class PairingModelTest {
       probeCalls += 1
       lastProbeMs = withinMs
       probeGate?.let { return it.await() }
-      if (probeDelayMs > 0L) delay(probeDelayMs)
       return !closed && reason == null && probeResult
     }
 
@@ -605,23 +603,26 @@ class PairingModelTest {
         }
         1 -> {
           // Foreground return with slow enterForegroundSuspend that drops active wire as Suspended
-          if (!pairing.front) {
-            val gate = CompletableDeferred<Unit>()
-            service.foregroundGate = gate
-            service.foregroundReady = false
-            val liveWire = pairing.connection as? FakeWire
-            service.onEnterForeground = {
-              if (rng.nextBoolean()) liveWire?.end(ConnectionError.Suspended)
-            }
-            pairing.resumeFromForeground()
-            advanceTimeBy(rng.nextLong(10L, 200L))
-            runCurrent()
-            gate.complete(Unit)
-            service.foregroundGate = null
-            service.onEnterForeground = null
-            advanceTimeBy(rng.nextLong(100L, 1_500L))
+          if (pairing.front) {
+            pairing.enterBackground()
+            advanceTimeBy(rng.nextLong(50L, 500L))
             runCurrent()
           }
+          val gate = CompletableDeferred<Unit>()
+          service.foregroundGate = gate
+          service.foregroundReady = false
+          val liveWire = pairing.connection as? FakeWire
+          service.onEnterForeground = {
+            if (rng.nextBoolean()) liveWire?.end(ConnectionError.Suspended)
+          }
+          pairing.resumeFromForeground()
+          advanceTimeBy(rng.nextLong(10L, 200L))
+          runCurrent()
+          gate.complete(Unit)
+          service.foregroundGate = null
+          service.onEnterForeground = null
+          advanceTimeBy(rng.nextLong(100L, 1_500L))
+          runCurrent()
         }
         2 -> {
           // Foreground wire drop (Offline / Other / Suspended)

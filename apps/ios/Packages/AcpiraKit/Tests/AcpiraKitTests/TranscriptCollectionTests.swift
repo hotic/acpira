@@ -675,13 +675,6 @@ import UIKit
     return view.subviews.flatMap { selectionViews(in: $0) }
   }
 
-  private func scrollViews(in view: UIView) -> [UIScrollView] {
-    var out: [UIScrollView] = []
-    if let s = view as? UIScrollView, !(s is SelectionTextView) { out.append(s) }
-    for sub in view.subviews { out += scrollViews(in: sub) }
-    return out
-  }
-
   /// A table cell with `maxHeight: .infinity` made `Grid` vertically flexible inside a horizontal `ScrollView`,
   /// stretching rows past the cell height `UICollectionView` measured and overflowing into the next message.
   /// Streaming tables and code blocks growing inside a horizontal `ScrollView` must also resize their hosted cell.
@@ -742,8 +735,7 @@ import UIKit
       ThreadItem(id: "a2", kind: .agent(runningTurn, index: 2, scope: "s:2", running: true, last: true, settings: nil, retry: false, subagents: []), exchange: 1, top: WebMetrics.msgGap),
     ]
     settledCoord.update(items: settledItems, environment: env, in: settledView)
-    try await Task.sleep(for: .milliseconds(300))
-    settledView.layoutIfNeeded()
+    try await waitUntilNoOverflow(in: settledView)
     try verifyNoOverflow(in: settledView, label: "settled-table")
 
     // Expanded vertical proposal must stay bounded to the table's natural height (not UIView.layoutFittingExpandedSize)
@@ -770,8 +762,7 @@ import UIKit
         ThreadItem(id: "u1", kind: .user(user1, index: 1, editable: false, goal: false), exchange: 1),
         ThreadItem(id: "a2", kind: .agent(runningTurn, index: 2, scope: "\(label):2", running: true, last: true, settings: nil, retry: false, subagents: []), exchange: 1, top: WebMetrics.msgGap),
       ], environment: env, in: view)
-      try await Task.sleep(for: .milliseconds(1200))
-      view.layoutIfNeeded()
+      try await waitUntilNoOverflow(in: view)
       try verifyNoOverflow(in: view, label: label)
     }
   }
@@ -1150,6 +1141,31 @@ extension TranscriptCollectionTests {
 
     #expect(view.maintainsBottomAnchor)
     #expect(view.distanceToEnd <= 2)
+  }
+}
+
+@MainActor private func scrollViews(in view: UIView) -> [UIScrollView] {
+  var out: [UIScrollView] = []
+  if let s = view as? UIScrollView, !(s is SelectionTextView) { out.append(s) }
+  for sub in view.subviews { out += scrollViews(in: sub) }
+  return out
+}
+
+@MainActor private func waitUntilNoOverflow(in view: TranscriptCollectionView, timeout: Duration = .seconds(5)) async throws {
+  let deadline = ContinuousClock.now + timeout
+  view.layoutIfNeeded()
+  while ContinuousClock.now < deadline {
+    if let a0 = view.cellForItem(at: IndexPath(item: 0, section: 0)),
+       let u1 = view.cellForItem(at: IndexPath(item: 1, section: 0)),
+       let strip = scrollViews(in: a0).first {
+      let fit = a0.systemLayoutSizeFitting(CGSize(width: 402, height: 120),
+                                           withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+      let f = strip.convert(strip.bounds, to: view)
+      if abs(a0.frame.height - fit.height) <= 1, f.minY >= a0.frame.minY - 0.5, f.maxY <= a0.frame.maxY + 0.5,
+         strip.contentSize.height <= a0.frame.height + 0.5, u1.frame.minY >= f.maxY - 0.5 { return }
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    view.layoutIfNeeded()
   }
 }
 #endif

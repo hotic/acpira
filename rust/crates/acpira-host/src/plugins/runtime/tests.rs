@@ -508,7 +508,7 @@ async fn graceful_worker_exit_also_reclaims_its_listener_helper() {
       if (method !== 'initialize') return;
       const helper = spawn(process.execPath, ['-e', `
         const s = require('node:net').createServer(sock => sock.write('ready\\n'));
-        s.listen(0, '127.0.0.1', () => console.log(s.address().port));
+        s.listen(0, '127.0.0.1', () => process.stdout.write(s.address().port + '\\n'));
         setTimeout(() => process.exit(0), 15000);
       `], {stdio:['ignore','pipe','ignore']});
       createInterface({input:helper.stdout}).once('line', port => {
