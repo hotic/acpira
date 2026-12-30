@@ -350,6 +350,7 @@ async fn antigravity_runs_in_its_stand_in_and_routes_mcp_tools_to_the_host() {
   assert!(hooks.contains("PreToolUse") && hooks.contains("read_file"), "{hooks}");
   let append = req["meta"]["antigravity"]["systemPrompt"]["append"].as_str().expect("antigravity systemPrompt.append");
   assert!(append.contains(&format!("{VIRT}/work")) && append.contains("mcp_acpira_Bash"), "{append}");
+  assert!(append.contains("define_subagent") && append.contains("EnableMCPTools: true"), "{append}");
   assert!(append.contains("Follow GEMINI rules.") && append.contains("Follow AGENTS rules."), "{append}");
   assert!(req["meta"].get("claudeCode").is_none() && req["meta"].get("acpira/remote").is_none());
 
