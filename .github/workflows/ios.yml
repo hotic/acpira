@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -50,7 +50,7 @@ jobs:
           "$xcode/Contents/Developer/usr/bin/xcodebuild" -version
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
       - name: Cache SwiftPM repositories
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: apps/ios/build/spm-cache/swiftpm-cache
           key: ios-spm-macos-${{ hashFiles('apps/ios/Packages/AcpiraKit/Package.resolved') }}
@@ -86,7 +86,7 @@ jobs:
           "$xcode/Contents/Developer/usr/bin/xcodebuild" -version
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
       - name: Cache SwiftPM checkouts
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: apps/ios/build/spm-cache/SourcePackages
           key: ios-spm-sim-${{ hashFiles('apps/ios/Packages/AcpiraKit/Package.resolved') }}

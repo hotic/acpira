@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-compat-${{ github.ref }}
+  group: windows-compat-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:

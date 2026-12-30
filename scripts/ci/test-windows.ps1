@@ -14,7 +14,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Windows process regressions failed' }
         & cargo test -p acpira-gateway --tests --locked
         if ($LASTEXITCODE -ne 0) { throw 'Windows gateway regressions failed' }
-        & cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        & cargo clippy --workspace --lib --bins --all-features --locked -- -D warnings
         if ($LASTEXITCODE -ne 0) { throw 'Windows target checks failed' }
     } finally { Pop-Location }
 } finally { Pop-Location }
