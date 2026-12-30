@@ -381,7 +381,8 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
             {!showCount && details}
             <span className="min-w-session-time text-right">{time}</span>
           </span>
-          <span className={cn('flex items-center justify-end gap-0.5', REVEAL)}>
+          {/* Let the actions use the row padding and the gap after the count. Keep their right edge fixed across folds. */}
+          <span className={cn('flex items-center justify-end gap-0.5', REVEAL, hasBranches && '-mr-1.5', showCount && '-ml-1.5')}>
             {floatable && <SessionRowAction icon={PictureInPicture2} action="float-side" label={t('sideChat.openFloating')} onClick={() => actions.current.floatSide?.(s)} />}
             {moveHere && <SessionRowAction icon={FolderInput} label={t('session.move')} onClick={() => actions.current.move(s)} />}
             <SessionRowAction icon={s.pinned ? PinOff : Pin} label={s.pinned ? t('common.unpin') : t('common.pin')}
