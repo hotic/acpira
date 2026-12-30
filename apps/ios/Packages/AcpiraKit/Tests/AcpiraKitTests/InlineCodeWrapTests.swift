@@ -91,8 +91,10 @@ private final class LineLog: @unchecked Sendable {
             "expected \(expected) (\(laid.count) lines + \(chipLines)*\(step) chip growth), got \(host.fittingSize.height)")
   }
   #endif
+}
 
-  #if os(iOS)
+#if os(iOS)
+@MainActor struct InlineCodeWrapIOSTests {
   /// CoreText settled chipped paragraphs must match the line-growth contract, never emit an empty leading-pad
   /// chip even at extreme widths, and handle emoji clusters and trailing explicit line breaks safely.
   @Test(arguments: [
@@ -236,5 +238,5 @@ private final class LineLog: @unchecked Sendable {
     let legacySize = legacyHost.sizeThatFits(in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height))
     #expect(abs(liveSize.height - legacySize.height) < 1.0, "live=\(liveSize.height) legacy=\(legacySize.height)")
   }
-  #endif
 }
+#endif

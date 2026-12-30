@@ -61,14 +61,12 @@ fi
 results() { [ -n "${ACPIRA_RESULTS:-}" ] && rm -rf "$ACPIRA_RESULTS/$1.xcresult" && echo -resultBundlePath "$ACPIRA_RESULTS/$1.xcresult" || true; }
 [ -z "${ACPIRA_RESULTS:-}" ] || mkdir -p "$ACPIRA_RESULTS"
 
-sim_boot_pid=""
 if [ "$fast" != 1 ]; then
-  # Shut down a script-booted simulator as soon as check.sh exits (cold boot overlaps with macOS tests / xcodebuild)
+  # Shut down a script-booted simulator as soon as check.sh exits. Acquire the device name before xcodebuild,
+  # but wait until after build-for-testing to boot it: cold-booting iOS Simulator concurrently with Swift compilation
+  # thrashes CPU and RAM on small CI runners.
   export ACPIRA_SIM_SHUTDOWN_NOW="${ACPIRA_SIM_SHUTDOWN_NOW:-1}"
   sim_acquire "$sim"
-  # Overlap simulator boot with compilation so a cold simulator adds less wall time
-  xcrun simctl bootstatus "$sim" -b >/dev/null &
-  sim_boot_pid=$!
 fi
 
 if [ "$sim_only" != 1 ]; then
@@ -108,8 +106,7 @@ if [ -n "${ACPIRA_SPM_CACHE:-}" ]; then
 fi
 xcodebuild "${xc_common[@]}" ENABLE_PREVIEWS=NO COMPILER_INDEX_STORE_ENABLE=NO -quiet build-for-testing
 
-wait "$sim_boot_pid"
-sim_boot_pid=""
+xcrun simctl bootstatus "$sim" -b >/dev/null
 
 if [ "$all_sim" = 1 ]; then
   xcodebuild "${xc_common[@]}" -skip-testing:AcpiraKitTests/PairingModelTests $(results sim) -quiet test-without-building

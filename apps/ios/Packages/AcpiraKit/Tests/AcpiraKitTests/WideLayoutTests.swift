@@ -26,13 +26,15 @@ import UIKit
     #expect(small.composerLines(staged: true, lineHeight: 28) < 3)
     #expect(!small.inlineComposer)
   }
+}
 
-  #if os(iOS)
-  @MainActor @Test func barHandoffOnlyOverABottomBar() {
+#if os(iOS)
+@Suite @MainActor struct WideLayoutIOSTests {
+  @Test func barHandoffOnlyOverABottomBar() {
     // A regular width moves the list's search field to the top bar
     #expect(!BarHandoffController.barsAtBottom(UITraitCollection(horizontalSizeClass: .regular)))
     // No vertical bar on a plain compact width (the iOS 27.0 runtime has no verticalBarEdge at all)
     #expect(BarHandoffController.barsAtBottom(UITraitCollection(horizontalSizeClass: .compact)))
   }
-  #endif
 }
+#endif
