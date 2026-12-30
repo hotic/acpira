@@ -56,7 +56,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (m.method === 'initialize') {
     send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } });
     return send({ jsonrpc: '2.0', id: 'set', method: 'providers/set', params: { providers: [
-      { id: 'gw', name: 'Gateway', baseUrl: 'BASE_URL', keyEnv: 'PATH', models: [{ id: 'm2', name: 'Gateway Two' }] },
+      { id: 'gw', name: 'Gateway', baseUrl: 'BASE_URL', keyEnv: 'KEY_ENV', models: [{ id: 'm2', name: 'Gateway Two' }] },
     ] } });
   }
   if (m.method && m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, result: null });
@@ -70,10 +70,13 @@ async fn a_plugins_model_sources_reach_the_picker_and_serve_its_turns() {
     return;
   }
   let mut env = Env::new();
+  // Avoid `PATH`, which login-shell hooks on CI/build hosts can mutate between parent and child processes.
+  let key_env = if std::env::var("CARGO_PKG_NAME").is_ok() { "CARGO_PKG_NAME" } else { "HOME" };
+  let key_val = std::env::var(key_env).unwrap();
   // The user's own file is left without sources, so the plugin's model is the session's default
   std::fs::write(env.root.path().join("providers.json"), json!({ "version": 1, "fastModel": "off", "providers": [] }).to_string()).unwrap();
   let plugins = env.root.path().join("plugins");
-  let script = SOURCER.replace("BASE_URL", &env.server.base_url());
+  let script = SOURCER.replace("BASE_URL", &env.server.base_url()).replace("KEY_ENV", key_env);
   let rt = crate::acp_session::plugin_runtime::plugin(&plugins, "sourcer", &script, &[], &[]).await;
   // A manifest's source lands beside the process's, ahead of it (switched off here, so the default model is the process's)
   let fixed = acpira_host::plugins::manifest::provider_of(&json!({ "id": "fixed", "baseUrl": "http://127.0.0.1:9", "enabled": false, "models": [{ "id": "f1" }] }), "fixed").unwrap();
@@ -83,7 +86,7 @@ async fn a_plugins_model_sources_reach_the_picker_and_serve_its_turns() {
   let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
   let ids: Vec<&str> = written["providers"].as_array().unwrap().iter().filter_map(|p| p["id"].as_str()).collect();
   assert_eq!(ids, ["fixed", "gw"]);
-  assert!(!written.to_string().contains(&std::env::var("PATH").unwrap()), "the key stays out of the file");
+  assert!(!written.to_string().contains(&key_val), "the key stays out of the file");
   env.deps.plugin_runtime = Some(rt.clone());
   let s = env.session().await;
   assert!(view(&s).to_string().contains("Gateway Two"), "the picker lists the plugin's model");
@@ -92,7 +95,7 @@ async fn a_plugins_model_sources_reach_the_picker_and_serve_its_turns() {
   let reqs = env.server.requests();
   assert_eq!(reqs.len(), 1);
   assert_eq!(reqs[0].body["model"], "m2");
-  assert_eq!(reqs[0].header("authorization").map(str::to_owned), std::env::var("PATH").ok().map(|k| format!("Bearer {k}")));
+  assert_eq!(reqs[0].header("authorization").map(str::to_owned), Some(format!("Bearer {key_val}")));
   // The plugin leaving takes its sources along
   rt.sync(&[]).await;
   rt.set_contributed(Default::default());

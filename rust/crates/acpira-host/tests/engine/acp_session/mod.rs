@@ -106,29 +106,51 @@ async fn started(h: &Harness, cwd: &str) -> Disposing {
   s
 }
 
-/// A file draft whose image read blocks until released: staging waits on a FIFO the way the TS suite gated saveBlob
+/// A file draft whose image read blocks until released: staging waits on a FIFO the way the TS suite gated saveBlob.
+/// Holding an `O_RDWR` descriptor open on the FIFO lets readers enter `read()` without blocking in `open()`, and
+/// `release()` atomically swaps the path to a regular file before writing and closing the FIFO so neither early nor
+/// late `spawn_blocking` reads can hang after cancel or `TempDir` drop.
 #[cfg(unix)]
 struct StagingGate {
-  _dir: tempfile::TempDir,
+  writer: std::sync::Mutex<Option<std::fs::File>>,
   path: std::path::PathBuf,
+  _dir: tempfile::TempDir,
 }
 
 #[cfg(unix)]
 impl StagingGate {
   fn new() -> StagingGate {
+    use std::os::unix::fs::OpenOptionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gate.png");
     let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
     // SAFETY: `c` is a NUL-terminated path that outlives the call
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    StagingGate { _dir: dir, path }
+    // Open O_RDWR | O_NONBLOCK so the FIFO stays open with a writer without blocking `new()` itself.
+    let writer = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(&path).unwrap();
+    StagingGate { writer: std::sync::Mutex::new(Some(writer)), path, _dir: dir }
   }
   fn draft(&self) -> Vec<Draft> {
     drafts(json!([{ "kind": "file", "uri": format!("file://{}", self.path.display()), "name": "gate.png" }]))
   }
   fn release(&self) {
-    let path = self.path.clone();
-    std::thread::spawn(move || std::fs::write(path, b"png-bytes"));
+    use std::io::Write;
+    let Some(mut writer) = self.writer.lock().unwrap().take() else { return };
+    // Atomically replace the FIFO directory entry with a regular file so any reader that has not opened it yet succeeds immediately.
+    let tmp = self.path.with_extension("tmp");
+    if std::fs::write(&tmp, b"png-bytes").is_ok() {
+      let _ = std::fs::rename(&tmp, &self.path);
+    }
+    // Unblock any reader already blocked on the old FIFO inode and send EOF by closing `writer`.
+    let _ = writer.write_all(b"png-bytes");
+    drop(writer);
+  }
+}
+
+#[cfg(unix)]
+impl Drop for StagingGate {
+  fn drop(&mut self) {
+    self.release();
   }
 }
 

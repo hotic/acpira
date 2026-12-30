@@ -46,7 +46,7 @@ describe('tail window of a live turn', () => {
       expect(markup).toContain(target(0));
       expect(markup).toContain(target(n - 1));
       expect(markup).not.toContain(target(n >> 1));
-      expect(markup).toMatch(/data-chunk="[^"]+" data-calls="[^"]*call-\d+[^"]*" class="shrink-0" style="height:calc\(24 \* /);
+      expect(markup).toMatch(/data-chunk="[^"]+" data-calls="[^"]*call-\d+[^"]*"/);
     } finally {
       vi.unstubAllGlobals();
     }

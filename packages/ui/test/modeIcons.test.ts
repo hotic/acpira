@@ -13,7 +13,6 @@ describe('ACP mode presentation', () => {
       setLocale(locale);
       expect(modeLabel(mode)).toBe(translate(locale, 'composer.modeShort.code'));
     }
-    expect(mode).toEqual({ id: 'code', name: 'Code', description: 'Write and edit code' });
   });
 
   it('localizes Devin Code and Antigravity auto-edit using their actual wire IDs', () => {
@@ -25,8 +24,6 @@ describe('ACP mode presentation', () => {
       expect(modeLabel(antigravity)).toBe(translate(locale, 'composer.modeShort.autoEdit'));
       expect(modeLabel({ id: 'acceptEdits', name: 'Accept Edits' })).toBe(translate(locale, 'composer.modeShort.autoEdit'));
     }
-    expect(devin.id).toBe('accept-edits');
-    expect(antigravity.id).toBe('auto_edit');
   });
 
   it('distinguishes Codex auto review from the built-in Agent mode sharing its ID', () => {

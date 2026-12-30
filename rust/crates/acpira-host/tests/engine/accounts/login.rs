@@ -433,6 +433,9 @@ async fn the_local_login_is_listed_by_itself_follows_a_relogin_and_stays_removed
   assert_eq!(labels(), [("me@x.io".to_owned(), Some("Claude Pro".to_owned()))]);
   let id = accounts.list()[0].id.clone();
   assert_eq!(store.credential(&id).await.unwrap().unwrap().secret, "local");
+  // Wait for sync_local's background quota refresh to start and settle before snapshotting `pushed` or updating `plan`.
+  until(|| provider.quota_reads.load(Ordering::SeqCst) >= 1, 5000).await;
+  accounts.refresh_quota(&id, true).await;
   let after_add = pushed.load(Ordering::SeqCst);
   assert!(after_add >= 1);
   // nothing changed: no push

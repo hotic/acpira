@@ -240,7 +240,8 @@ describe('sidecar session contract', () => {
     s.view('W', { type: 'terminalInput', id: 'T', data: 'stty size; exit 5\r' });
     const ended = await s.hostMsg('W', 'terminalState', m => m.id === 'T' && !!m.exit);
     expect(ended.exit).toEqual({ code: 5 });
-    expect(text('W')).toContain('40 120');
+    // PTY stdout flush and child exit notification travel on separate tasks, so poll briefly for the final chunk.
+    await expect.poll(() => text('W'), { timeout: 5_000 }).toContain('40 120');
     s.view('W', { type: 'terminalKill', id: 'T' });
     // The same id opens a new shell
     s.view('W', { type: 'terminalOpen', id: 'T', cwd: at.cwd });

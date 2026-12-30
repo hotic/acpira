@@ -134,7 +134,7 @@ fn run_priority_fixture(env_overrides: &[(&str, &str)]) -> anyhow::Result<(u32, 
   let receipt = dir.path().join("priority.txt");
   let mut cmd = std::process::Command::new(std::env::current_exe()?);
   cmd
-    .args(["--exact", "priority_fixture_host"])
+    .args(["--exact", "priority_fixture_host", "--nocapture"])
     .env_remove(PRIORITY_ENV)
     .env_remove(CPU_CAP_ENV)
     .env_remove("ACPIRA_PRIORITY_FIXTURE_SETTING")
