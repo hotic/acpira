@@ -1893,6 +1893,7 @@ export const fr = {
   'mobile.download.progress': '{percent} % téléchargé',
   'mobile.download.unreadable': 'Impossible de lire ce fichier sur l\'ordinateur',
   'mobile.download.interrupted': 'Téléchargement interrompu, touchez pour reprendre',
+  'mobile.download.offline': 'Pas de réseau, touchez pour reprendre une fois connecté',
   'mobile.download.open': 'Télécharger et ouvrir',
   'mobile.download.resume': 'Reprendre le téléchargement',
   'mobile.download.tooLarge': 'Les fichiers de plus de {mb} Mo ne peuvent pas venir sur le téléphone',

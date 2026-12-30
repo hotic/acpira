@@ -1891,6 +1891,7 @@ export const de = {
   'mobile.download.progress': '{percent} % heruntergeladen',
   'mobile.download.unreadable': 'Die Datei ist auf dem Computer nicht lesbar',
   'mobile.download.interrupted': 'Download unterbrochen, zum Fortsetzen tippen',
+  'mobile.download.offline': 'Kein Netzwerk, nach dem Verbinden zum Fortsetzen tippen',
   'mobile.download.open': 'Laden und öffnen',
   'mobile.download.resume': 'Download fortsetzen',
   'mobile.download.tooLarge': 'Dateien über {mb} MB können nicht aufs Telefon',

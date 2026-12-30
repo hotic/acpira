@@ -1876,6 +1876,7 @@
   "mobile.download.progress": "{percent} % descargado",
   "mobile.download.unreadable": "No se puede leer este archivo en el ordenador",
   "mobile.download.interrupted": "Descarga interrumpida, toca para continuar",
+  "mobile.download.offline": "Sin conexión, toca para continuar cuando vuelva la red",
   "mobile.download.open": "Descargar y abrir",
   "mobile.download.resume": "Continuar la descarga",
   "mobile.download.tooLarge": "Los archivos de más de {mb} MB no pueden pasar al teléfono",

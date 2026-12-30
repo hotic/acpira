@@ -1945,6 +1945,7 @@ export const en = {
   'mobile.download.progress': 'Downloaded {percent}%',
   'mobile.download.unreadable': 'Couldn\'t read this file on the computer',
   'mobile.download.interrupted': 'Download stopped, tap to resume',
+  'mobile.download.offline': 'No network, tap to resume once connected',
   'mobile.download.open': 'Download and open',
   'mobile.download.resume': 'Resume download',
   'mobile.download.tooLarge': 'Files over {mb} MB can\'t come to the phone',

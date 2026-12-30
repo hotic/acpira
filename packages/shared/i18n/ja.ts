@@ -1897,6 +1897,7 @@ export const ja = {
   'mobile.download.progress': '{percent}% ダウンロード済み',
   'mobile.download.unreadable': 'コンピュータでこのファイルを読み込めません',
   'mobile.download.interrupted': 'ダウンロードが中断しました。タップで再開',
+  'mobile.download.offline': 'ネットワークに接続されていません。接続後にタップで再開',
   'mobile.download.open': 'ダウンロードして開く',
   'mobile.download.resume': 'ダウンロードを再開',
   'mobile.download.tooLarge': '{mb} MB を超えるファイルは iPhone に送れません',

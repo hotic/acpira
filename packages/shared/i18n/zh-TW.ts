@@ -1926,6 +1926,7 @@ export const zhTW = {
   'mobile.download.progress': '已下載 {percent}%',
   'mobile.download.unreadable': '電腦上讀不到這個檔案',
   'mobile.download.interrupted': '下載中斷，點按繼續',
+  'mobile.download.offline': '網路已中斷，連上網路後點按繼續',
   'mobile.download.open': '下載並開啟',
   'mobile.download.resume': '繼續下載',
   'mobile.download.tooLarge': '超過 {mb} MB 的檔案無法傳到手機',

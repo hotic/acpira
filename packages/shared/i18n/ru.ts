@@ -1930,6 +1930,7 @@ export const ru = {
   'mobile.download.progress': 'Загружено {percent}%',
   'mobile.download.unreadable': 'Не удаётся прочитать файл на компьютере',
   'mobile.download.interrupted': 'Загрузка прервана, нажмите, чтобы продолжить',
+  'mobile.download.offline': 'Нет сети, нажмите, чтобы продолжить после подключения',
   'mobile.download.open': 'Загрузить и открыть',
   'mobile.download.resume': 'Продолжить загрузку',
   'mobile.download.tooLarge': 'Файлы больше {mb} МБ нельзя передать на телефон',

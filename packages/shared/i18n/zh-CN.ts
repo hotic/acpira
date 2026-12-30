@@ -1952,6 +1952,7 @@ export const zhCN = {
   'mobile.download.progress': '已下载 {percent}%',
   'mobile.download.unreadable': '电脑上读不到这个文件',
   'mobile.download.interrupted': '下载中断，点按继续',
+  'mobile.download.offline': '网络已断开，联网后点按继续',
   'mobile.download.open': '下载并打开',
   'mobile.download.resume': '继续下载',
   'mobile.download.tooLarge': '超过 {mb} MB 的文件无法传到手机',
