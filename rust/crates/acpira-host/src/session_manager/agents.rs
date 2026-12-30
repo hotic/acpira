@@ -555,10 +555,6 @@ impl SessionManager {
       if c.status != SessionStatus::Ready || c.picks.controls_missing {
         return;
       }
-      // A chat on a non-default account must not overwrite the settings / new-session catalog of the default one.
-      if s.vendor.account_catalog() && c.account_id != self.default_account(&s.agent) {
-        return;
-      }
       let Some(runtime) = c.proc.as_ref().map(|p| crate::acp::transcript::normalize::runtime_info_of(&p.init)) else {
         return;
       };
@@ -570,6 +566,14 @@ impl SessionManager {
     vendor.tidy_controls(options);
     crate::acp::vendors::codex_persistent::hide_cached(vendor, options);
     if options.is_empty() && controls.modes.is_empty() {
+      return;
+    }
+    // Even a non-default login can teach other sessions on that same login about new models.
+    if let Some(model) = options.iter().find(|o| is_model_control(o) && !o.options.is_empty()) {
+      self.refresh_older_catalogs(&s.agent, account_id.as_deref(), model);
+    }
+    // A chat on a non-default account must not overwrite an account-scoped default catalog.
+    if s.vendor.account_catalog() && account_id != self.default_account(&s.agent) {
       return;
     }
     let mut st = self.state.lock();
@@ -712,24 +716,11 @@ impl SessionManager {
     out
   }
 
-  /// A new or resumed session is also a fresh observation of this login's catalog. Never use
-  /// preview controls left over from another account when the CLI opened without a model list.
-  pub(super) fn check_session_models(&self, s: &AcpSession) {
-    if s.vendor != Vendor::Antigravity {
+  fn refresh_older_catalogs(&self, agent: &str, account: Option<&str>, model: &ConfigControl) {
+    // The built-in agent updates its own live sessions on SETTINGS_CHANGED, per sender.
+    if agent == SELF_AGENT_ID {
       return;
     }
-    let (account, model) = {
-      let c = s.core.lock();
-      if c.status != SessionStatus::Ready || c.picks.controls_missing {
-        return;
-      }
-      let Some(model) = c.state.controls.options.iter().find(|o| is_model_control(o)) else { return };
-      (c.account_id.clone(), model.clone())
-    };
-    self.refresh_older_catalogs(&s.agent, account.as_deref(), &model);
-  }
-
-  fn refresh_older_catalogs(&self, agent: &str, account: Option<&str>, model: &ConfigControl) {
     for s in self.live_sessions().into_iter().filter(|s| s.agent == agent) {
       s.refresh_if_models_added(account, model);
     }
@@ -788,13 +779,12 @@ impl SessionManager {
           crate::acp::session::access::split(levels, &mut controls, &mut Default::default());
         }
         let r = crate::acp::probe::probe_controls::ProbeResult { controls, runtime, account_id: acc.clone() };
-        if agy {
-          let Some(model) = r.controls.options.iter().find(|c| is_model_control(c) && !c.options.is_empty()) else {
-            self.log(&format!("probe {agent}: session/new returned no model options; keeping known controls"));
-            self.warm(agent, acc);
-            return self.known_controls(agent).await;
-          };
+        if let Some(model) = r.controls.options.iter().find(|c| is_model_control(c) && !c.options.is_empty()) {
           self.refresh_older_catalogs(agent, acc.as_deref(), model);
+        } else if agy {
+          self.log(&format!("probe {agent}: session/new returned no model options; keeping known controls"));
+          self.warm(agent, acc);
+          return self.known_controls(agent).await;
         }
         // A chat's account need not be the one used by settings and new sessions.
         if acc != self.default_account(agent) {

@@ -127,14 +127,19 @@ impl SessionManager {
         Ok(())
       }
       Ok(Some(acc)) => {
+        // Signing in again can reuse the same account id. Retire its pre-login processes before
+        // either the current session or a background one can borrow them.
+        self.pool.invalidate(Some(agent));
         let cur = self.current(v);
         if let Some(cur) = &cur
           && cur.agent == agent
           && (cur.status() == SessionStatus::AuthRequired || cur.account_id().is_none())
-          && let Err(e) = cur.rebind_account(&acc.id).await
         {
-          self.set_account_action(action(AccountActionStatus::Error, Some(e.to_string())), cancel);
-          return Err(e);
+          if let Err(e) = cur.rebind_account(&acc.id).await {
+            self.set_account_action(action(AccountActionStatus::Error, Some(e.to_string())), cancel);
+            return Err(e);
+          }
+          self.note_session_controls(cur);
         }
         // Other live sessions of this agent stopped on sign-in with no valid account (unbound, removed or unlisted)
         // move to the new account automatically too
@@ -147,11 +152,13 @@ impl SessionManager {
             && s.account_id().is_none_or(|id| accounts.as_ref().is_some_and(|a| a.get(&id).is_none()))
         }) {
           let id = acc.id.clone();
+          let me = self.me.clone();
           tokio::spawn(async move {
-            let _ = s.rebind_account(&id).await;
+            if s.rebind_account(&id).await.is_ok() && let Some(m) = me.upgrade() {
+              m.note_session_controls(&s);
+            }
           });
         }
-        self.pool.invalidate(None);
         // Copies whose promotion stopped on this sign-in were given back to their standby: they go again now
         self.resume_stalled_copies(agent);
         self.notify_account_catalog(agent);
