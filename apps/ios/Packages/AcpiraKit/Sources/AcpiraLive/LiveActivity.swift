@@ -163,11 +163,6 @@ private func opticalScale(for agent: String) -> CGFloat {
   }
 }
 
-/// A vendor's own brand colour stays consistent across every state (running or waiting)
-private func brandAccent(agent: String) -> Color? {
-  VendorBrand.color(agent)
-}
-
 /// Classic iOS notification two-column grid on the lock screen: Acpira icon tile on the left; title, status/step and hairline progress on the right
 public struct LiveCard: View {
   let display: LiveDisplay
@@ -403,7 +398,7 @@ public struct LiveTile: View {
   }
 }
 
-/// Draws the vendor mark in its own official brand colour (or neutral ink when monochrome)
+/// Keep every agent mark monochrome on the Dynamic Island, matching the timer.
 public struct LiveGlyph: View {
   let display: LiveDisplay
   let size: CGFloat
@@ -413,11 +408,11 @@ public struct LiveGlyph: View {
   }
 
   public var body: some View {
-    let layered = VendorMarks.layers[display.agent] != nil
-    let tint: AnyShapeStyle = brandAccent(agent: display.agent).map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary)
     let optical = size * opticalScale(for: display.agent)
-    VendorMark(brand: display.agent, name: display.agentName, size: optical, fit: !layered, colored: layered)
-      .foregroundStyle(tint)
+    // Keep layered marks on their original grid even without the colour overlays.
+    let fit = VendorMarks.layers[display.agent] == nil
+    VendorMark(brand: display.agent, name: display.agentName, size: optical, fit: fit)
+      .foregroundStyle(.primary)
       .frame(width: size, height: size)
   }
 }
