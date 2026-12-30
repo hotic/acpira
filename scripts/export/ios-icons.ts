@@ -79,6 +79,20 @@ function element([tag, a]: [string, Attrs]): string {
   }
 }
 
+/** Parse the static `__iconNode` array directly from a lucide-react icon module to avoid hundreds of dynamic imports. */
+function parseIconNode(file: string): IconNode | undefined {
+  const src = readFileSync(file, 'utf8');
+  const match = src.match(/const __iconNode = (\[[\s\S]*?\n\]);/);
+  if (!match) return undefined;
+  // Convert JS object-literal keys (`d:`, `cx:`, `key:`) to strict JSON keys so JSON.parse handles it safely.
+  const json = match[1]!.replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":');
+  try {
+    return JSON.parse(json) as IconNode;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Every imported icon's lucide node list, by PascalCase name (also read by scripts/export/android-icons.ts) */
 export async function lucideNodes(): Promise<[string, IconNode][]> {
   const map = exportMap();
@@ -86,8 +100,13 @@ export async function lucideNodes(): Promise<[string, IconNode][]> {
   for (const name of importedIcons()) {
     const file = map.get(name);
     if (!file) throw new Error(`lucide-react has no icon ${name}`);
-    const mod = await import(pathToFileURL(file).href) as { __iconNode: IconNode };
-    out.push([name, mod.__iconNode]);
+    const parsed = parseIconNode(file);
+    if (parsed) {
+      out.push([name, parsed]);
+    } else {
+      const mod = await import(pathToFileURL(file).href) as { __iconNode: IconNode };
+      out.push([name, mod.__iconNode]);
+    }
   }
   return out;
 }
