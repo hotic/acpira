@@ -250,7 +250,7 @@ impl SessionManager {
     let bin = registry
       .resolve_binary(agent)
       .await
-      .ok_or_else(|| crate::acp::agents::registry::not_found(&def))?;
+      .ok_or_else(|| registry.missing_error(&def))?;
     let acc = self.default_account(agent);
     let env = match (&acc, &self.deps.accounts) {
       (Some(a), Some(m)) => m.spawn_env_for(agent, a).await?,

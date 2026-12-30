@@ -30,6 +30,9 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
 use crate::platform::command::Os;
+use super::registry::AgentRegistry;
+
+mod native;
 
 /// Lines kept from an installer's output (the page shows the tail; a failure needs enough context)
 const LOG_LINES: usize = 400;
@@ -374,6 +377,8 @@ pub enum Outcome {
   Cancelled,
   /// The process could not be started at all
   Spawn(String),
+  /// npm finished but the selected adapter still cannot run, or a file lock prevented installation.
+  Incomplete(String),
 }
 
 /// Stops a run from anywhere; the first call wins
@@ -592,7 +597,7 @@ impl Installs {
     self: &Arc<Self>,
     agent: &str,
     line: String,
-    os: Os,
+    registry: Arc<AgentRegistry>,
     install_node: bool,
     messages: Messages,
     done: impl FnOnce(bool) + Send + 'static,
@@ -639,6 +644,7 @@ impl Installs {
         let me = me.clone();
         move || me.push()
       };
+      let os = Os::current();
       let plan = match plan(&line, os).await {
         Ok(p) => p,
         Err(PlanError::NodeMissing) if install_node => {
@@ -714,29 +720,23 @@ impl Installs {
           return;
         }
       };
-      // Record the command line only once planning succeeded (so an early NodeMissing failure keeps an empty log, and a
-      // managed Node.js download logs before the command that uses it)
-      log.lock().push(format!("$ {}", first_line(&line)));
+      let native = registry.try_get(&agent).filter(|def| native::managed(def, &line));
+      let repair = native.is_some() && registry.resolve_launcher(&agent).await.is_some_and(|l| l.native_missing().is_some());
       me.set(&agent, |e| {
         e.progress.proxy = plan.proxy.clone();
-        e.progress.prefix = plan.prefix.clone();
+        e.progress.prefix = if repair { None } else { plan.prefix.clone() };
       });
-      let mut outcome = if cancel.is_cancelled() { Outcome::Cancelled } else { run(&plan, cancel.clone(), log.clone(), push.clone()).await };
-      // An earlier install cut short left npm's backup folder in the way: clear it and try once more
-      // (Known by npm's own error lines, so a vendor script that runs npm inside gets it too)
-      if matches!(outcome, Outcome::Failed(_)) && !cancel.is_cancelled() {
-        let stale = stale_npm_backup(&log.lock().lines()).filter(|p| p.is_dir());
-        if let Some(dir) = stale {
-          match tokio::fs::remove_dir_all(&dir).await {
-            Ok(()) => {
-              log.lock().push(format!("Removed {}, left by an interrupted npm install; retrying", dir.display()));
-              log.lock().push(format!("$ {}", first_line(&line)));
-              push();
-              outcome = run(&plan, cancel, log, push).await;
-            }
-            Err(e) => log.lock().push(format!("Could not remove {}: {e}", dir.display())),
-          }
+      // Repair in place before trying any global rename. A running Windows CLI can lock the
+      // adapter directory, and a different npm prefix would install a copy we never launch.
+      let mut outcome = if repair { Outcome::Success } else { install_line(&line, &plan, &cancel, &log, &push).await };
+      if let Some(def) = native && outcome == Outcome::Success {
+        if !repair {
+          registry.forget_resolved(&agent);
         }
+        outcome = native::verify(&registry, def, &plan, &cancel, &log, &push).await;
+      }
+      if cancel.is_cancelled() {
+        outcome = Outcome::Cancelled;
       }
       let ok = outcome == Outcome::Success;
       me.set(&agent, |e| {
@@ -747,6 +747,10 @@ impl Installs {
           Outcome::Failed(code) => {
             e.progress.status = AgentInstallStatus::Failed;
             e.progress.error = Some((messages.failed)(*code));
+          }
+          Outcome::Incomplete(why) => {
+            e.progress.status = AgentInstallStatus::Failed;
+            e.progress.error = Some(why.clone());
           }
           Outcome::Spawn(why) => {
             e.progress.status = AgentInstallStatus::Failed;
@@ -773,19 +777,57 @@ impl Installs {
   }
 }
 
+/// Retry an interrupted npm upgrade once. EBUSY refers to the live source, never
+/// evidence that deleting the destination is safe.
+async fn install_line(line: &str, plan: &Plan, cancel: &Cancel, log: &Arc<Mutex<Log>>, push: &(impl Fn() + Send + Sync)) -> Outcome {
+  for attempt in 0..=1 {
+    if cancel.is_cancelled() {
+      return Outcome::Cancelled;
+    }
+    log.lock().push(format!("$ {}", first_line(line)));
+    push();
+    let result = run(plan, cancel.clone(), log.clone(), push).await;
+    if !matches!(result, Outcome::Failed(_)) || cancel.is_cancelled() {
+      return result;
+    }
+    let lines = log.lock().lines();
+    let last = lines.iter().rposition(|s| s.starts_with("$ ")).map_or(0, |i| i + 1);
+    let lines = &lines[last..];
+    if is_npm_global(line) && npm_field(lines, "code") == Some("EBUSY") && npm_field(lines, "syscall") == Some("rename") {
+      if attempt == 1 {
+        return Outcome::Incomplete(crate::i18n::t("host.installBusy"));
+      }
+      tokio::select! {
+        _ = cancel.wait() => return Outcome::Cancelled,
+        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+      }
+    } else if attempt == 0 && let Some(dir) = stale_npm_backup(lines).filter(|p| p.is_dir()) {
+      if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
+        log.lock().push(format!("Could not remove {}: {e}", dir.display()));
+        return result;
+      }
+      log.lock().push(format!("Removed {}, left by an interrupted npm install; retrying", dir.display()));
+    } else {
+      return result;
+    }
+  }
+  Outcome::Failed(None)
+}
+
+fn npm_field<'a>(log: &'a [String], name: &str) -> Option<&'a str> {
+  log.iter().rev().find_map(|l| {
+    let rest = l.strip_prefix("npm error ").or_else(|| l.strip_prefix("npm ERR! "))?;
+    rest.strip_prefix(name)?.strip_prefix(' ').map(str::trim)
+  })
+}
+
 /// The backup folder npm names in a failed upgrade's log, when that is why it failed. Upgrading `<dir>/<pkg>`, npm
 /// first renames it to `<dir>/.<pkg>-<hash>` (arborist `retire-path.js`: 8 characters of a hash of the path, so the same
 /// every time) and deletes that after the new copy is in place. An install killed in between leaves the backup behind,
 /// and every later install fails renaming onto it with ENOTEMPTY / EEXIST / EPERM. Only a destination of exactly that
 /// shape, next to the package and inside `node_modules`, is returned, so nothing but npm's own leftover is ever removed.
 fn stale_npm_backup(log: &[String]) -> Option<std::path::PathBuf> {
-  // npm 7+ prints `npm error …`, older ones `npm ERR! …`
-  let field = |name: &str| {
-    log.iter().rev().find_map(|l| {
-      let rest = l.strip_prefix("npm error ").or_else(|| l.strip_prefix("npm ERR! "))?;
-      rest.strip_prefix(name)?.strip_prefix(' ').map(str::trim)
-    })
-  };
+  let field = |name: &str| npm_field(log, name);
   if !matches!(field("code")?, "ENOTEMPTY" | "EEXIST" | "EPERM") || field("syscall")? != "rename" {
     return None;
   }
@@ -972,6 +1014,24 @@ mod tests {
     assert!(!alive, "grandchild {pid} survived the cancel");
   }
 
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn a_busy_rename_retries_once_without_deleting_the_destination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("node_modules/@scope/adapter");
+    let backup = pkg.with_file_name(".adapter-12345678");
+    std::fs::create_dir_all(&backup).unwrap();
+    let plan = posix_plan(&format!(
+      "printf 'npm error code EBUSY\\nnpm error syscall rename\\nnpm error path {}\\nnpm error dest {}\\n' >&2; exit 1",
+      pkg.display(), backup.display()
+    ));
+    let log = Arc::new(Mutex::new(Log::default()));
+    let result = install_line("npm install -g @scope/adapter", &plan, &Cancel::default(), &log, &|| {}).await;
+    assert!(matches!(result, Outcome::Incomplete(_)));
+    assert_eq!(log.lock().lines().iter().filter(|l| l.contains("EBUSY")).count(), 2);
+    assert!(backup.is_dir());
+  }
+
   #[test]
   fn only_npms_own_backup_folder_is_named_as_stale() {
     let log = |code: &str, path: &str, dest: &str| -> Vec<String> {
@@ -1016,7 +1076,7 @@ mod tests {
     let (tx, rx) = tokio::sync::oneshot::channel();
     // The PATH entry makes `npm` the stand-in (and keeps the plan from probing the real npm)
     let line = format!("PATH='{}':$PATH npm install -g @scope/pkg", dir.path().display());
-    installs.start("mine", line, Os::Posix, false, messages, move |ok| {
+    installs.start("mine", line, Arc::new(AgentRegistry::new(&serde_json::Value::Null)), false, messages, move |ok| {
       let _ = tx.send(ok);
     });
     let ok = rx.await.unwrap();
@@ -1037,13 +1097,14 @@ mod tests {
       spawn: Box::new(|why| format!("spawn {why}")),
     };
     let (tx, rx) = tokio::sync::oneshot::channel();
+    let registry = Arc::new(AgentRegistry::new(&serde_json::Value::Null));
     let line = if cfg!(windows) { "Write-Output hello; exit 2" } else { "echo hello; exit 2" };
-    assert!(installs.start("mine", line.into(), Os::current(), false, messages(), move |ok| {
+    assert!(installs.start("mine", line.into(), registry.clone(), false, messages(), move |ok| {
       let _ = tx.send(ok);
     }));
     // A second click (same agent or another agent) while one runs starts nothing
-    assert!(!installs.start("mine", "echo again".into(), Os::current(), false, messages(), |_| {}));
-    assert!(!installs.start("other", "echo other".into(), Os::current(), false, messages(), |_| {}));
+    assert!(!installs.start("mine", "echo again".into(), registry.clone(), false, messages(), |_| {}));
+    assert!(!installs.start("other", "echo other".into(), registry.clone(), false, messages(), |_| {}));
     assert!(!rx.await.unwrap());
     let last = installs.list().pop().unwrap();
     assert_eq!(last.status, AgentInstallStatus::Failed);

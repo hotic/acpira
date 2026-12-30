@@ -153,6 +153,7 @@ data class AgentInfo(
   val available: Boolean? = null,
   val disabled: Boolean? = null,
   val missing: List<String>? = null,
+  val nativeMissing: String? = null,
   val searched: List<String>? = null,
   val install: AgentInstall? = null,
   val update: String? = null,

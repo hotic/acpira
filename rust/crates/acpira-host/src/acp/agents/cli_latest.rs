@@ -150,7 +150,7 @@ fn fetch(agent: &ureq::Agent, url: &str, json: bool) -> Option<String> {
   res.body_mut().with_config().limit(MAX_BODY_BYTES).read_to_string().ok()
 }
 
-fn is_linux_musl() -> bool {
+pub(super) fn is_linux_musl() -> bool {
   cfg!(target_os = "linux")
     && (std::path::Path::new("/lib/libc.musl-x86_64.so.1").exists() || std::path::Path::new("/lib/libc.musl-aarch64.so.1").exists())
 }

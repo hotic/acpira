@@ -99,6 +99,15 @@ impl SessionManager {
       AddAccountVia::Login => accounts.login(agent, cancel.clone()).await,
       AddAccountVia::Auto => accounts.add(agent, cancel.clone()).await,
     };
+    // Auto may succeed by importing a local account without ever needing the CLI.
+    let result = result.map_err(|err| {
+      let registry = self.registry();
+      if via != AddAccountVia::Import && registry.native_missing(agent).is_some() && let Some(def) = registry.try_get(agent) {
+        registry.missing_error(def)
+      } else {
+        err
+      }
+    });
     self.settle_add(v, agent, via.into(), result, &cancel).await
   }
 
@@ -211,6 +220,9 @@ impl SessionManager {
     let title = tp("host.loginTerminalTitle", &[("agent", &def.name)]);
     if let Some(term) = s.auth_method(method_id).and_then(|m| m.terminal) {
       let bin = registry.resolve_binary(&s.agent).await;
+      if registry.native_missing(&s.agent).is_some() {
+        return Err(registry.missing_error(&def));
+      }
       let mut env: std::collections::BTreeMap<String, Option<String>> =
         def.env.clone().unwrap_or_default().into_iter().map(|(k, v)| (k, Some(v))).collect();
       for (k, v) in term.env.unwrap_or_default() {
@@ -242,6 +254,9 @@ impl SessionManager {
       self.log(&format!("authenticate failed: {e}"));
       let Some(login) = &def.login else { return Err(e) };
       let bin = if login.command == def.command { registry.resolve_binary(&s.agent).await } else { None };
+      if registry.native_missing(&s.agent).is_some() {
+        return Err(registry.missing_error(&def));
+      }
       let env: std::collections::BTreeMap<String, Option<String>> =
         def.env.clone().unwrap_or_default().into_iter().map(|(k, v)| (k, Some(v))).collect();
       (self.deps.run_in_terminal)(title, bin.unwrap_or_else(|| login.command.clone()), login.args.clone(), (!env.is_empty()).then_some(env));
@@ -257,7 +272,15 @@ impl SessionManager {
     let registry = self.registry();
     let Ok(def) = registry.get(agent).cloned() else { return false };
     let Some(login) = &def.login else { return false };
-    let bin = if login.command == def.command { registry.resolve_binary(agent).await } else { None };
+    let bin = if login.command == def.command || crate::acp::agents::registry::same_launcher(&login.command, &def.command) {
+      registry.resolve_binary(agent).await
+    } else {
+      None
+    };
+    if registry.native_missing(agent).is_some() {
+      // Let add_account publish the repair error instead of falling back to a bare command.
+      return false;
+    }
     let title = tp("host.loginTerminalTitle", &[("agent", &def.name)]);
     let env: std::collections::BTreeMap<String, Option<String>> =
       def.env.clone().unwrap_or_default().into_iter().map(|(k, v)| (k, Some(v))).collect();
@@ -283,8 +306,11 @@ impl SessionManager {
     };
     let me = self.me.clone();
     let id = agent.to_owned();
-    let os = crate::platform::command::Os::current();
-    self.installs.start(agent, command, os, install_node, messages, move |ok| {
+    // Idle Windows processes can keep the old npm directory locked during an update.
+    if cfg!(windows) && crate::acp::agents::installer::is_npm_global(&command) {
+      self.pool.invalidate(Some(agent));
+    }
+    self.installs.start(agent, command, registry, install_node, messages, move |ok| {
       let Some(m) = me.upgrade() else { return };
       tokio::spawn(async move {
         // The installer may have just written the rc file that puts its directory on PATH
@@ -331,6 +357,9 @@ impl SessionManager {
   /// new executable
   pub(super) fn install_in_terminal(&self, agent: &str) {
     let registry = self.registry();
+    if registry.native_missing(agent).is_some() {
+      return self.install(agent, false);
+    }
     let Ok(def) = registry.get(agent) else { return };
     let Some(command) = registry.install(agent).and_then(|i| i.command) else { return };
     let (shell, flag) = if cfg!(windows) { ("powershell", "-Command") } else { ("bash", "-c") };

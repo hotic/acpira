@@ -441,7 +441,7 @@ function AgentTile({ agent: a, on, last, dragging, inventory, updating, blockedB
   // Nothing to switch on yet: the switch leads to the dialog, where the install is
   const absent = a.available === false;
   const version = missing ? undefined : inventoryVersion(inventory);
-  const versionStatus = missing ? 'settings.plugins.notInstalled' : inventory ? 'settings.fact.versionUnknown' : 'settings.agent.probing';
+  const versionStatus = a.nativeMissing ? 'settings.install.incomplete' : missing ? 'settings.plugins.notInstalled' : inventory ? 'settings.fact.versionUnknown' : 'settings.agent.probing';
   const settings = t('settings.plugins.settings', { name: a.name });
   return (
     <Card onClick={e => { if (!(e.target as Element).closest('[data-no-drag]')) onOpen(); }}
@@ -457,7 +457,7 @@ function AgentTile({ agent: a, on, last, dragging, inventory, updating, blockedB
         <span data-no-drag className="flex shrink-0 items-center">
           <Switch checked={on} disabled={last} onCheckedChange={absent ? onOpen : onToggle}
             aria-label={t('settings.agent.enabled', { agent: a.name })}
-            title={last ? t('settings.agent.lastEnabled') : absent ? t('agent.notInstalled') : t('settings.agent.enabled', { agent: a.name })} />
+            title={last ? t('settings.agent.lastEnabled') : a.nativeMissing ? t('settings.install.incomplete') : absent ? t('agent.notInstalled') : t('settings.agent.enabled', { agent: a.name })} />
         </span>
       </div>
       {/* The version on the left, after Built in for the agent that ships inside Acpira (which never shows a CLI probe or
