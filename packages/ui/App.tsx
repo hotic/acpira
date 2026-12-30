@@ -427,10 +427,11 @@ export function App() {
   // the enabled groups with an enabled member, their members' names in place of a CLI, joined with the language's list
   // separator (hence the locale among the deps)
   const subagents = settings?.subagents;
+  const unavailableSubagents = settings?.unavailableSubagents;
   const subagentGroups = settings?.subagentGroups;
   const personas = useMemo(() => {
     if (!subagents) return undefined;
-    const on = subagents.filter(p => p.enabled);
+    const on = subagents.filter(p => p.enabled && !unavailableSubagents?.includes(p.id));
     const groups = (subagentGroups ?? []).flatMap(g => {
       const names = g.members.flatMap(m => on.find(p => p.id === m)?.name ?? []);
       return g.enabled && names.length ? [{ id: g.id, name: g.name, agent: '', cli: names.join(t('common.listSep')), group: true }] : [];
@@ -443,7 +444,7 @@ export function App() {
       cli: agents.find(a => a.id === p.agent)?.name ?? p.agent, model: p.model ? modelName(p.agent, p.model) : undefined,
       effort: p.effort ? effortLabel({ id: p.effort, name: p.effort }) : undefined,
     })), ...groups];
-  }, [subagents, subagentGroups, agents, controls, locale]);
+  }, [subagents, unavailableSubagents, subagentGroups, agents, controls, locale]);
 
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);

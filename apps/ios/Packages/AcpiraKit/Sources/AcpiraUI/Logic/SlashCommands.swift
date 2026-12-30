@@ -269,17 +269,22 @@ struct MentionPersona: Hashable, Identifiable {
   static let scheme = "acpira-agent:"
 
   /// App.tsx personas: the enabled personas, then the enabled groups with an enabled member
-  static func from(_ settings: SettingsView?, agents: [AgentInfo]) -> [MentionPersona] {
+  static func from(_ settings: SettingsView?, agents: [AgentInfo],
+                   controls: (AgentId) -> [ConfigControl]? = { _ in nil }) -> [MentionPersona] {
     guard let settings else { return [] }
-    let on = settings.subagents.filter(\.enabled)
+    let on = settings.subagents.filter { $0.enabled && !settings.unavailableSubagents.contains($0.id) }
     let groups = settings.subagentGroups.compactMap { g -> MentionPersona? in
       let names = g.members.compactMap { m in on.first { $0.id == m }?.name }
       guard g.enabled, !names.isEmpty else { return nil }
       return MentionPersona(id: g.id, name: g.name, agent: "", cli: names.joined(separator: t("common.listSep")), group: true)
     }
     return on.map { p in
-      MentionPersona(id: p.id, name: p.name, agent: p.agent, cli: agents.first { $0.id == p.agent }?.name ?? p.agent,
-                     model: p.model, effort: p.effort.map { ComposerControls.effortLabel(SessionOption(id: $0, name: $0)) })
+      // The persona pins a wire id (e.g. `opus`), not the CLI's display name. Keep it until the list arrives.
+      let model = p.model.map { id in
+        controls(p.agent)?.first(where: isModelControl).flatMap { offeredOption($0.options, id) }?.name ?? id
+      }
+      return MentionPersona(id: p.id, name: p.name, agent: p.agent, cli: agents.first { $0.id == p.agent }?.name ?? p.agent,
+                            model: model, effort: p.effort.map { ComposerControls.effortLabel(SessionOption(id: $0, name: $0)) })
     } + groups
   }
 

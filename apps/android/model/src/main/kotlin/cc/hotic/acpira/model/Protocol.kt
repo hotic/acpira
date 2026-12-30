@@ -117,6 +117,7 @@ data class SettingsView(
   val planAutoApprove: List<AgentId> = emptyList(),
   /** The cross-harness subagents and their groups (~/.acpira/subagents.json): the composer's `@` summons */
   val subagents: List<SubagentPersona> = emptyList(),
+  val unavailableSubagents: List<String> = emptyList(),
   val subagentGroups: List<SubagentGroup> = emptyList(),
 )
 

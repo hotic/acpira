@@ -652,6 +652,7 @@ public struct SettingsView: Codable, Hashable, Sendable {
   public var planAutoApprove: [AgentId]
   /// The cross-harness subagents and their groups (~/.acpira/subagents.json): the composer's `@` summons
   public var subagents: [SubagentPersona]
+  public var unavailableSubagents: [String]
   public var subagentGroups: [SubagentGroup]
 
   public init(from decoder: Decoder) throws {
@@ -672,6 +673,7 @@ public struct SettingsView: Codable, Hashable, Sendable {
     notifySystem = try c.decode(.notifySystem, or: false)
     planAutoApprove = try c.decode(.planAutoApprove, or: [])
     subagents = try c.decode(.subagents, or: [])
+    unavailableSubagents = try c.decode(.unavailableSubagents, or: [])
     subagentGroups = try c.decode(.subagentGroups, or: [])
   }
 }

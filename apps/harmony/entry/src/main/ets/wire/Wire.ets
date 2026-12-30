@@ -596,6 +596,7 @@ export interface SettingsView {
   hiddenOptions?: Record<string, Record<string, string[]>>;
   /** Cross-harness subagents and their groups, which `@` summons (subagents.ts) */
   subagents?: SubagentPersona[];
+  unavailableSubagents?: string[];
   subagentGroups?: SubagentGroup[];
 }
 

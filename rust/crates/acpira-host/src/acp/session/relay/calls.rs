@@ -153,6 +153,7 @@ impl AcpSession {
       let _ = out.send(self.relay_stop(args.thread.as_deref().unwrap_or("")).await);
       return;
     }
+    let roster = roster.for_sender(self.settings_from().as_deref());
     // A new task naming a group (and no persona of that name) goes to each of its members
     let new_task = args.thread.as_deref().is_none_or(|t| t.trim().is_empty()) && !args.prompt.trim().is_empty();
     if new_task
@@ -617,7 +618,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       persona: persona.clone(),
       mode,
       approval,
-      settings_from: self.settings_from(),
+      settings_from: roster.sender().map(str::to_owned),
       peer,
       depth,
       prompt: brief.prompt,
