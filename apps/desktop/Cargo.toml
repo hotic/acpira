@@ -69,6 +69,15 @@ strip = "symbols"
 codegen-units = 1
 panic = "abort"
 
+# CI smoke exe (`package-windows.mjs --smoke`): keep release assertions/abort semantics while skipping fat LTO and
+# full optimization so push/PR smoke packaging does not pay 20+ minutes for a throwaway test binary
+[profile.smoke]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+strip = "none"
+
 # The engine's panic lints (rust/Cargo.toml [workspace.lints]), for the same reason: a release build aborts on a panic
 [lints.clippy]
 unwrap_used = "warn"
