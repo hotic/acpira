@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -160,12 +160,38 @@ const GEN_ASSETS_STUB = [
   'export const PREVIEW_FIXTURE = ""; export const PREVIEW_OPEN = false; export const PREVIEW_FRAME = 0;',
 ].join('\n');
 
-/** Bundle HarmonyOS's real ArkTS modules from `repoRoot` into a runnable ESM bundle in tempDir. */
+/** Hash the Harmony ArkTS source tree and this bundler so parallel Vitest workers share one built bundle. */
+function harmonyBundleKey(etsRoot) {
+  const hash = createHash('sha256');
+  hash.update(readFileSync(fileURLToPath(import.meta.url)));
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.ets') || entry.name.endsWith('.ts')) {
+        hash.update(full.slice(etsRoot.length));
+        hash.update('\0');
+        hash.update(readFileSync(full));
+        hash.update('\0');
+      }
+    }
+  };
+  walk(etsRoot);
+  return hash.digest('hex').slice(0, 20);
+}
+
+/** Bundle HarmonyOS's real ArkTS modules from `repoRoot` into a runnable ESM bundle, cached by source hash. */
 export async function buildHarmonyBundle(repoRoot = REPO) {
   const etsRoot = join(repoRoot, 'apps/harmony/entry/src/main/ets');
-  const work = mkdtempSync(join(tmpdir(), 'acpira-mperf-ohos-'));
-  const entry = join(work, 'entry.ts');
-  writeFileSync(entry, `
+  const cacheDir = join(tmpdir(), 'acpira-mperf-ohos-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const cachedFile = join(cacheDir, `bundle-${harmonyBundleKey(etsRoot)}.mjs`);
+
+  if (!existsSync(cachedFile)) {
+    const work = mkdtempSync(join(cacheDir, 'build-'));
+    try {
+      const entry = join(work, 'entry.ts');
+      writeFileSync(entry, `
     globalThis.FontWeight = { Normal: 400, Medium: 500, SemiBold: 600, Bold: 700 };
     globalThis.Color = { Black: '#000', Transparent: 'transparent', White: '#fff' };
     globalThis.TextAlign = { Center: 1 };
@@ -198,54 +224,59 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     export * as SessionLogicMod from ${JSON.stringify(join(etsRoot, 'store/SessionLogic.ets'))};
   `);
 
-  const outFile = join(work, 'bundle.mjs');
-  const plugin = {
-    name: 'arkts-node-loader',
-    setup(build) {
-      build.onResolve({ filter: /^@kit\./ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
-      build.onResolve({ filter: /^@ohos\./ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
-      build.onResolve({ filter: /libacpira_mobile_ohos/ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
-      build.onLoad({ filter: /.*/, namespace: 'ohos-kit' }, () => ({ contents: KIT_STUB, loader: 'js' }));
-      build.onResolve({ filter: /generated\/Assets\.generated/ }, args => {
-        const real = resolve(args.resolveDir, args.path.endsWith('.ets') ? args.path : `${args.path}.ets`);
-        if (existsSync(real)) return { path: real, namespace: 'arkts' };
-        return { path: 'Assets.generated.ets', namespace: 'ohos-gen-assets' };
-      });
-      build.onLoad({ filter: /.*/, namespace: 'ohos-gen-assets' }, () => ({ contents: GEN_ASSETS_STUB, loader: 'ts' }));
-      build.onResolve({ filter: /^\./ }, args => {
-        const base = resolve(args.resolveDir, args.path);
-        for (const ext of ['', '.ets', '.ts']) {
-          if (existsSync(base + ext) && !existsSync(join(base + ext, 'package.json'))) {
-            if ((base + ext).endsWith('.ets')) return { path: base + ext, namespace: 'arkts' };
-          }
-        }
-        return null;
-      });
-      build.onResolve({ filter: /\.ets$/ }, args => ({ path: args.path, namespace: 'arkts' }));
-      build.onLoad({ filter: /.*/, namespace: 'arkts' }, args => ({
-        contents: transformArkTs(readFileSync(args.path, 'utf8')),
-        loader: 'ts',
-        resolveDir: dirname(args.path),
-      }));
-    },
-  };
+      const tmpOut = join(work, 'bundle.mjs');
+      const plugin = {
+        name: 'arkts-node-loader',
+        setup(build) {
+          build.onResolve({ filter: /^@kit\./ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
+          build.onResolve({ filter: /^@ohos\./ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
+          build.onResolve({ filter: /libacpira_mobile_ohos/ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
+          build.onLoad({ filter: /.*/, namespace: 'ohos-kit' }, () => ({ contents: KIT_STUB, loader: 'js' }));
+          build.onResolve({ filter: /generated\/Assets\.generated/ }, args => {
+            const real = resolve(args.resolveDir, args.path.endsWith('.ets') ? args.path : `${args.path}.ets`);
+            if (existsSync(real)) return { path: real, namespace: 'arkts' };
+            return { path: 'Assets.generated.ets', namespace: 'ohos-gen-assets' };
+          });
+          build.onLoad({ filter: /.*/, namespace: 'ohos-gen-assets' }, () => ({ contents: GEN_ASSETS_STUB, loader: 'ts' }));
+          build.onResolve({ filter: /^\./ }, args => {
+            const base = resolve(args.resolveDir, args.path);
+            for (const ext of ['', '.ets', '.ts']) {
+              if (existsSync(base + ext) && !existsSync(join(base + ext, 'package.json'))) {
+                if ((base + ext).endsWith('.ets')) return { path: base + ext, namespace: 'arkts' };
+              }
+            }
+            return null;
+          });
+          build.onResolve({ filter: /\.ets$/ }, args => ({ path: args.path, namespace: 'arkts' }));
+          build.onLoad({ filter: /.*/, namespace: 'arkts' }, args => ({
+            contents: transformArkTs(readFileSync(args.path, 'utf8')),
+            loader: 'ts',
+            resolveDir: dirname(args.path),
+          }));
+        },
+      };
 
-  await esbuild.build({
-    entryPoints: [entry],
-    bundle: true,
-    format: 'esm',
-    platform: 'node',
-    outfile: outFile,
-    plugins: [plugin],
-    logLevel: 'silent',
-  });
+      await esbuild.build({
+        entryPoints: [entry],
+        bundle: true,
+        format: 'esm',
+        platform: 'node',
+        outfile: tmpOut,
+        plugins: [plugin],
+        logLevel: 'silent',
+      });
+      try { renameSync(tmpOut, cachedFile); } catch { if (!existsSync(cachedFile)) throw new Error(`failed to stage ${cachedFile}`); }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
 
-  const baseUrl = pathToFileURL(outFile).href;
+  const baseUrl = pathToFileURL(cachedFile).href;
   let seq = 0;
   return {
     /** Load a fresh module instance per trial so module-level caches never leak across rounds. */
-    async fresh() { return import(`${baseUrl}?round=${++seq}&t=${Date.now()}`); },
-    cleanup() { rmSync(work, { recursive: true, force: true }); },
+    async fresh() { return import(`${baseUrl}?round=${++seq}&t=${Date.now()}&r=${randomUUID()}`); },
+    cleanup() {},
   };
 }
 

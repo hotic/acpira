@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 build = "../../build_source_units.rs"
 
+
+[lib]
+doctest = false
 [features]
 default = ["fast-apple-datapath"]
 # iroh's batched UDP path on Apple platforms reaches private APIs through dlsym: on for the macOS gateway, off for the
