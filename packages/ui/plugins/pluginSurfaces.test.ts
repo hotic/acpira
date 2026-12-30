@@ -8,6 +8,7 @@ import { UserMessage } from '../chat/Turns';
 import { dropDraft, parkedDraft, writeMainComposer } from '../chat/useComposerDraft';
 import { PluginViewGate } from './PluginViewGate';
 import { WorkspacePreview, WorkspaceRows, combinePluginState, previewAvatars } from './WorkspaceRows';
+import { deliverPluginHostMsg } from './hostMessages';
 import { getPluginMentions, getPluginRows, normalizeFolderKey, setPluginMentions, setPluginRows } from './pluginSurfaces';
 
 setLocale('en');
@@ -54,6 +55,27 @@ describe('pluginSurfaces store & helpers', () => {
     }]);
     expect(getPluginMentions()).toBe(first);
     setPluginMentions([]);
+  });
+
+  it('routes pluginRows and pluginMentions host messages through deliverPluginHostMsg', () => {
+    const group: PluginRowGroup = {
+      plugin: 'board',
+      folder: '/Users/dev/app',
+      rows: [{ id: 'r1', title: 'Alpha', view: 'v1' }],
+    };
+    const src: PluginMentionSource = {
+      plugin: 'tracker',
+      pluginName: 'Issue Tracker',
+      id: 'issues',
+      label: 'Issues',
+      items: [{ id: 'ISS-1', label: 'ISS-1' }],
+    };
+    deliverPluginHostMsg({ type: 'pluginRows', groups: [group] });
+    deliverPluginHostMsg({ type: 'pluginMentions', sources: [src] });
+    expect(getPluginRows()).toEqual([group]);
+    expect(getPluginMentions()).toEqual([src]);
+    deliverPluginHostMsg({ type: 'pluginRows', groups: [] });
+    deliverPluginHostMsg({ type: 'pluginMentions', sources: [] });
   });
 });
 
