@@ -22,11 +22,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  macos:
     # GitHub's Xcode 27 runner image (macos-26 stops at Xcode 26.6)
     runs-on: xcode-27
-    # A full run (macOS + simulator package + hosted app) takes ~25-32 min on xcode-27; cap hung runs at 45 min
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,6 +34,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
       # The newest released Xcode 27: the app builds against the iOS 27 SDK and the scripts' iPhone 18 Pro device.
       # Resolve symlinks first so aliases like Xcode_27.3.0.app -> Xcode_27.3_beta.app do not bypass the release filter
@@ -49,13 +49,55 @@ jobs:
           echo "Selected $xcode"
           "$xcode/Contents/Developer/usr/bin/xcodebuild" -version
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
-      - name: check.sh
+      - name: Cache SwiftPM repositories
+        uses: actions/cache@v4
+        with:
+          path: apps/ios/build/spm-cache/swiftpm-cache
+          key: ios-spm-macos-${{ hashFiles('apps/ios/Packages/AcpiraKit/Package.resolved') }}
+      - name: check.sh --fast
+        env:
+          ACPIRA_NET: '0'
+          ACPIRA_SPM_CACHE: ${{ github.workspace }}/apps/ios/build/spm-cache
+        run: apps/ios/scripts/check.sh --fast
+
+  simulator:
+    # Runs in parallel with macos: builds the app + AcpiraKit for iOS Simulator and runs AcpiraTests + iOS-only suites
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Select Xcode
+        run: |
+          xcode="$(
+            for app in /Applications/Xcode_27*.app; do
+              if [ -d "$app" ]; then (cd -P "$app" && pwd); fi
+            done | sort -u | grep -E '/Xcode_27(\.[0-9]+)*\.app$' | sort -V | tail -n 1
+          )"
+          test -n "$xcode"
+          echo "Selected $xcode"
+          "$xcode/Contents/Developer/usr/bin/xcodebuild" -version
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Cache SwiftPM checkouts
+        uses: actions/cache@v4
+        with:
+          path: apps/ios/build/spm-cache/SourcePackages
+          key: ios-spm-sim-${{ hashFiles('apps/ios/Packages/AcpiraKit/Package.resolved') }}
+      - name: check.sh --sim-only
         env:
           ACPIRA_NET: '0'
           # No idle reaper left behind: the runner goes away with its device
           ACPIRA_SIM_IDLE: '0'
           ACPIRA_RESULTS: ${{ runner.temp }}/ios-results
-        run: apps/ios/scripts/check.sh
+          ACPIRA_SPM_CACHE: ${{ github.workspace }}/apps/ios/build/spm-cache
+        run: apps/ios/scripts/check.sh --sim-only
       # The failed expectations behind -quiet's bare test names; a timeout counts as cancelled, not failed
       - name: Upload result bundles
         if: failure() || cancelled()

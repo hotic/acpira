@@ -31,7 +31,9 @@ for (const [path, how] of [['dist/webview/main.js', 'pnpm build'], ['dist/picker
 
 const smoke = process.argv.includes('--smoke');
 const cargo = process.platform === 'win32' ? ['cargo', ['build']] : ['cargo', ['xwin', 'build']];
-const args = [...cargo[1], '--release', '--locked', '--target', TRIPLE, ...(smoke ? ['--features', 'smoke'] : [])];
+const profileArgs = smoke ? ['--profile', 'smoke'] : ['--release'];
+const profileDir = smoke ? 'smoke' : 'release';
+const args = [...cargo[1], ...profileArgs, '--locked', '--target', TRIPLE, ...(smoke ? ['--features', 'smoke'] : [])];
 // Fail rather than ship an exe without its page (build.rs only warns, for development builds)
 const env = { ...process.env, ACPIRA_EMBED_PAGE: '1' };
 const r = spawnSync(cargo[0], args, { cwd: shell, stdio: 'inherit', env });
@@ -41,16 +43,17 @@ const version = JSON.parse(readFileSync(join(shell, 'tauri.conf.json'), 'utf8'))
 const out = join(shell, 'target', 'windows');
 mkdirSync(out, { recursive: true });
 const exe = join(out, 'Acpira.exe');
-copyFileSync(join(shell, 'target', TRIPLE, 'release', 'acpira-desktop-tauri.exe'), exe);
-if (!smoke) signWindowsFiles([exe]);
-const zip = join(out, `Acpira-${version}-windows-x86_64${smoke ? '-smoke' : ''}.zip`);
-rmSync(zip, { force: true });
-if (!zipWith7z(zip, exe)) writeFileSync(zip, zipOne('Acpira.exe', readFileSync(exe), statSync(exe).mtime));
-
+copyFileSync(join(shell, 'target', TRIPLE, profileDir, 'acpira-desktop-tauri.exe'), exe);
 // Decimal megabytes, as scripts/package.mjs prints them
 const mb = n => `${(n / 1e6).toFixed(1)} MB`;
 console.log(`${exe}: ${mb(statSync(exe).size)}`);
-console.log(`${zip}: ${mb(statSync(zip).size)}`);
+if (!smoke) {
+  signWindowsFiles([exe]);
+  const zip = join(out, `Acpira-${version}-windows-x86_64.zip`);
+  rmSync(zip, { force: true });
+  if (!zipWith7z(zip, exe)) writeFileSync(zip, zipOne('Acpira.exe', readFileSync(exe), statSync(exe).mtime));
+  console.log(`${zip}: ${mb(statSync(zip).size)}`);
+}
 
 // The same zip through 7-Zip where one is installed (GitHub's Windows runners have it): its Deflate encoder is still
 // method 8, which Explorer's "Extract all" reads, and ~1 MB (6%) smaller than zlib's level 9 on the exe (2026-10-26).
