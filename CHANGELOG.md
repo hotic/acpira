@@ -11,6 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.2.9] - 2026-12-31
+
+### Added
+
+- Source Control repository row context menu: right-clicking a repository row opens the same actions as its end menu, adding Copy Path, Copy Relative Path, Reveal in Tree, and Open in Terminal (resolving remote repository paths through the host alias).
+- Persona availability gating and model labels: automatically disables subagent personas whose pinned model source is unavailable (without altering saved switches) and enforces strict pinned-model checks on the built-in agent, dimming unavailable rows and displaying resolved model names across `@` mentions and settings on desktop, IDE, iOS, Android, and HarmonyOS.
+- HarmonyOS turn statistics card: brings the full turn statistics card (tiles, chips, and request ID) to HarmonyOS.
+
+### Changed
+
+- Embedded mobile photo picker with per-pick originals toggle (iOS, Android, and HarmonyOS): replaces the separate Originals attach action with a unified photo and video picker carrying an opt-in originals switch for each selection, keeping immediate video tiles while photos load.
+- Transcript fold layout performance: limits transcript layout work while collapsible folds animate on desktop and IDE.
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Agents, accounts, and Source Control: detects missing native npm dependencies on installed agent CLIs and offers an in-place Repair Installation flow; lets Claude allowance rate-limit pauses expire without background polling (refreshing on demand or on fallback); refreshes live sessions and invalidates warm pools when a login expands an agent's model catalog while coalescing concurrent New Chat actions; preserves `FETCH_HEAD` during Source Control fetch and pull; keeps same-role Antigravity subagent retries on their own launches in spawn order; and instructs remote Antigravity delegates to define an MCP-enabled subagent type for workspace tools.
+- Turn statistics and desktop/IDE UI: times turn statistics decode rates from when the prompt is sent rather than the first streamed block across desktop, IDE, iOS, Android, and HarmonyOS (splitting turn duration from fold-head elapsed time and scaling oversized stat figures to fit), and keeps session row actions flush across branch-fold states.
+- Mobile (iOS and Android): distinguishes offline download errors from mid-transfer interruptions with dedicated copy, and keeps Dynamic Island agent marks monochrome on iOS.
+
 ## [2.2.8] - 2026-12-29
 
 ### Added
