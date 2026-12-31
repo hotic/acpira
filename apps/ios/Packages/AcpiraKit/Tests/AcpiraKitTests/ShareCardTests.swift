@@ -131,23 +131,17 @@ private actor FetchTracker {
     let chippedMd = "`worker-a` → `origin/main` (`1a2b3c4..5d6e7f8`，按 hunk 只提 `models.sh` 的 `alpha` 块与 `test_alpha.py`；对 `5d6e7f8` 独立干净检出复测 `test_alpha.py` + `test_beta.py` 全通过，工作区未提交的 `beta v2` 改动原样留着)："
     let chippedCard = ShareCard(meta: meta, content: ShareContent(turn(chippedMd)))
 
-    // Pre-warm syntax/images via prepare, then measure cold and warm render latencies
+    let benchOut = ProcessInfo.processInfo.environment["ACPIRA_SHARE_BENCH_OUT"]
+    let collectBench = benchOut.map { !$0.isEmpty } ?? false
+
+    // Pre-warm syntax/images via prepare, then verify parity and pixel budgets (skip extra warm/med renders unless benchmarking)
     let (shortColdMs, shortImg) = await measureMs {
       await ShareCapture.prepare(shortCard.content, session: media.session, scheme: .dark, scale: 3, media: media.loader)
       return await ShareCapture.render(shortCard, width: Metrics.contentW, scheme: .dark, scale: 3, media: media, accent: Palette.brand)
     }
-    let (shortWarmMs, _) = await measureMs {
-      await ShareCapture.render(shortCard, width: Metrics.contentW, scheme: .dark, scale: 3, media: media, accent: Palette.brand)
-    }
     let (richMs, richImg) = await measureMs {
       await ShareCapture.prepare(richCard.content, session: media.session, scheme: .dark, scale: 3, media: media.loader)
       return await ShareCapture.render(richCard, width: Metrics.contentW, scheme: .dark, scale: 3, media: media, accent: Palette.brand)
-    }
-    let (richWarmMs, _) = await measureMs {
-      await ShareCapture.render(richCard, width: Metrics.contentW, scheme: .dark, scale: 3, media: media, accent: Palette.brand)
-    }
-    let (medMs, medImg) = await measureMs {
-      await ShareCapture.render(medCard, width: Metrics.contentW, scheme: .dark, scale: 3, media: media, accent: Palette.brand)
     }
     let (longMs, longImg) = await measureMs {
       await ShareCapture.render(longCard, width: Metrics.contentW, scheme: .dark, scale: 3, media: media, accent: Palette.brand)
@@ -156,7 +150,6 @@ private actor FetchTracker {
 
     let shortCg = try #require(shortImg?.cgImage)
     let richCg = try #require(richImg?.cgImage)
-    let medCg = try #require(medImg?.cgImage)
     let longCg = try #require(longImg?.cgImage)
 
     // Parity with baseline heights (short=390@3x, rich=1692@3x, chip=586@2x -> 293pt) and strict budget enforcement
@@ -166,7 +159,17 @@ private actor FetchTracker {
     #expect(longCg.width * longCg.height <= Int(ShareTokens.maxPixels))
     #expect(max(longCg.width, longCg.height) <= Int(ShareTokens.maxSide))
 
-    if let out = ProcessInfo.processInfo.environment["ACPIRA_SHARE_BENCH_OUT"], !out.isEmpty {
+    if collectBench, let out = benchOut {
+      let (shortWarmMs, _) = await measureMs {
+        await ShareCapture.render(shortCard, width: Metrics.contentW, scheme: .dark, scale: 3, media: media, accent: Palette.brand)
+      }
+      let (richWarmMs, _) = await measureMs {
+        await ShareCapture.render(richCard, width: Metrics.contentW, scheme: .dark, scale: 3, media: media, accent: Palette.brand)
+      }
+      let (medMs, medImg) = await measureMs {
+        await ShareCapture.render(medCard, width: Metrics.contentW, scheme: .dark, scale: 3, media: media, accent: Palette.brand)
+      }
+      let medCg = try #require(medImg?.cgImage)
       let report = """
       SHARE_AFTER short_cold=\(String(format: "%.1f", shortColdMs))ms short_warm=\(String(format: "%.1f", shortWarmMs))ms (\(shortCg.width)x\(shortCg.height))
       SHARE_AFTER rich_cold=\(String(format: "%.1f", richMs))ms rich_warm=\(String(format: "%.1f", richWarmMs))ms (\(richCg.width)x\(richCg.height))

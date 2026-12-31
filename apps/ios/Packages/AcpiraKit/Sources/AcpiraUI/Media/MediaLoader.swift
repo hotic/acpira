@@ -520,7 +520,7 @@ final class MediaLoader {
     return width > 0 && height > 0 && width <= maxPixel * maxPixel / height
   }
 
-  nonisolated private static func thumbnail(_ side: Int) -> [CFString: Any] {
+  nonisolated static func thumbnail(_ side: Int) -> [CFString: Any] {
     [
       kCGImageSourceCreateThumbnailFromImageAlways: true,
       kCGImageSourceCreateThumbnailWithTransform: true,

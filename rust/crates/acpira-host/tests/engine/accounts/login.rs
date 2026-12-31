@@ -3,6 +3,93 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn claude_catalog_expansion_after_login_reopens_the_empty_chat_with_its_picks() {
+  let fake = fake_or_skip!();
+  let s = setup_env_as(&fake, "claude", json!({ "FAKE_CONFIG_DELAY_MS": "40", "FAKE_MODEL_RESETS_EFFORT": "1" }));
+  let m = &s.m;
+  m.init().await;
+  m.new_session(None).await;
+  assert_eq!(m.active().unwrap()["status"], "auth_required");
+  let id = m.active_id().unwrap();
+  let live = m.m.live_session(&id).unwrap();
+  *s.provider.models.lock().unwrap() = Some("fable".into());
+  m.handle(json!({ "type": "addAccount", "agent": "claude", "via": "import" })).await;
+  let native = live.acp_session_id().unwrap();
+  m.handle(json!({ "type": "setConfig", "configId": "model", "value": "fable" })).await;
+  m.handle(json!({ "type": "setConfig", "configId": "effort", "value": "low" })).await;
+  let control = |key: &str| live.agent_controls().options.into_iter().find(|o| o.id == key).unwrap();
+  assert_eq!(control("model").value.as_deref(), Some("fable"));
+  *s.provider.models.lock().unwrap() = Some("fable[1m],opus".into());
+  m.m.probe_controls("claude").await;
+  // New Chat while reopening must coalesce with the refresh, preserving the Acpira session and its picks.
+  m.new_session(None).await;
+  assert_eq!(m.active_id().as_deref(), Some(id.as_str()));
+  assert_eq!(live.turn_count(), 0);
+  // Once a prompt is queued the same button must leave that prompt in the original chat.
+  m.handle(json!({ "type": "send", "text": "inspect-history" })).await;
+  m.new_session(None).await;
+  assert_ne!(m.active_id().as_deref(), Some(id.as_str()));
+  until(|| live.turn_count() == 2 && !live.is_running(), 5000).await;
+  let reply = &m.view_of(&id).unwrap()["turns"][1]["blocks"][0]["markdown"];
+  let report: Value = serde_json::from_str(reply.as_str().unwrap()).unwrap();
+  expect_match(&report["config"], json!({ "model": "fable[1m]", "effort": "low" }));
+  assert!(control("model").options.iter().any(|o| o.id == "opus"));
+  assert_ne!(live.acp_session_id().unwrap(), native);
+  assert!(!m.logs().iter().any(|l| l.contains("session/resume")), "Claude has no transcript until the first prompt");
+  assert!(!live.to_record().history_pending);
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_relogin_invalidates_the_same_accounts_warm_process_before_rebinding() {
+  let fake = fake_or_skip!();
+  let s = setup_env_as(&fake, "claude", json!({}));
+  let m = &s.m;
+  m.init().await;
+  m.new_session(None).await;
+  let add = json!({ "type": "addAccount", "agent": "claude", "via": "import" });
+  *s.provider.models.lock().unwrap() = Some("old".into());
+  m.handle(add.clone()).await;
+  let live = m.m.live_session(&m.active_id().unwrap()).unwrap();
+  let native = live.acp_session_id().unwrap();
+  // The first warm process was unbound. The next one has this account's id but the pre-login environment.
+  until(|| m.logs().iter().filter(|l| l.contains("warm claude: initialize ok")).count() >= 2, 5000).await;
+  m.handle(json!({ "type": "send", "text": "claude-auth-retry" })).await;
+  assert_eq!(m.active().unwrap()["status"], "auth_required");
+  assert!(!live.alive());
+  *s.provider.models.lock().unwrap() = Some("new".into());
+  m.handle(add).await;
+  assert_eq!(live.acp_session_id().unwrap(), native);
+  let offers_new = |cs: &[acpira_shared::transcript::ConfigControl]| cs.iter().any(|c| c.id == "model" && c.options.iter().any(|o| o.id == "new"));
+  assert!(offers_new(&live.agent_controls().options), "{:#?}", m.logs());
+  assert!(offers_new(&m.m.known_controls("claude").await));
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_larger_catalog_in_another_workspace_reaches_the_current_and_next_chat() {
+  let fake = fake_or_skip!();
+  let s = setup(&fake, false);
+  let m = &s.m;
+  m.init().await;
+  m.new_session(None).await;
+  *s.provider.models.lock().unwrap() = Some("old".into());
+  m.handle(json!({ "type": "addAccount", "agent": "fake", "via": "import" })).await;
+  let first = m.m.live_session(&m.active_id().unwrap()).unwrap();
+  m.handle(json!({ "type": "send", "text": "hi" })).await;
+  until(|| m.logs().iter().filter(|l| l.contains("warm fake: initialize ok")).count() >= 2, 5000).await;
+  *s.provider.models.lock().unwrap() = Some("old,new".into());
+  m.handle(json!({ "type": "newSession", "agent": "fake", "cwd": s.dir.path() })).await;
+  let expanded = |chat: &AcpSession| chat.agent_controls().options.iter().any(|c| c.id == "model" && c.options.len() == 4);
+  until(|| expanded(&first), 5000).await;
+  // Returning to the first folder must not hand out the old process still waiting there.
+  m.handle(json!({ "type": "newSession", "agent": "fake", "cwd": first.cwd })).await;
+  let next = m.m.live_session(&m.active_id().unwrap()).unwrap();
+  assert!(expanded(&next), "{:#?}", m.logs());
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn import_progress_publishes_at_once_and_repeated_clicks_wait_for_it() {
   let fake = fake_or_skip!();
   let s = setup(&fake, false);
@@ -346,6 +433,9 @@ async fn the_local_login_is_listed_by_itself_follows_a_relogin_and_stays_removed
   assert_eq!(labels(), [("me@x.io".to_owned(), Some("Claude Pro".to_owned()))]);
   let id = accounts.list()[0].id.clone();
   assert_eq!(store.credential(&id).await.unwrap().unwrap().secret, "local");
+  // Wait for sync_local's background quota refresh to start and settle before snapshotting `pushed` or updating `plan`.
+  until(|| provider.quota_reads.load(Ordering::SeqCst) >= 1, 5000).await;
+  accounts.refresh_quota(&id, true).await;
   let after_add = pushed.load(Ordering::SeqCst);
   assert!(after_add >= 1);
   // nothing changed: no push

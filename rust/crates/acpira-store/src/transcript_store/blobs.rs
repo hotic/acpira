@@ -46,6 +46,102 @@ impl TranscriptStore {
     Ok(())
   }
 
+  /// Batch-link multiple blobs from session `from` into session `to` inside a single blocking task so large forks avoid
+  /// hundreds of per-file `canonicalize` + thread-pool round trips. Returns the set of blob names successfully copied.
+  pub async fn copy_blobs_batch(&self, from: &str, to: &str, names: &[String]) -> std::collections::HashSet<String> {
+    let mut copied = std::collections::HashSet::with_capacity(names.len());
+    if names.is_empty() || !is_session_id(from) || !is_session_id(to) {
+      return copied;
+    }
+    let Some(src_dir) = confined(&self.dir, from).await else { return copied };
+    if fs::create_dir_all(self.dir.join(to)).await.is_err() {
+      return copied;
+    }
+    let Some(dst_dir) = confined(&self.dir, to).await else { return copied };
+    let pool = self.dir.join(blob_pool::POOL_DIR);
+    let wanted: Vec<String> = names.iter().filter(|n| is_blob_name(n)).cloned().collect();
+    if wanted.is_empty() {
+      return copied;
+    }
+    let done = tokio::task::spawn_blocking(move || {
+      let mut ok = std::collections::HashSet::with_capacity(wanted.len());
+      for name in wanted {
+        let src = src_dir.join(&name);
+        if !src.starts_with(&src_dir) {
+          continue;
+        }
+        if blob_pool::copy_link(&pool, &src, &dst_dir, &name).is_ok() {
+          ok.insert(name);
+        }
+      }
+      ok
+    })
+    .await;
+    if let Ok(ok) = done {
+      if !ok.is_empty() {
+        self.stub_stale.lock().insert(to.to_owned());
+      }
+      copied = ok;
+    }
+    copied
+  }
+
+  /// Batch-verify and adopt downloaded `.partial/` files into session `id` in one blocking pass.
+  pub async fn adopt_blobs_batch(&self, id: &str, files: Vec<(String, PathBuf)>) -> std::collections::HashSet<String> {
+    let mut adopted = std::collections::HashSet::with_capacity(files.len());
+    if files.is_empty() || !is_session_id(id) {
+      return adopted;
+    }
+    if fs::create_dir_all(self.dir.join(id)).await.is_err() {
+      return adopted;
+    }
+    let Some(dir) = confined(&self.dir, id).await else { return adopted };
+    let pool = self.dir.join(blob_pool::POOL_DIR);
+    let done = tokio::task::spawn_blocking(move || {
+      let mut ok = std::collections::HashSet::with_capacity(files.len());
+      for (name, part) in files {
+        if !is_blob_name(&name) {
+          let _ = std::fs::remove_file(&part);
+          continue;
+        }
+        let fits = if diff_texts::is_text_blob(&name) {
+          std::fs::read(&part).ok().and_then(|b| diff_texts::decode(&b).ok()).is_some_and(|t| diff_texts::name_of(&t) == name)
+        } else {
+          let ext = name.rsplit_once('.').map(|(_, e)| format!(".{e}")).unwrap_or_default();
+          super::blob_name_of_file(&ext, &part).is_ok_and(|actual| actual == name)
+        };
+        if !fits {
+          let _ = std::fs::remove_file(&part);
+          continue;
+        }
+        if blob_pool::adopt(&pool, &dir, &name, &part).is_ok() {
+          ok.insert(name);
+        }
+      }
+      ok
+    })
+    .await;
+    if let Ok(ok) = done {
+      if !ok.is_empty() {
+        self.stub_stale.lock().insert(id.to_owned());
+      }
+      adopted = ok;
+    }
+    adopted
+  }
+
+  /// Mark a session's blobs as grown and fire `RecordChange::Written` even on stubless SQLite stores so `HostMirror`
+  /// syncs newly linked or background-hydrated blobs to the SSH host without requiring a transcript edit.
+  pub fn notify_blobs_written(&self, id: &str, cwd: &str) {
+    if !is_session_id(id) {
+      return;
+    }
+    self.stub_stale.lock().insert(id.to_owned());
+    if self.on_change.read().is_some() {
+      self.changed(id, super::RecordChange::Written { cwd });
+    }
+  }
+
   /// Store `bytes` as blob `name` of session `id`; the caller vouches that the name fits the content (`save_blob` names
   /// by the bytes, a diff text blob by its text, `diff_texts::name_of`)
   pub async fn put_blob(&self, id: &str, name: &str, bytes: Vec<u8>) -> Result<()> {

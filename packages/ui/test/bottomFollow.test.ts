@@ -148,7 +148,49 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('useBottomFollow over widgets', () => {
+  it('keeps following when the widget scrolls, but lets a chained scroll read back', () => {
+    const h = mountFollow({ role: 'user', text: 'widget' });
+    try {
+      h.follow().noteWidgetWheelUp?.();
+      h.scroller.dispatchEvent(new Event('scroll')); // delayed event at the unchanged tail
+      h.setHeight(4100);
+      h.notifyResize(h.content);
+      expect(h.follow().value).toBe(true);
+      expect(h.scroller.scrollTop).toBe(3400);
+
+      h.follow().noteWidgetWheelUp?.();
+      h.scroller.scrollTop -= 150;
+      h.scroller.dispatchEvent(new Event('scroll'));
+      h.setHeight(4200);
+      h.notifyResize(h.content);
+      expect(h.follow().value).toBe(false);
+      expect(h.scroller.scrollTop).toBe(3250);
+    } finally { h.unmount(); }
+  });
+});
+
 describe('useBottomFollow during session switches', () => {
+  it('does not restore a pre-jump reading anchor when a prepended page reports its resize', () => {
+    const h = mountFollow({ role: 'user', text: 'tail' });
+    try {
+      const message = h.content.ownerDocument.createElement('p');
+      Object.assign(message, {
+        isConnected: true, hasAttribute: () => false,
+        getClientRects: () => [{ ...message.getBoundingClientRect(), top: 1300 - h.scroller.scrollTop }],
+      });
+      h.content.appendChild(message);
+      h.follow().release();
+      h.scroller.scrollTop = 1300;
+      h.scroller.dispatchEvent(new Event('scroll'));
+      h.follow().rewrap();
+      h.follow().release();
+      h.scroller.scrollTop = 100;
+      h.notifyResize(h.content);
+      expect(h.scroller.scrollTop).toBe(100);
+    } finally { h.unmount(); }
+  });
+
   it('respects scrolling in a preview through catch-up but follows the next live prompt', () => {
     const h = mountFollow({ role: 'user', id: 'original', text: 'original' }, 4000, true);
     try {

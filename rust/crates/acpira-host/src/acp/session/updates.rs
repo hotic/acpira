@@ -15,6 +15,7 @@ use crate::acp::session::{AcpSession, Core, late_reply};
 use crate::acp::transcript::normalize::{WAKEUP_VERBS, activity_of, apply_async_task, apply_goal, apply_update, find_tool, mark_responded};
 use crate::acp::transcript::plans::{capture_plan, plan_documents};
 use crate::acp::transcript::subagent_tree::{Route, RouteCtx, native_sidekick_call};
+use crate::acp::transcript::title::is_title_user_turn;
 use crate::acp::transport::wire::{ExtensionUpdate, extension_of};
 use crate::acp::vendors::{Vendor, antigravity, claude_autonomous, claude_wakeup, claude_window, codex_notices, droid_core, droid_usage, goal, hermes, omp, steering};
 use crate::util::now_ms;
@@ -70,9 +71,10 @@ impl AcpSession {
         if !c.replaying || !c.tree.peer_restored(&session_id) {
           let turn_index = current_turn_index(&c);
           let node = c.tree.node_for_peer(&session_id);
-          let Core { tree, state, .. } = &mut *c;
+          let Core { tree, state, relays, .. } = &mut *c;
           if let Some(node) = node {
             tree.apply_child(&node, &u, &mut RouteCtx { turn_index, root_turns: &mut state.turns });
+            relays.note_child_update(&node);
           }
           // A child's question tool input names its options' descriptions, like the root's
           if matches!(kind.as_str(), "tool_call" | "tool_call_update") {
@@ -162,8 +164,8 @@ impl AcpSession {
       return;
     }
     if kind == "session_info_update"
-      && (c.lineage.agent_title_muted || c.lineage.renamed)
       && let Some(title) = u.get("title").and_then(Value::as_str).filter(|x| !x.is_empty())
+      && (c.lineage.agent_title_muted || c.lineage.renamed || self.keeps_agy_summary(&c, title))
     {
       let head: String = title.chars().take(60).collect();
       self.log(&format!("agent title ignored: {head}"));
@@ -675,6 +677,28 @@ impl AcpSession {
     }
   }
 
+  fn agy_cjk_prompt<'a>(&self, c: &'a Core) -> Option<&'a UserTurn> {
+    if self.vendor != Vendor::Antigravity || c.lineage.import_pending || c.lineage.imported_from.is_some() {
+      return None;
+    }
+    let turns = c.lineage.title_turns(&c.state.turns);
+    let user = turns.iter().find(|t| is_title_user_turn(t))?.as_user()?;
+    antigravity::has_cjk(&user.text).then_some(user)
+  }
+
+  pub(super) fn needs_agy_title_translation(&self, c: &Core) -> bool {
+    c.lineage.agent_titled && self.agy_cjk_prompt(c).is_some() && c.state.title.as_deref().is_some_and(antigravity::english_title)
+  }
+
+  /// An English summary beats the temporary first line. A late or replayed one must not displace a
+  /// localized summary, including after a reopen where the source of the saved title is no longer known.
+  fn keeps_agy_summary(&self, c: &Core, title: &str) -> bool {
+    let Some(user) = self.agy_cjk_prompt(c) else { return false };
+    let Some(current) = c.state.title.as_deref() else { return false };
+    antigravity::english_title(title) && antigravity::has_cjk(current)
+      && (c.lineage.agent_titled || current != super::prompt::prompt_title(&user.text, user.attachments.as_deref().unwrap_or_default()))
+  }
+
   /// Vendor of the CLI that emitted this `session/update`: a summoned child's harness agent, else the root session's
   fn update_vendor(&self, c: &Core, session_id: &str) -> Vendor {
     if let Some(thread) = session_id.strip_prefix("relay:")
@@ -908,6 +932,46 @@ mod tests {
       c.status = SessionStatus::Ready;
     }
     (s, notices, dir)
+  }
+
+  #[test]
+  fn antigravity_english_title_keeps_chinese_prompt_eligible_for_auto_title() {
+    let (s, _notices, _dir) = antigravity_session();
+    let root = s.acp_session_id().unwrap();
+    let update = |title: &str| {
+      s.on_update(json!({ "sessionId": root, "update": { "sessionUpdate": "session_info_update", "title": title } }));
+    };
+    let prompt = "帮忙排查 iOS 登录超时";
+    {
+      let mut c = s.core.lock();
+      c.state.title = Some(prompt.into());
+      c.state.turns.push(Turn::User(UserTurn { text: prompt.into(), ..Default::default() }));
+      c.state.turns.push(Turn::Agent(AgentTurn::default()));
+    }
+    update("Debug iOS login timeout");
+    assert_eq!(s.title(), "Debug iOS login timeout");
+    assert!(s.needs_agy_title_translation(&s.core.lock()));
+
+    update("排查 iOS 登录超时");
+    assert!(!s.needs_agy_title_translation(&s.core.lock()));
+    update("Debug iOS login timeout");
+    assert_eq!(s.title(), "排查 iOS 登录超时");
+  }
+
+  #[test]
+  fn antigravity_accepts_english_titles_for_english_or_attachment_only_prompts() {
+    for (text, title) in [("Why is login slow?", "Why is login slow?"), ("", "图片")] {
+      let (s, _notices, _dir) = antigravity_session();
+      let root = s.acp_session_id().unwrap();
+      {
+        let mut c = s.core.lock();
+        c.state.title = Some(title.into());
+        c.state.turns.push(Turn::User(UserTurn { text: text.into(), ..Default::default() }));
+      }
+      s.on_update(json!({ "sessionId": root, "update": { "sessionUpdate": "session_info_update", "title": "Debug login" } }));
+      assert_eq!(s.title(), "Debug login");
+      assert!(!s.needs_agy_title_translation(&s.core.lock()));
+    }
   }
 
   #[tokio::test]

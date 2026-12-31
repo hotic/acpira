@@ -1,7 +1,7 @@
 import Foundation
 
-/// The text of one dictation (acpira-desktop dictation.rs `Transcript`). On-device recognition starts its text over after
-/// a pause, so a finished utterance is kept and the next result continues it; a recognizer that repeats everything so far
+/// The text of one dictation (acpira-desktop speech.rs `Transcript`). On-device recognition starts its text over after a
+/// pause, so a finished utterance is kept and the next result continues it; a recognizer that repeats everything so far
 /// is taken at its word
 nonisolated struct DictationText {
   private var done = ""

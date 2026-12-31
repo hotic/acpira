@@ -148,8 +148,13 @@ function resolveViewNote(note: ViewNote | undefined, fallback: string | undefine
 // Once an import found no local login, signing in in the terminal becomes the primary and import stays greyed out in the menu.
 // A locked credential store (the macOS keychain in an SSH session) keeps the saved logins unreadable, so importing or signing in again
 // would only duplicate them: unlocking is the one action then
-export function Notice({ status, error, errorNote, agent, authMethods, accounts, accountId, accountAction, onLogin, onRetry, onNewSession, onSelectAccount, onAddAccount, onAddAccountKey, onUnlock, onTakeOver, onRunHere, remoteAuth, remoteHost, install, installingAgent, onInstall, onCancelInstall, onInstallInTerminal, onOpenExternal }: NoticeProps) {
+export function Notice({ status: sessionStatus, error: sessionError, errorNote, agent, authMethods, accounts, accountId, accountAction, onLogin, onRetry, onNewSession, onSelectAccount, onAddAccount, onAddAccountKey, onUnlock, onTakeOver, onRunHere, remoteAuth, remoteHost, install, installingAgent, onInstall, onCancelInstall, onInstallInTerminal, onOpenExternal }: NoticeProps) {
   useLocale();
+  // An already open sign-in notice may outlive the installation that started the session.
+  const repair = agent.nativeMissing;
+  const status = repair && sessionStatus === 'auth_required' ? 'error' : sessionStatus;
+  const error = repair && status === 'error' && !onTakeOver
+    ? t('host.nativeMissing', { agent: agent.name, package: repair }) : sessionError;
   // The pasted-key way open: the box takes the actions' place until the key is sent or the way is cancelled
   const [keying, setKeying] = useState(false);
   // Confirmation dialog when an npm-based install failed because Node.js is missing
@@ -181,7 +186,8 @@ export function Notice({ status, error, errorNote, agent, authMethods, accounts,
   const installing = !!installCommand && install?.status === 'running';
   // Terminal waits outlive a closed terminal and page reloads. Keep the ways out usable: another login, import or
   // unlock supersedes the old terminal wait; duplicate imports are still ignored by the host.
-  const busy = (action?.status === 'pending' && action.via === 'import') || installing;
+  // DockCard disables the entire action fieldset when busy, including Cancel.
+  const busy = (action?.status === 'pending' && action.via === 'import') || (installing && !onCancelInstall);
   const unlockFeedback = (a: AccountAction) => a.status === 'pending' ? t('notice.unlockWaiting')
     : a.status === 'error' ? t('notice.unlockFailed', { error: a.error ?? t('notice.error.unknown') })
       // Success needs no line: the sessions reconnect and this bar goes away
@@ -249,6 +255,13 @@ export function Notice({ status, error, errorNote, agent, authMethods, accounts,
       setAskedFrom(install ?? null);
       onInstall();
     };
+    const installWay: Way = {
+      key: 'install', label: t(repair ? 'settings.install.repair' : 'settings.install.run'),
+      disabled: blocked, title: busyLabel ?? (repair ? undefined : installCommand), run: triggerInstall,
+    };
+    const terminal: Way[] = !repair && !installing && onInstallInTerminal
+      ? [{ key: 'installTerminal', label: t('settings.install.terminal'), icon: rowIcon(SquareTerminal), title: installCommand, run: onInstallInTerminal }]
+      : [];
     if (installing && onCancelInstall) {
       primary = { key: 'cancelInstall', label: t('settings.install.cancel'), run: onCancelInstall };
       groups = [runHere];
@@ -256,20 +269,15 @@ export function Notice({ status, error, errorNote, agent, authMethods, accounts,
       primary = { key: 'installNode', label: t('settings.install.nodeConfirm'), disabled: blocked, title: busyLabel, run: () => setNodePrompt(true) };
       groups = [
         [
-          { key: 'install', label: t('settings.install.run'), icon: rowIcon(Download), disabled: blocked, title: busyLabel ?? installCommand, run: triggerInstall },
+          { ...installWay, icon: rowIcon(Download) },
           ...(onOpenExternal ? [{ key: 'nodeManual', label: t('settings.install.nodeManual'), icon: rowIcon(ExternalLink), run: () => onOpenExternal(NODEJS_DOWNLOAD_URL) }] : []),
-          ...(onInstallInTerminal ? [{ key: 'installTerminal', label: t('settings.install.terminal'), icon: rowIcon(SquareTerminal), title: installCommand, run: onInstallInTerminal }] : []),
+          ...terminal,
         ],
         runHere,
       ];
     } else {
-      primary = { key: 'install', label: t('settings.install.run'), disabled: blocked, title: busyLabel ?? installCommand, run: triggerInstall };
-      groups = [
-        onInstallInTerminal && !installing
-          ? [{ key: 'installTerminal', label: t('settings.install.terminal'), icon: rowIcon(SquareTerminal), title: installCommand, run: onInstallInTerminal }]
-          : [],
-        runHere,
-      ];
+      primary = installWay;
+      groups = [terminal, runHere];
     }
     showRetry = !installing;
   } else {
@@ -295,7 +303,7 @@ export function Notice({ status, error, errorNote, agent, authMethods, accounts,
           ? { title: t('settings.install.failed'), text: install.error ?? newestLine(install.log) ?? error ?? installCommand }
           : install?.status === 'cancelled'
             ? { title: t('settings.install.cancelled'), text: error ?? installCommand }
-            : { title: remoteHost ? t('settings.install.titleOnHost', { agent: agent.name, host: remoteHost }) : t('settings.install.title', { agent: agent.name }), text: error ?? installCommand }
+            : { title: remoteHost ? t('settings.install.titleOnHost', { agent: agent.name, host: remoteHost }) : repair ? t('settings.install.incomplete') : t('settings.install.title', { agent: agent.name }), text: error ?? installCommand }
     : status === 'readonly'
       ? { title: t('notice.readonly.title'), text: resolveViewNote(errorNote, error) ?? t('notice.readonly.text') }
       : status === 'closed'

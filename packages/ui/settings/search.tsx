@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
-import { Blocks, BrainCircuit, HardDrive, Info, Keyboard, Layers, Network, Palette, SlidersHorizontal, Workflow } from 'lucide-react';
+import { Blocks, BrainCircuit, HardDrive, Info, Keyboard, Layers, Mic, Network, Palette, SlidersHorizontal, Workflow } from 'lucide-react';
 import { SHORTCUT_DEFS } from '@acpira/shared/keybindings';
 import { SHORTCUT_GROUP_LABEL, SHORTCUT_LABEL } from './ShortcutsPage';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import type { PluginKind } from '@acpira/shared/plugins';
 import type { AgentInfo } from '@acpira/shared/transcript';
 import { t } from '../i18n';
+import { hasSystemSpeech } from '../voice';
 import { UsageGlyph } from '../usage/UsageGlyph';
 import type { SettingsPage } from './Nav';
 
@@ -23,10 +24,10 @@ export interface SearchEntry {
   anchor?: string;
 }
 
-export type SearchPage = 'general' | 'appearance' | 'shortcuts' | 'models' | 'subagents' | 'plugins' | 'shared' | 'connections' | 'usage' | 'storage' | 'about';
+export type SearchPage = 'general' | 'appearance' | 'shortcuts' | 'voice' | 'models' | 'subagents' | 'plugins' | 'shared' | 'connections' | 'usage' | 'storage' | 'about';
 
 const ICON: Record<SearchPage, ReactNode> = {
-  general: <SlidersHorizontal />, appearance: <Palette />, shortcuts: <Keyboard />, models: <BrainCircuit />, subagents: <Workflow />, plugins: <Blocks />,
+  general: <SlidersHorizontal />, appearance: <Palette />, shortcuts: <Keyboard />, voice: <Mic />, models: <BrainCircuit />, subagents: <Workflow />, plugins: <Blocks />,
   shared: <Layers />, connections: <Network />, usage: <UsageGlyph />, storage: <HardDrive />, about: <Info />,
 };
 
@@ -57,6 +58,8 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
       const groups = (['general', 'chat', 'sessions', 'panel'] as const).filter(g => visible.some(d => d.group === g));
       return [...groups.map(g => SHORTCUT_GROUP_LABEL[g]), ...visible.map(d => SHORTCUT_LABEL[d.id])];
     }
+    case 'voice': return ['settings.voice.recognition', ...(hasSystemSpeech() ? ['settings.voice.engine' as const] : []), 'settings.voice.device', 'settings.voice.language', 'settings.voice.shortcut', 'settings.voice.packs',
+      'settings.voice.words', 'settings.voice.words.auto'];
     case 'subagents': return ['subagents.page.list', 'subagents.groups.list', 'decision.title'];
     case 'shared': return ['settings.shared.tab.skills', 'settings.shared.tab.mcp', 'settings.shared.tab.prompts'];
     case 'connections': return ['connections.hosts'];

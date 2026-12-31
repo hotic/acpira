@@ -30,7 +30,10 @@ impl SessionManager {
       if st.deleting.contains_key(id) || !st.live.get(id).is_some_and(|live| Arc::ptr_eq(live, &s)) {
         return;
       }
-      snap.status == SessionStatus::Ready && !st.loading.contains_key(id) && st.pending_copies.remove(id)
+      snap.status == SessionStatus::Ready
+        && !st.loading.contains_key(id)
+        && !st.unflushed_promotions.contains(id)
+        && st.pending_copies.remove(id)
     };
     if promoted {
       s.mark_owned();
@@ -56,7 +59,7 @@ impl SessionManager {
           true
         }
       };
-      let is_pending_copy = st.pending_copies.contains(id);
+      let is_pending_copy = st.pending_copies.contains(id) || st.unflushed_promotions.contains(id);
       let idle_edge = if snap.running {
         st.was_running.insert(id.to_owned());
         false
@@ -126,6 +129,26 @@ impl SessionManager {
     }
     if !is_pending_copy {
       self.deps.store.save(s.clone() as Arc<dyn RecordSource>);
+      if !snap.running {
+        let claim_gen = {
+          let mut map = self.hosts.local_queue_journals.lock();
+          match map.get_mut(id) {
+            Some((generation, ids, cleaning)) if !*cleaning && s.committed_prompt_ids(ids) => {
+              *cleaning = true;
+              Some(*generation)
+            }
+            _ => None,
+          }
+        };
+        if let Some(generation) = claim_gen {
+          let (me, s_flush, sid) = (self.me.clone(), s.clone(), id.to_owned());
+          tokio::spawn(async move {
+            if let Some(m) = me.upgrade() {
+              m.finalize_local_queue_journal(&sid, &s_flush, generation).await;
+            }
+          });
+        }
+      }
     }
     if index_changed {
       self.save_index();

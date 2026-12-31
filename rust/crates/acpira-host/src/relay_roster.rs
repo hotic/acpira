@@ -3,16 +3,20 @@
 //! file lock
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use serde_json::Value;
 
+use acpira_agent::config::ConfigCache;
+use acpira_shared::host_tools::SELF_AGENT_ID;
 use acpira_shared::subagents::{SubagentGroup, SubagentPersona, sanitize_groups, sanitize_personas};
 
 use crate::store::file_lock::{with_file_lock, write_atomic};
 
 pub struct Roster {
   path: PathBuf,
+  models: ConfigCache,
 }
 
 /// The file's personas, and its groups checked against them (a member whose persona is gone drops out)
@@ -78,7 +82,19 @@ fn merge<T: Keyed>(current: Vec<T>, base: &[T], next: Vec<T>) -> Vec<T> {
 
 impl Roster {
   pub fn new(root: &std::path::Path) -> Self {
-    Roster { path: root.join("subagents.json") }
+    Roster { path: root.join("subagents.json"), models: ConfigCache::new(root.to_owned()) }
+  }
+
+  /// The roster belongs to the host. A built-in child uses the sending machine's model sources, like its parent.
+  pub(crate) fn for_sender(self: &Arc<Self>, from: Option<&str>) -> Arc<Self> {
+    match from.and_then(|m| ConfigCache::of_client(self.dir(), m)) {
+      Some(models) => Arc::new(Self { path: self.path.clone(), models }),
+      None => self.clone(),
+    }
+  }
+
+  pub(crate) fn sender(&self) -> Option<&str> {
+    self.models.client()
   }
 
   /// The directory subagents.json lives in, where the strategy files beside it (`handoff.json`) are read from
@@ -100,21 +116,37 @@ impl Roster {
     self.read().1
   }
 
-  /// Enabled personas only: what the tool offers
+  /// Only the built-in agent has an authoritative model list outside a running session. Keep the saved switch
+  /// separate so switching a source back on restores exactly the personas that were enabled before.
+  pub(crate) fn view(&self) -> (Vec<SubagentPersona>, Vec<SubagentGroup>, Vec<String>) {
+    let (personas, groups) = self.read();
+    let mut config = None;
+    let unavailable = personas.iter().filter_map(|p| {
+      let pick = p.model.as_deref().filter(|_| p.agent == SELF_AGENT_ID)?;
+      let models = config.get_or_insert_with(|| self.models.get());
+      models.find(pick).is_none().then(|| p.id.clone())
+    }).collect();
+    (personas, groups, unavailable)
+  }
+
+  /// The tool and group lookup must see the same set of callable personas.
+  pub(crate) fn offered(&self) -> (Vec<SubagentPersona>, Vec<SubagentGroup>) {
+    let (mut personas, mut groups, unavailable) = self.view();
+    personas.retain(|p| p.enabled && !unavailable.contains(&p.id));
+    groups.retain_mut(|g| {
+      g.members.retain(|id| personas.iter().any(|p| &p.id == id));
+      g.enabled && !g.members.is_empty()
+    });
+    (personas, groups)
+  }
+
   pub fn enabled(&self) -> Vec<SubagentPersona> {
-    self.list().into_iter().filter(|p| p.enabled).collect()
+    self.offered().0
   }
 
   /// Enabled groups with their enabled members only, and none left without one: what the tool offers
   pub fn enabled_groups(&self) -> Vec<SubagentGroup> {
-    let (personas, groups) = self.read();
-    let on = |id: &String| personas.iter().any(|p| p.enabled && &p.id == id);
-    groups
-      .into_iter()
-      .filter(|g| g.enabled)
-      .map(|g| SubagentGroup { members: g.members.iter().filter(|m| on(m)).cloned().collect(), ..g })
-      .filter(|g| !g.members.is_empty())
-      .collect()
+    self.offered().1
   }
 
   pub fn find(&self, id: &str) -> Option<SubagentPersona> {
@@ -125,8 +157,8 @@ impl Roster {
   /// An enabled group by id or name, with its enabled members in order
   pub fn find_group(&self, id: &str) -> Option<(SubagentGroup, Vec<SubagentPersona>)> {
     let id = id.trim();
-    let group = self.enabled_groups().into_iter().find(|g| g.id == id || g.name.eq_ignore_ascii_case(id))?;
-    let personas = self.enabled();
+    let (personas, groups) = self.offered();
+    let group = groups.into_iter().find(|g| g.id == id || g.name.eq_ignore_ascii_case(id))?;
     let members = group.members.iter().filter_map(|m| personas.iter().find(|p| &p.id == m).cloned()).collect();
     Some((group, members))
   }
@@ -175,6 +207,47 @@ impl Roster {
 mod tests {
   use super::*;
   use serde_json::json;
+
+  #[tokio::test]
+  async fn model_switches_change_the_offer_without_editing_personas_or_memberships() {
+    let home = tempfile::tempdir().unwrap();
+    let roster = Arc::new(Roster::new(home.path()));
+    let saved = roster.save(&json!([
+      { "name": "Pinned", "agent": "acpira", "model": "local/team/m" },
+      { "name": "Off", "agent": "acpira", "model": "local/team/m", "enabled": false },
+      { "name": "Other", "agent": "acpira", "model": "other/team/m" },
+      { "name": "Default", "agent": "acpira" },
+      { "name": "External", "agent": "codex", "model": "local/team/m" },
+    ])).await.unwrap();
+    roster.save(&json!({ "groups": [
+      { "name": "Both", "members": ["pinned", "other"] },
+      { "name": "Local", "members": ["pinned", "off"] },
+    ] })).await.unwrap();
+    let set = |dir: &std::path::Path, source: bool, model: bool| {
+      std::fs::write(dir.join("providers.json"), json!({ "version": 1, "providers": [
+        { "id": "local", "baseUrl": "http://localhost", "enabled": source, "models": [{ "id": "team/m", "enabled": model }] },
+        { "id": "other", "baseUrl": "http://localhost", "models": [{ "id": "team/m" }] },
+      ] }).to_string()).unwrap();
+    };
+    set(home.path(), true, true);
+    assert!(roster.find("Pinned").is_some());
+    for (source, model) in [(false, true), (true, false)] {
+      set(home.path(), source, model);
+      assert_eq!(roster.view().2, ["pinned", "off"]);
+      assert!(roster.find("Pinned").is_none() && roster.find_group("local").is_none());
+      assert_eq!(roster.find_group("both").unwrap().0.members, ["other"]);
+      assert_eq!(roster.enabled().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["other", "default", "external"]);
+    }
+    let client = acpira_shared::providers::client_settings_dir(home.path(), "client").unwrap();
+    std::fs::create_dir_all(&client).unwrap();
+    set(&client, true, true);
+    assert!(roster.for_sender(Some("client")).find("pinned").is_some());
+    assert!(roster.find("pinned").is_none());
+    set(home.path(), true, true);
+    assert_eq!(roster.find_group("local").unwrap().0.members, ["pinned"]);
+    assert_eq!(roster.groups()[1].members, ["pinned", "off"]);
+    assert_eq!(roster.list(), saved);
+  }
 
   #[tokio::test]
   async fn saves_sanitized_unique_slugs_and_reads_them_back() {

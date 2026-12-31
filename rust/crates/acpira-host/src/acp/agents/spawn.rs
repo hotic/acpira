@@ -122,14 +122,9 @@ mod tests {
   use super::*;
 
   #[test]
-  fn initialize_advertises_structured_compaction() {
+  fn initialize_advertises_session_capabilities() {
     let req = initialize_request(&AgentDef::default());
     assert!(req["clientCapabilities"]["session"]["compaction"].is_object());
-  }
-
-  #[test]
-  fn initialize_advertises_session_notices() {
-    let req = initialize_request(&AgentDef::default());
     assert!(req["clientCapabilities"]["session"]["notices"].is_object());
   }
 }

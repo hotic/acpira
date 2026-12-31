@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -125,9 +126,12 @@ internal fun InlineVideoView(file: File, onError: () -> Unit) {
 
 /** Both previews can prepare again on foregrounding. Only the local controls may start playback. */
 @Composable
-internal fun VideoSurface(file: File, onError: (() -> Unit)? = null) {
+internal fun VideoSurface(file: File, onError: (() -> Unit)? = null) = VideoSurface(Uri.fromFile(file), onError)
+
+@Composable
+internal fun VideoSurface(uri: Uri, onError: (() -> Unit)? = null) {
   val fail by rememberUpdatedState(onError)
-  key(file) {
+  key(uri) {
     AndroidView(
       factory = { ctx ->
         FrameLayout(ctx).apply {
@@ -142,7 +146,7 @@ internal fun VideoSurface(file: File, onError: (() -> Unit)? = null) {
             controls.show(0)
           }
           if (onError != null) video.setOnErrorListener { _, _, _ -> fail?.invoke(); true }
-          video.setVideoPath(file.path)
+          video.setVideoURI(uri)
         }
       },
       onRelease = { frame -> (frame.getChildAt(0) as? VideoView)?.stopPlayback() },

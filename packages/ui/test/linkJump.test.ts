@@ -40,6 +40,13 @@ describe('findExcerptRange', () => {
 });
 
 describe('session turn links in composer paste and chips', () => {
+  it('stages an unlisted floor without a title provider and leaves mixed prose untouched', () => {
+    const link = 'cursor://hotic.acpira/session/s1?turn=1';
+    expect(pastedSessions(link)).toEqual([{ kind: 'file', uri: 'acpira://session/s1?turn=1', name: 's1' }]);
+    expect(pastedSessions(`${link} see above`)).toBeUndefined();
+    expect(pastedSessions('https://example.com/session/s1')).toBeUndefined();
+  });
+
   it('preserves turn and excerpt locators on paste and deduplicates distinct turns separately', () => {
     const titles = new Map([['s1', 'Fix parser']]);
     const drafts = pastedSessions(

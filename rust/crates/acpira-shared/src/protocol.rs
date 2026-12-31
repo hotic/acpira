@@ -336,7 +336,7 @@ pub struct ScmReply {
   pub file: Option<ScmFile>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SearchSource {
   User,
@@ -344,7 +344,7 @@ pub enum SearchSource {
   Tool,
 }
 
-/// Only the palette sends this. Legacy history requests keep their original corpus and matching rules.
+/// The palette and in-chat find share the saved index. Legacy history keeps its original matching rules.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SessionFindOptions {
@@ -355,13 +355,26 @@ pub struct SessionFindOptions {
   pub match_case: bool,
   pub whole_word: bool,
   pub regex: bool,
+  pub in_chat: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchLocation {
+  /// 1-based session round, as in SessionLocator.
+  pub turn: u32,
+  pub source: SearchSource,
+  pub text: String,
 }
 
 /// A session whose conversation contains every term of a history search, with the text around the first match
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionHit {
   pub id: String,
   pub snippet: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub location: Option<SearchLocation>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub occurrences: Vec<(u32, SearchSource, usize)>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub matched: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -563,6 +576,9 @@ pub enum HostMsg {
     subagent_id: String,
     rev: i64,
     running: bool,
+    /// A finished child can still receive media. Keep a one-shot observer until those updates land.
+    #[serde(default, skip_serializing_if = "crate::transcript::is_false")]
+    pending_blobs: bool,
     turns: SubagentTurnsJson,
     /// Not on the wire: pre-encoded turn and live-block fragments from which a patching viewer gets a `subagentPatch`
     #[serde(skip)]

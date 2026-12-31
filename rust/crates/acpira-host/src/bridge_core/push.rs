@@ -57,9 +57,7 @@ impl BridgeCore {
   pub(super) fn deliver(&self, m: HostMsg) {
     let m = match m {
       HostMsg::Sessions { sessions } => return self.deliver_list(sessions),
-      HostMsg::Subagent { session_id, subagent_id, rev, running, turns, parts } => {
-        return self.deliver_subagent(session_id, subagent_id, rev, running, turns, parts);
-      }
+      m @ HostMsg::Subagent { .. } => return self.deliver_subagent(m),
       m => m,
     };
     let HostMsg::Session { session, running, parts, .. } = m else { return self.emit(m) };
@@ -83,24 +81,17 @@ impl BridgeCore {
   /// Post a subagent transcript as an incremental `subagentPatch` when the page negotiated `subagentPatches` and holds
   /// the prior revision; otherwise post the whole `subagent` message. Diffed and posted under `sent` so an in-flight
   /// `observeSubagent` / `ready` cannot interleave a patch ahead of its base.
-  fn deliver_subagent(
-    &self,
-    session_id: String,
-    subagent_id: String,
-    rev: i64,
-    running: bool,
-    turns: acpira_shared::protocol::SubagentTurnsJson,
-    parts: Option<std::sync::Arc<acpira_shared::subagent_patch::SubagentParts>>,
-  ) {
+  fn deliver_subagent(&self, msg: HostMsg) {
+    let HostMsg::Subagent { session_id, subagent_id, parts, .. } = &msg else { return };
     if !self.subagent_patches.load(std::sync::atomic::Ordering::Acquire) {
-      return self.emit(HostMsg::Subagent { session_id, subagent_id, rev, running, turns, parts });
+      return self.emit(msg);
     }
     let mut sent = self.sent.lock();
     let options = DiffOptions { text_appends: self.text_appends.load(std::sync::atomic::Ordering::Acquire) };
-    match sent.deliver_subagent(&session_id, &subagent_id, parts.as_ref(), options) {
+    match sent.deliver_subagent(session_id, subagent_id, parts.as_ref(), options) {
       SubagentDelivery::Stale => {}
       SubagentDelivery::Patch(patch) => self.emit(HostMsg::SubagentPatch { patch }),
-      SubagentDelivery::Whole => self.emit(HostMsg::Subagent { session_id, subagent_id, rev, running, turns, parts }),
+      SubagentDelivery::Whole => self.emit(msg),
     }
   }
 

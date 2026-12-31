@@ -1,8 +1,11 @@
 import AcpiraDesign
 import AcpiraFixtures
 import AcpiraModels
+import CoreTransferable
+import ImageIO
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 #if canImport(PhotosUI)
 import PhotosUI
 #endif
@@ -18,9 +21,6 @@ import UIKit
 struct AttachPickers: ViewModifier {
   @Binding var staged: [Attachment]
   @Binding var source: AttachSource?
-  #if canImport(PhotosUI)
-  @State private var picked: [PhotosPickerItem] = []
-  #endif
   @Environment(\.sessionActions) private var actions
   @Environment(\.composerBare) private var bare
 
@@ -37,6 +37,27 @@ struct AttachPickers: ViewModifier {
   }
 
   #if canImport(PhotosUI)
+  private func stagePhotos(_ items: [PhotosPickerItem], originals: Bool) {
+    // The quality choice applies only to photos. Videos take their tile immediately, even in a mixed selection.
+    let photos = items.filter { !$0.isVideo }
+    for item in items where item.isVideo { stageVideo(item) }
+    Task {
+      for item in photos {
+        if originals {
+          guard let photo = try? await item.loadTransferable(type: PickedOriginal.self) else {
+            actions.toast(t("attach.loadFailed", ["name": t("common.image")]), .image)
+            continue
+          }
+          if let attachment = photo.attachment { staged.append(attachment) }
+          else { actions.toast(AttachmentFile.tooBig, .image) }
+        } else {
+          let data = try? await item.loadTransferable(type: Data.self)
+          await AttachmentImage.stage(data, in: $staged, actions: actions)
+        }
+      }
+    }
+  }
+
   /// A Photos video: staged at once under its compressed copy's path, named after the original once it has loaded
   private func stageVideo(_ item: PhotosPickerItem) {
     let folder = AttachmentFile.folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -69,25 +90,7 @@ struct AttachPickers: ViewModifier {
     } else {
       content
         #if canImport(PhotosUI)
-        // `.current` keeps the original encoding: a video is compressed here anyway (VideoCompressor), and asking for
-        // `.compatible` would have Photos transcode it once more first
-        .photosPicker(isPresented: shown(.photos), selection: $picked, maxSelectionCount: 4,
-                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-        .onChange(of: picked) { _, items in
-          guard !items.isEmpty else { return }
-          picked = []
-          // Videos take their pill at once and fill it as they compress; photos arrive as they load
-          for item in items where item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-            stageVideo(item)
-          }
-          Task {
-            for item in items where !item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-              if let data = try? await item.loadTransferable(type: Data.self), let image = AttachmentImage.thumbnail(data) {
-                staged.append(.image(blob: image, mimeType: "image/jpeg", name: nil))
-              }
-            }
-          }
-        }
+        .modifier(FullEditorCover(open: shown(.photos), onDismiss: {}) { PhotoAttachmentPicker(onAdd: stagePhotos) })
         #endif
         .fileImporter(isPresented: shown(.files), allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
           guard case .success(let urls) = result else { return }
@@ -96,7 +99,7 @@ struct AttachPickers: ViewModifier {
         #if canImport(UIKit)
         .fullScreenCover(isPresented: shown(.camera)) {
           CameraPicker { data in
-            if let image = AttachmentImage.thumbnail(data) { staged.append(.image(blob: image, mimeType: "image/jpeg", name: nil)) }
+            Task { await AttachmentImage.stage(data, in: $staged, actions: actions) }
           }
           .ignoresSafeArea()
         }
@@ -117,13 +120,14 @@ enum AttachSource: Equatable { case photos, camera, files }
 /// once; the send reads the copy and hands its bytes to the engine (AppModel.drafts)
 enum AttachmentFile {
   /// The base64 a message may carry: the paired link's frame limit (`MAX_FRAME`, 64 MiB) less room for the envelope
-  static let messageBytes = 60 << 20
-  static var folder: URL { FileManager.default.temporaryDirectory.appendingPathComponent("attachments", isDirectory: true) }
+  nonisolated static let messageBytes = 60 << 20
+  static var tooBig: String { t("attach.tooBigFile", ["name": t("export.label.attachments"), "mb": (messageBytes / 4 * 3) >> 20]) }
+  nonisolated static var folder: URL { FileManager.default.temporaryDirectory.appendingPathComponent("attachments", isDirectory: true) }
 
   /// A picked file's copy, as opposed to a path on the computer
   static func isCopy(_ url: URL) -> Bool { url.isFileURL && url.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/") }
 
-  static func copy(_ url: URL) -> Attachment? {
+  nonisolated static func copy(_ url: URL) -> Attachment? {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     let folder = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -150,7 +154,9 @@ struct FileOpener {
   var preview: (URL) -> Void
 
   func open(uri: String, line: Int? = nil) -> (() -> Void)? {
-    guard let url = URL(string: uri), url.isFileURL else { return nil }
+    guard let url = URL(string: uri) else { return nil }
+    if let model, SessionLinks.parse(uri) != nil { return { leave?(); _ = model.openLink(url) } }
+    guard url.isFileURL else { return nil }
     if AttachmentFile.isCopy(url) {
       return FileManager.default.fileExists(atPath: url.path) ? { preview(url) } : nil
     }
@@ -201,7 +207,11 @@ struct StagedAttachments: View {
               // when the copy is ready
               let video = progress != nil ? URL(string: uri).map(VideoSource.local)
                 : VideoSource.of(uri: uri, name: name, session: media.session, loader: media.loader)
-              if let video {
+              if let link = SessionLinks.parse(uri) {
+                AttachmentPill(name: SessionLinks.chipLabel(name, link.locator), icon: .messageSquareText, onOpen: opener.open(uri: uri)) {
+                  remove(item, at: i)
+                }
+              } else if let video {
                 VideoAttachmentTile(source: video, name: name, side: tileSide, progress: progress, still: VideoJobs.shared.stills[uri]) {
                   preview = $0
                 }
@@ -217,8 +227,10 @@ struct StagedAttachments: View {
                   remove(item, at: i)
                 }
               }
-            case .text(let blob, let name, _):
-              TextAttachmentChip(blob: blob, name: name) { remove(item, at: i) }
+            case .text(let blob, let name, let context):
+              TextAttachmentChip(blob: blob, name: name, isHandoff: context?.sourceId == "acpira.sideChat") {
+                remove(item, at: i)
+              }
             // Only a sent prompt taken in for editing brings a selection back
             case .selection(let uri, let name, let start, let end, _):
               AttachmentPill(name: "\(name) \(start == end ? "L\(start)" : "L\(start)-\(end)")", icon: .textSelect,
@@ -267,26 +279,60 @@ struct RemoveBadge: View {
   }
 }
 
-/// Picked photos as inline JPEG, scaled down: the demo keeps them in memory, the engine will take blob names
-enum AttachmentImage {
-  /// The longest side a staged photo keeps
-  static let side: CGFloat = 1024
+/// Read while Photos grants access. Original files the engine cannot embed travel through the file picker path.
+nonisolated struct PickedOriginal: Transferable {
+  /// Nil only when even a file attachment would exceed the paired message budget.
+  let attachment: Attachment?
 
-  static func thumbnail(_ data: Data) -> String? {
-    #if canImport(UIKit)
-    guard let image = UIImage(data: data) else { return nil }
-    let scale = min(1, side / max(image.size.width, image.size.height))
-    let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-    let scaled = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-    return scaled.jpegData(compressionQuality: 0.8)?.base64EncodedString()
-    #else
-    return nil
-    #endif
+  static var transferRepresentation: some TransferRepresentation {
+    FileRepresentation(importedContentType: .image) { try PickedOriginal($0.file) }
   }
 
-  #if canImport(UIKit)
-  static func decode(_ blob: String) -> UIImage? { Data(base64Encoded: blob).flatMap(UIImage.init(data:)) }
-  #endif
+  init(_ url: URL) throws {
+    guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else { throw CocoaError(.fileReadCorruptFile) }
+    guard size <= AttachmentFile.messageBytes / 4 * 3 else { attachment = nil; return }
+    if size <= AttachmentImage.maxBytes, let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+       let type = CGImageSourceGetType(source), let mime = UTType(type as String)?.preferredMIMEType, MediaLoader.blobExtensions[mime] != nil {
+      let data = try Data(contentsOf: url)
+      guard data.count == size else { throw CocoaError(.fileReadCorruptFile) }
+      attachment = .image(blob: data.base64EncodedString(), mimeType: mime, name: url.lastPathComponent)
+    } else {
+      guard let copy = AttachmentFile.copy(url) else { throw CocoaError(.fileReadUnknown) }
+      attachment = copy
+    }
+  }
+}
+
+enum AttachmentImage {
+  nonisolated static let maxBytes = 10 << 20 // packages/shared/attachments.ts MAX_IMAGE_BYTES
+
+  static func stage(_ data: Data?, in staged: Binding<[Attachment]>, actions: SessionActions) async {
+    guard let data, let jpeg = await compressed(data) else {
+      actions.toast(t("attach.loadFailed", ["name": t("common.image")]), .image)
+      return
+    }
+    guard jpeg.count <= maxBytes else {
+      actions.toast(t("attach.tooBigImage", ["name": t("common.image"), "mb": maxBytes >> 20]), .image)
+      return
+    }
+    staged.wrappedValue.append(.image(blob: jpeg.base64EncodedString(), mimeType: "image/jpeg", name: nil))
+  }
+
+  /// ImageIO works in pixels, independent of screen scale. Keep the old 3× photo detail and allow scrolling
+  /// screenshots a 1024 px short edge, bounded by the agent image reader's 8000 px limit.
+  @concurrent nonisolated static func compressed(_ data: Data) async -> Data? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int,
+          w > 0, h > 0 else { return nil }
+    let long = max(w, h), short = min(w, h)
+    let side = min(long, 8000, max(3072, Int((1024 * Double(long) / Double(short)).rounded())))
+    let out = NSMutableData()
+    guard let frame = CGImageSourceCreateThumbnailAtIndex(source, 0, MediaLoader.thumbnail(side) as CFDictionary),
+          let jpeg = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+    CGImageDestinationAddImage(jpeg, frame, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+    return CGImageDestinationFinalize(jpeg) ? out as Data : nil
+  }
 }
 
 #if canImport(UIKit)

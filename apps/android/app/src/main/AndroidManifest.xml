@@ -18,6 +18,10 @@
   <uses-feature android:name="android.hardware.camera" android:required="false" />
   <!-- Local mode: the apps a launcher shows, which an agent on this phone can open (local/ScreenReader.kt) -->
   <queries>
+    <!-- Let the system photo picker resolve its embedded service without requesting library access. -->
+    <intent>
+      <action android:name="com.android.photopicker.core.embedded.EmbeddedService.BIND" />
+    </intent>
     <intent>
       <action android:name="android.intent.action.MAIN" />
       <category android:name="android.intent.category.LAUNCHER" />

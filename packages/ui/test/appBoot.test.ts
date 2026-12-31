@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HostMsg, InitState, WebviewMsg } from '@acpira/shared/protocol';
 import { DEFAULT_SETTINGS } from '@acpira/shared/settings';
 import type { AgentInfo, SessionSummary, SessionView } from '@acpira/shared/transcript';
@@ -108,14 +108,34 @@ function dispatchHost(msg: HostMsg) {
   window.dispatchEvent(new MessageEvent('message', { data: msg, source: window, origin: window.location.origin }));
 }
 
-describe('App boot lifecycle', () => {
+describe('App boot lifecycle', { timeout: 30_000 }, () => {
   let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+  const activeRoots: ReturnType<typeof createRoot>[] = [];
+  const mount = (container: HTMLElement) => {
+    const root = createRoot(container);
+    activeRoots.push(root);
+    return root;
+  };
+
+  // Pre-warm Vite's SSR module transform cache for App and the lazy SettingsShell chunk before timed tests start,
+  // then reset the module graph so every test still evaluates top-level window.__acpira reads cleanly.
+  beforeAll(async () => {
+    installBrowserShims([], { host: 'editor', shell: 'desktop', platform: 'mac' });
+    await Promise.all([import('../App'), import('../RootBoundary'), import('../settings/SettingsShell')]);
+    vi.unstubAllGlobals();
+    delete window.__acpira;
+    delete window.__acpiraApi;
+    vi.resetModules();
+  }, 60_000);
 
   beforeEach(() => {
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const root of activeRoots.splice(0)) {
+      await act(async () => { root.unmount(); });
+    }
     consoleErrorSpy.mockRestore();
     vi.unstubAllGlobals();
     document.body.innerHTML = '';
@@ -132,7 +152,7 @@ describe('App boot lifecycle', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const errors: PageError[] = [];
-    const root = createRoot(container);
+    const root = mount(container);
 
     const s1 = makeSession('s-1', 'Alpha Session', [
       { role: 'user', id: 'u-1', text: 'Hello from Alpha' },
@@ -246,7 +266,7 @@ describe('App boot lifecycle', () => {
       expect(container.querySelector('[data-section-error="thread"]')).toBeNull();
       expect(container.textContent).toContain('Hello from Alpha');
     } finally {
-      await act(async () => { root.unmount(); });
+      // Unmounted by afterEach via activeRoots.
     }
   });
 
@@ -255,7 +275,7 @@ describe('App boot lifecycle', () => {
     installBrowserShims(sent, { host, shell: 'desktop', platform: 'mac' });
     const { App } = await import('../App');
     const container = document.body.appendChild(document.createElement('div'));
-    const root = createRoot(container);
+    const root = mount(container);
     const cwd = 'ssh://example-host/repo';
     const remoteAuth = { agent: AGENT, agents: [AGENT], accounts: [], sideChat: true };
     const main = { ...makeSession('ssh-main', 'SSH parent', []), cwd, remoteAuth };
@@ -350,7 +370,7 @@ describe('App boot lifecycle', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const errors: PageError[] = [];
-    const root = createRoot(container);
+    const root = mount(container);
 
     const sideSession = makeSession('side-standalone', 'Detached Side Chat', []);
     if (kind === 'conversation') {
@@ -395,7 +415,7 @@ describe('App boot lifecycle', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const errors: PageError[] = [];
-    const root = createRoot(container);
+    const root = mount(container);
 
     const s1 = makeSession('s-1', 'Alpha Session', []);
     const devin: AgentInfo = { id: 'devin', name: 'Devin', available: true };

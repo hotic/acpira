@@ -64,7 +64,7 @@ final class VideoJobs {
   }
 
   /// A video's first frame at the tile's size on a 3x screen, nil when it cannot be read
-  private static func firstFrame(_ url: URL) async -> CGImage? {
+  static func firstFrame(_ url: URL) async -> CGImage? {
     let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
     generator.appliesPreferredTrackTransform = true
     generator.maximumSize = CGSize(width: Metrics.thumb * 3, height: Metrics.thumb * 3)

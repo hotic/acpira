@@ -200,14 +200,16 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
         // A reply to an older query is dropped rather than mixed in
         val q = searchQuery ?: return
         if (message.seq != searchSeq || q.filtered) return
-        hits = SessionHits(q, message.hits.associate { it.id to it.snippet }, message.hits.mapNotNull { it.summary })
+        hits = SessionHits(q, message.hits.associate { it.id to it.snippet }, message.hits.mapNotNull { it.summary },
+          locations = message.hits.mapNotNull { row -> row.location?.let { row.id to it } }.toMap())
       }
       is HostMsg.SessionMatches -> {
         val q = searchQuery ?: return
         if (message.seq != searchSeq || !q.filtered) return
         val rows = message.hits.distinctBy { it.id }
         hits = SessionHits(q, rows.associate { it.id to it.snippet }, rows.mapNotNull { it.summary },
-          rows.mapNotNull { row -> row.matched?.let { row.id to it } }.toMap(), invalid = !message.filtered)
+          rows.mapNotNull { row -> row.matched?.let { row.id to it } }.toMap(), invalid = !message.filtered,
+          locations = rows.mapNotNull { row -> row.location?.let { row.id to it } }.toMap())
       }
       is HostMsg.SessionMarkdown -> asks.remove(message.seq)?.complete(message.markdown)
       // As App.tsx: an answer without a title is a refusal, with the engine's reason when it gave one

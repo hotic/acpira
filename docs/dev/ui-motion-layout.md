@@ -31,6 +31,8 @@ Rules for motion, status signals, rails, sticky prompts, bottom follow, scrollba
 - Thought text renders `trimEnd()`ed: trailing blank lines pushed the rail's end dot below the text.
 - `railStep` times with `performance.now()` at both ends and clamps at zero (a rAF timestamp can precede the effect). A new segment stays unsettled until its first painted frame.
 - `Collapsible.Panel` closes on its own curve (`--dur-close`, `--ease-close`); an ease-out close read as a snap.
+- A `0fr` ↔ `1fr` fold clips on the grid itself and leaves its body unstretched (`align-items: start`). While the fr sum is p < 1 the track gets p of a panel that is already p of the body, so a stretched body draws p² of its height and a gap opens above the next row (grid spec: WebKit and Chromium alike).
+- While a fold moves (`ui/foldMotion.ts`) the transcript drops its fixed background, a layer macOS WebKit repaints on every laid-out frame, and body rails follow the panel's edge instead of easing after it.
 
 ## Thread layout
 

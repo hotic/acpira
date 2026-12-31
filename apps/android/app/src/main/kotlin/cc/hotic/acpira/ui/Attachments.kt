@@ -9,7 +9,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -53,13 +52,19 @@ import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.i18n.t
+import cc.hotic.acpira.logic.SessionLinks
+import cc.hotic.acpira.logic.MAX_IMAGE_BYTES
+import cc.hotic.acpira.logic.attachmentBytes
+import cc.hotic.acpira.logic.photoSize
 import cc.hotic.acpira.model.Attachment
 import cc.hotic.acpira.model.Draft
 import cc.hotic.acpira.store.MediaSource
+import cc.hotic.acpira.sync.BlobNames
 import java.io.ByteArrayOutputStream
 import java.io.File
-import kotlin.math.max
-import kotlin.math.min
+import java.io.IOException
+import java.nio.ByteBuffer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,8 +95,8 @@ internal fun attachBeans(staged: List<Staged>, onStaged: (List<Staged>) -> Unit,
 
 /**
  * The system pickers behind the attach beans: photos through the photo picker (no permission), the camera into a
- * file this app shares with it, any file through the document picker. Images are cut to [IMAGE_SIDE] px as JPEG
- * (AttachmentImage.thumbnail); files travel whole, inside the one message, so the draft stays under [MESSAGE_BYTES]
+ * file this app shares with it, any file through the document picker. Only opting in inside the photo picker sends
+ * photo bytes unchanged. Both the inline and file paths share the paired message budget.
  */
 @Composable
 internal fun AttachPickers(goo: Goo, onStaged: (List<Staged>) -> Unit, staged: List<Staged>, onToast: (String) -> Unit, context: Context) {
@@ -99,7 +104,7 @@ internal fun AttachPickers(goo: Goo, onStaged: (List<Staged>) -> Unit, staged: L
   val current by androidx.compose.runtime.rememberUpdatedState(staged)
   val add: (List<Staged>) -> Unit = { more ->
     val next = current + more
-    if (next.sumOf { draftBytes(it.draft) } > MESSAGE_BYTES) onToast(t("mobile.video.tooBig", "mb" to MESSAGE_BYTES / 4 * 3 / (1 shl 20)))
+    if (!fitsMessage(next)) onToast(attachmentsTooBig())
     else onStaged(next)
   }
   // A picked video swaps its pending tile for the ready one, or drops it when its copy failed or is too large to go
@@ -108,24 +113,45 @@ internal fun AttachPickers(goo: Goo, onStaged: (List<Staged>) -> Unit, staged: L
     if (at >= 0) {
       val without = current.filterIndexed { j, _ -> j != at }
       val next = if (ready == null) without else current.toMutableList().also { it[at] = ready }
-      if (ready != null && next.sumOf { draftBytes(it.draft) } > MESSAGE_BYTES) {
-        onToast(t("mobile.video.tooBig", "mb" to MESSAGE_BYTES / 4 * 3 / (1 shl 20)))
+      if (ready != null && !fitsMessage(next)) {
+        onToast(attachmentsTooBig())
         onStaged(without)
       } else onStaged(next)
     }
   }
+  fun stageBytes(uris: List<Uri>, originals: Boolean) {
+    if (uris.isEmpty()) return
+    scope.launch {
+      var remaining = MESSAGE_BYTES - current.sumOf { draftBytes(it.draft) }
+      val more = mutableListOf<Staged>()
+      for (uri in uris) {
+        val item = try {
+          stageFile(context, uri, originals, remaining / 4 * 3)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          onToast(t("attach.loadFailed", "name" to (uri.lastPathSegment ?: t("mobile.attach.files"))))
+          continue
+        }
+        if (item == null) { onToast(attachmentsTooBig()); return@launch }
+        remaining -= draftBytes(item.draft)
+        more += item
+      }
+      add(more)
+    }
+  }
   // Videos take their tile at once and fill it as they compress; photos arrive as they load (VideoAttach.swift)
-  val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { uris ->
-    val (videos, images) = uris.partition { context.contentResolver.getType(it)?.startsWith("video/") == true }
+  val pickPhotos = rememberPhotoPicker { videos, images, originals ->
     val pending = ArrayList<Staged>()
     for (v in videos) VideoJobs.start(context, v, stage = { pending += it }, replace = replace, failed = onToast)
     if (pending.isNotEmpty()) onStaged(current + pending)
-    if (images.isNotEmpty()) scope.launch { add(images.mapNotNull { stageImage(context, it) }) }
+    if (originals) stageBytes(images, originals = true)
+    else if (images.isNotEmpty()) scope.launch { add(images.mapNotNull { stageImage(context, it, onToast) }) }
   }
   var shot by remember { mutableStateOf<Uri?>(null) }
   val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
     val uri = shot
-    if (ok && uri != null) scope.launch { stageImage(context, uri)?.let { add(listOf(it)) } }
+    if (ok && uri != null) scope.launch { stageImage(context, uri, onToast)?.let { add(listOf(it)) } }
   }
   val takePicture = {
     val dir = File(context.cacheDir, "camera").apply { mkdirs() }
@@ -139,29 +165,34 @@ internal fun AttachPickers(goo: Goo, onStaged: (List<Staged>) -> Unit, staged: L
     if (granted) takePicture() else onToast(t("mobile.pair.camera.denied"))
   }
   val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-    scope.launch { add(uris.mapNotNull { stageFile(context, it) }) }
+    stageBytes(uris, originals = false)
   }
   val source by pendingSource
   LaunchedEffect(source) {
     when (source ?: return@LaunchedEffect) {
-      AttachSource.Photos -> photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+      AttachSource.Photos -> pickPhotos()
       AttachSource.Camera -> {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) takePicture()
         else cameraGrant.launch(Manifest.permission.CAMERA)
       }
       AttachSource.Files -> files.launch(arrayOf("*/*"))
       // The clipboard's image, staged as a picked photo is
-      AttachSource.Paste -> clipboardImage(context)?.let { uri -> scope.launch { stageImage(context, uri)?.let { add(listOf(it)) } } }
+      AttachSource.Paste -> clipboardImage(context)?.let { uri -> scope.launch { stageImage(context, uri, onToast)?.let { add(listOf(it)) } } }
     }
     pendingSource.value = null
   }
 }
 
+internal fun attachmentsTooBig() = t("attach.tooBigFile", "name" to t("export.label.attachments"), "mb" to ((MESSAGE_BYTES / 4 * 3) shr 20))
+
+internal fun fitsMessage(staged: List<Staged>, text: String = ""): Boolean =
+  staged.sumOf { draftBytes(it.draft) } + text.toByteArray().size <= MESSAGE_BYTES
+
 private fun draftBytes(d: Draft): Int = when (d) {
   is Draft.Image -> d.data.length
-  is Draft.Text -> d.text.length
+  is Draft.Text -> d.text.toByteArray().size
   is Draft.File -> d.data?.length ?: 0
-  is Draft.Quote -> d.text.length
+  is Draft.Quote -> d.text.toByteArray().size + (d.comment?.toByteArray()?.size ?: 0)
 }
 
 private fun displayName(context: Context, uri: Uri): String? =
@@ -169,27 +200,49 @@ private fun displayName(context: Context, uri: Uri): String? =
     if (c.moveToFirst()) c.getString(0) else null
   }
 
-/** A picked photo as the composer sends it: the longest side cut to [IMAGE_SIDE] px, JPEG, base64 */
-private suspend fun stageImage(context: Context, uri: Uri): Staged? = withContext(Dispatchers.IO) {
-  runCatching {
-    val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
-      val scale = min(1f, IMAGE_SIDE.toFloat() / max(info.size.width, info.size.height))
-      decoder.setTargetSize(max(1, (info.size.width * scale).toInt()), max(1, (info.size.height * scale).toInt()))
-      decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+/** The default picker, camera and clipboard share the same JPEG path. Never keep an 8 MP bitmap for a strip tile. */
+private suspend fun stageImage(context: Context, uri: Uri, warn: (String) -> Unit): Staged? {
+  val picked = withContext(Dispatchers.IO) {
+    runCatching {
+      val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+        val (w, h) = photoSize(info.size.width, info.size.height)
+        decoder.setTargetSize(w, h)
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+      }
+      val out = ByteArrayOutputStream()
+      check(bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out))
+      if (out.size() > MAX_IMAGE_BYTES) return@runCatching null
+      val (w, h) = photoSize(bitmap.width, bitmap.height, preview = true)
+      val thumb = Bitmap.createScaledBitmap(bitmap, w, h, true)
+      if (thumb !== bitmap) bitmap.recycle()
+      val name = displayName(context, uri) ?: "image.jpg"
+      Staged(Draft.Image("image/jpeg", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), name), name, thumb.asImageBitmap())
     }
-    val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }.toByteArray()
-    val name = displayName(context, uri) ?: "image.jpg"
-    Staged(Draft.Image("image/jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP), name), name, bitmap.asImageBitmap())
-  }.getOrNull()
+  }
+  if (picked.isFailure) warn(t("attach.loadFailed", "name" to t("common.image")))
+  else if (picked.getOrNull() == null) warn(t("attach.tooBigImage", "name" to t("common.image"), "mb" to (MAX_IMAGE_BYTES shr 20)))
+  return picked.getOrNull()
 }
 
-/** A picked file with its bytes: the engine stages it on the computer and links the staged path */
-private suspend fun stageFile(context: Context, uri: Uri): Staged? = withContext(Dispatchers.IO) {
-  runCatching {
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
-    val name = displayName(context, uri) ?: uri.lastPathSegment ?: "file"
-    Staged(Draft.File(uri.toString(), name, Base64.encodeToString(bytes, Base64.NO_WRAP)), name)
-  }.getOrNull()
+/** Read the bytes once. Only the preview is decoded; unsupported or oversized originals stay intact as files. */
+private suspend fun stageFile(context: Context, uri: Uri, original: Boolean, limit: Int): Staged? = withContext(Dispatchers.IO) {
+  val input = context.contentResolver.openInputStream(uri) ?: throw IOException("No input stream")
+  val bytes = input.use { it.attachmentBytes(limit) } ?: return@withContext null
+  if (original && bytes.isEmpty()) throw IOException("Empty photo")
+  val name = displayName(context, uri) ?: uri.lastPathSegment ?: "file"
+  val data = Base64.encodeToString(bytes, Base64.NO_WRAP)
+  if (original && bytes.size <= MAX_IMAGE_BYTES) {
+    var mime = ""
+    val thumb = runCatching {
+      ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+        mime = info.mimeType
+        val (w, h) = photoSize(info.size.width, info.size.height, preview = true)
+        decoder.setTargetSize(w, h)
+      }
+    }.getOrNull()
+    if (mime in BlobNames.imageExtensions && thumb != null) return@withContext Staged(Draft.Image(mime, data, name), name, thumb.asImageBitmap())
+  }
+  Staged(Draft.File(uri.toString(), name, data), name)
 }
 
 /**
@@ -219,6 +272,22 @@ internal fun StagedStrip(
     QuoteChip(staged, onStaged)
     staged.forEachIndexed { i, s ->
       if (s.draft is Draft.Quote) return@forEachIndexed
+      // Keep the full sub-session title in the preview and the remove button inside the pill.
+      if ((s.draft as? Draft.Text)?.context?.sourceId == "acpira.sideChat") {
+        AttachmentPill(
+          t("sideChat.from"), "cornerUpLeft", Modifier.widthIn(max = Metrics.stagedFileW).testTag("composer.staged.file"),
+          onOpen = { reading = s }, onRemove = { onStaged(staged.filterIndexed { j, _ -> j != i }) },
+        )
+        return@forEachIndexed
+      }
+      val ref = (s.draft as? Draft.File)?.takeIf { s.source !is Attachment.Selection }
+      val link = ref?.let { SessionLinks.parse(it.uri) }
+      if (ref != null && link != null) {
+        AttachmentPill(SessionLinks.chipLabel(ref.name, link.locator), "messageSquareText",
+          Modifier.widthIn(max = Metrics.stagedFileW).testTag("composer.staged.file"), onOpen = opener(ref.uri, null),
+          onRemove = { onStaged(staged.filterIndexed { j, _ -> j != i }) })
+        return@forEachIndexed
+      }
       Box {
         val thumb = s.thumb
         val tile = Modifier.size(tileSide).clip(RoundedCornerShape(Metrics.rLg)).border(Metrics.hairline, Palette.line, RoundedCornerShape(Metrics.rLg))
@@ -316,9 +385,6 @@ private fun StagedText(s: Staged, onDismiss: () -> Unit) {
   TextAttachmentSheet(s.name, text = draft?.takeIf { source == null }?.text, blob = source?.blob, onDismiss = onDismiss)
 }
 
-private const val MAX_PHOTOS = 4
-/** AttachmentImage.thumbnail: the longest side and the JPEG quality */
-private const val IMAGE_SIDE = 1024
 private const val JPEG_QUALITY = 80
 /** AttachmentFile.messageBytes: one message on the paired link holds at most this much base64 */
 private const val MESSAGE_BYTES = 60 * (1 shl 20)

@@ -3,6 +3,7 @@ import AcpiraModels
 import AVFoundation
 import CryptoKit
 import Foundation
+import Network
 import SwiftUI
 
 // A video attached to a prompt: a tile showing its first frame, opening the video in Quick Look. A video the phone sent
@@ -55,11 +56,11 @@ final class VideoCache {
     case interrupted
   }
 
-  /// The line a card shows for a failed open
+  /// The line a card shows for a failed open; a transfer that stopped while the phone had no network says so
   static func message(_ error: any Error) -> String {
     switch error {
     case Failure.unreadable, MediaLoader.Failure.notStaged: t("mobile.download.unreadable")
-    default: t("mobile.download.interrupted")
+    default: shared.offline ? t("mobile.download.offline") : t("mobile.download.interrupted")
     }
   }
 
@@ -75,6 +76,18 @@ final class VideoCache {
   /// Downloads under way, by source: the cards draw their progress from it, so a card scrolled away and back still shows
   /// a download it started
   private(set) var transfers: [VideoSource: Transfer] = [:]
+  /// No route out at all, as the path monitor last said; false until it first reports, so an unknown network keeps the
+  /// plain interrupted line
+  @ObservationIgnored private var offline = false
+  @ObservationIgnored private let path = NWPathMonitor()
+
+  init() {
+    path.pathUpdateHandler = { [weak self] update in
+      let down = update.status == .unsatisfied
+      Task { @MainActor in self?.offline = down }
+    }
+    path.start(queue: DispatchQueue(label: "acpira.video.network"))
+  }
 
   /// transcript_store.rs `blob_name`: 16 hex digits of the bytes' SHA-256, then the extension
   nonisolated static func isBlobName(_ name: String) -> Bool {

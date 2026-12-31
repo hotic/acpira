@@ -45,7 +45,14 @@ pub const DEFAULT_IMAGE_RENDERING: &str = "linear";
 pub const SIDE_HANDOFF_MODES: [&str; 2] = ["composer", "send"];
 pub const DEFAULT_SIDE_HANDOFF_MODE: &str = "composer";
 
-pub const SETTING_KEYS: [&str; 37] = [
+/// What turns speech into text: a downloaded language pack's model, or the system's recognizer
+pub const VOICE_ENGINES: [&str; 2] = ["local", "system"];
+pub const DEFAULT_VOICE_ENGINE: &str = "local";
+pub const VOICE_LANGUAGE_AUTO: &str = "auto";
+pub const MAX_VOICE_WORDS: usize = 100;
+pub const MAX_VOICE_WORD_CHARS: usize = 60;
+
+pub const SETTING_KEYS: [&str; 42] = [
   "language",
   "defaultAgent",
   "agentOrder",
@@ -82,6 +89,11 @@ pub const SETTING_KEYS: [&str; 37] = [
   "panelFiles",
   "panelTerminal",
   "panelBrowser",
+  "voiceEngine",
+  "voiceDevice",
+  "voiceLanguage",
+  "voiceWords",
+  "voiceAutoWords",
   "keybindings",
 ];
 
@@ -137,6 +149,9 @@ pub struct SettingsView {
   /// Cross-harness subagents (`~/.acpira/subagents.json`, not a host setting: every window and IDE shares the file)
   #[serde(default)]
   pub subagents: Vec<crate::subagents::SubagentPersona>,
+  /// Persona ids whose pinned model is unavailable. Derived from the model sources, never persisted.
+  #[serde(default)]
+  pub unavailable_subagents: Vec<String>,
   /// Groups of those personas, summoned together (the same file's `groups`)
   #[serde(default)]
   pub subagent_groups: Vec<crate::subagents::SubagentGroup>,
@@ -168,6 +183,21 @@ pub struct SettingsView {
   pub panel_terminal: bool,
   #[serde(default = "default_panel_files")]
   pub panel_browser: bool,
+  /// Voice input: the recognizer (`VOICE_ENGINES`)
+  #[serde(default = "default_voice_engine")]
+  pub voice_engine: String,
+  /// Voice input: the microphone's id; empty is the system's default one
+  #[serde(default)]
+  pub voice_device: String,
+  /// Voice input: the spoken language, `auto` (the interface's) or a code
+  #[serde(default = "default_voice_language")]
+  pub voice_language: String,
+  /// Voice input: names and terms the recognizer is told about
+  #[serde(default)]
+  pub voice_words: Vec<String>,
+  /// Voice input: whether names from the workspace join `voice_words`
+  #[serde(default = "default_voice_auto_words")]
+  pub voice_auto_words: bool,
   /// User-customized keyboard shortcuts (missing: default, "": unbound)
   #[serde(default)]
   pub keybindings: KeybindingMap,
@@ -235,6 +265,18 @@ fn default_side_handoff_mode() -> String {
 }
 
 fn default_panel_files() -> bool {
+  true
+}
+
+fn default_voice_engine() -> String {
+  DEFAULT_VOICE_ENGINE.into()
+}
+
+fn default_voice_language() -> String {
+  VOICE_LANGUAGE_AUTO.into()
+}
+
+fn default_voice_auto_words() -> bool {
   true
 }
 
@@ -310,6 +352,28 @@ pub fn id_list(v: &Value) -> Vec<String> {
   out
 }
 
+/// One entry per word whatever its case, spaces collapsed, each and all of them within their caps
+pub fn voice_words(v: &Value) -> Vec<String> {
+  let mut seen = std::collections::HashSet::new();
+  let mut out = vec![];
+  for word in id_list(v) {
+    let word = word.split_whitespace().collect::<Vec<_>>().join(" ");
+    if out.len() < MAX_VOICE_WORDS && word.chars().count() <= MAX_VOICE_WORD_CHARS && seen.insert(word.to_lowercase()) {
+      out.push(word);
+    }
+  }
+  out
+}
+
+/// `zh`, `zh-CN`, `zh-Hans-CN`
+fn is_language_tag(s: &str) -> bool {
+  let mut parts = s.split('-');
+  let code = parts.next().unwrap_or_default();
+  (2..=3).contains(&code.len())
+    && code.bytes().all(|b| b.is_ascii_lowercase())
+    && parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 pub fn is_hidden_map(v: &Value) -> bool {
   let Some(m) = v.as_object() else { return false };
   m.values().all(|families| {
@@ -322,7 +386,7 @@ pub fn sanitize_setting(key: &str, value: &Value) -> Value {
   match key {
     "language" => Value::from(one_of(value, &LANGUAGE_TAGS, "auto")),
     "defaultAgent" => Value::from(value.as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("acpira")),
-    "autoCompact" | "panelFiles" | "panelTerminal" | "panelBrowser" => Value::from(value.as_bool().unwrap_or(true)),
+    "autoCompact" | "panelFiles" | "panelTerminal" | "panelBrowser" | "voiceAutoWords" => Value::from(value.as_bool().unwrap_or(true)),
     "autoTitle" | "fontSmoothing" | "antigravityForkCache" => Value::from(value.as_bool().unwrap_or(false)),
     "shareEditorSelection" => Value::from(value.as_bool().unwrap_or(true)),
     "steerQueued" => Value::from(value.as_bool().unwrap_or(false)),
@@ -367,12 +431,16 @@ pub fn sanitize_setting(key: &str, value: &Value) -> Value {
     "agentOrder" | "disabledAgents" | "planAutoApprove" => Value::from(id_list(value)),
     "sshLocalAgents" => serde_json::to_value(ssh_local_agents(value)).unwrap_or_else(|_| Value::Object(Default::default())),
     "subagents" => serde_json::to_value(crate::subagents::sanitize_personas(value)).unwrap_or(Value::Array(vec![])),
+    "voiceEngine" => Value::from(one_of(value, &VOICE_ENGINES, DEFAULT_VOICE_ENGINE)),
+    "voiceDevice" => Value::from(value.as_str().unwrap_or_default()),
+    "voiceLanguage" => Value::from(value.as_str().filter(|s| is_language_tag(s)).unwrap_or(VOICE_LANGUAGE_AUTO)),
+    "voiceWords" => Value::from(voice_words(value)),
     "keybindings" => sanitize_keybindings(value),
     _ => Value::Null,
   }
 }
 
-const SHORTCUT_DEFAULTS: [(&str, &str); 23] = [
+const SHORTCUT_DEFAULTS: [(&str, &str); 24] = [
   ("openSettings", "CmdOrCtrl+,"),
   ("openShortcuts", "CmdOrCtrl+/"),
   ("openFolder", "CmdOrCtrl+O"),
@@ -384,6 +452,7 @@ const SHORTCUT_DEFAULTS: [(&str, &str); 23] = [
   ("focusComposer", "Ctrl+L"),
   ("cycleMode", "Shift+Tab"),
   ("openModelPicker", "CmdOrCtrl+Shift+M"),
+  ("dictate", "CmdOrCtrl+Shift+Space"),
   ("sendMessage", "Enter"),
   ("invertSteerSend", "CmdOrCtrl+Enter"),
   ("submitQuestion", "CmdOrCtrl+Enter"),

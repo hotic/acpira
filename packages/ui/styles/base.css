@@ -78,8 +78,9 @@ html[data-macos-webkit] .acp-shell [data-scrollbar-anim]:is([data-scrolling], [d
 
 /* WKWebView can scroll past the last painted tile even with all rows mounted. A fixed background
    keeps painting closer to the scroll offset on just these two scrollers. The attachment alone,
-   without an image, has no effect. Keep transparent skins and the native wheel gesture intact. */
-html[data-macos-webkit] .acp-shell :is([data-thread], [data-subagent-thread]) {
+   without an image, has no effect. Keep transparent skins and the native wheel gesture intact.
+   A moving fold goes without it (ui/foldMotion.ts): the background is a layer that repaints on every frame of layout. */
+html[data-macos-webkit] .acp-shell :is([data-thread], [data-subagent-thread]):not([data-folding]) {
   background-image: linear-gradient(transparent, transparent);
   background-attachment: fixed;
 }

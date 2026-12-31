@@ -4,7 +4,7 @@
 //! lifecycle events, and writes every child's identity, swarm roster, plan summary and board posts under:
 //!
 //! `<gemini_dir>/antigravity-cli/brain/<session_id>/.system_generated/`
-//! - `subagents/<child_uuid>.json`: `{ conversationId, subagentDescriptor: { typeName, role }, state }`
+//! - `subagents/<child_uuid>.json`: `{ conversationId, subagentDescriptor: { typeName, role }, spawnStepIndex, state }`
 //! - `swarm/members.json`: `{ title, members: { <name>: { conversation_id, role, model, phase, wake_mode, killed } } }`
 //! - `swarm/plan.json`: `{ goal: { title, line }, tasks: { <name>: "<summary>" } }`
 //! - `swarm/board.jsonl`: `{ seq, agent, text, time, kind? }`
@@ -194,6 +194,7 @@ pub struct AntigravitySnapshot {
 struct SubagentFile {
   stamp: FileStamp,
   conversation_id: String,
+  spawn_step: Option<u64>,
   type_name: Option<String>,
   role: Option<String>,
   killed: bool,
@@ -368,7 +369,10 @@ impl AntigravityMetaCursor {
     if by_cid.is_empty() && self.worker_model.is_none() {
       return None;
     }
-    Some(AntigravitySnapshot { children: by_cid.into_values().collect(), worker_model: self.worker_model.clone() })
+    // Multiple launches with the same role can first appear in one poll. Match them in the parent's spawn order.
+    let mut children: Vec<_> = by_cid.into_values().collect();
+    children.sort_by_key(|c| self.subagent_files.get(&c.conversation_id).and_then(|s| s.spawn_step));
+    Some(AntigravitySnapshot { children, worker_model: self.worker_model.clone() })
   }
 
   /// The model of the latest step in the session's own transcript, when an execution model ran it: each step names its
@@ -455,7 +459,7 @@ impl AntigravityMetaCursor {
       if path.extension().and_then(|e| e.to_str()) != Some("json") {
         continue;
       }
-      let Some(key) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
+      let Some(key) = path.file_stem().and_then(|n| n.to_str()).map(str::to_owned) else { continue };
       let Some(stamp) = file_stamp(&path) else { continue };
       if self.subagent_files.get(&key).is_some_and(|s| s.stamp == stamp) {
         continue;
@@ -468,7 +472,8 @@ impl AntigravityMetaCursor {
       let type_name = desc.and_then(|d| d.get("typeName")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
       let role = desc.and_then(|d| d.get("role")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
       let killed = v.get("state").and_then(Value::as_str) == Some("SUBAGENT_STATE_KILLED");
-      self.subagent_files.insert(key, SubagentFile { stamp, conversation_id: cid, type_name, role, killed });
+      let spawn_step = v.get("spawnStepIndex").and_then(Value::as_u64);
+      self.subagent_files.insert(key, SubagentFile { stamp, conversation_id: cid, spawn_step, type_name, role, killed });
       changed = true;
     }
     changed

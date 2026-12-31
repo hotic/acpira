@@ -234,12 +234,18 @@ impl AccountManager {
       (self.log)(&format!("account fallback ({strategy:?}) within plugin {plugin}: {cur} → {id}"));
       return list.into_iter().find(|a| a.id == id);
     }
+    // Rare enough to read even a manual-only provider that allows it; its floor and a 429 pause still hold
+    let manual = self.providers.get(agent).is_some_and(|p| p.manual_quota() && p.quota_on_fallback());
     if let Some(cur) = current {
-      self.refresh_quota(cur, true).await;
+      self.refresh_quota_inner(cur, true, manual).await;
       let q = self.quotas.lock().get(cur).cloned();
       self.parked.lock().insert(cur.to_owned(), parked_until(q.as_ref(), now_ms()));
     }
-    self.refresh_quotas(Some(agent), false).await;
+    if manual {
+      self.refresh_quotas_manual(Some(agent)).await;
+    } else {
+      self.refresh_quotas(Some(agent), false).await;
+    }
     let mut list = self.store.list(Some(agent)).into_iter().map(|a| self.with_quota(a)).collect::<Vec<_>>();
     // Quota exhaustion may overflow a saved login onto accounts a plugin lists for the same agent. The reverse stays
     // inside the plugin above: picking a leased or otherwise separate account must not silently spend the user's own login.
@@ -464,8 +470,15 @@ impl AccountManager {
     }
     // The last known bars stay through a failed re-read; the issue beside them marks them stale, or explains why
     // there are none
-    a.quota_issue = self.quota_failures.lock().get(&a.id).map(|f| f.issue);
+    let failure = self.quota_failures.lock().get(&a.id).copied();
+    a.quota_issue = failure.filter(|f| !self.pause_lapsed(&a.agent, f)).map(|f| f.issue);
     a
+  }
+
+  /// A manual-only provider's 429 pause is over. Nothing re-reads by itself then, and clients disable their refresh button
+  /// while an account is rate limited, so the issue must end with the pause (the failure stays for the backoff)
+  fn pause_lapsed(&self, agent: &str, f: &QuotaFailure) -> bool {
+    f.issue == AccountQuotaIssue::RateLimited && now_ms() >= f.until_ms && self.manual_quota(agent)
   }
 
   /// Drop an account's quota here and in the shared cache (the account was removed or is now someone else)
@@ -557,6 +570,11 @@ impl AccountManager {
     }
     // Manual-only providers (e.g. `agy -p /usage`) still adopt cached reads above, but never hit the CLI automatically
     if p.manual_quota() && !manual {
+      // The account view just opened: tell it when a 429 pause has ended since the last push
+      let failure = self.quota_failures.lock().get(id).copied();
+      if failure.is_some_and(|f| self.pause_lapsed(&a.agent, &f)) {
+        self.emit();
+      }
       return;
     }
     // A 429 pause holds even against forced reads (turn ends, focus); other failures wait only for unforced ones

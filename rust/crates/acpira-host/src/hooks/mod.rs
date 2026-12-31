@@ -367,6 +367,10 @@ The payload includes `hook_event_name` from the table, `session_id`, `agent` and
   A denial can also use `{"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "..."}}`.
 
 A prompt block shows the reason to the user. For edits and corrective rounds, tell the agent what to fix.
+A `beforePermission` denial logs and shows its reason to the user only and answers the CLI with a plain ACP reject
+(`reject_once`, `reject_always` or cancel): the reason never reaches the model and no corrective follow-up is
+scheduled as one is for `beforeEdit`, and the CLI may treat it as a user rejection and stop the turn, so keep it for
+hard access blocks rather than model-facing guidance.
 After changing the file, call `workspace_hooks` again to check that it parses."#;
 
 /// What `workspace_hooks` reports about the project `cwd` belongs to, after the guide

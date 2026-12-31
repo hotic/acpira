@@ -426,6 +426,8 @@ struct State {
   copies: HashSet<String>,
   // Promotions that have not reached Ready yet must not overwrite the foreign record.
   pending_copies: HashSet<String>,
+  // Promotions whose `mark_owned()` ran but whose initial `store.flush` failed; holds stay frozen until flush succeeds.
+  unflushed_promotions: HashSet<String>,
   // Promotions that stopped before Ready and gave the copy back: (agent, what the standby shows and the next promotion
   // sends). Only a sign-in action keeps a stalled promotion live instead
   stalled_copies: HashMap<String, (String, crate::acp::session::controls::StalledStart)>,
@@ -591,6 +593,7 @@ impl SessionManager {
           mirrors: HashMap::new(),
           copies: HashSet::new(),
           pending_copies: HashSet::new(),
+          unflushed_promotions: HashSet::new(),
           stalled_copies: HashMap::new(),
           copy_picks: HashMap::new(),
           remote: HashMap::new(),

@@ -2,7 +2,6 @@ import { isSessionTool, sessionRead, splitSessionTarget, type SessionRead } from
 import type { AgentBlock, AgentTurn, CompactionBlock, GoalBlock, NoticeBlock, PermissionBlock, TextBlock, ToolCallBlock, ToolKind } from '@acpira/shared/transcript';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { getLocale, t } from '../i18n';
-import { commandDuration } from './commandDuration';
 import { planApprovalTitle } from './permissionOptions';
 import { displayFileName, visibleToolContents } from './toolDetails';
 import { isImageResultBlock } from '@acpira/shared/imageTools';
@@ -267,13 +266,11 @@ export function clockStart(turn: AgentTurn): number | undefined {
 }
 
 // Thought durations omit tool execution and waiting, so they cannot substitute for turn timing.
-// Bare "5m 35s", the same on the turn's fold head and its live counter; `precise` keeps tenths under ten seconds,
-// like a finished command row.
-export function elapsedDuration(turn: AgentTurn, precise = false): string {
+// Bare "5m 35s", the same on the turn's fold head and its live counter.
+export function elapsedDuration(turn: AgentTurn): string {
   const from = clockStart(turn);
   if (from === undefined || turn.endedAt === undefined) return '';
-  const ms = turn.endedAt - from;
-  return precise && ms < 10_000 ? commandDuration(ms) : durationText(ms);
+  return durationText(turn.endedAt - from);
 }
 
 // Keep at most two units on the live clock, finished fold and stats tile: "5m 35s", then "1h 5m".

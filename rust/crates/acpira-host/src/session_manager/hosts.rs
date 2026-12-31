@@ -42,14 +42,19 @@ pub const FEED_FEATURE: &str = "sessionFeed";
 pub const FIND_FEATURE: &str = "findInSessions";
 
 pub(crate) use self::takeover::HandOverOutcome;
+pub(super) use self::takeover::merge_handover_queues;
 use self::takeover::TakeOverOutcome;
 
 /// Feature name advertised by `helloOk` when the host engine supports same-id peer handover (`handOverSession`)
 pub const HANDOVER_FEATURE: &str = "sessionHandOver";
+/// Feature name advertised by `helloOk` when `handOverSession` accepts `ack: true` with `queuedIds` to prune its journal
+pub const HANDOVER_ACK_FEATURE: &str = "sessionHandOverAck";
 /// Feature name advertised by `helloOk` when `forkSession` accepts an omitted `turnIndex` (last forkable reply)
 pub const FORK_LATEST_FEATURE: &str = "forkLatest";
 /// Feature name advertised by `helloOk` when `forkSession` accepts `branch: true` to nest a sub-branch under its root
 pub const FORK_BRANCH_FEATURE: &str = "forkBranch";
+/// Feature name advertised by `helloOk` when `sessionMarkdown` supports `forkPrefix` truncation on the host
+pub const FORK_PREFIX_FEATURE: &str = "forkPrefix";
 /// Feature name advertised by `helloOk` when `detachBranch` turns a sub-branch or side chat into an independent session
 pub const DETACH_BRANCH_FEATURE: &str = "detachBranch";
 pub const SIDE_CHAT_FEATURE: &str = "sideChat";
@@ -89,16 +94,28 @@ const LEAVE_WAIT: Duration = Duration::from_secs(10);
 
 type ReclaimCopyHook = Arc<dyn Fn(&str) + Send + Sync>;
 type RequestWaiters = Vec<(u64, tokio::sync::oneshot::Sender<Value>)>;
+type PendingDiffs = parking_lot::Mutex<HashMap<String, (Arc<HostRun>, String, HashSet<String>)>>;
+type LocalQueueJournals = parking_lot::Mutex<HashMap<String, (u64, HashSet<String>, bool)>>;
 
 #[derive(Default)]
 pub(super) struct Hosts {
   feeds: parking_lot::Mutex<feed::Feeds>,
   mirror: parking_lot::RwLock<Weak<crate::remote::host_store::HostMirror>>,
   stopped: std::sync::atomic::AtomicBool,
-  runs: parking_lot::Mutex<HashMap<String, Arc<HostRun>>>,
+  pub(in crate::session_manager) runs: parking_lot::Mutex<HashMap<String, Arc<HostRun>>>,
   sub: parking_lot::Mutex<Option<u64>>,
   /// Clears `HostMirror`'s retirement suppression when this machine explicitly reclaims an id it previously handed off
   reclaim_copy: parking_lot::RwLock<Option<ReclaimCopyHook>>,
+  /// Taken-over sessions whose initial SQLite flush or queued prompt attachment fetch failed transiently; holds stay
+  /// active (blocking execution) until `finish_pending_takeover` succeeds
+  pub(in crate::session_manager) pending_takeovers: parking_lot::Mutex<HashMap<String, takeover::PendingTakeover>>,
+  /// Active background `.zst` diff-text hydrations `session_id -> (run, remote_source_session_id, remaining_names)` so
+  /// on-demand `diffSource` and immediate local re-forks find the exact remote origin without losing blob references
+  pub(in crate::session_manager) pending_diffs: PendingDiffs,
+  /// Monotonic generation counter for `local-queue-<id>.json` so async post-flush cleanup never deletes a newer journal
+  pub(in crate::session_manager) journal_gen: AtomicU64,
+  /// Recipient-side transferred queued prompt `(gen, ids, flushing_cleanup)` persisted in `local-queue-<id>.json`
+  pub(in crate::session_manager) local_queue_journals: LocalQueueJournals,
 }
 
 pub(super) struct HostRun {
@@ -191,11 +208,13 @@ struct Shown {
   /// Blobs the view names that are not on this machine (yet): left out of what pages get, since a page loads a blob
   /// from this machine's store and never reloads one that failed
   absent: HashSet<String>,
+  /// A child is a separate stream. Only keep its latest snapshot while files it names are still missing.
+  children: HashMap<String, blobs::PendingChild>,
 }
 
 impl Shown {
   fn new(view_id: String, epoch: u64) -> Shown {
-    Shown { view_id, epoch, host_rev: None, parts: None, msg: None, absent: HashSet::new() }
+    Shown { view_id, epoch, host_rev: None, parts: None, msg: None, absent: HashSet::new(), children: HashMap::new() }
   }
 
   /// Keep the host's view as `parts` (what its patches apply to) and build what pages get from it, without the
@@ -378,17 +397,34 @@ impl HostRun {
     Some(summary)
   }
 
-  /// A host session's record as the host's engine holds it, asked as a JSON export (`sessionMarkdown`, the same request
-  /// a paired device saves from), its folder in this engine's `ssh://` form
+  /// A host session's record as the host's engine holds it, asked as a compact JSON export (`sessionMarkdown`), its
+  /// folder in this engine's `ssh://` form
   async fn record(&self, id: &str) -> Result<SessionRecord> {
+    self.fetch_record(id, false, None).await
+  }
+
+  /// Fetch only the prefix required to fork `id` at `turn_index` (or its last forkable reply when `None`), falling back
+  /// seamlessly when talking to an older host engine that ignores `forkPrefix` / `compact`.
+  async fn record_for_fork(&self, id: &str, turn_index: Option<i64>) -> Result<SessionRecord> {
+    self.fetch_record(id, true, turn_index).await
+  }
+
+  async fn fetch_record(&self, id: &str, fork_prefix: bool, turn_index: Option<i64>) -> Result<SessionRecord> {
     let unreachable = || anyhow!(crate::i18n::tp("host.remoteUnreachable", &[("host", &self.alias)]));
     if !*self.up.borrow() {
       return Err(unreachable());
     }
     let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut req = json!({ "type": "sessionMarkdown", "id": id, "seq": seq, "format": "json", "compact": true });
+    if fork_prefix {
+      req["forkPrefix"] = json!(true);
+      if let Some(t) = turn_index {
+        req["turnIndex"] = json!(t);
+      }
+    }
     let reply = self
       .request(format!("record-{seq}"), || {
-        self.send_to_view(LIST_VIEW, json!({ "type": "sessionMarkdown", "id": id, "seq": seq, "format": "json" }));
+        self.send_to_view(LIST_VIEW, req);
       })
       .await
       .ok_or_else(unreachable)?;
@@ -485,7 +521,10 @@ impl SessionManager {
     let partials = self.deps.store.partial_dir();
     tokio::task::spawn_blocking(move || {
       for e in std::fs::read_dir(&partials).into_iter().flatten().flatten() {
-        if e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > PARTIAL_KEEP) {
+        let is_journal = e.file_name().to_str().is_some_and(|n| {
+          (n.starts_with("handover-") || n.starts_with("local-queue-")) && n.ends_with(".json")
+        });
+        if !is_journal && e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > PARTIAL_KEEP) {
           let _ = std::fs::remove_file(e.path());
         }
       }

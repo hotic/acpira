@@ -135,7 +135,8 @@ function RawView({ raw, error, text, onClose }: { raw?: ContextRaw; error?: stri
   return (
     <div className="flex flex-col gap-1 pt-gap">
       {head}
-      <pre className="scroll-thin m-0 overflow-x-auto rounded-md bg-bg-1 px-pad py-gap font-mono text-mono whitespace-pre text-fg-2">{text}</pre>
+      {/* Count the horizontal gutter inside the inset so resizing never adds a second scrollbar. */}
+      <pre className="scroll-thin m-0 overflow-x-scroll rounded-md bg-bg-1 px-pad pt-gap pb-[calc(var(--gap)-var(--scrollbar-thin))] font-mono text-mono whitespace-pre text-fg-2">{text}</pre>
     </div>
   );
 }

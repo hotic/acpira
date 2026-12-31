@@ -1,13 +1,14 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import type { DiffLine, DiffSource } from '@acpira/shared/transcript';
 import { cn } from '../ui/cn';
+import { FoldOpeningContext } from '../ui/foldMotion';
 import { useTheme, type Theme } from '../look';
 import { diffCopyText, plainDiffRows, type CodeDiffRow } from './codeDiff';
 import { promoteHighlight, requestCodeHighlightDelta, requestDiffHighlight } from './diffHighlight';
 import { codeLanguage, fenceLanguage, type CodeToken, type Language } from './codeLanguage';
 import { OutputCopy } from './OutputCopy';
-import { scrollbarRoom } from '../ui/scrollbarRoom';
-import { DiffSourceContext } from './fileLinks';
+import { DiffSearchActiveContext, DiffSourceContext } from './fileLinks';
 import { t, useLocale } from '../i18n';
 
 // The code surface's card and inset, for a card that sits beside one and must line its text up with the code's
@@ -98,6 +99,7 @@ function colorStyle(color: string): CSSProperties {
 // callbacks on every exiting card/chunk when nothing is selected.
 let selectionWatchAttached = false;
 let hasActiveSelection = false;
+let diffPointerSelecting = false;
 function readSelectionActive(): boolean {
   try {
     const sel = typeof getSelection === 'function' ? getSelection() : null;
@@ -113,13 +115,18 @@ function ensureSelectionWatch(): void {
   document.addEventListener('selectionchange', () => {
     hasActiveSelection = readSelectionActive();
   });
+  if (typeof window !== 'undefined') {
+    const endPointer = () => { diffPointerSelecting = false; };
+    window.addEventListener('pointerup', endPointer, { capture: true, passive: true });
+    window.addEventListener('pointercancel', endPointer, { capture: true, passive: true });
+  }
 }
 
 export function elementHasFocusOrSelection(el: Element): boolean {
   ensureSelectionWatch();
   const active = typeof document !== 'undefined' ? document.activeElement : null;
   if (active && active !== document.body && active !== document.documentElement && el.contains(active)) return true;
-  if (!hasActiveSelection) return false;
+  if (!hasActiveSelection && !diffPointerSelecting) return false;
   try {
     const sel = typeof getSelection === 'function' ? getSelection() : null;
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
@@ -177,21 +184,22 @@ function getChunkHub(scroller: Element): ChunkHub {
 
 const DIFF_HORZ_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab']);
 const DIFF_SCROLL_IDLE_MS = 120;
+const DIFF_JUMP_SCROLL_PX = 500;
 
-// Cache highlighted whole-diff rows per DiffLine[] reference so recycled ReviewView cards remount already coloured
-// on frame 0 without another worker round-trip or plain-text flash.
-const wholeDiffCache = new WeakMap<DiffLine[], Partial<Record<Theme, { path: string; rows: CodeDiffRow[] }>>>();
-function cachedWholeDiff(lines: DiffLine[], path: string, theme: Theme): CodeDiffRow[] | undefined {
-  const hit = wholeDiffCache.get(lines)?.[theme];
-  return hit && hit.path === path ? hit.rows : undefined;
+// Cache highlighted diff rows per DiffLine[] reference so recycled ReviewView cards and reopened chat diffs remount
+// already coloured on frame 0 without another worker round-trip or plain-text flash, while releasing DOM on close.
+const diffHighlightCache = new WeakMap<DiffLine[], Partial<Record<Theme, { path: string; source?: DiffSource; rows: CodeDiffRow[] }>>>();
+function cachedDiffRows(lines: DiffLine[], source: DiffSource | undefined, path: string, theme: Theme): CodeDiffRow[] | undefined {
+  const hit = diffHighlightCache.get(lines)?.[theme];
+  return hit && hit.path === path && hit.source === source ? hit.rows : undefined;
 }
-function storeWholeDiff(lines: DiffLine[], path: string, theme: Theme, rows: CodeDiffRow[]): void {
-  let entry = wholeDiffCache.get(lines);
+function storeDiffRows(lines: DiffLine[], source: DiffSource | undefined, path: string, theme: Theme, rows: CodeDiffRow[]): void {
+  let entry = diffHighlightCache.get(lines);
   if (!entry) {
     entry = {};
-    wholeDiffCache.set(lines, entry);
+    diffHighlightCache.set(lines, entry);
   }
-  entry[theme] = { path, rows };
+  entry[theme] = { path, source, rows };
 }
 
 interface Colored { code: string; tail: number; language: Language; theme: Theme; rows: ColoredRows }
@@ -375,34 +383,51 @@ function ensureScrollTracker() {
 // A slow or failed worker must not keep a review unreadable. Normally the first rows arrive already coloured.
 const REVIEW_PLAIN_AFTER_MS = 400;
 const DIFF_BLOCK = 40;
-interface DiffChunk { rows: CodeDiffRow[]; start: number; codeRows: number; hunkRows: number }
-function chunkDiffRows(rows: CodeDiffRow[]): DiffChunk[] {
-  const out: DiffChunk[] = [];
-  const total = rows.length;
-  for (let i = 0; i < total; i += DIFF_BLOCK) {
-    const slice = rows.slice(i, i + DIFF_BLOCK);
-    let codeRows = 0;
-    let hunkRows = 0;
-    for (let k = 0; k < slice.length; k++) {
-      const idx = i + k;
-      if (slice[k]!.kind === 'hunk') {
-        if (idx > 0 && idx < total - 1) hunkRows++;
-      } else {
-        codeRows++;
-      }
-    }
-    out.push({ rows: slice, start: i, codeRows, hunkRows });
-  }
+// Rows a diff mounts while the fold around it opens, a few more than --code-output-max shows. The rest are a box of
+// their height until the fold rests: building them all held the click for several frames
+const OPENING_ROWS = 24;
+interface DiffChunkMeta { start: number; codeRows: number; hunkRows: number; widthText: string }
+interface DiffChunk extends DiffChunkMeta { rows: CodeDiffRow[] }
+function buildDiffChunkMeta(lines: DiffLine[]): DiffChunkMeta[] {
+  const out: DiffChunkMeta[] = [];
+  for (let i = 0; i < lines.length; i += DIFF_BLOCK) out.push(diffChunkMeta(lines, i, Math.min(lines.length, i + DIFF_BLOCK)));
   return out;
 }
-
-function pendingChunkHeight(chunk: DiffChunk, saved?: number): CSSProperties {
-  if (saved && saved > 0) return { '--diff-block-rows': chunk.rows.length, height: saved } as CSSProperties;
-  const height = chunk.hunkRows > 0
-    ? `calc(${chunk.codeRows} * var(--code-output-line-height) + ${chunk.hunkRows} * (var(--spacing-diff-hunk) + var(--spacing-gap)))`
-    : `calc(${chunk.codeRows} * var(--code-output-line-height))`;
-  return { '--diff-block-rows': chunk.rows.length, height } as CSSProperties;
+function diffChunkMeta(lines: DiffLine[], start: number, end: number): DiffChunkMeta {
+  let codeRows = 0;
+  let hunkRows = 0;
+  const widthLines: string[] = [];
+  for (let idx = start; idx < end; idx++) {
+    const line = lines[idx]!;
+    if (line.kind === 'hunk') {
+      if (idx > 0 && idx < lines.length - 1) hunkRows++;
+    } else {
+      codeRows++;
+      const src = line.text.slice(1);
+      if (src) widthLines.push(src);
+    }
+  }
+  return { start, codeRows, hunkRows, widthText: widthLines.join('\n') };
 }
+
+function chunkDiffRows(rows: CodeDiffRow[], meta: readonly DiffChunkMeta[]): DiffChunk[] {
+  return meta.map(m => ({ ...m, rows: rows.slice(m.start, m.start + DIFF_BLOCK) }));
+}
+
+function pendingChunkHeight(chunk: DiffChunkMeta, saved?: number): CSSProperties {
+  const count = chunk.codeRows + chunk.hunkRows;
+  if (saved && saved > 0) return { '--diff-block-rows': count, height: saved } as CSSProperties;
+  // Resolve --gap directly on the chunk so compact/airy shell densities size hunks (1.25 + 2 * 0.5 = 2.25 * --gap) accurately.
+  const height = chunk.hunkRows > 0
+    ? `calc(${chunk.codeRows} * var(--code-output-line-height) + ${chunk.hunkRows} * var(--gap) * 2.25)`
+    : `calc(${chunk.codeRows} * var(--code-output-line-height))`;
+  return { '--diff-block-rows': count, height } as CSSProperties;
+}
+
+// Unmounted rows' longest lines at no height: they keep the diff as wide as it will be
+const PendingWidth = ({ text }: { text: string }) => text
+  ? <div aria-hidden="true" className="pointer-events-none invisible h-0 overflow-clip pl-diff-gutter pr-pad whitespace-pre select-none">{text}</div>
+  : null;
 
 // Where a diff sits in the session: the tool call and which of its diffs (counted in `contents`, or `content` alone)
 export interface DiffLocation { toolCallId: string; nth: number }
@@ -410,19 +435,18 @@ export interface DiffLocation { toolCallId: string; nth: number }
 // Shared production version of the selected code-detail LAB design. A page view's diff carries its source without the
 // file texts (`omitted`): rows highlight from the visible segments, and copying asks the host for the new file
 // `whole`: the diff at its full height, its container scrolling it (the review), instead of a capped box of its own
-export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', locate, whole, windowed, initialAnchor = 0 }: { lines: DiffLine[]; source?: DiffSource; path?: string; locate?: DiffLocation; whole?: boolean; windowed?: boolean; initialAnchor?: number }) {
+export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', locate, whole, windowed, initialAnchor = 0, mountAll }: { lines: DiffLine[]; source?: DiffSource; path?: string; locate?: DiffLocation; whole?: boolean; windowed?: boolean; initialAnchor?: number; mountAll?: boolean }) {
   // Memo / a cached parent can skip this on a language switch: subscribe so the strings follow the new locale
   useLocale();
   const root = useRef<HTMLDivElement>(null);
   const theme = useTheme();
   const light = theme === 'light';
+  const searchActive = useContext(DiffSearchActiveContext);
+  const forceMountAll = !!mountAll || searchActive;
+  const cachedRows = cachedDiffRows(lines, source, path, theme);
   const plain = useMemo(() => plainDiffRows(lines), [lines]);
-  const [colored, setColored] = useState<{ lines: DiffLine[]; source?: DiffSource; path: string; theme: Theme; rows: CodeDiffRow[] } | undefined>(() => {
-    if (!whole || source) return undefined;
-    const hit = cachedWholeDiff(lines, path, theme);
-    return hit ? { lines, source, path, theme, rows: hit } : undefined;
-  });
-  const cachedRows = whole && !source ? cachedWholeDiff(lines, path, theme) : undefined;
+  const [colored, setColored] = useState<{ lines: DiffLine[]; source?: DiffSource; path: string; theme: Theme; rows: CodeDiffRow[] } | undefined>(() =>
+    cachedRows ? { lines, source, path, theme, rows: cachedRows } : undefined);
   const isColored = (colored?.lines === lines && colored.source === source && colored.path === path && colored.theme === theme) || cachedRows !== undefined;
   const [fallback, setFallback] = useState<DiffLine[]>();
   const rows = colored?.lines === lines && colored.source === source && colored.path === path && colored.theme === theme
@@ -430,6 +454,7 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
     : (cachedRows ?? plain);
   const scrolledX = useRef(false);
   const horzHint = useRef(false);
+  const lastScrollY = useRef(0);
   const diffScroller = useRef<HTMLDivElement | null>(null);
   const scrollXRaf = useRef(0);
   const scrollIdleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -442,27 +467,39 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
       cancelScrollX();
       scrolledX.current = false;
       horzHint.current = false;
+      // A scroller just mounted is at its top. Reading that here laid the transcript out inside the click
+      lastScrollY.current = 0;
     }
     diffScroller.current = el;
     if (!el) return;
-    const cleanupRoom = !whole ? scrollbarRoom(el) : undefined;
     return () => {
-      cleanupRoom?.();
       cancelScrollX();
       scrolledX.current = false;
       horzHint.current = false;
+      lastScrollY.current = 0;
       if (diffScroller.current === el) diffScroller.current = null;
     };
-  }, [whole, cancelScrollX]);
+  }, [cancelScrollX]);
   useEffect(() => cancelScrollX, [cancelScrollX]);
-  const blocks = useMemo(() => (whole ? chunkDiffRows(rows) : undefined), [whole, rows]);
-  const windowChunks = !!windowed && !!blocks && blocks.length > 2 && typeof IntersectionObserver !== 'undefined';
+  const chatChunked = !whole && lines.length > DIFF_BLOCK * 2;
+  const chunkMeta = useMemo(() => (whole || chatChunked ? buildDiffChunkMeta(lines) : undefined), [whole, chatChunked, lines]);
+  const blocks = useMemo(() => (chunkMeta ? chunkDiffRows(rows, chunkMeta) : undefined), [rows, chunkMeta]);
+  const opening = useContext(FoldOpeningContext) && !whole && !forceMountAll && lines.length > OPENING_ROWS;
+  const openingRest = useMemo(() => opening ? diffChunkMeta(lines, OPENING_ROWS, chunkMeta ? DIFF_BLOCK : lines.length) : undefined, [opening, lines, chunkMeta]);
+  const windowChunks = !forceMountAll && (whole ? !!windowed : chatChunked) && !!blocks && blocks.length > 2 && typeof IntersectionObserver !== 'undefined';
   const [nearBlocks, setNearBlocks] = useState<ReadonlySet<number>>(() => new Set(initialChunkIndices(blocks?.length ?? 2, initialAnchor)));
+  const nearBlocksRef = useRef<ReadonlySet<number>>(nearBlocks);
+  nearBlocksRef.current = nearBlocks;
   const savedChunkHeights = useRef<number[]>([]);
   const prevLinesRef = useRef(lines);
   if (prevLinesRef.current !== lines) {
     prevLinesRef.current = lines;
     savedChunkHeights.current = [];
+    if (blocks && ![...nearBlocks].some(i => i < blocks.length)) {
+      const reset = new Set(initialChunkIndices(blocks.length, initialAnchor));
+      nearBlocksRef.current = reset;
+      setNearBlocks(reset);
+    }
   }
   const chunkBatcher = useCallback<ChunkBatcher>(changes => {
     setNearBlocks(prev => {
@@ -476,15 +513,17 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
         if (near) next.add(index);
         else next.delete(index);
       }
-      return next ?? prev;
+      const resolved = next ?? prev;
+      nearBlocksRef.current = resolved;
+      return resolved;
     });
   }, []);
   const chunkRef = useCallback((el: HTMLDivElement | null) => {
     if (!el || !windowChunks) return;
     const index = Number(el.dataset.chunk);
-    const scroller = el.closest('[data-review-scroller]');
+    const scroller = el.closest(whole ? '[data-review-scroller]' : '.diff-scroll');
     if (!scroller) {
-      // Defensive fallback if `windowed` is ever used outside ReviewView: never leave chunks stuck unmounted.
+      // Defensive fallback if `windowed` is ever used without an ancestor scroller: never leave chunks stuck unmounted.
       chunkBatcher([{ index, near: true, height: 0 }]);
       return;
     }
@@ -494,7 +533,7 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
     return () => {
       if (hub.targets.delete(el)) hub.io.unobserve(el);
     };
-  }, [windowChunks, chunkBatcher, lines]);
+  }, [windowChunks, whole, chunkBatcher, lines]);
   const copyText = useMemo(() => diffCopyText(lines, source), [lines, source]);
   const fetchSource = useContext(DiffSourceContext);
   // Falls back to the visible lines when the host no longer has the call (the session closed, the turn was replaced)
@@ -514,7 +553,7 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
       const timer = setTimeout(showPlain, REVIEW_PLAIN_AFTER_MS);
       void requestDiffHighlight(lines, source, path, theme, ctrl.signal).then(rows => {
         if (!ctrl.signal.aborted) {
-          if (!source) storeWholeDiff(lines, path, theme, rows);
+          storeDiffRows(lines, source, path, theme, rows);
           setColored({ lines, source, path, theme, rows });
         }
       }, showPlain).finally(() => clearTimeout(timer));
@@ -538,8 +577,9 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
       }
       const myCtrl = new AbortController();
       ctrl = myCtrl;
-      requestDiffHighlight(lines, source, path, theme, myCtrl.signal).then(nextRows => {
+      requestDiffHighlight(lines, source, path, theme, myCtrl.signal, true).then(nextRows => {
         if (!current || myCtrl.signal.aborted) return;
+        storeDiffRows(lines, source, path, theme, nextRows);
         const applyWhenIdle = () => {
           if (!current || !visible || myCtrl.signal.aborted) return;
           const idleFor = performance.now() - lastScrollTime;
@@ -582,10 +622,21 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
       }) : '\u200b'}</span>
     </div>;
 
+  // One shape for both states, or React would rebuild the first rows when the rest arrive
+  const rowsFrom = (list: CodeDiffRow[], start: number) => {
+    const rest = start === 0 ? openingRest : undefined;
+    return <>
+      {(rest ? list.slice(0, OPENING_ROWS) : list).map((row, k) => renderRow(row, start + k))}
+      {rest && <div data-pending style={pendingChunkHeight(rest)}><PendingWidth text={rest.widthText} /></div>}
+    </>;
+  };
+
   return <div ref={root} className="group/code-output code-output diff-surface" data-language={language ?? 'plain'}>
     <OutputCopy text={copyText} label={source !== undefined && (!source.omitted || fetchable) ? t('code.copySource') : t('code.copyVisible')}
       read={fetchable ? readSource : undefined} />
-    <div ref={bindDiffScroller} data-whole={whole || undefined} className={cn('diff-scroll scroll-thin py-gap-half', whole ? 'overflow-clip hover:overflow-x-auto focus-within:overflow-x-auto data-scrolled-x:overflow-x-auto' : 'max-h-code-output overflow-auto')} tabIndex={0} role="region" aria-label={t('code.diff')}
+    {/* The thin horizontal gutter balances the top inset. Idle reviews use padding instead (panel.css). */}
+    <div ref={bindDiffScroller} data-whole={whole || undefined} className={cn('diff-scroll scroll-thin pt-(--scrollbar-thin)',
+      !whole && 'max-h-code-output overflow-x-scroll overflow-y-auto')} tabIndex={0} role="region" aria-label={t('code.diff')}
       onWheel={e => {
         if (e.deltaX !== 0 || (e.shiftKey && e.deltaY !== 0)) {
           horzHint.current = true;
@@ -609,11 +660,36 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
           }
         }
       }}
-      onPointerDown={() => { horzHint.current = true; }}
+      onPointerDown={() => { ensureSelectionWatch(); diffPointerSelecting = true; horzHint.current = true; }}
       onTouchStart={() => { horzHint.current = true; }}
       onKeyDown={e => { if (DIFF_HORZ_KEYS.has(e.key)) horzHint.current = true; }}
       onScroll={e => {
         const el = e.currentTarget;
+        if (windowChunks && !whole && blocks) {
+          const top = el.scrollTop;
+          if (Math.abs(top - lastScrollY.current) > DIFF_JUMP_SCROLL_PX) {
+            const children = el.firstElementChild?.children as HTMLCollectionOf<HTMLElement> | undefined;
+            if (children && children.length === blocks.length) {
+              const bound = el.getBoundingClientRect();
+              let lo = 0;
+              let hi = children.length;
+              while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (children[mid]!.getBoundingClientRect().bottom <= bound.top) lo = mid + 1;
+                else hi = mid;
+              }
+              const from = Math.max(0, lo - 1);
+              const changes: { index: number; near: boolean; height: number }[] = [];
+              for (let i = from; i < children.length; i++) {
+                const pastBottom = i > lo && children[i]!.getBoundingClientRect().top >= bound.bottom;
+                if (!nearBlocksRef.current.has(i)) changes.push({ index: i, near: true, height: 0 });
+                if (pastBottom) break;
+              }
+              if (changes.length) flushSync(() => chunkBatcher(changes));
+            }
+          }
+          lastScrollY.current = top;
+        }
         const sync = () => {
           const next = el.scrollLeft > 0;
           if (next !== scrolledX.current) {
@@ -642,14 +718,14 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
       }}>
       <div className="diff-table min-w-full w-max font-mono text-mono leading-code-output">
         {blocks ? blocks.map((chunk, b) => {
-          const mounted = !windowChunks || nearBlocks.has(b);
+          const mounted = openingRest ? b === 0 : !windowChunks || nearBlocks.has(b);
           return (
             <div key={b} ref={windowChunks ? chunkRef : undefined} data-chunk={b} data-pending={!mounted || undefined}
-              className="diff-block" style={mounted ? { '--diff-block-rows': chunk.rows.length } as CSSProperties : pendingChunkHeight(chunk, savedChunkHeights.current[b])}>
-              {mounted && chunk.rows.map((row, k) => renderRow(row, chunk.start + k))}
+              className="diff-block flow-root" style={mounted ? { '--diff-block-rows': chunk.rows.length } as CSSProperties : pendingChunkHeight(chunk, savedChunkHeights.current[b])}>
+              {mounted ? rowsFrom(chunk.rows, chunk.start) : <PendingWidth text={chunk.widthText} />}
             </div>
           );
-        }) : rows.map(renderRow)}
+        }) : rowsFrom(rows, 0)}
       </div>
     </div>
   </div>;

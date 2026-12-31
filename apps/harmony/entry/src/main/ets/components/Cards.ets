@@ -3,10 +3,11 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { Block, PermissionChoice, TurnX } from '../wire/Blocks';
 import {
-  clockStart, compactTokens, DisplayOption, durationText, elapsedLabel, permissionOption, planApprovalTitle, planHeading,
-  reviseOption, splitCodexBlocks
+  clockStart, DisplayOption, permissionOption, planApprovalTitle, planHeading, reviseOption, splitCodexBlocks
 } from '../logic/Folding';
+import { FigureRun, figureRuns, modelLabel, StatLine, turnStatsContent, TurnStatsContent } from '../logic/TurnStats';
 import { t } from '../store/L10n';
+import { ThreadContext } from '../store/Thread';
 import { copyText } from './Copy';
 import { AgentMark, Lucide } from './Glyphs';
 import { Prose } from './Prose';
@@ -492,47 +493,6 @@ function replyMarkdown(turn: TurnX): string {
   return blocks.filter((b: Block) => b.type === 'text').map((b: Block) => b.markdown ?? '').join('\n\n').trim();
 }
 
-/** A stat line of the statistics card */
-class StatLine {
-  label: string = '';
-  value: string = '';
-}
-
-function statLine(label: string, value: string): StatLine {
-  const l = new StatLine();
-  l.label = label;
-  l.value = value;
-  return l;
-}
-
-/** The statistics card's timing tiles: the duration and the first token */
-function statTiles(turn: TurnX): StatLine[] {
-  const out: StatLine[] = [];
-  const elapsed = elapsedLabel(turn);
-  if (elapsed.length > 0) {
-    out.push(statLine(t('stats.duration'), elapsed));
-  }
-  if (turn.startedAt !== undefined && turn.respondedAt !== undefined && turn.respondedAt > turn.startedAt) {
-    out.push(statLine(t('stats.firstToken'), durationText(turn.respondedAt - turn.startedAt)));
-  }
-  return out;
-}
-
-function statTokens(turn: TurnX): StatLine[] {
-  const u = turn.usage;
-  const out: StatLine[] = [];
-  if (u?.input !== undefined) {
-    out.push(statLine(t('stats.input'), compactTokens(u.input)));
-  }
-  if (u?.output !== undefined) {
-    out.push(statLine(t('stats.output'), compactTokens(u.output)));
-  }
-  if (u?.context !== undefined) {
-    out.push(statLine(t('stats.contextShort'), `${compactTokens(u.context.used)} / ${compactTokens(u.context.size)}`));
-  }
-  return out;
-}
-
 /** One glyph of the action row; `open` marks the one whose card is showing */
 @ComponentV2
 struct ActionGlyph {
@@ -554,6 +514,176 @@ struct ActionGlyph {
   }
 }
 
+/** One label / value line of the statistics; the chip (cache share, context share) rides with the value on the right */
+@ComponentV2
+struct StatRow {
+  @Param label: string = '';
+  @Param value: string = '';
+  @Param rest: string = '';
+  @Param chip: string = '';
+
+  build() {
+    Row({ space: Metrics.s2 }) {
+      Text(this.label)
+        .fontSize(WebType.text3)
+        .lineHeight(WebType.text3Line)
+        .fontColor($r('app.color.fg2'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      if (this.chip.length > 0) {
+        Text(this.chip)
+          .fontSize(WebType.text3)
+          .lineHeight(WebType.text3Line)
+          .fontColor($r('app.color.fg2'))
+          .fontFeature('"tnum" on')
+          .maxLines(1)
+          .padding({ left: Metrics.s1, right: Metrics.s1 })
+          .backgroundColor($r('app.color.active'))
+          .borderRadius(Metrics.rSm)
+      }
+      Text() {
+        Span(this.value).fontColor($r('app.color.fg1'))
+        Span(this.rest).fontColor($r('app.color.fg3'))
+      }
+      .fontSize(WebType.text3)
+      .lineHeight(WebType.text3Line)
+      .fontFeature('"tnum" on')
+      .maxLines(1)
+    }
+    .padding({ left: Metrics.s2, right: Metrics.s2, top: WebMetrics.s0_5, bottom: WebMetrics.s0_5 })
+    .width('100%')
+  }
+}
+
+/**
+ * Cards.swift TurnStats: the title with the model, the timing tiles, the token lines with their share chips, the context
+ * under a thin divider, and the vendor's request id with its copy action at the foot
+ */
+@ComponentV2
+export struct TurnStatsCard {
+  @Param content: TurnStatsContent = new TurnStatsContent();
+  @Param model: string = '';
+  @Param requestId: string = '';
+  @Local copied: boolean = false;
+
+  /** The tiles stay equal thirds: a figure wider than its tile ("12 分钟 24 秒") is drawn smaller instead of cut */
+  figureScale(value: string): number {
+    const ui = this.getUIContext();
+    let px: number = 0;
+    for (const run of figureRuns(value)) {
+      px += ui.getMeasureUtils().measureText({
+        textContent: run.text, fontSize: run.digits ? WebType.text2 : WebType.text4, fontWeight: run.digits ? 600 : FontWeight.Normal
+      });
+    }
+    const sheet = WebMetrics.popWide - Metrics.s2 * 2 - WebMetrics.s1_5 * 2;
+    const room = sheet / this.content.tiles.length - Metrics.s2 * 2 - Metrics.hairline;
+    const width = ui.px2vp(px);
+    // A hair under the exact fit, since glyph widths round up; never under 0.7, still readable
+    return width > room ? Math.max(0.7, room / width * 0.97) : 1;
+  }
+
+  build() {
+    Column({ space: Metrics.s1 }) {
+      Row({ space: Metrics.s3 }) {
+        Text(t('turn.stats'))
+          .fontSize(WebType.text2)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.fg1'))
+          .maxLines(1)
+        Text(this.model)
+          .fontSize(WebType.text3)
+          .fontColor($r('app.color.fg3'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .ellipsisMode(EllipsisMode.CENTER)
+          .textAlign(TextAlign.End)
+          .layoutWeight(1)
+      }
+      .padding({ left: Metrics.s2, right: Metrics.s2 })
+      .height(Metrics.ctl)
+      .width('100%')
+      if (this.content.tiles.length > 0) {
+        Row() {
+          ForEach(this.content.tiles, (tile: StatLine, i: number) => {
+            Column({ space: WebMetrics.s0_5 }) {
+              Text() {
+                ForEach(figureRuns(tile.value), (run: FigureRun) => {
+                  Span(run.text)
+                    .fontSize((run.digits ? WebType.text2 : WebType.text4) * this.figureScale(tile.value))
+                    .fontWeight(run.digits ? 600 : FontWeight.Normal)
+                    .fontColor(run.digits ? $r('app.color.fg1') : $r('app.color.fg3'))
+                }, (run: FigureRun, at: number) => `${at}:${run.text}`)
+              }
+              .lineHeight(WebType.text2Line)
+              .fontFeature('"tnum" on')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(tile.label)
+                .fontSize(WebType.text4)
+                .lineHeight(WebType.text4Line)
+                .fontColor($r('app.color.fg3'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .padding({ left: Metrics.s2, right: Metrics.s2, top: WebMetrics.s1_5, bottom: WebMetrics.s1_5 })
+            .border({ width: { left: i > 0 ? Metrics.hairline : 0 }, color: { left: $r('app.color.line') } })
+            .layoutWeight(1)
+          }, (tile: StatLine) => `${tile.label}:${tile.value}`)
+        }
+        .margin({ left: WebMetrics.s1_5, right: WebMetrics.s1_5 })
+        .backgroundColor($r('app.color.active'))
+        .borderRadius(Metrics.rMd)
+      }
+      if (this.content.tokens.length > 0 || this.content.context !== undefined) {
+        Column() {
+          ForEach(this.content.tokens, (line: StatLine) => {
+            StatRow({ label: line.label, value: line.value, chip: line.chip })
+          }, (line: StatLine) => `${line.label}:${line.value}:${line.chip}`)
+          if (this.content.context !== undefined) {
+            if (this.content.tokens.length > 0) {
+              Divider().color($r('app.color.line')).strokeWidth(Metrics.hairline)
+                .margin({ left: Metrics.s2, right: Metrics.s2, top: Metrics.s1, bottom: Metrics.s1 })
+            }
+            StatRow({
+              label: t('stats.contextShort'), value: this.content.context.used, rest: ` / ${this.content.context.size}`,
+              chip: this.content.context.share
+            })
+          }
+        }
+      }
+      if (this.requestId.length > 0) {
+        Divider().color($r('app.color.line')).strokeWidth(Metrics.hairline)
+        Row({ space: Metrics.s1 }) {
+          Text(this.requestId)
+            .fontSize(WebType.text3)
+            .lineHeight(WebType.text3Line)
+            .fontColor($r('app.color.fg3'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .ellipsisMode(EllipsisMode.CENTER)
+            .layoutWeight(1)
+          ActionGlyph({
+            icon: this.copied ? 'check' : 'copy', label: t(this.copied ? 'stats.requestIdCopied' : 'stats.copyRequestId'),
+            onTap: () => {
+              copyText(this.getUIContext(), this.requestId);
+              this.copied = true;
+              setTimeout(() => {
+                this.copied = false;
+              }, WebMetrics.copiedMs);
+            }
+          })
+        }
+        .padding({ left: Metrics.s2 })
+        .width('100%')
+      }
+    }
+    .padding({ left: Metrics.s2, right: Metrics.s2, top: Metrics.s3, bottom: Metrics.s3 })
+    .width(WebMetrics.popWide)
+  }
+}
+
 /**
  * The reply's actions under it (Cards.swift TurnActions), hugging the reply: retry (the newest reply, failed in a way
  * Retry answers), copy, its screenshot (components/ShareCard.ets), fork from this turn, the statistics
@@ -563,6 +693,8 @@ export struct TurnActions {
   @Consumer('proseFiles') files: ProseFiles | undefined = undefined;
   @Param index: number = -1;
   @Param turn: TurnX = { role: 'agent' };
+  /** The chat's context: the statistics name the model through its controls and the prompt's selections */
+  @Param thread: ThreadContext | undefined = undefined;
   @Param retry: boolean = false;
   /** Fork and retry are offered only when the chat wires them */
   @Param actions: boolean = false;
@@ -591,74 +723,17 @@ export struct TurnActions {
     }
   }
 
+  @Computed
+  get stat(): TurnStatsContent {
+    return turnStatsContent(this.turn);
+  }
+
   @Builder
   statsCard() {
-    Column({ space: Metrics.s1 }) {
-      Row({ space: Metrics.s3 }) {
-        Text(t('turn.stats'))
-          .fontSize(WebType.text2)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.fg1'))
-          .maxLines(1)
-        Text(this.turn.usage?.model ?? '')
-          .fontSize(WebType.text3)
-          .fontColor($r('app.color.fg3'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .ellipsisMode(EllipsisMode.CENTER)
-          .textAlign(TextAlign.End)
-          .layoutWeight(1)
-      }
-      .padding({ left: Metrics.s2, right: Metrics.s2 })
-      .height(Metrics.ctl)
-      .width('100%')
-      if (statTiles(this.turn).length > 0) {
-        Row() {
-          ForEach(statTiles(this.turn), (tile: StatLine, i: number) => {
-            Column({ space: WebMetrics.s0_5 }) {
-              Text(tile.value)
-                .fontSize(WebType.text2)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.fg1'))
-                .fontFeature('"tnum" on')
-                .maxLines(1)
-              Text(tile.label)
-                .fontSize(WebType.text4)
-                .lineHeight(WebType.text4Line)
-                .fontColor($r('app.color.fg3'))
-                .maxLines(1)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .padding({ left: Metrics.s2, right: Metrics.s2, top: WebMetrics.s1_5, bottom: WebMetrics.s1_5 })
-            .border({ width: { left: i > 0 ? Metrics.hairline : 0 }, color: { left: $r('app.color.line') } })
-            .layoutWeight(1)
-          }, (tile: StatLine) => tile.label)
-        }
-        .margin({ left: WebMetrics.s1_5, right: WebMetrics.s1_5 })
-        .backgroundColor($r('app.color.active'))
-        .borderRadius(Metrics.rMd)
-      }
-      ForEach(statTokens(this.turn), (line: StatLine) => {
-        Row({ space: Metrics.s2 }) {
-          Text(line.label)
-            .fontSize(WebType.text3)
-            .lineHeight(WebType.text3Line)
-            .fontColor($r('app.color.fg2'))
-            .maxLines(1)
-            .layoutWeight(1)
-          Text(line.value)
-            .fontSize(WebType.text3)
-            .lineHeight(WebType.text3Line)
-            .fontColor($r('app.color.fg1'))
-            .fontFeature('"tnum" on')
-            .maxLines(1)
-        }
-        .padding({ left: Metrics.s2, right: Metrics.s2, top: WebMetrics.s0_5, bottom: WebMetrics.s0_5 })
-        .width('100%')
-      }, (line: StatLine) => line.label)
-    }
-    .padding({ left: Metrics.s2, right: Metrics.s2, top: Metrics.s3, bottom: Metrics.s3 })
-    .width(WebMetrics.popWide)
+    TurnStatsCard({
+      content: this.stat, requestId: this.turn.usage?.requestId ?? '',
+      model: modelLabel(this.turn.usage, this.thread?.promptSettings(this.index), this.thread?.controls) ?? ''
+    })
   }
 
   build() {
@@ -705,7 +780,7 @@ export struct TurnActions {
       if (this.actions) {
         ActionGlyph({ icon: 'gitBranch', label: t('turn.fork'), onTap: () => this.onFork() })
       }
-      if (statTiles(this.turn).length > 0 || statTokens(this.turn).length > 0) {
+      if (!this.stat.empty) {
         ActionGlyph({
           icon: 'chartNoAxesColumn', label: t('turn.stats'), open: this.stats, onTap: () => {
             this.stats = !this.stats;

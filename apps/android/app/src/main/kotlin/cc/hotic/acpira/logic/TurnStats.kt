@@ -29,11 +29,24 @@ fun modelLabel(usage: TurnUsage?, settings: TurnSettings?, controls: SessionCont
   return if (isFusion(name)) name else ModelCatalog.parse(name).family
 }
 
+/** A tile's time: tenths under ten seconds, then at most two units ("5m 35s", "1h 5m") */
+private fun tileDuration(ms: Double): String = if (ms < 10_000) commandDuration(ms) else durationText(ms)
+
+/**
+ * turnDuration: the whole reply, from the prompt going out to its end, so it is never shorter than the first-token time
+ * beside it (the fold head counts from the first block instead)
+ */
+fun turnDuration(turn: AgentTurn): String? {
+  val started = turn.startedAt ?: return null
+  val ended = turn.endedAt ?: return null
+  return tileDuration(ended - started)
+}
+
 /** turnTtft: from the prompt going out to the first streamed block; imported history has neither stamp */
 fun turnTtft(turn: AgentTurn): String? {
   val started = turn.startedAt ?: return null
   val responded = turn.respondedAt ?: return null
-  return if (responded >= started) commandDuration(responded - started) else null
+  return if (responded >= started) tileDuration(responded - started) else null
 }
 
 /**
@@ -87,10 +100,11 @@ private fun tallyIsLastCall(u: TurnUsage): Boolean {
 }
 
 /**
- * turnOutputTps: decode throughput, `(tokens - 1) / seconds`. An agent that timed its own streaming (`decodeMs`) is
- * taken at its word, one first token per call left out. Otherwise the window runs from the first streamed block to the
- * end, foreground tool time and the engine's background waits (`idleMs`) taken out; a tally of the last call alone is
- * timed from the last foreground tool's end. Left out below 5 tokens or a 200 ms window (a buffered dump)
+ * turnOutputTps: output speed. An agent that timed its own streaming (`decodeMs`) is taken at its word, one first token
+ * per call left out. Otherwise the tokens are divided by the model's whole time: from the prompt going out to the end,
+ * foreground tool time and the engine's background waits (`idleMs`) taken out. The first block cannot open the window:
+ * Claude's thought summary lands only once the thinking is over. A tally of the last call alone is timed from the last
+ * foreground tool's end. Left out below 5 tokens or a 200 ms window
  */
 fun turnOutputTps(turn: AgentTurn): Int? {
   val usage = turn.usage ?: return null
@@ -100,13 +114,14 @@ fun turnOutputTps(turn: AgentTurn): Int? {
     val tps = ((tokens - (usage.modelCalls ?: 1)) * 1000.0 / decode).roundToInt()
     return tps.takeIf { it > 0 }
   }
-  val responded = turn.respondedAt ?: return null
+  val started = turn.startedAt ?: return null
+  if (turn.respondedAt == null) return null
   val ended = turn.endedAt ?: return null
-  val lastToolEnd = if (tallyIsLastCall(usage)) foregroundSpans(turn, responded, ended).maxOfOrNull { it.second } else null
+  val lastToolEnd = if (tallyIsLastCall(usage)) foregroundSpans(turn, started, ended).maxOfOrNull { it.second } else null
   val active = lastToolEnd?.let { ended - it }
-    ?: (ended - responded - foregroundToolMs(turn, responded, ended) - (turn.idleMs ?: 0.0))
+    ?: (ended - started - foregroundToolMs(turn, started, ended) - (turn.idleMs ?: 0.0))
   if (active < 200) return null
-  val tps = ((tokens - 1) * 1000.0 / active).roundToInt()
+  val tps = (tokens * 1000.0 / active).roundToInt()
   return tps.takeIf { it > 0 }
 }
 
@@ -135,7 +150,7 @@ fun turnStatsContent(turn: AgentTurn): TurnStatsContent {
   // Floored, so a 99.6% hit never reads as a full 100%
   fun share(part: Int, whole: Int) = percents.format(floor(part.toDouble() / whole * 100) / 100)
   val tiles = buildList {
-    if (turn.startedAt != null && turn.endedAt != null) add(StatLine(t("stats.duration"), elapsedDuration(turn, precise = true)))
+    turnDuration(turn)?.let { add(StatLine(t("stats.duration"), it)) }
     turnTtft(turn)?.let { add(StatLine(t("stats.firstToken"), it)) }
     turnOutputTps(turn)?.let { add(StatLine(t("stats.outputShort"), "${number(it)} tok/s")) }
   }

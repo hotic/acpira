@@ -377,8 +377,8 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
   const lastTurn = turns.length - 1;
   return (
     <QuietEntranceContext.Provider value={opening}>
-      {/* The main thread's column: share its dock margins, scrollbar gutter, row keylines and prompt spacing */}
-      <div data-fade-host className="pane-fade relative z-0 flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* The main thread's column: share its dock margins, scrollbar gutter, row keylines, prompt spacing and containment */}
+      <div data-fade-host className="pane-fade relative z-0 flex min-h-0 min-w-0 flex-1 flex-col [contain:size_layout]">
         <div ref={scroll} data-subagent-thread className="scroll-stable relative z-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter [overflow-anchor:none]">
         <div ref={body} className={cn('pt-(--pad-y) flex w-full shrink-0 min-w-0 flex-col gap-msg pb-msg', wide ? 'thread-column' : 'mx-auto')}>
           {!hasHistory && node.task !== undefined && !taskInTurns && <TaskCard task={node.task} />}

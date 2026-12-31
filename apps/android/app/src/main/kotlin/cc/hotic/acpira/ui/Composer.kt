@@ -242,6 +242,12 @@ fun Composer(
   val tokens = rememberTokens(prompt, assist, staged, onStaged, working, onSetMode) { focus.requestFocus(); keyboard?.show() }
   // The whole-screen editor is open (ExpandedComposer), and the field's laid-out lines, from which it is offered
   var fullEditor by remember { mutableStateOf(false) }
+  fun sendDraft() {
+    if (!fitsMessage(staged, text)) { onToast(attachmentsTooBig()); return }
+    fullEditor = false
+    haptics.play(Haptic.Send)
+    onSend()
+  }
   var lines by remember { mutableIntStateOf(1) }
   var stripHeight by remember { mutableIntStateOf(0) }
   val room = composerRoom(staged.isNotEmpty())
@@ -379,7 +385,7 @@ fun Composer(
           val waiting = VideoJobs.pending(staged)
           SendButton(running = running && !waiting, filled = filled && !waiting, motion = motion, syncing = syncing) {
             if (!waiting) {
-              if (running && !filled) { haptics.play(Haptic.Stop); onStop() } else { haptics.play(Haptic.Send); onSend() }
+              if (running && !filled) { haptics.play(Haptic.Stop); onStop() } else sendDraft()
             }
           }
         }
@@ -390,7 +396,7 @@ fun Composer(
   if (watch == null && fullEditor) {
     ExpandedComposer(
       text, onText, staged, onStaged, assist, motion,
-      onSend = { fullEditor = false; haptics.play(Haptic.Send); onSend() },
+      onSend = ::sendDraft,
       // Collapsing gives the card its focus back
       onCollapse = { fullEditor = false; focus.requestFocus() },
       onToast = onToast,

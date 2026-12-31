@@ -523,40 +523,6 @@ import UIKit
                             settledTailUTF8: text.utf8.count, images: nil, scope: "s:1") == 0)
   }
 
-  #if canImport(UIKit)
-  /// A thread keeps a settled turn's rows between pushes (`LiveReplySplits.rows`): what it hands back must follow every
-  /// change to what those rows are made of
-  @Test func keptRowsFollowTheTurnAndItsPlace() {
-    let splits = LiveReplySplits()
-    let first = threadItems(Self.session(), wholeTurns: [], liveSplits: splits)
-    #expect(first == threadItems(Self.session(), wholeTurns: []))
-    #expect(threadItems(Self.session(), wholeTurns: [], liveSplits: splits) == first)
-    // The reply rewritten
-    var edited = Self.session()
-    edited.turns[1] = .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "short"))], stop: .end_turn))
-    #expect(threadItems(edited, wholeTurns: [], liveSplits: splits) == threadItems(edited, wholeTurns: []))
-    // A prompt after it: no longer the session's last turn
-    var longer = Self.session()
-    longer.turns.append(.user(UserTurn(text: "more")))
-    #expect(threadItems(longer, wholeTurns: [], liveSplits: splits) == threadItems(longer, wholeTurns: []))
-    // Kept in one row
-    #expect(threadItems(Self.session(), wholeTurns: [1], liveSplits: splits) == threadItems(Self.session(), wholeTurns: [1]))
-  }
-
-  @Test(arguments: [320.0, 402.0])
-  func cutRowsStackAsTallAsTheWholeTurn(width: Double) {
-    func height(_ rows: [ThreadItem]) -> CGFloat {
-      let stack = VStack(alignment: .leading, spacing: 0) { ForEach(rows, id: \.id) { ThreadItemView(item: $0) } }
-      let host = UIHostingController(rootView: stack.environment(\.motionEnabled, false))
-      return host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
-    }
-    let whole = height(threadItems(Self.session()))
-    let cut = height(threadItems(Self.session(), wholeTurns: []))
-    #expect(whole > 400)
-    #expect(abs(whole - cut) < 0.5, "whole \(whole), cut \(cut)")
-  }
-  #endif
-
   @Test func newThoughtAfterSteeredReplyReplacesTheOldLiveTail() throws {
     let blocks = try JSONDecoder().decode([AgentBlock].self, from: Data(#"""
       [{"type":"tool_call","id":"t1","kind":"read","verb":"Read","status":"completed"},
@@ -661,14 +627,48 @@ import UIKit
       Issue.record("expected liveTail")
     }
   }
+}
 
-  #if canImport(UIKit)
+#if canImport(UIKit)
+@MainActor @Suite struct ReplyPiecesUIKitTests {
+  /// A thread keeps a settled turn's rows between pushes (`LiveReplySplits.rows`): what it hands back must follow every
+  /// change to what those rows are made of
+  @Test func keptRowsFollowTheTurnAndItsPlace() {
+    let splits = LiveReplySplits()
+    let first = threadItems(ReplyPiecesTests.session(), wholeTurns: [], liveSplits: splits)
+    #expect(first == threadItems(ReplyPiecesTests.session(), wholeTurns: []))
+    #expect(threadItems(ReplyPiecesTests.session(), wholeTurns: [], liveSplits: splits) == first)
+    // The reply rewritten
+    var edited = ReplyPiecesTests.session()
+    edited.turns[1] = .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "short"))], stop: .end_turn))
+    #expect(threadItems(edited, wholeTurns: [], liveSplits: splits) == threadItems(edited, wholeTurns: []))
+    // A prompt after it: no longer the session's last turn
+    var longer = ReplyPiecesTests.session()
+    longer.turns.append(.user(UserTurn(text: "more")))
+    #expect(threadItems(longer, wholeTurns: [], liveSplits: splits) == threadItems(longer, wholeTurns: []))
+    // Kept in one row
+    #expect(threadItems(ReplyPiecesTests.session(), wholeTurns: [1], liveSplits: splits) == threadItems(ReplyPiecesTests.session(), wholeTurns: [1]))
+  }
+
+  @Test(arguments: [320.0, 402.0])
+  func cutRowsStackAsTallAsTheWholeTurn(width: Double) {
+    func height(_ rows: [ThreadItem]) -> CGFloat {
+      let stack = VStack(alignment: .leading, spacing: 0) { ForEach(rows, id: \.id) { ThreadItemView(item: $0) } }
+      let host = UIHostingController(rootView: stack.environment(\.motionEnabled, false))
+      return host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+    }
+    let whole = height(threadItems(ReplyPiecesTests.session()))
+    let cut = height(threadItems(ReplyPiecesTests.session(), wholeTurns: []))
+    #expect(whole > 400)
+    #expect(abs(whole - cut) < 0.5, "whole \(whole), cut \(cut)")
+  }
+
   @Test(arguments: [320.0, 402.0])
   func liveSplitRowsStackAsTallAsWholeTurn(width: Double) {
     let splits = LiveReplySplits()
-    var session = Self.session(running: true)
-    let text0: String = if case let .text(b) = Self.blocks[0] { b.markdown } else { "" }
-    let text1: String = if case let .text(b) = Self.blocks[1] { b.markdown } else { "" }
+    var session = ReplyPiecesTests.session(running: true)
+    let text0: String = if case let .text(b) = ReplyPiecesTests.blocks[0] { b.markdown } else { "" }
+    let text1: String = if case let .text(b) = ReplyPiecesTests.blocks[1] { b.markdown } else { "" }
     session.turns[1] = .agent(AgentTurn(blocks: [.text(TextBlock(markdown: text0)),
                                                  .text(TextBlock(markdown: text1, streaming: true))], stop: nil))
     _ = splits.note(session)
@@ -692,5 +692,5 @@ import UIKit
     #expect(whole > 400)
     #expect(abs(whole - split) < 1.0, "whole \(whole), split \(split)")
   }
-  #endif
 }
+#endif

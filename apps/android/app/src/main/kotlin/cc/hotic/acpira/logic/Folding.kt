@@ -362,8 +362,10 @@ fun clockStart(turn: AgentTurn): Double? = turn.respondedAt ?: if (turn.blocks.i
 /** folding.ts durationText: "5m 35s" for a span in ms */
 fun durationText(ms: Double): String {
   val seconds = maxOf(0, (ms / 1000).roundToInt())
-  val minutes = seconds / 60
+  val hours = seconds / 3600
+  val minutes = seconds / 60 % 60
   val rest = seconds % 60
+  if (hours > 0) return if (minutes > 0) t("schedule.hm", "h" to hours, "m" to minutes) else t("schedule.h", "h" to hours)
   if (minutes > 0) return if (rest > 0) t("turns.elapsed.ms", "m" to minutes, "s" to rest) else t("turns.elapsed.m", "m" to minutes)
   return t("turns.elapsed.s", "s" to rest)
 }
@@ -374,16 +376,6 @@ fun elapsedLabel(turn: AgentTurn): String {
   val end = turn.endedAt
   if (turn.startedAt == null || end == null || start == null) return ""
   return durationText(end - start)
-}
-
-/**
- * The turn's span from its clock start to its end ("5m 35s"); empty while it has no end.
- * `precise` keeps tenths under ten seconds, like a finished command row
- */
-fun elapsedDuration(turn: AgentTurn, precise: Boolean = false): String {
-  val start = clockStart(turn) ?: return ""
-  val end = turn.endedAt ?: return ""
-  return if (precise) commandDuration(end - start) else durationText(end - start)
 }
 
 /** commandDuration: tenths below ten seconds once finished, one tenth as the floor; `whole` is the live clock */

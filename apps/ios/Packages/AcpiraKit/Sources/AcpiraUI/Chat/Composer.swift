@@ -71,10 +71,11 @@ struct Composer: View {
   @State private var leftEditor = false
   /// Keeps the card's glass out of the picker until its closing drops reach the chip.
   @State private var holdingPlate = false
-  @State private var dictation = Dictation()
-  /// The draft the dictation started on, and with the words said since: any other draft was edited or sent meanwhile
-  @State private var dictatedFrom = ""
-  @State private var dictated = ""
+  /// A message being spoken (VoiceBar.swift), and the bar's width for its bubble
+  @State private var voice = VoiceDraft()
+  @State private var barWidth: CGFloat = 0
+  @Environment(\.voiceWords) private var voiceWords
+  @Environment(\.scenePhase) private var scene
   @Environment(FileSearch.self) private var files: FileSearch?
   @Environment(\.mentionPersonas) private var personas
   @Environment(\.compactAt) private var compactAt
@@ -168,8 +169,10 @@ struct Composer: View {
   private var lineCap: Int { room.composerLines(staged: !staged.isEmpty, lineHeight: TypeScale.field.lineHeight) }
   private var inline: Bool { expanded && room.inlineComposer && watch == nil }
   private var trailingControls: CGFloat {
-    Metrics.barCtl * 2 + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm) + (dictation.on && dictation.languages.count > 1 ? Metrics.ctlSm : 0)
+    Metrics.barCtl * (voiceBesideStop ? 2 : 1) + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm)
   }
+  /// A run holds the end slot with its stop, so the waveform stands before it
+  private var voiceBesideStop: Bool { session.running && !filled }
   /// lineLimit's bound, past anything FieldHeight lets through
   private static let growLines = 1000
   /// The lines from which the card offers the whole-screen editor (ChatGPT's expand corner)
@@ -221,13 +224,17 @@ struct Composer: View {
       }
     }
     if bytes <= AttachmentFile.messageBytes { return true }
-    actions.toast(t("mobile.video.tooBig", ["mb": (AttachmentFile.messageBytes / 4 * 3) >> 20]), .fileVideo)
+    actions.toast(AttachmentFile.tooBig, .paperclip)
     return false
   }
 
   private var send: some View {
-    SendButton(running: session.running, filled: filled, waiting: VideoJobs.shared.pending(staged)) {
-      if session.running && !filled {
+    SendButton(running: session.running && !voice.on, filled: voice.on ? !voice.said.isEmpty && voice.phase != .ending : filled,
+               waiting: VideoJobs.shared.pending(staged)) {
+      if voice.on {
+        Haptics.play(.send)
+        voice.finish(.send)
+      } else if session.running && !filled {
         Haptics.play(.stop)
         onStop()
       } else if fitsOneMessage() {
@@ -236,6 +243,26 @@ struct Composer: View {
         text = ""
         staged = []
       }
+    }
+  }
+
+  private func startVoice() {
+    Haptics.play(.approve)
+    focused = false
+    voice.motion = motion
+    withAnimation(motion ? Motion.voiceOpen : nil) {
+      card = false
+      voice.start(words: voiceWords + personas.map(\.name))
+    }
+  }
+
+  /// A take that ended: off as a message, or into the field (a tap on its bubble, a call, the recognizer's own end)
+  private func takeVoice(_ taken: VoiceDraft.Taken) {
+    switch taken.end {
+    case .send: onSend(taken.text, [])
+    case .edit:
+      text += DictationText.leadIn(before: text, taken.text)
+      if scene == .active { focusField() }
     }
   }
 
@@ -258,8 +285,15 @@ struct Composer: View {
     let fieldBottom = expanded ? Metrics.s1 + Metrics.barCtl + Metrics.s1 : line - Metrics.fieldInkDrop
     let fieldStart = expanded ? Metrics.s3 + Metrics.s1 * 2 : lead + restPill + Metrics.s1
     let room = chipTop - Metrics.s2
+    let recording = voice.on
+    let spoken = VoiceFlow.layout(voice.said, room: VoiceBubble.room(barWidth))
+    let bubble = VoiceBubble(bar: barWidth, size: spoken.size)
     return VStack(alignment: .leading, spacing: Metrics.s1_5) {
       suggestions
+      // The thread makes room for the bubble as it does for a growing draft
+      if recording, !voice.said.isEmpty {
+        Color.clear.frame(height: max(0, spoken.size.height + Metrics.gooGap - Metrics.s1_5)).allowsHitTesting(false)
+      }
       GlassGroup(spacing: Metrics.gooMerge) {
         ZStack(alignment: .bottomLeading) {
           // Keep the same text view (including the IME's marked text) when rotating with the keyboard open.
@@ -281,6 +315,7 @@ struct Composer: View {
               .padding(.leading, inline ? 0 : fieldStart)
               // In the card the text stops short of the expand corner's column
               .padding(.trailing, expanded ? Metrics.s3 + Metrics.icon + Metrics.s1 : trailingControls)
+              .modifier(TakeTurns(shown: !recording))
           }
           .frame(minHeight: inline ? Metrics.barCtl : nil)
           .padding(.leading, inline ? lead + restPill + Metrics.s2 : 0)
@@ -289,6 +324,7 @@ struct Composer: View {
           // While a picker is out the card's text and strip recede with the page, so only the picker reads. Under
           // beans lying on the draft they blur as well, or the lines read through between the beans
           .animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1).blur(radius: receded ? Metrics.s1 : 0) }
+          .allowsHitTesting(!recording)
           // Strip tiles scrolled to the side end at the card's rounded edge
           .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
           // In the same glass container, overlapping beans melt into the card. A dimmed plate keeps their circles
@@ -327,6 +363,7 @@ struct Composer: View {
               // behind the glyph until it ended. Bare glyphs only over the plate, where a circle would read as a button
               // (`GooChip`)
               .environment(\.gooBare, plate || bare)
+              .environment(\.gooHidden, recording)
               .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lead = $0 }
               .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(GooColumn.space)).minY } action: { chipTop = $0 }
               Spacer(minLength: 0)
@@ -334,9 +371,14 @@ struct Composer: View {
             // Inset from the card's corner as send is from its own: flush with the card's side, a pressed chip's glass
             // (the whole slot) crossed the card's rounded corner
             .padding([.leading, .bottom], expanded ? Metrics.s1 : 0)
+            .allowsHitTesting(!recording)
           }
+          VoiceGlass(draft: voice, bubble: bubble, words: spoken.words).frame(height: Metrics.barCtl)
         }
       }
+      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+      .overlay(alignment: .bottomLeading) { RecorderFace(draft: voice) }
+      .overlay(alignment: .bottomLeading) { VoiceWords(draft: voice, bubble: bubble, words: spoken.words).frame(height: Metrics.barCtl) }
       // Send sits over the container, not in it: the container draws its glass over every plain view inside, so a
       // solid button there came out refracted into a soft blob
       .overlay(alignment: .bottomTrailing) {
@@ -344,9 +386,13 @@ struct Composer: View {
           watchToolbar(watch)
         } else {
           HStack(spacing: 0) {
-            ring
-            DictationButton(dictation: dictation)
-            send
+            HStack(spacing: 0) {
+              ring
+              if voiceBesideStop { WaveButton(action: startVoice) }
+            }
+            .modifier(TakeTurns(shown: !recording))
+            .allowsHitTesting(!recording)
+            VoiceSendSlot(wave: !filled && !session.running && !recording, onVoice: startVoice) { send }
           }
           .padding([.trailing, .bottom], expanded ? Metrics.s1 : 0)
           .animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1) }
@@ -355,7 +401,7 @@ struct Composer: View {
       // The working mode in force beside a permission bean (Composer.tsx ModePill), after the chips. Over the
       // container for the same reason as send: inside it the pill's ink came out refracted into a blur
       .overlay(alignment: .bottomLeading) {
-        if watch == nil, let mode = ComposerControls.workingMode(session.controls), let rest = session.controls.modes.first {
+        if watch == nil, !recording, let mode = ComposerControls.workingMode(session.controls), let rest = session.controls.modes.first {
           ModePill(mode: mode) { onSetMode(rest.id) }
             .padding(.horizontal, Metrics.s1)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillWidth = $0 }
@@ -411,30 +457,18 @@ struct Composer: View {
     // whatever is still on its way
     .task(id: mentionSpan?.query) { await searchFiles(mentionSpan?.query) }
     .onChange(of: text) { _, now in
-      if dictation.on, now != dictated { dictation.cancel() }
       guard now != typed else { return }
       typed = now
       selection = TextSelection(insertionPoint: now.endIndex)
     }
     .onChange(of: watch != nil) { _, watching in
-      if watching { goo = nil; source = nil; fullEditor = false; dictation.cancel() }
+      if watching { goo = nil; source = nil; fullEditor = false; voice.drop() }
     }
+    .onChange(of: voice.taken) { _, taken in if let taken { takeVoice(taken) } }
+    .onChange(of: voice.failure) { _, failure in if let failure { actions.toast(failure.text, .mic) } }
+    .onChange(of: scene) { _, now in if now == .background { voice.finish(.edit) } }
+    .onDisappear { voice.drop() }
     .onChange(of: focusKey) { _, key in if key != nil { focusField() } }
-    .onChange(of: dictation.phase) { _, phase in
-      guard phase == .starting else { return }
-      dictatedFrom = text
-      dictated = text
-    }
-    .onChange(of: dictation.text) { _, said in
-      guard !said.isEmpty, text == dictated else { return }
-      dictated = dictatedFrom + DictationText.leadIn(before: dictatedFrom, said)
-      text = dictated
-    }
-    .onChange(of: dictation.failure) { _, failure in
-      guard let failure else { return }
-      actions.toast(failure == .denied ? t("mobile.dictate.denied") : t("composer.dictate.unavailable"), .mic)
-    }
-    .onDisappear { dictation.cancel() }
     // A photo preview ends typing; closing it must not request the keyboard again after the chat has reappeared.
     .onChange(of: media.lightbox?.item?.id) { _, item in if item != nil { focused = false } }
     .task(id: receded) {
@@ -642,9 +676,10 @@ struct Composer: View {
   /// The pasteboard's image, staged as a picked photo is (reading it asks the system's paste permission)
   private func pasteImage() {
     #if canImport(UIKit)
-    guard let data = UIPasteboard.general.image?.jpegData(compressionQuality: 0.9),
-          let image = AttachmentImage.thumbnail(data) else { return }
-    staged.append(.image(blob: image, mimeType: "image/jpeg", name: nil))
+    let pasteboard = UIPasteboard.general
+    let data = pasteboard.data(forPasteboardType: "public.png") ?? pasteboard.data(forPasteboardType: "public.jpeg")
+      ?? pasteboard.image?.pngData()
+    Task { await AttachmentImage.stage(data, in: $staged, actions: actions) }
     #endif
   }
 
@@ -653,12 +688,20 @@ struct Composer: View {
   /// offers the paste bean whatever the pasteboard holds) for screenshots; a `focus.` prefix
   /// (`-popup focus`, `-popup focus.model`) raises the keyboard first. With motion on both wait a moment after launch,
   /// so a recording shows them change. `-popup demo` plays every liquid transition in turn, for a recording read
-  /// frame by frame
+  /// frame by frame; `-popup voice` speaks a message (`voice.edit` into the field, `voice.hold` leaves it open)
   private func startPopup() {
     guard !popupStarted, var popup = initialPopup else { return }
     popupStarted = true
     // A `.staged` suffix only has the chat seed the strip (`demo.staged`, `focus.model.staged`)
     if popup.hasSuffix(".staged") { popup = String(popup.dropLast(".staged".count)) }
+    if popup.hasPrefix("voice") {
+      Task {
+        if motion { try? await Task.sleep(for: .seconds(1)) }
+        voice.motion = motion
+        await VoiceDemo.play(voice, then: popup == "voice.hold" ? nil : popup == "voice.edit" ? .edit : .send)
+      }
+      return
+    }
     if popup == "demo" {
       Task { await demo() }
       return

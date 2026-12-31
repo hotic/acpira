@@ -18,8 +18,6 @@ import { WorkingBeam } from '../effects/WorkingBeam';
 import { SendButton } from '../effects/SendButton';
 import type { ModelMemory, ModelShapes } from '@acpira/shared/modelShapes';
 import { DraftChips } from './Attachments';
-import { canDictate, useDictation, type DictationState } from './dictation';
-import { DictationButton } from './DictationButton';
 import { CommandButtons } from '../plugins/CommandButtons';
 import { collectDrafts, collectImageSources, hasPayload, hiddenText, imageSources, pastedText, pathlessWorkbenchDrag, typeInto, type Collected } from './drafts';
 import { droppedPathResolver, hostDragPaths } from '../vscodeApi';
@@ -38,6 +36,10 @@ import type { SqueezeLevel } from './useFitStage';
 import { imeKey } from '../ui/ime';
 import { hitShortcut } from '../keybindings';
 import { SlotPieces } from '../plugins/Pieces';
+import { canDictate, voiceState } from '../voice';
+import { useDictation, type Dictation } from './dictation';
+import { VoiceBar, VoiceButton } from './VoiceBar';
+import { autoWords } from './voiceText';
 
 // motion.css acp-rewrite-in, and a frame to spare: the field drops data-rewritten once the wipe is over
 const REWRITE_WIPE_MS = 600;
@@ -144,6 +146,16 @@ const MemoDraftChips = memo(function MemoDraftChips(props: ComponentProps<typeof
   return <DraftChips {...props} />;
 });
 
+// The agent's last words, where the names of the files and functions at hand are
+function lastReplies(turns: Turn[] | undefined): string[] {
+  const out: string[] = [];
+  for (let i = (turns?.length ?? 0) - 1; i >= 0 && out.length < 6; i--) {
+    const turn = turns![i]!;
+    if (turn.role === 'agent') for (const b of turn.blocks) if (b.type === 'text') out.push(b.markdown);
+  }
+  return out;
+}
+
 const buildModeLabel = (o: SessionOption) => (o.id === 'default' ? t('composer.modeShort.build') : modeLabel(o));
 const plainModeLabel = (o: SessionOption) => o.name;
 
@@ -179,7 +191,14 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   draftsNow.current = drafts;
   const [recall] = useState(() => new PromptRecall());
   const setText = (value: string) => { recall.reset(); updateText(value); };
-  const dictation = useDictation({ field: textarea, resetKey: p.resetKey, write: updateText, onNotice: p.onNotice });
+  const turnsNow = useRef(p.turns);
+  turnsNow.current = p.turns;
+  const dictationWords = () => {
+    const { prefs, agents } = voiceState();
+    return prefs.voiceAutoWords ? [...prefs.voiceWords, ...autoWords({ cwd: p.cwd, agents, replies: lastReplies(turnsNow.current) })] : prefs.voiceWords;
+  };
+  const { spoken, dictation } = useDictation({ field: textarea, resetKey: p.resetKey, words: dictationWords, write: updateText, onNotice: p.onNotice });
+  const dictating = dictation.state !== 'idle';
   const removeDrafts = useCallback((gone: number[]) => setDrafts(d => d.filter((_, j) => !gone.includes(j))), [setDrafts]);
   const updateDraft = useCallback((i: number, next: Draft) => setDrafts(d => d.map((x, j) => (j === i ? next : x))), [setDrafts]);
   // The editor's live selection: offered as a chip beside the mode, clicked away to leave it out of this prompt
@@ -327,7 +346,19 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     if (forSession !== undefined && forSession !== sessionIdRef.current) return;
     setRewrite(busy ? 'busy' : undefined);
   }, []);
-  const onSendButton = useCallback(() => { void sendRef.current(); }, []);
+  // Sending while a dictation runs hears its last words out first; the text they end in is sent once it is in the draft
+  const [sendSpoken, setSendSpoken] = useState(false);
+  useEffect(() => {
+    if (!sendSpoken) return;
+    setSendSpoken(false);
+    void sendRef.current();
+  }, [sendSpoken]);
+  const dictationRef = useRef(dictation);
+  dictationRef.current = dictation;
+  const onSendButton = useCallback(() => {
+    if (dictationRef.current.state === 'idle') void sendRef.current();
+    else dictationRef.current.stop(() => setSendSpoken(true));
+  }, []);
 
   // Drop zone: the whole field lights up while something attachable hovers over it. Enter / leave are counted rather than trusting relatedTarget,
   // which is null for drags coming from outside the window
@@ -411,8 +442,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // becomes an attachment, the rest is typed at the caret when `insert` is set or left to the textarea. True when the paste was taken
   const typeText = (pasted: string, insert: boolean): boolean => {
     if (attachmentsOn) {
-      // Copied session links become session chips, the same as dragging the rows in; this session's own link stays text
-      const sessions = titleOf && pastedSessions(pasted, id => (id === p.sessionId ? undefined : titleOf(id)));
+      // A copied floor in this session is a reference too.
+      const sessions = pastedSessions(pasted, titleOf);
       if (sessions) {
         setDrafts(current => [...current, ...sessions.filter(s => !current.some(d => d.kind === 'file' && s.kind === 'file' && d.uri === s.uri))]);
         return true;
@@ -545,8 +576,36 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     return () => window.removeEventListener('keydown', onKey);
   }, [p.main, p.edit, p.floating, p.sessionId]);
 
+  useEffect(() => {
+    if (!p.main || p.edit || !canDictate()) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented || !hitShortcut(e, 'dictate')) return;
+      if ((document.activeElement?.closest('[data-side-id]')?.getAttribute('data-side-id') ?? undefined) !== (p.floating ? p.sessionId : undefined)) return;
+      if (modelKeyState.current.disabled || modelKeyState.current.sending) return;
+      const { state, asking, setAsking, begin, stop } = dictationRef.current;
+      if (fieldRef.current?.closest('[inert]') || (!asking && document.querySelector('[role="dialog"]'))) return;
+      e.preventDefault();
+      if (state !== 'idle') stop();
+      else if (asking) setAsking(false);
+      else begin();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [p.main, p.edit, p.floating, p.sessionId]);
+
+  // The recorder's keys, wherever the focus is in the field: Esc takes the words back, Enter in the text sends them
+  const onRecorderKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!dictating || imeKey(e.nativeEvent)) return;
+    const sends = e.target === textarea.current && (hitShortcut(e.nativeEvent, 'sendMessage') || hitShortcut(e.nativeEvent, 'invertSteerSend'));
+    if (e.key !== 'Escape' && !sends) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (sends) onSendButton();
+    else dictation.cancel();
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (imeKey(e.nativeEvent)) return;
+    if (dictating || imeKey(e.nativeEvent)) return;
     if (slashOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); slash.move(e.key === 'ArrowDown' ? 1 : -1); return; }
       if (e.key === 'Escape') { e.preventDefault(); setSlashDismissed(slashSpan!.start); return; }
@@ -618,6 +677,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       className={cn('composer-field flex flex-col', flush ? 'rounded-none' : 'rounded-lg')}
       onFocus={() => setFocused(true)}
       onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); }}
+      onKeyDownCapture={onRecorderKey}
       onDragEnter={onDragEnter}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
@@ -633,12 +693,13 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       <PromptInput
         key={p.resetKey}
         marks={marks}
+        spoken={spoken}
         ref={textarea}
         data-main-composer={p.main && !p.floating && !p.edit ? '' : undefined}
         rows={1}
         value={text}
         disabled={textDisabled || sending}
-        readOnly={rewrite === 'busy'}
+        readOnly={rewrite === 'busy' || dictating}
         autoFocus={!!p.edit}
         aria-label={p.draftOnly?.placeholder ?? (p.edit ? t('history.edit') : t('composer.placeholder'))}
         onChange={e => { setText(e.target.value); syncCaret(e.target); }}
@@ -647,7 +708,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         onSelect={e => syncCaret(e.currentTarget)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
-        placeholder={p.draftOnly ? p.draftOnly.placeholder : p.disabled ? t('composer.notReady') : command ? t(PROMPT_COMMANDS[command].placeholder)
+        placeholder={dictating ? t(dictation.state === 'starting' ? 'voice.starting' : 'voice.listening') : p.draftOnly ? p.draftOnly.placeholder : p.disabled ? t('composer.notReady') : command ? t(PROMPT_COMMANDS[command].placeholder)
           : p.placeholder ?? (p.revisePlan ? t('composer.placeholder.revisePlan') : p.running ? t(p.steer ? 'composer.placeholder.steer' : 'composer.placeholder.queue') : t('composer.placeholder'))}
         className={cn(
           // The text starts on the --pad line in every composer; inline editors also match UserMessage's py-gap / gap-gap
@@ -720,11 +781,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         onNotice={p.onNotice}
         onStop={p.onStop}
         onSendClick={onSendButton}
-        dictation={dictation.state}
-        dictationLanguage={dictation.language}
-        dictationLanguages={dictation.languages}
-        onDictate={dictation.toggle}
-        onDictationLanguage={dictation.nextLanguage}
+        dictation={dictation}
         getDraft={getDraft}
         getAttachments={getAttachments}
         onSendCommand={onSendCommand}
@@ -794,11 +851,7 @@ interface ComposerToolbarProps {
   onNotice: (text: string) => void;
   onStop: () => void;
   onSendClick: () => void;
-  dictation: DictationState;
-  dictationLanguage?: string;
-  dictationLanguages: readonly string[];
-  onDictate: () => void;
-  onDictationLanguage: () => void;
+  dictation: Dictation;
   getDraft: () => string;
   getAttachments: () => readonly Draft[];
   onSendCommand: (as: string) => void;
@@ -823,6 +876,7 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
   );
   const slotKey = p.resetKey ?? '';
   // The small takeover button sits on the card's 8px corner line even when the send glyph has a wider inset.
+  const recording = p.dictation.state !== 'idle';
   const bar = cn('group/bar @container box-content flex min-h-ctl min-w-0 items-center gap-1 pl-pad pt-1 pb-corner-b',
     p.draftToolbar ? 'pr-2' : 'pr-composer-end');
   // Keep plugin frames mounted across session switches, including while the draft toolbar replaces the controls.
@@ -832,7 +886,7 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
   );
   if (p.draftToolbar) return <div className={bar}>{p.draftToolbar}{pieces}</div>;
   return (
-    <div className={bar} data-squeezed={p.squeeze > 0 || undefined}>
+    <div className={cn(bar, 'voice-row')} data-squeezed={p.squeeze > 0 || undefined} data-recording={recording || undefined}>
       <fieldset key={`left:${slotKey}`} disabled={p.controlsDisabled} className="m-0 flex min-w-0 shrink-0 items-center gap-1 border-0 p-0">
         {/* -ml-2 cancels the leading quiet chip's px-1.5 plus the ~2px optical margin inside 24x24 icon viewBoxes so
             the visible glyph aligns flush under the --pad text / caret line while its hover box sits in an 8px corner */}
@@ -902,10 +956,12 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
         ))}
       </fieldset>
       {p.editCancel && <IconButton size="sm" className="rounded-sm" title={t('history.cancel')} aria-label={t('history.cancel')} onClick={p.editCancel}><X /></IconButton>}
-      {canDictate() && !p.disabled && (
-        <DictationButton state={p.dictation} language={p.dictationLanguage} languages={p.dictationLanguages} onToggle={p.onDictate} onNextLanguage={p.onDictationLanguage} />
-      )}
-      <SendButton running={p.showStop} filled={p.sendFilled} theme={p.theme} onClick={p.showStop ? p.onStop : p.onSendClick} />
+      {canDictate() && <>
+        <VoiceButton dictation={p.dictation} disabled={p.disabled} onOpenChange={p.onOpenChange} />
+        <VoiceBar dictation={p.dictation} />
+      </>}
+      {/* Last in the row: voice.css keeps it in place under the recorder */}
+      <SendButton running={p.showStop && !recording} filled={p.sendFilled} theme={p.theme} onClick={p.showStop && !recording ? p.onStop : p.onSendClick} />
     </div>
   );
 });

@@ -675,13 +675,6 @@ import UIKit
     return view.subviews.flatMap { selectionViews(in: $0) }
   }
 
-  private func scrollViews(in view: UIView) -> [UIScrollView] {
-    var out: [UIScrollView] = []
-    if let s = view as? UIScrollView, !(s is SelectionTextView) { out.append(s) }
-    for sub in view.subviews { out += scrollViews(in: sub) }
-    return out
-  }
-
   /// A table cell with `maxHeight: .infinity` made `Grid` vertically flexible inside a horizontal `ScrollView`,
   /// stretching rows past the cell height `UICollectionView` measured and overflowing into the next message.
   /// Streaming tables and code blocks growing inside a horizontal `ScrollView` must also resize their hosted cell.
@@ -742,8 +735,7 @@ import UIKit
       ThreadItem(id: "a2", kind: .agent(runningTurn, index: 2, scope: "s:2", running: true, last: true, settings: nil, retry: false, subagents: []), exchange: 1, top: WebMetrics.msgGap),
     ]
     settledCoord.update(items: settledItems, environment: env, in: settledView)
-    try await Task.sleep(for: .milliseconds(300))
-    settledView.layoutIfNeeded()
+    try await waitUntilNoOverflow(in: settledView)
     try verifyNoOverflow(in: settledView, label: "settled-table")
 
     // Expanded vertical proposal must stay bounded to the table's natural height (not UIView.layoutFittingExpandedSize)
@@ -770,8 +762,7 @@ import UIKit
         ThreadItem(id: "u1", kind: .user(user1, index: 1, editable: false, goal: false), exchange: 1),
         ThreadItem(id: "a2", kind: .agent(runningTurn, index: 2, scope: "\(label):2", running: true, last: true, settings: nil, retry: false, subagents: []), exchange: 1, top: WebMetrics.msgGap),
       ], environment: env, in: view)
-      try await Task.sleep(for: .milliseconds(1200))
-      view.layoutIfNeeded()
+      try await waitUntilNoOverflow(in: view)
       try verifyNoOverflow(in: view, label: label)
     }
   }
@@ -1005,6 +996,30 @@ import UIKit
 }
 
 extension TranscriptCollectionTests {
+  /// UIKit rounds each offset to a pixel. A spring started one point from the end must still reach it.
+  @Test func bottomGlideFinishesTheLastPoint() async throws {
+    let layout = UICollectionViewFlowLayout()
+    layout.itemSize = CGSize(width: 320, height: 1400)
+    let view = TranscriptCollectionView(frame: CGRect(x: 0, y: 0, width: 320, height: 700), collectionViewLayout: layout)
+    let source = SingleRow()
+    view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+    view.dataSource = source
+    let window = UIWindow(frame: view.frame)
+    window.rootViewController = UIViewController()
+    window.rootViewController?.view.addSubview(view)
+    window.makeKeyAndVisible()
+    defer { view.stopFollowing(); window.isHidden = true; window.rootViewController = nil }
+    view.reloadData()
+    view.layoutIfNeeded()
+    view.followBottom(animated: false)
+    view.contentOffset.y -= 1
+    #expect(view.distanceToEnd > 0.5)
+    view.followBottom(animated: true)
+    let deadline = ContinuousClock.now + .seconds(2)
+    while view.distanceToEnd > 0.5, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(abs(view.distanceToEnd) <= 0.5)
+  }
+
   /// The engine echoes the prompt before opening its reply. Removing the working row even for that one
   /// push pulls the prompt below the dock, then pushes it back up when the reply arrives.
   @Test func stagedPromptKeepsItsPositionUntilTheReplyOpens() async throws {
@@ -1129,72 +1144,28 @@ extension TranscriptCollectionTests {
   }
 }
 
-@MainActor @Suite(.serialized) struct TranscriptInitialPositionTests {
-  /// Production layout initial pre-positioning: an empty initial snapshot must not consume the one-shot initial bottom
-  /// positioning, a long thread landing next opens at its tail without leaving the reader at top, and once the reader
-  /// scrolls into history a width change preserves their history anchor rather than jumping back to the bottom.
-  @Test func productionLayoutEmptyToLongAndHistoryPreservation() async throws {
-    let control = TranscriptControl()
-    control.updateViewport(CGRect(x: 0, y: 100, width: 402, height: 600), animated: false)
-    let host = UIHostingController(rootView: TranscriptCollection(items: [], control: control, motion: false) { _ in })
-    host.safeAreaRegions = []
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
-    window.rootViewController = host
-    window.makeKeyAndVisible()
-    defer { window.isHidden = true; window.rootViewController = nil }
-    host.view.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(80))
-    let view = try #require(control.view)
-    #expect(view.allowEstimatedInitialBottom)
+@MainActor private func scrollViews(in view: UIView) -> [UIScrollView] {
+  var out: [UIScrollView] = []
+  if let s = view as? UIScrollView, !(s is SelectionTextView) { out.append(s) }
+  for sub in view.subviews { out += scrollViews(in: sub) }
+  return out
+}
 
-    let items = (0..<28).map { index in
-      ThreadItem(id: "u\(index)", kind: .user(UserTurn(text: "Prompt \(index): " + String(repeating: "history text ", count: 14)),
-                                              index: index, editable: false, goal: false), exchange: index)
+@MainActor private func waitUntilNoOverflow(in view: TranscriptCollectionView, timeout: Duration = .seconds(5)) async throws {
+  let deadline = ContinuousClock.now + timeout
+  view.layoutIfNeeded()
+  while ContinuousClock.now < deadline {
+    if let a0 = view.cellForItem(at: IndexPath(item: 0, section: 0)),
+       let u1 = view.cellForItem(at: IndexPath(item: 1, section: 0)),
+       let strip = scrollViews(in: a0).first {
+      let fit = a0.systemLayoutSizeFitting(CGSize(width: 402, height: 120),
+                                           withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+      let f = strip.convert(strip.bounds, to: view)
+      if abs(a0.frame.height - fit.height) <= 1, f.minY >= a0.frame.minY - 0.5, f.maxY <= a0.frame.maxY + 0.5,
+         strip.contentSize.height <= a0.frame.height + 0.5, u1.frame.minY >= f.maxY - 0.5 { return }
     }
-    host.rootView = TranscriptCollection(items: items, control: control, motion: false) { _ in }
-    host.view.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(200))
+    try await Task.sleep(for: .milliseconds(50))
     view.layoutIfNeeded()
-    #expect(view.maintainsBottomAnchor)
-    #expect(view.distanceToEnd <= 2)
-    #expect(view.visibleCells.contains { view.indexPath(for: $0)?.item == items.count - 1 })
-
-    // Scroll into history and trigger a width change: must stay in history instead of re-running initial bottom jump.
-    view.maintainsBottomAnchor = false
-    view.contentOffset.y = 0
-    view.layoutIfNeeded()
-    let distanceBefore = view.distanceToEnd
-    #expect(distanceBefore > 500)
-    window.frame = CGRect(x: 0, y: 0, width: 390, height: 874)
-    host.view.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(120))
-    view.layoutIfNeeded()
-    #expect(!view.maintainsBottomAnchor)
-    #expect(view.distanceToEnd > 400)
-  }
-
-  /// Production layout short thread with `earlier != nil` still requests earlier history once real layout measures short.
-  @Test func productionLayoutShortThreadStillFillsEarlier() async throws {
-    let control = TranscriptControl()
-    var fills = 0
-    let items = [
-      ThreadItem(id: ThreadItem.earlierID, kind: .earlier(loading: false), exchange: 0),
-      ThreadItem(id: "u1", kind: .user(UserTurn(text: "Short prompt"), index: 1, editable: false, goal: false), exchange: 1),
-    ]
-    let host = UIHostingController(rootView: TranscriptCollection(items: items, control: control, motion: false,
-                                                                  earlier: ViewEarlier(turns: 1, blocks: 0),
-                                                                  fillEarlier: { fills += 1 }) { _ in })
-    host.safeAreaRegions = []
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
-    window.rootViewController = host
-    window.makeKeyAndVisible()
-    defer { window.isHidden = true; window.rootViewController = nil }
-    host.view.layoutIfNeeded()
-    try await Task.sleep(for: .milliseconds(250))
-    let view = try #require(control.view)
-    view.layoutIfNeeded()
-    #expect(view.contentSize.height < view.room)
-    #expect(fills > 0)
   }
 }
 #endif

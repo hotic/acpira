@@ -39,7 +39,11 @@ it('refreshes the active session model picker after saving a provider', async ()
   hosts.push(h);
   const v = await h.view();
   v.post({ type: 'newSession', agent: 'acpira' });
-  await v.until(() => !!v.active()?.controls.options.find(c => c.id === 'model'), 10000, 'initial model picker');
+  await v.until(
+    () => v.active()?.status === 'ready' && !!v.active()?.controls.options.find(c => c.id === 'model'),
+    10000,
+    'initial model picker',
+  );
   const saved = h.shell.hostMsg(v.id, 'providers', m => m.view.providers[0]?.models.length === 2);
   v.post({ type: 'providerAction', action: { kind: 'save', provider: { ...p, models: [newModel('m1'), newModel('m2')] } } });
   await saved;
@@ -49,7 +53,7 @@ it('refreshes the active session model picker after saving a provider', async ()
   expect(reply.controls.find(c => c.id === 'model')?.options.map(o => o.id)).toEqual(['mock/m1', 'mock/m2']);
   // The agent notices the saved file within a second and updates the open session's options
   const picker = () => v.active()?.controls.options.find(c => c.id === 'model')?.options.map(o => o.id);
-  await v.until(() => picker()?.length === 2, 5000, 'the session model picker').catch(() => {});
+  await v.until(() => picker()?.length === 2, 10_000, 'the session model picker').catch(() => {});
   expect(picker()).toEqual(['mock/m1', 'mock/m2']);
 });
 

@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 build = "../../build_source_units.rs"
 
+
+[lib]
+doctest = false
 [[bin]]
 name = "acpira"
 path = "src/bin/acpira.rs"
@@ -20,6 +23,8 @@ acpira-plugin-build.workspace = true
 acpira-agent.workspace = true
 # Computer use: the driver this binary runs as `acpira computer-use` (computer.rs)
 acpira-computer.workspace = true
+# Voice input: the listening process this binary runs as `acpira voice` (cli/voice.rs)
+acpira-voice = { workspace = true, features = ["worker"] }
 # The login shell's environment for an engine a login service starts (cli.rs `serve --service`)
 acpira-desktop = { path = "../acpira-desktop" }
 # Paired devices: the gateway runs inside the engine (devices/host.rs)

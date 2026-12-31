@@ -216,9 +216,9 @@ pub(super) fn running_controls(opened: &Value) -> (Option<String>, Option<String
   (current_name(opened.get("configOptions"), &MODEL_KEYS), find_effort(opened.get("configOptions")).and_then(value_name))
 }
 
-/// A sidekick pick is a model id, including its source. Neither a matching name nor the current model can stand in.
-async fn set_sidekick_model(proc: &AgentProcess, sid: &str, opened: &mut Value, persona: &SubagentPersona, pick: &str, from: Option<&str>) -> anyhow::Result<()> {
-  let context = || format!("Sidekick could not use model {pick:?} in {}. No replacement model was run. Pick a model from this session's sources.", persona.agent);
+/// A pinned built-in model or sidekick pick includes its source. A matching name cannot stand in.
+async fn set_required_model(proc: &AgentProcess, sid: &str, opened: &mut Value, persona: &SubagentPersona, pick: &str, from: Option<&str>) -> anyhow::Result<()> {
+  let context = || format!("{} could not use model {pick:?} in {}. No replacement model was run. Pick a model from this session's sources.", persona.name, persona.agent);
   let model = find_option(opened.get("configOptions"), &MODEL_KEYS).ok_or_else(|| anyhow::anyhow!("{} The CLI did not offer a model picker.", context()))?;
   let builtin = persona.agent == crate::acp::agents::registry::SELF_AGENT_ID;
   // An external CLI can echo an unknown config value without using it. Require an exact advertised option.
@@ -241,7 +241,7 @@ async fn set_sidekick_model(proc: &AgentProcess, sid: &str, opened: &mut Value, 
   Ok(())
 }
 
-/// Set the model first, then effort and speed against its options. Only a session-selected model is a strict pick.
+/// Set the model first, then effort and speed against its options.
 pub(super) async fn relay_controls(proc: &AgentProcess, sid: &str, opened: &mut Value, round: &super::Round, notes: &mut Vec<String>) -> anyhow::Result<()> {
   let persona = &round.persona;
   // Persistent budgets are per root turn. Never reinterpret a stale persona pick as ordinary effort.
@@ -249,8 +249,8 @@ pub(super) async fn relay_controls(proc: &AgentProcess, sid: &str, opened: &mut 
     anyhow::bail!(crate::acp::vendors::codex_persistent::unavailable());
   }
   if let Some(m) = &persona.model {
-    if persona.id == SIDEKICK_ID {
-      set_sidekick_model(proc, sid, opened, persona, m, round.settings_from.as_deref()).await?;
+    if persona.id == SIDEKICK_ID || persona.agent == crate::acp::agents::registry::SELF_AGENT_ID {
+      set_required_model(proc, sid, opened, persona, m, round.settings_from.as_deref()).await?;
     } else {
       match pick_option(opened.get("configOptions"), &MODEL_KEYS, m) {
         Some((id, value)) => {

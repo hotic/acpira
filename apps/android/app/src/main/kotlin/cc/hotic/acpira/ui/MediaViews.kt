@@ -75,6 +75,7 @@ import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.WebMetrics
 import cc.hotic.acpira.design.WebType
 import cc.hotic.acpira.i18n.t
+import cc.hotic.acpira.logic.SessionLinks
 import cc.hotic.acpira.model.Attachment
 import cc.hotic.acpira.model.ImageRef
 import cc.hotic.acpira.model.ToolCallBlock
@@ -545,6 +546,11 @@ fun TurnAttachments(attachments: List<Attachment>) {
         // Inline pixels when the app staged the photo itself, else the engine's blob
         is Attachment.Image -> AttachmentThumbnail(item.blob, item.name)
         is Attachment.File -> {
+          val link = remember(item.uri) { SessionLinks.parse(item.uri) }
+          if (link != null) {
+            AttachmentPill(SessionLinks.chipLabel(item.name, link.locator), "messageSquareText", onOpen = opener(item.uri, null))
+            continue
+          }
           val video = remember(item.uri, item.name, media.session) { VideoSource.of(context, item.uri, item.name, media.session, media.loader) }
           if (video != null) VideoAttachmentTile(video, item.name) { playing = it to item.name }
           else AttachmentPill(item.name, if (isVideoName(item.name)) "fileVideo" else "fileText", onOpen = opener(item.uri, null))
@@ -573,8 +579,10 @@ fun rememberFileOpener(leave: (() -> Unit)? = null): (uri: String, line: Int?) -
   val media = LocalMedia.current
   val context = LocalContext.current
   val away by rememberUpdatedState(leave)
-  return remember(media, context) {
+  val links = androidx.compose.ui.platform.LocalUriHandler.current
+  return remember(media, context, links) {
     opener@{ uri, line ->
+      if (SessionLinks.parse(uri) != null) return@opener { away?.invoke(); links.openUri(uri) }
       // A content: URI is the phone's own pick: the system finds an app for it, reading through the grant
       if (uri.startsWith("content:")) {
         return@opener {

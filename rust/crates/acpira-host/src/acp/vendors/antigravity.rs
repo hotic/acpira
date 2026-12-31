@@ -141,6 +141,16 @@ pub fn ended_on_thought(blocks: &[AgentBlock]) -> bool {
     })
 }
 
+pub(crate) fn has_cjk(text: &str) -> bool {
+  static CJK: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]"));
+  CJK.is_match(text)
+}
+
+/// Only count letters, so curly quotes and other punctuation don't disguise an English title.
+pub(crate) fn english_title(title: &str) -> bool {
+  title.chars().any(|c| c.is_ascii_alphabetic()) && !title.chars().any(|c| !c.is_ascii() && c.is_alphabetic())
+}
+
 /// A Gemini reply can end normally just before the promised question. A colon alone is common in code,
 /// and the same introduction followed by a real form is a complete interaction.
 pub fn missing_question(blocks: &[AgentBlock]) -> bool {

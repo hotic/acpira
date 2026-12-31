@@ -338,6 +338,8 @@ impl SessionManager {
       crate::store::session_lease::Claim::Held(pin) => Some(pin),
       _ => None,
     });
+    self.hosts.pending_takeovers.lock().remove(id);
+    self.hosts.pending_diffs.lock().remove(id);
     let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
     let live = {
       let mut st = self.state.lock();
@@ -358,6 +360,7 @@ impl SessionManager {
       st.copies.remove(id);
       st.copy_picks.remove(id);
       st.pending_copies.remove(id);
+      st.unflushed_promotions.remove(id);
       st.stalled_copies.remove(id);
       st.idle_since.remove(id);
       let live = st.live.remove(id);

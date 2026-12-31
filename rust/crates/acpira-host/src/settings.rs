@@ -11,7 +11,6 @@ use acpira_shared::i18n::{Language, Locale, resolve_locale};
 use acpira_shared::inventory::{AgentHealth, AgentInventory, AgentRuntimeInfo};
 use acpira_shared::settings::{SettingsView, sanitize_setting};
 
-use crate::acp::agents::adapter_info::read_adapter_info;
 use crate::acp::agents::registry::AgentRegistry;
 use crate::acp::agents::version;
 use crate::acp::transport::rpc::BoxFuture;
@@ -80,6 +79,7 @@ impl SettingsCenter {
     let read = |k: &str| self.read_on(wire, k);
     let str_of = |k: &str| read(k).as_str().unwrap_or("").to_owned();
     let list = |k: &str| serde_json::from_value(read(k)).unwrap_or_default();
+    let (subagents, subagent_groups, unavailable_subagents) = self.deps.roster.view();
     SettingsView {
       language: Language::parse(&str_of("language")).unwrap_or(Language::Auto),
       locale: self.locale_for(wire),
@@ -107,8 +107,9 @@ impl SettingsCenter {
       plan_auto_approve: list("planAutoApprove"),
       antigravity_fork_cache: read("antigravityForkCache").as_bool().unwrap_or(false),
       ssh_local_agents: serde_json::from_value(read("sshLocalAgents")).unwrap_or_default(),
-      subagents: self.deps.roster.list(),
-      subagent_groups: self.deps.roster.groups(),
+      subagents,
+      subagent_groups,
+      unavailable_subagents,
       agent_cpu_cap: read("agentCpuCap").as_i64().unwrap_or(acpira_shared::settings::AGENT_CPU_CAP.2),
       agent_priority: str_of("agentPriority"),
       proxy: str_of("proxy"),
@@ -119,6 +120,11 @@ impl SettingsCenter {
       panel_files: read("panelFiles").as_bool().unwrap_or(true),
       panel_terminal: read("panelTerminal").as_bool().unwrap_or(true),
       panel_browser: read("panelBrowser").as_bool().unwrap_or(true),
+      voice_engine: str_of("voiceEngine"),
+      voice_device: str_of("voiceDevice"),
+      voice_language: str_of("voiceLanguage"),
+      voice_words: list("voiceWords"),
+      voice_auto_words: read("voiceAutoWords").as_bool().unwrap_or(true),
       keybindings: serde_json::from_value(read("keybindings")).unwrap_or_default(),
     }
   }
@@ -176,11 +182,15 @@ impl SettingsCenter {
   /// Scan one agent's extension points fresh; `cwd` is the project whose files count (the view's)
   pub async fn inventory(&self, agent: &str, cwd: &str) -> AgentInventory {
     let registry = (self.deps.registry)();
-    let binary = registry.resolve_binary(agent).await;
+    let launcher = registry.resolve_launcher(agent).await;
     let custom_binary = (self.deps.agent_command_override)(agent);
-    let (adapter, cli_version) = match (&binary, registry.try_get(agent)) {
-      (Some(b), Some(def)) => tokio::join!(read_adapter_info(b, def), version::installed_version(b, def)),
-      _ => (None, None),
+    let cli_version = match (&launcher, registry.try_get(agent)) {
+      (Some(l), Some(def)) if l.native_missing().is_none() => version::installed_version(&l.binary, def).await,
+      _ => None,
+    };
+    let (binary, adapter) = match launcher {
+      Some(l) => (Some(l.binary), l.adapter),
+      None => (None, None),
     };
     let env = ScanEnv::new((self.deps.home)(), cwd.to_owned());
     scan_inventory(
@@ -260,7 +270,13 @@ impl SettingsCenter {
   }
 
   pub async fn provider_action(&self, action: ProviderAction) -> Result<()> {
-    self.deps.providers.apply(action).await
+    let sources_changed = matches!(action, ProviderAction::Save { .. } | ProviderAction::Delete { .. });
+    let result = self.deps.providers.apply(action).await;
+    // A provider can have been written even if saving its key failed. Refresh @ menus in every connected view.
+    if sources_changed {
+      self.emit();
+    }
+    result
   }
 
   pub async fn provider_probe(&self, probe: acpira_shared::providers::ProviderProbe) -> acpira_shared::providers::ProbeOutcome {

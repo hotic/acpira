@@ -1,9 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/acpira-shared", "crates/acpira-rpc", "crates/acpira-host-base", "crates/acpira-store", "crates/acpira-plugin-build", "crates/acpira-agent", "crates/acpira-computer", "crates/acpira-host", "crates/acpira-desktop", "crates/acpira-net", "crates/acpira-gateway", "crates/acpira-mobile", "crates/acpira-mobile-ohos"]
+members = ["crates/acpira-shared", "crates/acpira-rpc", "crates/acpira-host-base", "crates/acpira-store", "crates/acpira-plugin-build", "crates/acpira-agent", "crates/acpira-computer", "crates/acpira-host", "crates/acpira-desktop", "crates/acpira-net", "crates/acpira-gateway", "crates/acpira-mobile", "crates/acpira-mobile-ohos", "crates/acpira-voice"]
+# Vendored as they are upstream
+exclude = ["patches"]
 
 [workspace.package]
-version = "2.2.7"
+version = "2.2.9"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -32,6 +34,7 @@ acpira-store = { path = "crates/acpira-store" }
 acpira-plugin-build = { path = "crates/acpira-plugin-build" }
 acpira-agent = { path = "crates/acpira-agent" }
 acpira-computer = { path = "crates/acpira-computer" }
+acpira-voice = { path = "crates/acpira-voice" }
 # Droid's stored login (accounts/droid.rs, 16-byte IV); already in the tree through iroh
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 anyhow = "1.0.100"
@@ -129,6 +132,13 @@ panic = "abort"
 # Debug builds hash their own binary (~150 MB) when they land as the machine's engine (machine_engine/stage.rs) and when
 # they deploy to an SSH host: unoptimized sha2 takes seconds for it, optimized a fraction of one
 [profile.dev.package.sha2]
+opt-level = 3
+
+# Speech recognition runs live: unoptimized it falls behind the speaker, and `mobile` optimizes for size
+[profile.dev.package.tinyasr]
+opt-level = 3
+
+[profile.mobile.package.tinyasr]
 opt-level = 3
 
 # Every session save hashes the rows it is handed (store/db/body.rs)

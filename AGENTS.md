@@ -4,10 +4,10 @@ A chat shell for VS Code / Cursor, IntelliJ, desktop and mobile that drives offi
 
 ## Working rules
 
-- Scope checks to the change: iterate narrowly (`swift test --filter`, `:app:compileDebugKotlin`, `pnpm check --changed --fast`), then run `pnpm check --changed` once to finish (parallel across areas; `--print` / `--serial`; never `--rerun-tasks`, `clean`, or extra `DerivedData*`). Reserve full workspace runs (`pnpm test`, `cargo test --workspace`, workspace clippy) for release validation unless asked; check visual changes in `pnpm harness` or LAB when a browser is available, else say they were not.
+- Multiple sessions share this worktree: run only targeted checks for your edits (`swift test --filter`, single `vitest`/`cargo test`, `:app:compileDebugKotlin`, `pnpm check --files <paths>`). Skip `pnpm check --changed` and heavy suites (`--full`, `pnpm test`, `cargo test --workspace`) unless asked or committing; never use `--rerun-tasks`, `clean`, or extra `DerivedData*`. Check UI changes in `pnpm harness`/LAB when available, else note skipped.
 - Keep going while the next step needs no decision. Stop and ask before: deleting files this task did not create, force-pushing or rewriting history, deleting/rewriting data outside the repo (`~/.acpira`, CLI stores), or sending real prompts to a CLI (probe scripts, evals — they spend model calls).
 - Read the area's doc from the table below before changing it; recorded wire behaviour outranks the ACP spec and memory of it.
-- For fixes or behavior changes, trace the same scenario across sibling shells and ACP adapters; report parity, gaps or N/A.
+- For fixes or behavior changes, trace sibling shells and ACP adapters and fix the same bug there too unless scoped to one; report parity, gaps or N/A.
 - For extra UI polish or aesthetic audit hits, ask first or show A/B; keep production on A unless B is approved.
 - `docs/dev/` is published and records only what source cannot: observed CLI wire behaviour (with version), cross-file invariants, non-obvious why, traps, open questions. Typical changes add nothing; never restate code or UI appearance, edit in place. Local scratch goes in untracked `docs/`; long work uses `docs/TASKS.md`.
 - Close a run that changed files with: any decision still needed first, what changed, commands actually run, and what was left unverified (and why).
@@ -53,6 +53,7 @@ See `test/repo-rules.test.ts`, `test/docs-rules.test.ts`, `test/architecture-lay
 | Edits/retries, model identity, plans, permissions, controls, queue, hooks, scope, prefs, compaction, questions, to-dos | `docs/dev/protocol-gotchas.md` |
 | Built-in agent (`acpira-agent`): providers, ACP, MCP, Plan, goals, compaction | `docs/dev/builtin-agent.md` |
 | Plugins (manifest, runtime, hooks); computer use | `docs/dev/plugins.md`, `computer-use.md` |
+| Voice input | `docs/dev/voice.md` |
 | SSH remote workspaces; local run | `docs/dev/remote.md`, `local-run.md` |
 | Eval benches | `docs/dev/evals.md` |
 | CLI-specific behaviour | `docs/dev/agent-quirks.md` (`agent-quirks-<cli>.md`) |

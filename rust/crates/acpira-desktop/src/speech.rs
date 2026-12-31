@@ -1,5 +1,6 @@
-//! What dictation (apps/desktop/src/mac/dictation.rs) needs apart from the system's speech recognizer: the text spoken so
-//! far, pieced together from its results, and which of its languages the user speaks
+//! What listening needs beside a recognizer: how loud the microphone is, and for the system's recognizer
+//! (apps/desktop/src/mac/speech.rs) the text spoken so far, pieced together from its results, and which of its languages
+//! the user speaks
 
 /// The text of one dictation. On-device recognition starts its text over after a pause, so a finished utterance is kept
 /// here and the next result continues it; a recognizer that repeats everything so far is taken at its word
@@ -87,6 +88,39 @@ pub fn languages(preferred: &[String], supported: &[String]) -> Vec<String> {
   out
 }
 
+/// The room's noise floor and a voice close to the microphone, in dB below full scale
+const QUIET: f32 = -52.0;
+const LOUD: f32 = -14.0;
+
+/// How loud the microphone is, for the waveform: one value from 0 to 1 per 50 ms
+pub struct Meter {
+  window: usize,
+  sum: f32,
+  n: usize,
+}
+
+impl Meter {
+  pub fn new(rate: u32) -> Meter {
+    Meter { window: (rate as usize / 20).max(1), sum: 0.0, n: 0 }
+  }
+
+  pub fn push(&mut self, samples: &[f32]) -> Vec<f32> {
+    let mut out = vec![];
+    for s in samples {
+      self.sum += s * s;
+      self.n += 1;
+      if self.n == self.window {
+        let db = 10.0 * (self.sum / self.n as f32).max(1e-10).log10();
+        let level = ((db - QUIET) / (LOUD - QUIET)).clamp(0.0, 1.0);
+        // Two decimals are more than the bars show
+        out.push((level * 100.0).round() / 100.0);
+        (self.sum, self.n) = (0.0, 0);
+      }
+    }
+    out
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -129,5 +163,18 @@ mod tests {
     assert_eq!(languages(&s(&["en-US", "zh-Hans-US"]), &supported), ["en-US", "zh-CN"]);
     assert_eq!(languages(&s(&["zh-Hant-HK", "zh-Hant-TW", "fr-CA", "en-SG"]), &supported), ["zh-HK", "zh-TW", "fr-CA", "en-US"]);
     assert_eq!(languages(&s(&["ja", "xx-YY", "ja-JP"]), &s(&["ja_JP"])), ["ja-JP"]);
+  }
+
+  #[test]
+  fn silence_is_flat_and_a_voice_fills_the_bar() {
+    let mut m = Meter::new(1000);
+    assert_eq!(m.push(&[0.0; 60]), [0.0]);
+    assert_eq!(m.push(&[0.5; 90]), [m_level(0.5, 40), 1.0]);
+  }
+
+  // The first window of the second push still holds 10 silent samples
+  fn m_level(amp: f32, n: usize) -> f32 {
+    let db = 10.0 * (amp * amp * n as f32 / 50.0).log10();
+    (((db - QUIET) / (LOUD - QUIET)).clamp(0.0, 1.0) * 100.0).round() / 100.0
   }
 }

@@ -1,149 +1,206 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
-import type { DictationFailure } from '@acpira/shared/protocol';
-import { macWebKit, onDictation, type DictationMsg } from '../desktop';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import type { VoiceEngine } from '@acpira/shared/settings';
+import type { VoiceFailure } from '@acpira/shared/protocol';
+import type { MsgKey } from '@acpira/shared/i18n/core';
 import { t } from '../i18n';
 import { vscodeApi } from '../vscodeApi';
+import { askVoiceInfo, listen, onVoiceGone, packFor, setVoicePrefs, useVoice, voiceEngine, voiceKnown, voiceLanguage, voiceLanguages, voiceState, type Listening } from '../voice';
+import { changedTail, leadIn, stillThere, type Spoken } from './voiceText';
 
-// Speech to text for a prompt field. The macOS desktop shell listens and recognizes (apps/desktop/src/mac/dictation.rs);
-// the words arrive as they are spoken, each message with everything said so far, and are typed into the field at the caret
+// Dictation into a prompt field: the words arrive as they are spoken, each message with everything said so far, and are
+// typed into the field where the caret was
 
-export const canDictate = macWebKit;
+const FAILED: Record<Exclude<VoiceFailure, 'model'>, MsgKey> = {
+  microphone: 'voice.failed.microphone',
+  noDevice: 'voice.failed.noDevice',
+  noRecorder: 'voice.failed.noRecorder',
+  unavailable: 'voice.failed.unavailable',
+  speech: 'voice.failed.speech',
+  off: 'voice.failed.off',
+};
 
-const LANG_KEY = 'acpira.dictation.lang';
-
-let languages: string[] = [];
-let asked = false;
-const languageListeners = new Set<() => void>();
-const subscribeLanguages = (l: () => void) => { languageListeners.add(l); return () => { languageListeners.delete(l); }; };
-
-// One microphone, so one dictation in the page: a new one takes the words away from the one before
-let seq = 0;
-let sink: { id: number; on: (m: DictationMsg) => void } | undefined;
-
-onDictation(m => {
-  if (m.state === 'languages') {
-    languages = m.languages;
-    for (const l of languageListeners) l();
-  } else if (sink?.id === m.id) sink.on(m);
-});
-
-const saved = () => { try { return localStorage.getItem(LANG_KEY) ?? undefined; } catch { return undefined; } };
-const save = (lang: string) => { try { localStorage.setItem(LANG_KEY, lang); } catch { /* the pick lasts as long as the page */ } };
-
-// `en-US` → EN: enough to tell the user's own few languages apart, the region only where two share a language
-export function languageTag(lang: string, all: readonly string[]): string {
-  const [code, region] = lang.split('-');
-  const shared = all.filter(l => l.split('-')[0] === code).length > 1;
-  return (shared && region ? `${code}-${region}` : code!).toUpperCase();
-}
-
-// What was typed so far, as a range of the field. Text at that range that is no longer it was edited or sent meanwhile
-export interface Spoken { at: number; text: string }
-
-export const stillThere = (value: string, spoken: Spoken) => value.slice(spoken.at, spoken.at + spoken.text.length) === spoken.text;
-
-// Spoken after a word, the text starts with a space (not after or before CJK, which is written without)
-export function leadIn(before: string, text: string): string {
-  const cjk = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
-  const last = before.at(-1);
-  return last && !/\s/.test(last) && !cjk.test(last) && !cjk.test(text[0] ?? '') ? ` ${text}` : text;
-}
-
-const FAILED = {
-  microphone: 'composer.dictate.noMicrophone',
-  speech: 'composer.dictate.noSpeech',
-  off: 'composer.dictate.off',
-  unavailable: 'composer.dictate.unavailable',
-} as const satisfies Record<DictationFailure, string>;
+// The last words are recognized in a fraction of a second; past this the listening process hangs
+const STOP_WITHIN_MS = 5000;
 
 export type DictationState = 'idle' | 'starting' | 'listening' | 'ending';
 
-export function useDictation({ field, resetKey, write, onNotice }: {
+// One take's loudness, a value per 50 ms since `from`, which the wave reads on its own clock
+export interface Take { from?: number; levels: number[] }
+
+export function useDictation({ field, resetKey, words, write, onNotice }: {
   field: RefObject<HTMLTextAreaElement | null>;
   // Another session took over the field: what is still being said was meant for the one before
   resetKey?: string;
-  // The whole text, for a field that does not take typed input
+  // The recognizer's word list, gathered as a dictation starts
+  words: () => string[];
+  // The whole text, for a field that takes no typed input
   write: (value: string) => void;
   onNotice: (text: string) => void;
 }) {
+  const voice = useVoice();
   const [state, setState] = useState<DictationState>('idle');
-  const known = useSyncExternalStore(subscribeLanguages, () => languages);
-  const [lang, setLang] = useState(saved);
-  const own = useRef<number>(undefined);
-  const latest = useRef({ write, onNotice });
-  latest.current = { write, onNotice };
+  const [spoken, setSpoken] = useState<Spoken>();
+  const [take, setTake] = useState<Take>({ levels: [] });
+  // The language's pack is not on disk: the microphone's popover asks to download it
+  const [asking, setAsking] = useState(false);
+  // Started before the shell told which packs there are
+  const waiting = useRef<VoiceEngine>(undefined);
+  const own = useRef<{ listening: Listening; spoken: Spoken; before: Spoken; hung?: ReturnType<typeof setTimeout>; then?: () => void }>(undefined);
+  const latest = useRef({ words, write, onNotice });
+  latest.current = { words, write, onNotice };
 
-  useEffect(() => {
-    if (asked || !canDictate()) return;
-    asked = true;
-    vscodeApi().postMessage({ type: 'dictation', op: 'languages' });
-  }, []);
-
-  const drop = useCallback((tell: boolean) => {
-    if (own.current === undefined) return;
-    if (sink?.id === own.current) {
-      sink = undefined;
-      if (tell) vscodeApi().postMessage({ type: 'dictation', op: 'cancel' });
-    }
+  const settle = useCallback(() => {
+    clearTimeout(own.current?.hung);
     own.current = undefined;
+    setSpoken(undefined);
     setState('idle');
   }, []);
-  useEffect(() => () => drop(true), [drop, resetKey]);
 
-  const start = useCallback((language: string | undefined) => {
+  const drop = useCallback(() => {
+    own.current?.listening.cancel();
+    if (own.current) settle();
+  }, [settle]);
+  useEffect(() => () => { waiting.current = undefined; setAsking(false); drop(); }, [drop, resetKey]);
+
+  // Replaces the words of this dictation in the field; false when they are no longer there
+  const type = useCallback((to: string): boolean => {
+    const el = field.current;
+    const cur = own.current;
+    if (!el || !cur || el.disabled || !stillThere(el.value, cur.spoken)) return false;
+    const { at, text: from } = cur.spoken;
+    const { keep, text } = changedTail(from, to);
+    if (keep < from.length || text) {
+      const value = el.value.slice(0, at + keep) + text + el.value.slice(at + from.length);
+      // Typed input keeps the field's undo, but only reaches a focused field that is not read-only
+      const locked = el.readOnly;
+      el.readOnly = false;
+      let typed = false;
+      if (document.activeElement === el) {
+        el.setSelectionRange(at + keep, at + from.length);
+        typed = text ? document.execCommand('insertText', false, text) : document.execCommand('delete');
+      }
+      el.readOnly = locked;
+      if (!typed) latest.current.write(value);
+    }
+    cur.spoken = { at, text: to };
+    return true;
+  }, [field]);
+
+  const start = useCallback((engine: VoiceEngine, lang: string) => {
     const el = field.current;
     if (!el) return;
-    sink?.on({ type: 'dictation', state: 'done', id: sink.id });
-    const id = ++seq;
-    own.current = id;
+    own.current?.listening.cancel();
     // A selection is replaced by the first words, as typing would
-    let spoken: Spoken = { at: el.selectionStart, text: el.value.slice(el.selectionStart, el.selectionEnd) };
-    sink = {
-      id,
-      on: m => {
-        if (m.state === 'listening') setState('listening');
-        else if (m.state === 'text') {
+    const before: Spoken = { at: el.selectionStart, text: el.value.slice(el.selectionStart, el.selectionEnd) };
+    const levels: number[] = [];
+    const listening = listen({ engine, lang, words: latest.current.words() }, m => {
+      if (own.current?.listening !== listening) return;
+      switch (m.state) {
+        case 'listening': setState(s => (s === 'starting' ? 'listening' : s)); break;
+        case 'level':
+          if (!levels.length) setTake({ levels, from: performance.now() - m.levels.length * 50 });
+          levels.push(...m.levels);
+          break;
+        case 'text': {
           const now = field.current;
-          if (!now || now.disabled || now.readOnly || !stillThere(now.value, spoken)) { drop(true); return; }
-          const text = leadIn(now.value.slice(0, spoken.at), m.text);
-          if (text === spoken.text) return;
-          now.focus();
-          now.setSelectionRange(spoken.at, spoken.at + spoken.text.length);
-          if (!document.execCommand('insertText', false, text)) {
-            latest.current.write(now.value.slice(0, spoken.at) + text + now.value.slice(spoken.at + spoken.text.length));
-          }
-          spoken = { at: spoken.at, text };
-        } else {
-          drop(false);
-          if (m.state === 'failed') latest.current.onNotice(t(FAILED[m.reason]));
+          if (!now || !type(leadIn(now.value.slice(0, before.at), m.text))) { drop(); return; }
+          setSpoken(own.current.spoken);
+          break;
         }
-      },
-    };
+        case 'done': { const { then } = own.current; settle(); then?.(); break; }
+        case 'failed':
+          settle();
+          if (m.reason === 'model') { askVoiceInfo(); setAsking(true); }
+          else latest.current.onNotice(t(FAILED[m.reason]));
+      }
+    });
+    own.current = { listening, spoken: before, before };
+    setTake({ levels });
+    setSpoken(undefined);
     setState('starting');
     el.focus();
-    vscodeApi().postMessage({ type: 'dictation', op: 'start', id, ...(language && { lang: language }) });
-  }, [drop, field]);
+  }, [drop, field, settle, type]);
 
-  const toggle = useCallback(() => {
-    if (state === 'idle') start(lang);
-    else if (state === 'listening') {
-      setState('ending');
-      vscodeApi().postMessage({ type: 'dictation', op: 'stop' });
-    } else drop(true);
-  }, [drop, lang, start, state]);
-
-  const current = lang && known.includes(lang) ? lang : known[0];
-  // The next of the user's languages; while listening the microphone goes on in it, after what was said
-  const nextLanguage = useCallback(() => {
-    if (!current || known.length < 2) return;
-    const next = known[(known.indexOf(current) + 1) % known.length]!;
-    save(next);
-    setLang(next);
-    if (state !== 'idle') {
-      drop(true);
-      start(next);
+  // The microphone button. Without the language's pack it opens the download instead, and what the shell has on disk is
+  // asked for with the first press: a page that never dictates starts no listening process
+  const begin = useCallback((engine = voiceEngine(voiceState())) => {
+    const v = voiceState();
+    if (!voiceKnown(v, engine)) {
+      waiting.current = engine;
+      askVoiceInfo();
+      return;
     }
-  }, [current, drop, known, start, state]);
+    const lang = voiceLanguage(v, engine);
+    if (engine === 'local' && !packFor(v, lang)?.installed) { setAsking(true); return; }
+    setAsking(false);
+    start(engine, lang);
+  }, [start]);
+  useEffect(() => {
+    const engine = waiting.current;
+    if (!engine || !voiceKnown(voice, engine)) return;
+    waiting.current = undefined;
+    begin(engine);
+  }, [begin, voice]);
+  useEffect(() => onVoiceGone(() => {
+    if (!waiting.current) return;
+    waiting.current = undefined;
+    latest.current.onNotice(t(FAILED.unavailable));
+  }), []);
 
-  return { state, toggle, language: known.length > 1 ? current : undefined, languages: known, nextLanguage };
+  // The pack asked for has arrived while its popover is still open: go on to what the press was for
+  const lang = voiceLanguage(voice);
+  const ready = !!packFor(voice, lang)?.installed;
+  useEffect(() => { if (asking && ready) begin(); }, [asking, ready, begin]);
+
+  // Hears the rest out and leaves the words in the field; `then` once the last of them are there
+  const stop = useCallback((then?: () => void) => {
+    const cur = own.current;
+    if (!cur) return;
+    if (then) cur.then = then;
+    if (cur.hung) return;
+    cur.listening.stop();
+    cur.hung = setTimeout(drop, STOP_WITHIN_MS);
+    setState('ending');
+  }, [drop]);
+
+  // Puts back what the field held before
+  const cancel = useCallback(() => {
+    const cur = own.current;
+    if (!cur) return;
+    cur.listening.cancel();
+    type(cur.before.text);
+    settle();
+  }, [settle, type]);
+
+  const useSystem = useCallback(() => {
+    setVoicePrefs({ ...voiceState().prefs, voiceEngine: 'system' });
+    vscodeApi().postMessage({ type: 'setSetting', key: 'voiceEngine', value: 'system' });
+    begin('system');
+  }, [begin]);
+
+  // The next language that can be spoken; while listening the microphone goes on in it, after what was said
+  const languages = useMemo(() => voiceLanguages(voice), [voice]);
+  const nextLanguage = useCallback(() => {
+    const v = voiceState();
+    const all = voiceLanguages(v);
+    if (all.length < 2) return;
+    const next = all[(all.indexOf(voiceLanguage(v)) + 1) % all.length]!;
+    setVoicePrefs({ ...v.prefs, voiceLanguage: next });
+    vscodeApi().postMessage({ type: 'setSetting', key: 'voiceLanguage', value: next });
+    const el = field.current;
+    const cur = own.current;
+    if (!cur || !el) return;
+    const end = cur.spoken.at + cur.spoken.text.length;
+    drop();
+    el.setSelectionRange(end, end);
+    start(voiceEngine(v), next);
+  }, [drop, field, start]);
+
+  const language = languages.length > 1 ? lang : undefined;
+  // Apart from `spoken`, which changes with every word: the toolbar reads only this
+  const dictation = useMemo(() => ({ state, take, begin, stop, cancel, language, languages, nextLanguage, asking, setAsking, useSystem }),
+    [state, take, begin, stop, cancel, language, languages, nextLanguage, asking, useSystem]);
+  return { spoken, dictation };
 }
+
+export type Dictation = ReturnType<typeof useDictation>['dictation'];

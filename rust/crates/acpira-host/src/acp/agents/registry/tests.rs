@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::json;
 
+async fn update_for(def: &AgentDef, binary: &str) -> Option<String> {
+  let info = super::super::adapter_info::read_adapter_info(binary, def).await;
+  super::update_for(def, binary, info.as_ref()).await
+}
+
 #[test]
 fn custom_agents_merge_after_builtins() {
   let r = AgentRegistry::with_os(
@@ -201,8 +206,9 @@ async fn native_cli_offers_update_when_release_is_newer_and_uses_update_command(
     r.install("hermes").unwrap().command.unwrap().contains("install.sh"),
     "uninstalled hermes uses the bootstrap installer"
   );
-  r.resolved.lock().insert("antigravity".into(), "/usr/local/bin/agy".into());
-  r.resolved.lock().insert("hermes".into(), "/usr/local/bin/hermes".into());
+  let installed = |path: &str| Launcher { binary: path.into(), adapter: None };
+  r.resolved.lock().insert("antigravity".into(), installed("/usr/local/bin/agy"));
+  r.resolved.lock().insert("hermes".into(), installed("/usr/local/bin/hermes"));
   assert_eq!(r.install("antigravity").unwrap().command.as_deref(), Some("agy update"));
   assert_eq!(r.install("hermes").unwrap().command.as_deref(), Some("hermes update --yes"));
 
@@ -232,4 +238,60 @@ async fn native_cli_offers_update_when_release_is_newer_and_uses_update_command(
     assert_eq!(update_for(&def, bin).await, None, "update offer clears after upgrade");
     cli_latest::clear(ReleaseSource::Antigravity);
   }
+}
+
+#[tokio::test]
+async fn an_incomplete_adapter_stays_inspectable_but_cannot_launch_until_repaired() {
+  use super::super::adapter_info::{native_candidates, node_target};
+  let (platform, arch) = node_target();
+  let Some(target) = native_candidates(NativeLayout::CodexVendor, platform, arch) else { return };
+  let tmp = tempfile::tempdir().unwrap();
+  let shim = tmp.path().join("codex-acp.cmd");
+  std::fs::write(&shim, "@echo off").unwrap();
+  let adapter = tmp.path().join("node_modules/@agentclientprotocol/codex-acp");
+  let engine = adapter.join("node_modules/@openai/codex");
+  std::fs::create_dir_all(&engine).unwrap();
+  std::fs::write(adapter.join("package.json"), r#"{"name":"@agentclientprotocol/codex-acp","version":"2.18.0"}"#).unwrap();
+  std::fs::write(engine.join("package.json"), r#"{"name":"@openai/codex","version":"0.180.0"}"#).unwrap();
+  let registry = |path: &str| AgentRegistry::with_os(&json!({
+    "codex": { "command":shim, "requires":[], "env":{"CODEX_PATH":path} }
+  }), Os::Windows);
+  let r = registry("");
+  r.probed.store(true, Ordering::Release);
+  assert!(r.resolve_binary("codex").await.is_none());
+  let info = || r.list().into_iter().find(|a| a.id == "codex").unwrap();
+  assert_eq!(info().available, Some(false));
+  assert_eq!(info().native_missing.as_deref(), Some(target.package.as_str()));
+  assert!(info().install.is_some());
+  assert!(r.missing_error(r.get("codex").unwrap()).to_string().contains(&target.package));
+  assert_eq!(r.resolve_launcher("codex").await.unwrap().binary, shim.to_string_lossy());
+  assert!(registry("/custom/codex").resolve_binary("codex").await.is_some());
+
+  let binary = adapter.join("node_modules").join(&target.in_node_modules[0]);
+  std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+  std::fs::write(binary, "binary").unwrap();
+  std::fs::write(adapter.join("node_modules").join(&target.package).join("package.json"), "{}").unwrap();
+  assert!(r.resolve_binary("codex").await.is_some());
+  assert_eq!(info().available, Some(true));
+  assert!(info().native_missing.is_none());
+}
+
+#[tokio::test]
+async fn opencode_repair_only_applies_to_its_npm_executable_layout() {
+  let tmp = tempfile::tempdir().unwrap();
+  let shim = tmp.path().join("opencode.cmd");
+  let root = tmp.path().join("node_modules/opencode-ai");
+  std::fs::write(&shim, "@echo off").unwrap();
+  let r = AgentRegistry::with_os(&json!({"opencode":{"command":shim}}), Os::Windows);
+  assert!(r.resolve_binary("opencode").await.is_some(), "standalone launcher");
+  std::fs::create_dir_all(root.join("bin")).unwrap();
+  for (entry, ready) in [("bin/opencode", true), ("./bin/opencode.exe", false)] {
+    let pkg = json!({"name":"opencode-ai","version":"1.19.6","bin":{"opencode":entry}});
+    std::fs::write(root.join("package.json"), pkg.to_string()).unwrap();
+    assert_eq!(r.resolve_binary("opencode").await.is_some(), ready, "{entry}");
+  }
+  assert!(r.native_missing("opencode").unwrap().starts_with("opencode-"));
+  std::fs::write(root.join("bin/opencode.exe"), "native").unwrap();
+  assert!(r.resolve_binary("opencode").await.is_some());
+  assert_eq!(r.native_missing("opencode"), None);
 }

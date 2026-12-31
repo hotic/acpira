@@ -180,6 +180,7 @@ impl BusPeer for SessionManager {
           subagent_id: node.to_owned(),
           rev,
           running,
+          pending_blobs: false,
           turns: turns.clone().into(),
           parts: None,
         });

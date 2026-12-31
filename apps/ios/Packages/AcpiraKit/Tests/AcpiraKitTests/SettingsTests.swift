@@ -303,8 +303,10 @@ import Testing
     inspector.applyThread(SessionView(id: "s", agent: "claude", title: "", cwd: "", status: .ready), quiet: false)
     #expect(!inspector.widgetCanSend)
   }
+}
 
-  #if canImport(UIKit)
+#if canImport(UIKit)
+@Suite @MainActor struct WidgetDocUIKitTests {
   @Test func coordinatorVerifiesTokenAndUpdatesHeightOrPrompt() {
     var reported: CGFloat = 0
     var fit = WidgetFitState()
@@ -340,8 +342,8 @@ import Testing
     coordinator.receive(["token": coordinator.token, "prompt": "Ignored"], now: t0 + .seconds(3))
     #expect(prompts == ["Picked A", "Second"])
   }
-  #endif
 }
+#endif
 
 // Session links read the same as in TypeScript and Rust: every case of test/fixtures/session-links.json
 @Suite @MainActor struct SessionLinkTests {

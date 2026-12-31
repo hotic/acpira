@@ -9,8 +9,7 @@ import { OptionContent } from '../ui/Panel';
 import { useCopyAction, useCopied } from '../ui/useCopied';
 import { TurnActionsContext } from '../chrome/turnActions';
 import { AgentMark } from './AgentMark';
-import { elapsedDuration } from './folding';
-import { forkTargets, modelLabel, replyMarkdown, turnOutputTps, turnTtft } from './turnActionHelpers';
+import { forkTargets, modelLabel, replyMarkdown, turnDuration, turnOutputTps, turnTtft } from './turnActionHelpers';
 import { hasTurnContent, hasTurnStats } from './turnOutcome';
 import { PluginActions } from '../plugins/MessageActions';
 
@@ -202,7 +201,8 @@ function StatsCard({ turn, model }: { turn: AgentTurn; model?: string }) {
   const pct = (part: number, whole: number) => percentFormatter.format(Math.floor(part / whole * 100) / 100);
 
   const tiles: { label: string; value: string }[] = [];
-  if (turn.startedAt !== undefined && turn.endedAt !== undefined) tiles.push({ label: t('stats.duration'), value: elapsedDuration(turn, true) });
+  const duration = turnDuration(turn);
+  if (duration) tiles.push({ label: t('stats.duration'), value: duration });
   const ttft = turnTtft(turn);
   if (ttft) tiles.push({ label: t('stats.firstToken'), value: ttft });
   const tps = turnOutputTps(turn);

@@ -173,13 +173,20 @@ extension AppModel {
     case let .sessionHits(seq, list):
       // A reply to an older query is dropped rather than mixed in
       guard seq == searchSeq else { break }
-      hits = SessionHits(query: searchQuery.text, snippets: Dictionary(list.map { ($0.id, $0.snippet) }, uniquingKeysWith: { a, _ in a }), summaries: list.compactMap(\.summary))
+      var answer = SessionHits(query: searchQuery.text, snippets: [:])
+      for hit in list where answer.snippets[hit.id] == nil {
+        answer.snippets[hit.id] = hit.snippet
+        answer.locations[hit.id] = hit.location
+        if let summary = hit.summary { answer.summaries.append(summary) }
+      }
+      hits = answer
     case let .sessionMatches(seq, list, filtered):
       guard seq == searchSeq, let find = searchQuery.find else { break }
       var answer = SessionHits(query: searchQuery.text, snippets: [:], find: find, invalid: !filtered)
       for hit in list where answer.snippets[hit.id] == nil {
         answer.snippets[hit.id] = hit.snippet
         answer.literals[hit.id] = hit.matched
+        answer.locations[hit.id] = hit.location
         if let summary = hit.summary { answer.summaries.append(summary) }
       }
       hits = answer
@@ -227,7 +234,7 @@ extension AppModel {
       } else {
         titleAnswered(requestId, .failed(error ?? t("session.suggestTitle.failed")))
       }
-    case let .subagent(sessionId, subagentId, rev, running, turns):
+    case let .subagent(sessionId, subagentId, rev, running, turns, _):
       subagentFeed.receive(session: sessionId, id: subagentId, transcript: SubagentTranscript(rev: rev, running: running, turns: turns))
     case .subagentPatch(let patch):
       if let resync = subagentFeed.receive(patch: patch) { post(resync) }

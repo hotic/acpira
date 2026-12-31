@@ -163,8 +163,9 @@ impl AcpSession {
     // Keep the settings the round selected its model against, even if another sender has started a lead turn.
     if r.persona.agent == crate::acp::agents::registry::SELF_AGENT_ID {
       params["_meta"][acpira_agent::acp::CLIENT_SETTINGS_META] = json!(r.settings_from);
-      if r.persona.id == acpira_shared::subagents::SIDEKICK_ID {
-        params["_meta"][acpira_agent::acp::REQUIRED_MODEL_META] = json!(r.persona.model);
+      // A source can be switched off between roster lookup and the prompt, including on a reused thread.
+      if let Some(pick) = &r.persona.model {
+        params["_meta"][acpira_agent::acp::REQUIRED_MODEL_META] = json!(pick);
       }
     }
     let baseline = match &proc.droid_sessions {

@@ -157,7 +157,16 @@ impl AccountProvider for ClaudeAccountProvider {
     Some([(SECURE_STORE_ENV.to_owned(), home.to_string_lossy().into_owned())].into())
   }
 
-  /// api/oauth/usage answers 429 after a handful of calls per token and stays there under steady polling
+  /// api/oauth/usage answers 429 after a handful of calls per token and stays there under steady polling, so it is read
+  /// only on an explicit user refresh and when an account runs out
+  fn manual_quota(&self) -> bool {
+    true
+  }
+
+  fn quota_on_fallback(&self) -> bool {
+    true
+  }
+
   fn quota_min_interval(&self) -> Duration {
     Duration::from_secs(3 * 60)
   }

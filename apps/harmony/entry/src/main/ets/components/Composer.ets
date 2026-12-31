@@ -1,15 +1,17 @@
 import { Attachment, FileHit, SessionControls, SessionOption, SlashCommand, Usage } from '../wire/Wire';
 import { Cmp, Metrics, Type } from '../design/Tokens';
 import { draftBytes, MESSAGE_BYTES, PastedText } from '../logic/Composing';
+import { pastedSessionFiles } from '../logic/SessionLinks';
 import { ComposerControls } from '../logic/ModelCatalog';
 import { ModelChoices } from '../logic/ModelChoices';
 import { modeIcon, modeName } from '../logic/Modes';
 import { MentionPersona, PromptEdit, SigilSpan, SlashCommands } from '../logic/SlashCommands';
 import { AttachSource, ComposerDraft, FileSearch, Goo } from '../store/Composing';
-import { pickFiles, pickPhotos, takePhoto } from '../store/AttachPickers';
+import { attachmentsTooBig, pickFiles, pickPhotos, takePhoto } from '../store/AttachPickers';
 import { t } from '../store/L10n';
 import { AgentMark, Lucide } from './Glyphs';
 import { ContextRing, FastGlyph, SendButton } from './composer/ComposerBits';
+import { PhotoAttachmentPicker, PhotoPickerSession } from './composer/PhotoAttachmentPicker';
 import { StagedStrip } from './composer/Staged';
 import { CommandList, MentionList } from './composer/Suggestions';
 
@@ -47,6 +49,7 @@ export struct Composer {
   /** Screenshots (`-popup` on iOS): focus, context, quotes, expand */
   @Param popup: string = '';
   @Event onSend: (text: string, staged: Attachment[]) => void = () => {};
+  @Event sessionTitle: (id: string) => string = (id: string): string => id;
   @Event onStop: () => void = () => {};
   @Event onCompact: () => void = () => {};
   /** A working mode entered from the `/` list, or the resting one when the pill leaves it */
@@ -61,6 +64,7 @@ export struct Composer {
   @Local stripHeight: number = 0;
   /** The draft is open in the whole-screen editor */
   @Local fullEditor: boolean = false;
+  @Local photos: PhotoPickerSession | undefined = undefined;
   /** The pill's width with its margins, so the field at rest starts after it */
   @Local pillWidth: number = 0;
   private controller: TextAreaController = new TextAreaController();
@@ -124,9 +128,14 @@ export struct Composer {
       return;
     }
     goo.source = undefined;
+    if (source === AttachSource.Photos) {
+      this.photos = PhotoPickerSession.create();
+      if (this.photos) return;
+    }
     const context = this.getUIContext().getHostContext() as Context;
-    const picked: Promise<Attachment[]> = source === AttachSource.Photos ? pickPhotos() :
-      source === AttachSource.Camera ? takePhoto(context) : pickFiles(context);
+    const warn = (message: string): void => this.toast(message);
+    const picked: Promise<Attachment[]> = source === AttachSource.Photos ? pickPhotos(warn) :
+      source === AttachSource.Camera ? takePhoto(context, warn) : pickFiles(context, warn);
     picked.then((more: Attachment[]) => this.stage(more)).catch(() => {});
   }
 
@@ -137,7 +146,7 @@ export struct Composer {
     }
     const next = this.d().staged.concat(more);
     if (draftBytes(this.d().text, next) > MESSAGE_BYTES) {
-      this.toast(t('mobile.video.tooBig', new Map<string, string>([['mb', `${Math.floor(MESSAGE_BYTES / 4 * 3 / 1048576)}`]])));
+      this.toast(attachmentsTooBig());
       return;
     }
     this.d().staged = next;
@@ -166,7 +175,7 @@ export struct Composer {
       return;
     }
     if (draftBytes(d.text, d.staged) > MESSAGE_BYTES) {
-      this.toast(t('mobile.video.tooBig', new Map<string, string>([['mb', `${Math.floor(MESSAGE_BYTES / 4 * 3 / 1048576)}`]])));
+      this.toast(attachmentsTooBig());
       return;
     }
     const text = d.text;
@@ -305,8 +314,14 @@ export struct Composer {
     this.files?.close();
   }
 
-  /** A long paste becomes a text attachment before it reaches the field */
+  /** Consume session links before the long-text fallback. Leave mixed prose to the field. */
   private paste(value: string, event: PasteEvent): void {
+    const files = pastedSessionFiles(value, (id: string): string => this.sessionTitle(id));
+    if (files !== undefined) {
+      event.preventDefault?.();
+      this.stage(files.filter((f: Attachment) => !this.d().staged.some((a: Attachment) => a.kind === 'file' && a.uri === f.uri)));
+      return;
+    }
     const kind = PastedText.classify(value);
     if (kind === 'inline') {
       return;
@@ -409,6 +424,14 @@ export struct Composer {
         }
       }
       .width('100%')
+      .bindContentCover(this.photos !== undefined, this.photoPicker(), {
+        backgroundColor: $r('app.color.bg0'),
+        onWillDismiss: (action: DismissContentCoverAction) => {
+          if (this.photos?.preview) this.photos.controller.exitPhotoBrowser();
+          else action.dismiss();
+        },
+        onDisappear: () => { this.photos = undefined; }
+      })
       .backgroundColor($r('app.color.bg1'))
       .borderRadius(this.expanded() ? Metrics.rComposer : Cmp.bar / 2)
       .border({ width: Metrics.hairline, color: $r('app.color.line') })
@@ -426,6 +449,20 @@ export struct Composer {
         this.fullEditor = false;
       }
     })
+  }
+
+  @Builder
+  photoPicker() {
+    if (this.photos !== undefined) {
+      PhotoAttachmentPicker({
+        session: this.photos,
+        close: () => { this.photos = undefined; },
+        add: (uris: string[], originals: boolean) => {
+          this.photos = undefined;
+          pickPhotos((message: string) => this.toast(message), uris, originals).then((more: Attachment[]) => this.stage(more));
+        }
+      })
+    }
   }
 
   private inlineBar(): boolean {

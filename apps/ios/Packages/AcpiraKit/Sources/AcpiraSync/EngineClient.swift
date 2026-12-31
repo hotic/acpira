@@ -28,8 +28,14 @@ public actor EngineClient {
   public nonisolated let events: AsyncStream<EngineEvent>
   private nonisolated let sink: AsyncStream<EngineEvent>.Continuation
   /// Actions in the order they were posted; one writer drains it once the view is attached
-  private nonisolated let outbox: AsyncStream<WebviewMsg>.Continuation
-  private let actions: AsyncStream<WebviewMsg>
+  private nonisolated let outbox: AsyncStream<Posted>.Continuation
+  private let actions: AsyncStream<Posted>
+  private let now: @Sendable () -> ContinuousClock.Instant
+
+  private struct Posted: Sendable {
+    let sequence: Int
+    let message: WebviewMsg
+  }
   private let transport: any EngineTransport
   private let hello: Hello
   private let decoder = JSONDecoder()
@@ -47,10 +53,9 @@ public actor EngineClient {
   private nonisolated let ledger = Mutex(Ledger())
 
   private struct Ledger {
-    /// Posted after the wire ended
-    var late: [WebviewMsg] = []
-    /// Queued but never written
-    var leftover: [WebviewMsg] = []
+    var sequence = 0
+    /// Includes the current native write and later posts, even if the reader has not reported the disconnect yet.
+    var pending: [Int: WebviewMsg] = [:]
     /// Written actions carrying a clientId, newest last
     var written: [(at: ContinuousClock.Instant, message: WebviewMsg)] = []
     var endedAt: ContinuousClock.Instant?
@@ -68,9 +73,10 @@ public actor EngineClient {
 
   /// initial: what the view opens on; `.empty` never starts a session by itself, which a phone opening on its list wants
   public init(transport: any EngineTransport, hello: Hello, viewId: String = "phone", initial: InitialView? = .empty,
-              handshakeTimeout: Duration = EngineClient.defaultHandshakeTimeout) {
+              handshakeTimeout: Duration = EngineClient.defaultHandshakeTimeout, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
     (events, sink) = AsyncStream.makeStream(of: EngineEvent.self)
-    (actions, outbox) = AsyncStream.makeStream(of: WebviewMsg.self)
+    (actions, outbox) = AsyncStream.makeStream(of: Posted.self)
+    self.now = now
     self.transport = transport
     self.hello = hello
     self.viewId = viewId
@@ -88,19 +94,27 @@ public actor EngineClient {
   /// An action that drives a session gets a clientId here, so a resend on the next wire runs once
   public nonisolated func post(_ message: WebviewMsg) {
     let message = message.stamped()
-    if case .terminated = outbox.yield(message) {
-      ledger.withLock { $0.late.append(message) }
+    ledger.withLock { l in
+      l.sequence += 1
+      if message.replayable { l.pending[l.sequence] = message }
+      if l.endedAt == nil { outbox.yield(Posted(sequence: l.sequence, message: message)) }
     }
   }
 
-  public nonisolated func stop() {
+  private nonisolated func endWrites() {
+    ledger.withLock { l in if l.endedAt == nil { l.endedAt = now() } }
     outbox.finish()
+  }
+
+  public nonisolated func stop() {
+    endWrites()
     transport.close()
   }
 
   /// Actions the engine showed it has (a prompt's copy in its session): never sent again
   public nonisolated func delivered(_ ids: Set<String>) {
     ledger.withLock { l in
+      l.pending = l.pending.filter { $0.value.clientId.map(ids.contains) != true }
       l.written.removeAll { $0.message.clientId.map(ids.contains) == true }
     }
   }
@@ -109,8 +123,9 @@ public actor EngineClient {
   /// first: clientId actions written shortly before the end, actions still queued, actions posted after it
   public nonisolated func unsent() -> [WebviewMsg] {
     ledger.withLock { l in
-      let unsure = l.endedAt.map { end in l.written.filter { end - $0.at <= Self.unsureWindow }.map(\.message) } ?? []
-      return (unsure + l.leftover + l.late).filter(\.replayable)
+      let end = l.endedAt ?? now()
+      let unsure = l.written.filter { end - $0.at <= Self.unsureWindow }.map(\.message)
+      return unsure + l.pending.sorted { $0.key < $1.key }.map(\.value)
     }
   }
 
@@ -141,20 +156,8 @@ public actor EngineClient {
       failure = "engine handshake timed out"
     }
     ended = true
-    outbox.finish()
-    // The writer drains what is still queued into the ledger (`deliver`); a write stuck on the dead wire is given up
-    if let writer {
-      let deadline = Task {
-        try? await Task.sleep(for: .seconds(2))
-        writer.cancel()
-      }
-      await writer.value
-      deadline.cancel()
-    } else {
-      // Never attached: everything posted is still in the outbox
-      for await action in actions { ledger.withLock { $0.leftover.append(action) } }
-    }
-    ledger.withLock { $0.endedAt = .now }
+    endWrites()
+    writer?.cancel()
     sink.yield(.closed(failure))
     sink.finish()
   }
@@ -219,7 +222,10 @@ public actor EngineClient {
       try await transport.send(encode(.attachView(viewId: viewId, host: .sidebar, initial: initial)))
       let actions = actions
       writer = Task {
-        for await action in actions { await deliver(action) }
+        for await action in actions {
+          if Task.isCancelled { break }
+          await deliver(action)
+        }
       }
       sink.yield(.connected(ok))
     case .helloReject(_, let version, let reason):
@@ -239,18 +245,20 @@ public actor EngineClient {
   }
 
   /// Writes one queued action; once the wire ended it stays in the ledger instead
-  private func deliver(_ action: WebviewMsg) async {
-    if ended {
-      ledger.withLock { $0.leftover.append(action) }
+  private func deliver(_ action: Posted) async {
+    guard ledger.withLock({ $0.endedAt == nil }) else { return }
+    do {
+      try await transport.send(encode(.webviewMessage(viewId: viewId, message: action.message)))
+    } catch {
+      stop()
       return
     }
-    if action.clientId != nil {
-      ledger.withLock { l in
-        l.written.append((.now, action))
-        if l.written.count > Self.writtenKept { l.written.removeFirst(l.written.count - Self.writtenKept) }
-      }
+    ledger.withLock { l in
+      // A reconnect may have taken the pending action, or the engine may already have echoed it.
+      guard l.endedAt == nil, let message = l.pending.removeValue(forKey: action.sequence), message.clientId != nil else { return }
+      l.written.append((now(), message))
+      if l.written.count > Self.writtenKept { l.written.removeFirst() }
     }
-    await write(.webviewMessage(viewId: viewId, message: action))
   }
 
   /// A failed write ends nothing by itself: the reader sees the wire close

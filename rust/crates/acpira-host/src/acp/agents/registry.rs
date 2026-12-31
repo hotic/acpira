@@ -8,6 +8,7 @@ use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde_json::Value;
 
+use acpira_shared::inventory::AdapterInfo;
 use acpira_shared::providers::mark_paths;
 use acpira_shared::transcript::{AgentId, AgentInfo, AgentInstall, SessionOption, StrMap};
 
@@ -44,6 +45,10 @@ pub enum NativeLayout {
   ClaudeSdk,
   /// `@openai/codex-<platform>-<arch>/vendor/<triple>/bin/codex[.exe]`, else the engine's own `vendor/` (codex 0.155 `bin/codex.js`)
   CodexVendor,
+  /// DSH loads the native addon when booting a profile, after the CLI's version check.
+  DshAddon,
+  /// The npm postinstall replaces a text stub with the platform package's executable.
+  OpenCode,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +98,14 @@ pub struct AgentDef {
 }
 
 impl AgentDef {
+  pub(super) fn native_layout(&self) -> Option<NativeLayout> {
+    // OpenCode is also distributed as a standalone CLI. Keep its vendor update source.
+    if self.release == Some(super::cli_latest::ReleaseSource::OpenCode) {
+      return Some(NativeLayout::OpenCode);
+    }
+    self.adapter.as_ref()?.engine.as_ref()?.native
+  }
+
   /// FX's ACP launcher used to be configured under arbitrary ids. Keep the id for storage and settings.
   pub fn protocol_id(&self) -> &str {
     if self.is_fx_launcher() { "fx" } else { &self.id }
@@ -305,11 +318,19 @@ pub fn builtin_agents() -> Vec<AgentDef> {
       // No login command: credentials are saved through the Web UI
       login: login("dsh", &["web"]),
       install: install(
-        "npm install -g @deepseek-ai/dsh",
-        "npm install -g @deepseek-ai/dsh",
+        "npm install -g --include=optional @deepseek-ai/dsh",
+        "npm install -g --include=optional @deepseek-ai/dsh",
         "https://deepseekdocs.com/en/docs/guides/acp-automation-server",
       ),
-      adapter: Some(AdapterDef { package: s("@deepseek-ai/dsh"), engine: None }),
+      adapter: Some(AdapterDef {
+        package: s("@deepseek-ai/dsh"),
+        engine: Some(AdapterEngine {
+          package: s("node-addon-require-builtin"),
+          name: s("node-addon-require-builtin"),
+          override_env: String::new(),
+          native: Some(NativeLayout::DshAddon),
+        }),
+      }),
       ..base("dsh", "DSH", "dsh", &["--profile", "acp"], &["~/.local/bin/dsh", "/opt/homebrew/bin/dsh", "/usr/local/bin/dsh"])
     },
     antigravity(),
@@ -491,11 +512,24 @@ pub struct CustomPrompt {
 
 pub type Listener = Arc<dyn Fn() + Send + Sync>;
 
+/// Keep a broken launcher's path for diagnostics and repair, but never hand it to a process.
+#[derive(Clone)]
+pub(crate) struct Launcher {
+  pub binary: String,
+  pub adapter: Option<AdapterInfo>,
+}
+
+impl Launcher {
+  pub(crate) fn native_missing(&self) -> Option<&str> {
+    self.adapter.as_ref()?.engine.as_ref()?.native_missing.as_deref()
+  }
+}
+
 pub struct AgentRegistry {
   order: Vec<AgentId>,
   defs: HashMap<AgentId, AgentDef>,
   os: Os,
-  resolved: parking_lot::Mutex<HashMap<AgentId, String>>,
+  resolved: parking_lot::Mutex<HashMap<AgentId, Launcher>>,
   missing_cmds: parking_lot::Mutex<HashMap<AgentId, Vec<String>>>,
   searched: parking_lot::Mutex<HashMap<AgentId, Vec<String>>>,
   /// Agents whose installed adapter is older than the version their install line pins: that version
@@ -689,14 +723,16 @@ impl AgentRegistry {
       .iter()
       .map(|id| {
         let d = &self.defs[id];
-        let found = resolved.contains_key(id);
+        let native_missing = resolved.get(id).and_then(Launcher::native_missing).map(str::to_owned);
+        let found = resolved.contains_key(id) && native_missing.is_none();
         AgentInfo {
           id: d.id.clone(),
           name: d.name.clone(),
-          available: probed.then_some(found),
+          available: (probed || native_missing.is_some()).then_some(found),
+          native_missing,
           missing: if probed && !found { missing.get(id).filter(|m| !m.is_empty()).cloned() } else { None },
-          searched: if probed && !found { searched.get(id).filter(|m| !m.is_empty()).cloned() } else { None },
-          install: self.install_for(id, found),
+          searched: if probed && !resolved.contains_key(id) { searched.get(id).filter(|m| !m.is_empty()).cloned() } else { None },
+          install: self.install_for(id, resolved.get(id)),
           update: if found { updates.get(id).cloned() } else { None },
           vendor: d.vendor.clone(),
           mark: d.mark.clone(),
@@ -709,14 +745,14 @@ impl AgentRegistry {
 
   /// The install (or in-place update, when already installed and the vendor separates them) line for this platform plus docs
   pub fn install(&self, id: &str) -> Option<AgentInstall> {
-    let installed = self.resolved.lock().contains_key(id);
-    self.install_for(id, installed)
+    self.install_for(id, self.resolved.lock().get(id))
   }
 
-  fn install_for(&self, id: &str, installed: bool) -> Option<AgentInstall> {
+  fn install_for(&self, id: &str, launcher: Option<&Launcher>) -> Option<AgentInstall> {
     let agent = self.defs.get(id)?;
     let def = agent.install.as_ref()?;
-    let update = installed
+    let repair = launcher.and_then(Launcher::native_missing).is_some();
+    let update = (launcher.is_some() && !repair)
       .then(|| match self.os {
         Os::Windows => def.update_windows.clone(),
         Os::Posix => def.update_posix.clone(),
@@ -724,7 +760,8 @@ impl AgentRegistry {
       .flatten();
     let command = if let Some(cmd) = update {
       Some(cmd)
-    } else if self.os == Os::Windows {
+    } else if self.os == Os::Windows || (repair && agent.native_layout() == Some(NativeLayout::OpenCode)) {
+      // Only npm OpenCode can have a missing platform package, even on a POSIX host.
       def.windows.clone()
     } else if super::installer::npm_prefix_blocked() {
       // npm's global prefix is not writable here (a system Node on a shared server): the copyable line goes to ~/.local,
@@ -755,7 +792,7 @@ impl AgentRegistry {
   /// Some agent still has no executable
   pub fn missing(&self) -> bool {
     let r = self.resolved.lock();
-    self.order.iter().any(|id| !r.contains_key(id))
+    self.order.iter().any(|id| r.get(id).is_none_or(|l| l.native_missing().is_some()))
   }
 
   /// Locate every agent's executable; resolves to whether the available set changed since the previous pass
@@ -788,7 +825,18 @@ impl AgentRegistry {
 
   /// Whether `id`'s executable was found on the last probe (`None` before the first probe finishes)
   pub fn available(&self, id: &str) -> Option<bool> {
-    self.probed.load(Ordering::Acquire).then(|| self.resolved.lock().contains_key(id))
+    self.probed.load(Ordering::Acquire).then(|| self.resolved.lock().get(id).is_some_and(|l| l.native_missing().is_none()))
+  }
+
+  pub(crate) fn native_missing(&self, id: &str) -> Option<String> {
+    self.resolved.lock().get(id)?.native_missing().map(str::to_owned)
+  }
+
+  pub(crate) fn missing_error(&self, def: &AgentDef) -> anyhow::Error {
+    match self.native_missing(&def.id) {
+      Some(package) => anyhow!(tp("host.nativeMissing", &[("agent", &def.name), ("package", &package)])),
+      None => not_found(def),
+    }
   }
 
   /// Drop the path `id` was last found at and its cached CLI version, so the next lookup searches anew: an install may
@@ -799,6 +847,10 @@ impl AgentRegistry {
   }
 
   pub async fn resolve_binary(&self, id: &str) -> Option<String> {
+    self.resolve_launcher(id).await.filter(|l| l.native_missing().is_none()).map(|l| l.binary)
+  }
+
+  pub(crate) async fn resolve_launcher(&self, id: &str) -> Option<Launcher> {
     let before = self.snapshot();
     let found = self.locate(id).await;
     if self.probed.load(Ordering::Acquire) {
@@ -807,12 +859,12 @@ impl AgentRegistry {
     found
   }
 
-  async fn locate(&self, id: &str) -> Option<String> {
+  async fn locate(&self, id: &str) -> Option<Launcher> {
     let def = self.defs.get(id)?;
     // CLIs installed through rc files (an npm prefix, nvm, mise …) are only on the login shell's PATH: every lookup
     // waits for its first run (bounded), so the engine's startup does not have to
     super::login_path::ready_within_first_wait().await;
-    let cached = self.resolved.lock().get(id).cloned();
+    let cached = self.resolved.lock().get(id).map(|l| l.binary.clone());
     // A cached hit avoids rebuilding the login PATH and fallback list on every session start.
     let paths = std::iter::once_with(|| search_paths(&def.command, &def.candidates, self.os, &ProcessEnv)).flatten();
     let mut found = None;
@@ -841,14 +893,20 @@ impl AgentRegistry {
         if let Some(source) = def.release {
           super::cli_latest::kick(source, self.os);
         }
-        let update = update_for(def, &f).await;
+        let adapter = super::adapter_info::read_adapter_info(&f, def).await;
+        let launcher = Launcher { binary: f, adapter };
+        let update = if launcher.native_missing().is_none() {
+          update_for(def, &launcher.binary, launcher.adapter.as_ref()).await
+        } else {
+          None
+        };
         match update {
           Some(v) => self.updates.lock().insert(id.to_owned(), v),
           None => self.updates.lock().remove(id),
         };
-        self.resolved.lock().insert(id.to_owned(), f.clone());
+        self.resolved.lock().insert(id.to_owned(), launcher.clone());
         self.missing_cmds.lock().remove(id);
-        Some(f)
+        Some(launcher)
       }
       _ => {
         self.resolved.lock().remove(id);
@@ -862,8 +920,11 @@ impl AgentRegistry {
   fn snapshot(&self) -> String {
     let r = self.resolved.lock();
     let u = self.updates.lock();
-    let mut out = self.order.iter().filter(|id| r.contains_key(*id)).cloned().collect::<Vec<_>>().join("\0");
+    let mut out = String::new();
     for id in &self.order {
+      if let Some(launcher) = r.get(id) {
+        out.push_str(&format!("\0{id}:{}", launcher.native_missing().unwrap_or_default()));
+      }
       if let Some(v) = u.get(id) {
         out.push_str(&format!("\n{id}@{v}"));
       }
@@ -885,7 +946,7 @@ impl AgentRegistry {
 
 /// How `line` names `package`: None when it does not install it, Some(None) unpinned (`pkg` installs npm's latest),
 /// Some(Some(v)) pinned at `pkg@v`
-fn line_version(line: &str, package: &str) -> Option<Option<semver::Version>> {
+pub(super) fn line_version(line: &str, package: &str) -> Option<Option<semver::Version>> {
   let prefix = format!("{package}@");
   line.split_whitespace().find_map(|w| {
     if w == package {
@@ -931,16 +992,16 @@ fn retarget(line: &str, targets: &[(&str, semver::Version)]) -> String {
 
 /// The version to offer when a tracked npm adapter or a built-in native CLI is older than its latest target;
 /// a version that cannot be read offers nothing
-async fn update_for(def: &AgentDef, binary: &str) -> Option<String> {
+async fn update_for(def: &AgentDef, binary: &str, info: Option<&AdapterInfo>) -> Option<String> {
   if let Some(adapter) = def.adapter.as_ref() {
     for package in tracked(def) {
       let Some(target) = target_for(def, package) else { continue };
       let installed = if package == adapter.package {
-        super::adapter_info::installed_version(binary, package).await
+        info?.adapter.as_ref().and_then(|a| a.version.as_deref())
       } else {
-        super::adapter_info::read_adapter_info(binary, def).await.and_then(|i| i.engine?.version)
+        info?.engine.as_ref().and_then(|e| e.version.as_deref())
       };
-      let Some(installed) = installed.and_then(|v| semver::Version::parse(&v).ok()) else { continue };
+      let Some(installed) = installed.and_then(|v| semver::Version::parse(v).ok()) else { continue };
       if installed < target {
         return Some(target.to_string());
       }

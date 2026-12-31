@@ -173,7 +173,8 @@ export interface TransportHandlers {
  */
 export interface EngineTransport {
   start(handlers: TransportHandlers): void;
-  send(text: string): boolean;
+  /** True once written; a queued native write reports its completion asynchronously. */
+  send(text: string): boolean | Promise<boolean>;
   close(reason?: string): void;
 }
 
@@ -219,10 +220,9 @@ export class WebSocketTransport implements EngineTransport {
     });
   }
 
-  send(text: string): boolean {
+  send(text: string): boolean | Promise<boolean> {
     try {
-      this.ws.send(text);
-      return true;
+      return this.ws.send(text);
     } catch (e) {
       // A socket already gone: its close event reports the end
       hilog.warn(DOMAIN, TAG, 'send failed %{public}s', `${e}`);
@@ -286,6 +286,8 @@ export class EngineClient {
   private readonly helloTimeoutMs: number;
   /** What this wire may not have delivered (`unsent`): stamped actions written lately, and actions posted after its end */
   private written: Written[] = [];
+  /** Replayable actions waiting for the transport to finish writing, however long an upload takes. */
+  private writing: Set<WebviewMsg> = new Set<WebviewMsg>();
   private late: WebviewMsg[] = [];
   private endedAt: number | undefined = undefined;
   private language: string;
@@ -344,17 +346,16 @@ export class EngineClient {
       this.outbox.push(message);
       return;
     }
-    if (message.clientId !== undefined) {
-      this.written.push({ at: Date.now(), message: message });
-      if (this.written.length > WRITTEN_KEPT) {
-        this.written.shift();
-      }
-    }
     const envelope: MessageEnvelope = { type: 'webviewMessage', viewId: this.viewId, message: message };
     if (message.type === 'ready') this.expect('init', INIT_TIMEOUT_MS);
-    if (!this.write(envelope) && message.type === 'ready') {
-      this.fail('Failed to send ready');
-    }
+    if (replayable(message)) this.writing.add(message);
+    if (!this.write(envelope, () => {
+      this.writing.delete(message);
+      if (message.clientId !== undefined) {
+        this.written.push({ at: Date.now(), message: message });
+        if (this.written.length > WRITTEN_KEPT) this.written.shift();
+      }
+    })) this.fail(`Failed to send ${message.type}`);
   }
 
   stop(): void {
@@ -371,7 +372,7 @@ export class EngineClient {
     const end = this.endedAt;
     const unsure = end === undefined ? [] :
       this.written.filter((w: Written) => end - w.at <= UNSURE_WINDOW_MS).map((w: Written) => w.message);
-    return unsure.concat(this.outbox, this.late).filter((m: WebviewMsg) => replayable(m));
+    return unsure.concat(Array.from(this.writing), this.outbox, this.late).filter((m: WebviewMsg) => replayable(m));
   }
 
   private hello(): HelloEnvelope {
@@ -447,8 +448,18 @@ export class EngineClient {
     }
   }
 
-  private write(envelope: HelloEnvelope | AttachEnvelope | MessageEnvelope): boolean {
-    return this.transport.send(JSON.stringify(envelope));
+  private write(envelope: HelloEnvelope | AttachEnvelope | MessageEnvelope, written?: () => void): boolean {
+    const result = this.transport.send(JSON.stringify(envelope));
+    if (typeof result === 'boolean') {
+      if (result) written?.();
+      return result;
+    }
+    result.then((ok: boolean) => {
+      if (this.ended) return;
+      if (ok) written?.();
+      else this.fail('Failed to write to the engine');
+    }).catch(() => { if (!this.ended) this.fail('Failed to write to the engine'); });
+    return true;
   }
 
   private expect(step: string, withinMs: number): void {

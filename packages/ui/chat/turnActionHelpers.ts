@@ -4,7 +4,7 @@ import { FUSION, modelBrand, optionBrand, parseModelName } from '@acpira/shared/
 import { isModelControl, offeredModel, type ModelShapes } from '@acpira/shared/modelShapes';
 import { openTurnControls } from '@acpira/shared/turnSettings';
 import { commandDuration } from './commandDuration';
-import { splitCodexBlocks } from './folding';
+import { durationText, splitCodexBlocks } from './folding';
 
 // The reply text the copy action hands out: what renders outside the process fold (commentary before a tool call is
 // process history, not part of the reply). A turn whose tail heuristic finds nothing falls back to its plain text blocks.
@@ -29,11 +29,21 @@ export function modelLabel(usage: TurnUsage | undefined, settings: TurnSettings 
   return family === FUSION ? name : family;
 }
 
+// A tile's time: tenths under ten seconds, then at most two units ("5m 35s", "1h 5m").
+const tileDuration = (ms: number): string => ms < 10_000 ? commandDuration(ms) : durationText(ms);
+
+// The whole reply, from sending the prompt to its end, so it is never shorter than the first-token time beside it. The
+// turn's fold head counts from the first block instead (`clockStart`).
+export function turnDuration(turn: AgentTurn): string | undefined {
+  if (turn.startedAt === undefined || turn.endedAt === undefined) return undefined;
+  return tileDuration(turn.endedAt - turn.startedAt);
+}
+
 // Time from sending the prompt to the first streamed block (TTFT). Only live-streamed turns carry both timestamps;
 // replayed / imported history has neither, and a failed turn that never streamed has no `respondedAt`.
 export function turnTtft(turn: AgentTurn): string | undefined {
   if (turn.startedAt === undefined || turn.respondedAt === undefined || turn.respondedAt < turn.startedAt) return undefined;
-  return commandDuration(turn.respondedAt - turn.startedAt);
+  return tileDuration(turn.respondedAt - turn.startedAt);
 }
 
 // Total generated tokens for the turn: `output` already includes `reasoning` on OpenAI-style endpoints (`input + output === total`),
@@ -95,32 +105,32 @@ function tallyIsLastCall(u: TurnUsage): boolean {
   return Math.abs(total - u.context.used) <= u.context.used * SINGLE_CALL_TOLERANCE;
 }
 
-// Per-request decode throughput (`(tokens - 1) / decodeSeconds`, NVIDIA AIPerf's Output Token Throughput Per User).
-// An agent that times its own streaming (`usage.decodeMs`, the built-in agent) is taken at its word, one first token
-// per call left out. Otherwise the window runs from the first streamed block (`respondedAt`) to `endedAt` minus
-// foreground tool execution and the engine's background waits (`idleMs`), so per-call prefill still reads it low. When
+// Output speed. An agent that times its own streaming (`usage.decodeMs`, the built-in agent) is taken at its word, one
+// first token per call left out. Otherwise the tokens are divided by the model's whole time: from the send
+// (`startedAt`) to `endedAt` minus foreground tool execution and the engine's background waits (`idleMs`). The first
+// block cannot open the window: Claude's thought summary lands only once the thinking is over, so its tokens would count
+// without their time and a short reply would read twice as fast. Per-call prefill therefore reads it a little low. When
 // the tally covers only the last model call, the window shrinks to that call: from the last foreground tool's end to
-// `endedAt`. Omitted when fewer than 5 tokens were generated or the decode window is under 200 ms (single-chunk /
-// buffered dumps).
+// `endedAt`. Omitted for turns that never streamed live, fewer than 5 tokens or a window under 200 ms.
 const MIN_TPS_TOKENS = 5;
-const MIN_DECODE_MS = 200;
+const MIN_WINDOW_MS = 200;
 
 export function turnOutputTps(turn: AgentTurn): number | undefined {
   const tokens = generatedTokens(turn.usage);
   if (tokens === undefined || tokens < MIN_TPS_TOKENS) return undefined;
   const usage = turn.usage!;
   if (usage.decodeMs !== undefined) {
-    if (usage.decodeMs < MIN_DECODE_MS) return undefined;
+    if (usage.decodeMs < MIN_WINDOW_MS) return undefined;
     const tps = Math.round(((tokens - (usage.modelCalls ?? 1)) * 1000) / usage.decodeMs);
     return tps > 0 ? tps : undefined;
   }
-  if (turn.respondedAt === undefined || turn.endedAt === undefined) return undefined;
-  const lastToolEnd = tallyIsLastCall(usage) ? lastForegroundToolEnd(turn, turn.respondedAt, turn.endedAt) : undefined;
+  if (turn.startedAt === undefined || turn.respondedAt === undefined || turn.endedAt === undefined) return undefined;
+  const lastToolEnd = tallyIsLastCall(usage) ? lastForegroundToolEnd(turn, turn.startedAt, turn.endedAt) : undefined;
   const activeMs = lastToolEnd !== undefined
     ? turn.endedAt - lastToolEnd
-    : turn.endedAt - turn.respondedAt - foregroundToolMs(turn, turn.respondedAt, turn.endedAt) - (turn.idleMs ?? 0);
-  if (activeMs < MIN_DECODE_MS) return undefined;
-  const tps = Math.round(((tokens - 1) * 1000) / activeMs);
+    : turn.endedAt - turn.startedAt - foregroundToolMs(turn, turn.startedAt, turn.endedAt) - (turn.idleMs ?? 0);
+  if (activeMs < MIN_WINDOW_MS) return undefined;
+  const tps = Math.round((tokens * 1000) / activeMs);
   return tps > 0 ? tps : undefined;
 }
 

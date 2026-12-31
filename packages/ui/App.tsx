@@ -34,9 +34,10 @@ import { panel, panelState } from './panel/store';
 import { deliverTerminal, startTerminals, terminalsConnected } from './panel/terminals';
 import { vscodeApi } from './vscodeApi';
 import { requestTable } from './requestTable';
-import { deliverSideChatHandoff, desktopShell, postWindowControl, pushShellToast, receiveDictation, runShellCommand, setDesktopMenu, setUpdateState, setWindowMaximized, setWindowPinned } from './desktop';
-import { setActiveKeybindings } from './keybindings';
-import { syncImageRendering } from './markdown/imageRendering';
+import { deliverSideChatHandoff, desktopShell, postWindowControl, pushShellToast, runShellCommand, setDesktopMenu, setUpdateState, setWindowMaximized, setWindowPinned } from './desktop';
+import { launchable } from '@acpira/shared/agentOrder';
+import { receiveVoice, setVoiceAgents } from './voice';
+import { syncSetting, syncSettings } from './shell/syncSettings';
 import { connectionOp, deliverRemote, getConnections, subscribeConnections, watchConnections } from './remote/api';
 import { deliverRemoteAccess, watchRemoteAccess } from './remote/access';
 import type { QuickSettings } from './shell/DesktopFrame';
@@ -82,7 +83,7 @@ declare global {
   // `opensTour`: the shell plays the tour in a tab of its own when the General page asks (VS Code)
   // `imageCopy`: the shell answers copyImage with copiedImage, putting an image on the system clipboard (VS Code, local)
   // `imageSave`: the shell answers saveImage with savedImage via the host's save dialog (VS Code)
-  interface Window { __acpira?: { host: 'sidebar' | 'editor' | 'browser' | 'side'; font?: Appearance['font']; sessionLinkBase?: string; shell?: 'desktop'; platform?: 'mac' | 'win' | 'linux'; tab?: string; remote?: boolean; fileBase?: string; firstRun?: { home?: string; locale: string }; tourPage?: { locale: string }; opensTour?: boolean; imageCopy?: boolean; imageSave?: boolean } }
+  interface Window { __acpira?: { host: 'sidebar' | 'editor' | 'browser' | 'side'; font?: Appearance['font']; sessionLinkBase?: string; shell?: 'desktop'; platform?: 'mac' | 'win' | 'linux'; tab?: string; remote?: boolean; fileBase?: string; firstRun?: { home?: string; locale: string }; tourPage?: { locale: string }; opensTour?: boolean; imageCopy?: boolean; imageSave?: boolean; voice?: { system?: boolean } } }
 }
 
 // Always through the memo: acquireVsCodeApi() throws when called twice, and other components (Link) reach the api via vscodeApi()
@@ -171,21 +172,6 @@ type InitEnv = Pick<InitState, 'host' | 'home' | 'cwd' | 'blobBase' | 'chats' | 
 
 const EMPTY_TURNS: Turn[] = [];
 const EMPTY_CONTROLS: SessionControls = { modes: [], options: [] };
-
-function syncPanelScope(incoming: SettingsView): SettingsView {
-  setActiveKeybindings(incoming.keybindings);
-  syncImageRendering(incoming.imageRendering);
-  panel.setModules({
-    files: incoming.panelFiles !== false,
-    terminal: incoming.panelTerminal !== false,
-    browser: incoming.panelBrowser !== false,
-  });
-  if (incoming.panelScope) {
-    panel.setScope(incoming.panelScope);
-    return incoming;
-  }
-  return { ...incoming, panelScope: panelState().scope };
-}
 
 // Root of the real webview: consumes the whole state pushed by the host, posts actions back via postMessage unchanged.
 // The settings page is a local view swap over the chat (Codex-style), not a separate webview
@@ -427,10 +413,11 @@ export function App() {
   // the enabled groups with an enabled member, their members' names in place of a CLI, joined with the language's list
   // separator (hence the locale among the deps)
   const subagents = settings?.subagents;
+  const unavailableSubagents = settings?.unavailableSubagents;
   const subagentGroups = settings?.subagentGroups;
   const personas = useMemo(() => {
     if (!subagents) return undefined;
-    const on = subagents.filter(p => p.enabled);
+    const on = subagents.filter(p => p.enabled && !unavailableSubagents?.includes(p.id));
     const groups = (subagentGroups ?? []).flatMap(g => {
       const names = g.members.flatMap(m => on.find(p => p.id === m)?.name ?? []);
       return g.enabled && names.length ? [{ id: g.id, name: g.name, agent: '', cli: names.join(t('common.listSep')), group: true }] : [];
@@ -443,7 +430,7 @@ export function App() {
       cli: agents.find(a => a.id === p.agent)?.name ?? p.agent, model: p.model ? modelName(p.agent, p.model) : undefined,
       effort: p.effort ? effortLabel({ id: p.effort, name: p.effort }) : undefined,
     })), ...groups];
-  }, [subagents, subagentGroups, agents, controls, locale]);
+  }, [subagents, unavailableSubagents, subagentGroups, agents, controls, locale]);
 
   useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
@@ -506,6 +493,7 @@ export function App() {
           setAppearance(s.appearance);
           lastAgents.current = s.agents;
           setAgents(s.agents);
+          setVoiceAgents(launchable(s.agents).map(a => a.name));
           setWireSessions(s.sessions, 0);
           setCategories(s.categories);
           setAccounts(s.accounts);
@@ -514,7 +502,7 @@ export function App() {
           setHidden(s.hidden);
           commitSessionNow(views.init(s.active));
           setNoProject(!s.active);
-          whenLocale(s.locale, () => { setSettings(syncPanelScope(s.settings)); setLocale(s.locale); setLoc(s.locale); });
+          whenLocale(s.locale, () => { setSettings(syncSettings(s.settings)); setLocale(s.locale); setLoc(s.locale); });
           terminalsConnected(s.home);
           watchConnections();
           watchRemoteAccess();
@@ -526,10 +514,11 @@ export function App() {
         case 'agents': {
           const flipped = m.agents.filter(a => {
             const was = lastAgents.current.find(p => p.id === a.id);
-            return was?.available !== a.available || was?.update !== a.update;
+            return was?.available !== a.available || was?.update !== a.update || was?.nativeMissing !== a.nativeMissing;
           }).map(a => a.id);
           lastAgents.current = m.agents;
           setAgents(m.agents);
+          setVoiceAgents(launchable(m.agents).map(a => a.name));
           if (flipped.length) setInventories(inv => { const next = { ...inv }; for (const id of flipped) delete next[id]; return next; });
           break;
         }
@@ -602,7 +591,7 @@ export function App() {
           break;
         }
         case 'updateState': setUpdateState(m.state); break;
-        case 'dictation': receiveDictation(m); break;
+        case 'voice': receiveVoice(m); break;
         case 'desktopMenu': setDesktopMenu(m.menus); break;
         case 'windowState':
           setWindowMaximized(m.maximized);
@@ -660,7 +649,7 @@ export function App() {
         case 'subagent': subagentObserver.receiveWhole(m); break;
         case 'subagentPatch': subagentObserver.receivePatch(m.patch); break;
         // Nothing renders before settings, so holding them for the dictionary's read shows no en first
-        case 'settings': whenLocale(m.locale, () => { setSettings(syncPanelScope(m.settings)); setLocale(m.locale); setLoc(m.locale); }); break;
+        case 'settings': whenLocale(m.locale, () => { setSettings(syncSettings(m.settings)); setLocale(m.locale); setLoc(m.locale); }); break;
         case 'inventory': setInventories(inv => ({ ...inv, [m.agent]: m.inventory })); break;
         case 'shared': setShared({ view: m.view, error: m.error }); break;
         // A reply without the review lists (a plain refresh) keeps the ones already shown: a review always re-asks on open
@@ -933,12 +922,7 @@ export function App() {
 
   const settingsOn = useMemo<SettingsHandlers>(() => ({
     setSetting: (key, value) => {
-      if (key === 'panelScope') panel.setScope(value as PanelScope);
-      if (key === 'panelFiles') panel.setModules({ files: value as boolean });
-      if (key === 'panelTerminal') panel.setModules({ terminal: value as boolean });
-      if (key === 'panelBrowser') panel.setModules({ browser: value as boolean });
-      if (key === 'keybindings') setActiveKeybindings(value as SettingsView['keybindings']);
-      if (key === 'imageRendering') syncImageRendering(value as SettingsView['imageRendering']);
+      syncSetting(key, value);
       setSettings(s => (s ? { ...s, [key]: value } : s));
       post({ type: 'setSetting', key, value });
     },

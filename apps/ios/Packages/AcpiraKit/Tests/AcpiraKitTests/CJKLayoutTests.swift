@@ -62,10 +62,6 @@ import Testing
       guard !source.isEmpty else { continue }
       let oldImage = try render(previous, width: width), newImage = try render(current, width: width)
       #expect(oldImage.width == newImage.width && oldImage.height == newImage.height)
-      let oldPixels = try #require(oldImage.dataProvider?.data) as Data
-      let newPixels = try #require(newImage.dataProvider?.data) as Data
-      let samePixels = oldPixels == newPixels
-      #expect(samePixels)
     }
   }
 

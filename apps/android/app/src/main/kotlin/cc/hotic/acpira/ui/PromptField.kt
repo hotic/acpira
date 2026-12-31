@@ -46,6 +46,7 @@ import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.PastedText
+import cc.hotic.acpira.logic.SessionLinks
 import cc.hotic.acpira.logic.SlashCommands
 import cc.hotic.acpira.model.Draft
 import kotlin.math.abs
@@ -90,8 +91,15 @@ fun rememberLongPaste(staged: List<Staged>, onStaged: (List<Staged>) -> Unit, on
   val current by rememberUpdatedState(staged)
   val stage by rememberUpdatedState(onStaged)
   val toast by rememberUpdatedState(onToast)
+  val summary by rememberUpdatedState(LocalSessionSummary.current)
   return remember {
-    { pasted ->
+    take@{ pasted ->
+      val files = SessionLinks.pasted(pasted) { id -> summary(id)?.title?.ifBlank { t("session.fallbackTitle") } ?: id }
+      if (files != null) {
+        val added = files.filter { f -> current.none { (it.draft as? Draft.File)?.uri == f.uri } }
+        if (added.isNotEmpty()) stage(current + added.map { Staged(it, it.name) })
+        return@take true
+      }
       val name = t("attach.pastedText")
       when (PastedText.collect(pasted)) {
         PastedText.Result.Inline -> false

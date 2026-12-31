@@ -36,7 +36,7 @@ it('opens a canonical round, loading history for its prompt when needed', async 
   expect(links.linkedIndex(view, 4)).toBe(7);
   expect(links.linkedIndex(view, 3)).toBe(-1);
   expect(links.replyLink({ ...view, earlier: { turns: 4 } }, 7)).toBe('acpira://session/child');
-  expect(links.parseSessionLink('vscode://hotic.acpira/session/child?turn=4-2')).toEqual({ id: 'child', turn: 2 });
+  expect(links.parseSessionLink('vscode://hotic.acpira/session/child?turn=4-2')).toEqual({ id: 'child', turn: 2, to: 4 });
   expect(links.parseSessionLink('acpira://session/../prefs')).toBeUndefined();
 });
 

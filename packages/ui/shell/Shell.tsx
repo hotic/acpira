@@ -42,7 +42,7 @@ import { RemoteFolderDialog } from '../remote/RemoteFolderDialog';
 import { ProjectDialog } from '../chat/ProjectDialog';
 import { DesktopContext, desktopOS, desktopShell, pageCaption, postWindowControl, useShellToasts } from '../desktop';
 import { focusMainComposer, moveDraft } from '../chat/useComposerDraft';
-import { ChatFind, type ThreadSearchBridge } from '../chat/ChatFind';
+import { ChatFind, useChatFind } from '../chat/ChatFind';
 import { SessionFindDialog, type SessionFindDraft } from '../chat/SessionFindDialog';
 import { QuickOpen } from '../panel/QuickOpen';
 import { ProjectPick, StartPicker, usePresence } from '../chat/StartPage';
@@ -50,7 +50,7 @@ import { AppMenu, NoProject, ShellToastItems, ShellToasts, TitleRow, TitleSpace,
 import type { ShellHandlers } from '../chat/shellHandlers';
 export type { ShellHandlers };
 import { Lightbox } from '../markdown/Lightbox';
-import { OpenToolFileContext, AsyncTaskStopContext, CommandStopContext, BlobUrlContext, WidgetPromptContext, DiffSourceContext, FileStagerContext, OpenBlobContext, OpenSessionContext, SessionTitleContext, SkillDescriptionContext, ToolFileActionsContext } from '../markdown/fileLinks';
+import { OpenToolFileContext, AsyncTaskStopContext, CommandStopContext, BlobUrlContext, WidgetPromptContext, DiffSearchActiveContext, DiffSourceContext, FileStagerContext, OpenBlobContext, OpenSessionContext, SessionTitleContext, SkillDescriptionContext, ToolFileActionsContext } from '../markdown/fileLinks';
 import { skillDescriptions } from '../chat/slashCommands';
 import { PromptMarksContext } from '../chat/Turns';
 import { TurnActionsContext } from '../chat/TurnActions';
@@ -526,17 +526,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
     () => ({ open: titleColumnOpen, drawer: titleColumnDrawer, onToggle: toggleLeftSide }),
     [titleColumnOpen, titleColumnDrawer, toggleLeftSide],
   );
-  const searchBridge = useRef<ThreadSearchBridge | undefined>(undefined);
-  const [chatFind, setChatFind] = useState<{ seq: number; query?: string }>();
+  const { chatFind, setChatFind, openChatFind, searchBridge } = useChatFind(threadContent, p.activeSessionId, p.linkTarget, !p.noProject && !startPage && !!p.turns.length);
   const [quickOpen, setQuickOpen] = useState(false);
   useEffect(() => setQuickOpen(false), [p.activeSessionId]);
-  const openChatFind = useCallback(() => {
-    if (p.noProject || startPage || !p.turns.length) return;
-    const sel = window.getSelection();
-    const raw = sel && !sel.isCollapsed && threadContent.current?.contains(sel.anchorNode) ? sel.toString().trim() : '';
-    const query = raw && !raw.includes('\n') ? raw : undefined;
-    setChatFind(cur => ({ seq: (cur?.seq ?? 0) + 1, query: query ?? cur?.query }));
-  }, [p.noProject, startPage, p.turns.length]);
   const panelCwd = p.noProject || p.sample ? undefined : p.cwd;
   const toggleTerminal = useCallback(() => {
     if (!panelCwd) return;
@@ -717,8 +709,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
       titles.set(s.id, title);
       if (s.acpSessionId && !titles.has(s.acpSessionId)) titles.set(s.acpSessionId, title);
     }
+    if (p.activeSessionId && p.title && !titles.has(p.activeSessionId)) titles.set(p.activeSessionId, p.title);
     return titles;
-  }, [p.sessions, locale]);
+  }, [p.sessions, p.activeSessionId, p.title, locale]);
   const sessionTitle = useCallback((ref: string) => titlesRef.current?.get(ref), []);
   // Skill rows read what a skill does from the commands this session advertised
   const skillDescription = useMemo(() => skillDescriptions(p.commands), [p.commands]);
@@ -964,6 +957,10 @@ export const Shell = memo(function Shell(p: ShellProps) {
                     <ChatFind
                       root={threadContent}
                       sessionId={p.activeSessionId}
+                      turns={held.turns}
+                      earlier={p.earlier}
+                      search={on.findSessions}
+                      initial={chatFind.initial}
                       initialQuery={chatFind.query}
                       focusSeq={chatFind.seq}
                       bridge={searchBridge}
@@ -980,13 +977,13 @@ export const Shell = memo(function Shell(p: ShellProps) {
                           <SidekickModelsContext.Provider value={sidekickModels}>
                           <SidekickInlineContext.Provider value={sidekickInline}>
                           <PromptMarksContext.Provider value={promptMarks}>
-                          <SideSourceContext.Provider value={side.sources}>
+                          <SideSourceContext.Provider value={side.sources}><DiffSearchActiveContext.Provider value={!!chatFind}>
                           <Thread session={p.activeSessionId} fontSizes={p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`} turns={held.turns} running={held.running} wide={wide} replayKey={p.replayKey} catchingUp={p.catchingUp} blobUrl={blobUrl} contentRef={contentRef} commands={p.commands} summons={summons}
                             subagents={p.subagents} onInspect={onInspect} onFailureAction={failureAction}
                             forkedFrom={p.forkedFrom} agents={p.agents} agentId={p.agent.id}
                             onPermission={onPermission} searchBridge={searchBridge} linkTarget={p.linkTarget} viewActive={viewActive && !overlayInspect}
                             earlier={p.earlier} beforePrepend={p.beforePrepend} onLoadEarlier={viewActive && !overlayInspect ? p.onLoadEarlier : undefined} />
-                          </SideSourceContext.Provider>
+                          </DiffSearchActiveContext.Provider></SideSourceContext.Provider>
                           </PromptMarksContext.Provider>
                           </SidekickInlineContext.Provider>
                           </SidekickModelsContext.Provider>

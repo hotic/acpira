@@ -2,7 +2,7 @@
 use super::index::{Candidates, DocBitset, is_exotic_fold};
 use super::{Entry, HITS_MAX, LiteTool, QUERY_MAX, RefreshScope, SessionSearch, collapse, snippet};
 use crate::transcript_store::TranscriptStore;
-use acpira_shared::protocol::{SearchSource, SessionFindOptions, SessionHit};
+use acpira_shared::protocol::{SearchLocation, SearchSource, SessionFindOptions, SessionHit};
 use acpira_shared::transcript::SessionSummary;
 use memchr::memmem::Finder;
 use regex::{Regex, RegexBuilder};
@@ -24,6 +24,30 @@ impl LiteTool {
     }
     let text = collapse(&text);
     (!text.is_empty()).then_some(text)
+  }
+}
+
+impl Entry {
+  // Keep the preview's original preference for conversation text over tools.
+  fn searchable(&self) -> impl Iterator<Item = (&str, &str, u32, SearchSource)> {
+    let body = self.messages.iter().zip(&self.folded).zip(&self.turns).zip(&self.sources)
+      .map(|(((m, f), &turn), &source)| (m.as_str(), f.as_str(), turn, source));
+    let tools = self.tools.iter().zip(&self.tools_folded)
+      .map(|((turn, m), f)| (m.as_str(), f.as_str(), *turn, SearchSource::Tool));
+    body.chain(tools)
+  }
+
+  // One bounded reply for the whole thread, even for a single character in a very large paste.
+  fn occurrences(&self, literal: &Regex) -> Vec<(u32, SearchSource, usize)> {
+    const MAX_GROUPS: usize = 4096;
+    let mut counts = std::collections::BTreeMap::<_, usize>::new();
+    for (message, _, turn, source) in self.searchable() {
+      let n = literal.find_iter(message).count();
+      if n != 0 {
+        *counts.entry((turn, source)).or_default() += n;
+      }
+    }
+    counts.into_iter().take(MAX_GROUPS).map(|((turn, source), n)| (turn, source, n)).collect()
   }
 }
 
@@ -177,7 +201,7 @@ impl Query {
 
   fn hit(&self, session: &SessionSummary, agent: &str, entry: Option<&Entry>, scratch: &mut Vec<u8>) -> Option<SessionHit> {
     let source = self.options.source;
-    let mut hit = SessionHit { id: session.id.clone(), snippet: String::new(), matched: None, scattered: None, summary: None };
+    let mut hit = SessionHit { id: session.id.clone(), ..Default::default() };
     if self.terms.is_empty() {
       let has_any = match (source, entry) {
         (Some(s), Some(e)) => e.has_source(s),
@@ -203,22 +227,9 @@ impl Query {
 
     if let Some(e) = entry {
       let exotic = e.has_exotic_fold;
-      let body = e
-        .messages
-        .iter()
-        .zip(&e.folded)
-        .zip(&e.sources)
-        .filter(move |(_, kind)| source.is_none_or(|s| s == **kind))
-        .map(|((m, f), _)| (m.as_str(), f.as_str()));
-      let tools = e
-        .tools
-        .iter()
-        .zip(&e.tools_folded)
-        .filter(move |_| source.is_none_or(|s| s == SearchSource::Tool))
-        .map(|(m, f)| (m.as_str(), f.as_str()));
-      // Prefer a complete match in one message. Retain the first partial hit only as a fallback.
-      let mut partial: Option<(&str, usize, &str)> = None;
-      for (message, folded) in body.chain(tools) {
+      // Prefer a complete match in one message. Keep the locator paired with the exact preview, even for scattered terms.
+      let mut partial = None;
+      for (message, folded, turn, kind) in e.searchable().filter(|&(_, _, _, kind)| source.is_none_or(|s| s == kind)) {
         let mut first: Option<(usize, &str)> = None;
         let mut complete = true;
         for (plan, found) in self.terms.iter().zip(&mut seen) {
@@ -233,14 +244,15 @@ impl Query {
         }
         if let Some((pos, matched_str)) = first {
           if complete {
-            let term = matched_str.chars().take(QUERY_MAX).collect::<String>();
-            hit.snippet = snippet(message, message, pos, &term);
+            let text = matched_str.chars().take(QUERY_MAX).collect::<String>();
+            hit.snippet = snippet(message, message, pos, &text);
             if self.options.regex {
-              hit.matched = Some(term);
+              hit.matched = Some(text.clone());
             }
+            hit.location = Some(SearchLocation { turn, source: kind, text });
             return Some(hit);
           }
-          partial.get_or_insert((message, pos, matched_str));
+          partial.get_or_insert((message, pos, matched_str, turn, kind));
         }
       }
       if title {
@@ -249,8 +261,9 @@ impl Query {
       if !seen.iter().all(|&v| v) {
         return None;
       }
-      let (message, pos, matched_str) = partial?;
+      let (message, pos, matched_str, turn, source) = partial?;
       hit.snippet = snippet(message, message, pos, matched_str);
+      hit.location = Some(SearchLocation { turn, source, text: matched_str.to_owned() });
       hit.scattered = Some(true);
       return Some(hit);
     }
@@ -260,7 +273,7 @@ impl Query {
 
   /// Fast title-only match when the inverted index proved none of the terms exist in the session's body.
   fn title_only_hit(&self, session: &SessionSummary, agent: &str, scratch: &mut Vec<u8>) -> Option<SessionHit> {
-    let mut hit = SessionHit { id: session.id.clone(), snippet: String::new(), matched: None, scattered: None, summary: None };
+    let mut hit = SessionHit { id: session.id.clone(), ..Default::default() };
     for plan in &self.terms {
       if let Some(m) = plan.matcher.find_in_short(&session.title, scratch) {
         if self.options.regex {
@@ -285,6 +298,23 @@ impl SessionSearch {
     names: HashMap<String, String>,
     include_summary: bool,
   ) -> Option<Vec<SessionHit>> {
+    // In-chat find treats quotes, spaces and regex metacharacters as literal text, never as palette syntax.
+    if options.in_chat {
+      let id = options.session?;
+      let text = collapse(text);
+      if text.is_empty() || text.chars().count() > QUERY_MAX || !sessions.iter().any(|s| s.id == id) {
+        return Some(Vec::new());
+      }
+      let literal = RegexBuilder::new(&regex::escape(&text)).case_insensitive(true).build().ok()?;
+      let hits = self.with_refreshed_scope(store, RefreshScope::One(id.clone()), move |idx, _| {
+        let Some(entry) = idx.get(&id) else { return Vec::new() };
+        let occurrences = entry.occurrences(&literal);
+        if occurrences.is_empty() { return Vec::new(); }
+        let summary = if include_summary { sessions.into_iter().find(|s| s.id == id) } else { None };
+        vec![SessionHit { id, occurrences, summary, ..Default::default() }]
+      }).await;
+      return Some(hits);
+    }
     let query = Query::new(text, options)?;
     sessions.retain(|s| query.includes(s));
     if sessions.is_empty() {
@@ -302,7 +332,7 @@ impl SessionSearch {
           let Some(source) = query.options.source else { return Vec::new() };
           for s in sessions {
             if idx.get(&s.id).is_some_and(|e| e.has_source(source)) {
-              let mut hit = SessionHit { id: s.id.clone(), snippet: String::new(), matched: None, scattered: None, summary: None };
+              let mut hit = SessionHit { id: s.id.clone(), ..Default::default() };
               if include_summary {
                 hit.summary = Some(s);
               }
@@ -497,6 +527,43 @@ mod tests {
     assert!(hit_of("s", &entry, &terms_of("helper")).is_none());
     assert_eq!(find("look line", None).unwrap().scattered, Some(true));
     assert_eq!(find("Foo line", None).unwrap().snippet, "Found Foo on line 12");
+  }
+
+  #[test]
+  fn palette_locates_the_message_that_produced_the_snippet() {
+    let (session, _) = example();
+    let e = entry_of((None, 0), r#"{"turns":[
+      {"role":"user","text":"rare"}, {"role":"agent","blocks":[]},
+      {"role":"user","text":"check"}, {"role":"agent","blocks":[
+        {"type":"text","markdown":"**深渊结晶** / Rare relic"},
+        {"type":"tool_call","target":"rg drop_rate"}]}]}"#.as_bytes());
+    let find = |text: &str| {
+      let hit = Query::new(text, SessionFindOptions::default()).unwrap().hit(&session, "Codex", Some(&e), &mut Vec::new()).unwrap();
+      serde_json::to_value(hit).unwrap()
+    };
+    assert_eq!(find("rare 深渊结晶")["location"], serde_json::json!({"turn":2,"source":"reply","text":"深渊结晶"}));
+    assert_eq!(find("check rare")["location"]["turn"], 1);
+    assert_eq!(find("drop_rate")["location"], serde_json::json!({"turn":2,"source":"tool","text":"drop_rate"}));
+    assert!(find("window").get("location").is_none());
+  }
+
+  #[tokio::test]
+  async fn literal_chat_find_counts_repeated_matches_and_persists_tool_rounds() {
+    let root = tempfile::tempdir().unwrap();
+    let store = TranscriptStore::new(root.path().into(), Arc::new(|_| {}), None);
+    let (session, _) = example();
+    let raw = r#"{"turns":[
+      {"role":"user","text":"a.b a.b"},{"role":"agent","blocks":[{"type":"text","markdown":"axb"}]},
+      {"role":"user","text":"check"},{"role":"agent","blocks":[{"type":"tool_call","target":"rg A.B"}]}
+    ]}"#;
+    std::fs::write(root.path().join("s.json"), raw).unwrap();
+    for _ in 0..2 {
+      let search = SessionSearch::default();
+      let opts = SessionFindOptions { session: Some(session.id.clone()), in_chat: true, ..Default::default() };
+      let hits = search.find(store.clone(), "a.b", opts, vec![session.clone()], HashMap::new(), false).await.unwrap();
+      assert_eq!(hits[0].occurrences, [(1, SearchSource::User, 2), (2, SearchSource::Tool, 1)]);
+      search.flush_disk_index().await;
+    }
   }
 
   #[test]

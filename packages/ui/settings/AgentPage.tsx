@@ -115,7 +115,7 @@ export function AgentDialog(p: AgentSettingsProps & {
   // A tab that went away (the built-in agent's skills emptied) falls back to the first
   const shown = tabs.some(x => x.value === tab) ? tab : tabs[0]!.value;
   const version = inventoryVersion(inventory);
-  const sub = agent.id === BUILTIN_AGENT_ID ? t('settings.plugins.bundled') : agent.available === false ? t('settings.plugins.notInstalled') : version;
+  const sub = agent.id === BUILTIN_AGENT_ID ? t('settings.plugins.bundled') : agent.nativeMissing ? t('settings.install.incomplete') : agent.available === false ? t('settings.plugins.notInstalled') : version;
   const refresh = t('settings.agent.refresh');
   // The engine pushes controls after a provider save. Only a manual refresh probes the sources' model lists.
   const [detect, setDetect] = useState(0);
@@ -166,7 +166,10 @@ export function AgentSettings({ agent, accounts, install, installingAgent, accou
       {agent.id === 'antigravity' && <ForkCacheSection settings={settings} on={on} />}
     </>;
     case 'models': return <ModelsSection agent={agent} controls={modelControlsOf(controls)} nativeReasoning={!!controls?.some(isReasoningControl)} probing={busy} settings={settings} on={on} />;
-    case 'accounts': return <AccountsTab agent={agent} accounts={accounts} action={accountAction} on={on} />;
+    case 'accounts': return <>
+      {agent.nativeMissing && agent.install && <InstallSection agent={agent} install={install} installingAgent={installingAgent} env={env} on={on} />}
+      <AccountsTab agent={agent} accounts={accounts} action={accountAction} on={on} />
+    </>;
     case 'prompts': return <PromptsTab {...sources} />;
     case 'skills': return <SkillsTab {...sources} />;
     case 'mcp': return <McpTab {...sources} />;
@@ -209,7 +212,7 @@ function AccountsTab({ agent, accounts, action, on }: { agent: AgentInfo; accoun
               onClick={refresh}
             >{t('common.refresh')}</SectionAction>
           )}
-          <SectionAction icon={<Plus />} onClick={() => on.addAccount(agent.id)}>{t('settings.agent.addAccount')}</SectionAction>
+          {!agent.nativeMissing && <SectionAction icon={<Plus />} onClick={() => on.addAccount(agent.id)}>{t('settings.agent.addAccount')}</SectionAction>}
         </div>}>
         {agent.credentialsLocked && <ItemRow lead={<LockKeyhole />} title={t('notice.locked.short')}
           trailing={on.unlockCredentials && <SectionAction onClick={() => on.unlockCredentials?.(agent.id)}>{t('notice.unlock')}</SectionAction>} />}
@@ -498,7 +501,7 @@ function AgentFacts({ agent, inventory: live, env, on }: { agent: AgentInfo; inv
         layer's import / terminal login, or the official account's CLI login. Other agents sign in from the chat's notice,
         with the methods their ACP handshake offers */}
     <Section title={t('settings.agent.runtime')} desc={t('settings.agent.runtime.desc')}
-      action={health?.stage === 'auth_required' && (agent.accounts || agent.localAccount) && <SectionAction icon={<LogIn />} onClick={() => on.addAccount(agent.id)}>{t('notice.goLogin')}</SectionAction>}>
+      action={!agent.nativeMissing && health?.stage === 'auth_required' && (agent.accounts || agent.localAccount) && <SectionAction icon={<LogIn />} onClick={() => on.addAccount(agent.id)}>{t('notice.goLogin')}</SectionAction>}>
       <FactRow label={t('settings.fact.binary')} trailing={canSetBinary && (
         <SectionAction onClick={() => setEditingBinary(true)}>
           {t(inventory?.customBinary ? 'settings.agent.binaryChange' : 'settings.agent.binarySet')}
@@ -513,7 +516,7 @@ function AgentFacts({ agent, inventory: live, env, on }: { agent: AgentInfo; inv
       {!inventory?.binary && searched?.length ? <SearchedDirs dirs={searched} env={env} /> : null}
       {adapterText && <FactRow label={t('settings.fact.adapter')} title={adapter?.root}><span className="truncate">{adapterText}</span></FactRow>}
       {engineText && (
-        <FactRow label={t('settings.fact.engine')} title={engine?.nativeMissing ? t('settings.fact.nativeMissingHint', { package: engine.nativeMissing }) : engine?.override}>
+        <FactRow label={t('settings.fact.engine')} title={agent.nativeMissing ? engineText : engine?.nativeMissing ? t('settings.fact.nativeMissingHint', { package: engine.nativeMissing }) : engine?.override}>
           <span className="truncate">{engineText}</span>
         </FactRow>
       )}
@@ -617,6 +620,7 @@ function SearchedDirs({ dirs, env }: { dirs: string[]; env: SettingsEnv }) {
 // command row keeps a copy button and a terminal fallback for installers that want a person at the keyboard.
 function InstallSection({ agent, install, installingAgent, env, on }: { agent: AgentInfo; install?: AgentInstallProgress; installingAgent?: string; env: SettingsEnv; on: SettingsHandlers }) {
   const { command, docs } = agent.install!;
+  const repair = agent.nativeMissing;
   const running = install?.status === 'running';
   const busyLabel = !running && installingAgent ? t('settings.install.busy', { agent: installingAgent }) : undefined;
   const blocked = !!busyLabel;
@@ -645,9 +649,11 @@ function InstallSection({ agent, install, installingAgent, env, on }: { agent: A
   };
   const action = command && (running
     ? <SectionAction icon={<X />} onClick={() => on.cancelInstall?.(agent.id)} disabled={!on.cancelInstall}>{t('settings.install.cancel')}</SectionAction>
-    : <SectionAction icon={<Download />} onClick={startInstall} disabled={blocked} title={busyLabel}>{t('settings.install.run')}</SectionAction>);
+    : <SectionAction icon={<Download />} onClick={startInstall} disabled={blocked} title={busyLabel}>{t(repair ? 'settings.install.repair' : 'settings.install.run')}</SectionAction>);
   return <>
-    <Section title={t('settings.install.title', { agent: agent.name })} desc={command ? t('settings.install.desc') : undefined} action={action}>
+    <Section title={repair ? t('settings.install.incomplete') : t('settings.install.title', { agent: agent.name })}
+      desc={repair ? t('host.nativeMissing', { agent: agent.name, package: repair }) : command ? t('settings.install.desc') : undefined}
+      action={action}>
       {command && install && (
         <InstallProgressRow
           install={install}
@@ -656,7 +662,7 @@ function InstallSection({ agent, install, installingAgent, env, on }: { agent: A
           onPromptNode={install.status === 'failed' && install.missingNode ? () => setNodePrompt(true) : undefined}
         />
       )}
-      {command && (
+      {command && !repair && (
         <ItemRow
           title={t('settings.install.command')}
           desc={<span title={command}>{command}</span>}

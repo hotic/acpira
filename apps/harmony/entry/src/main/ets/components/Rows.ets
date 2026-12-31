@@ -1,6 +1,6 @@
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { AgentMark, Lucide } from './Glyphs';
-import { t } from '../store/L10n';
+import { commandDuration, durationText } from '../logic/Folding';
 import { PrefKey, prefs, processLook } from '../store/Prefs';
 
 // ui/Row.tsx, ui/Disclosure.tsx and ui/ConnectedRail.tsx as the iOS app ports them (Components/Row.swift,
@@ -685,7 +685,11 @@ export struct LiveClock {
   text(): string {
     // Reads the tick, so the text follows the shared clock
     const ms = ticker.tick >= 0 ? this.now() - this.since : 0;
-    return ms < 1000 && !this.caption ? '' : liveSeconds(ms);
+    // A command's caption counts as its finished row reads, the turn's head as the finished head
+    if (this.caption) {
+      return commandDuration(ms, true);
+    }
+    return ms < 1000 ? '' : durationText(ms);
   }
 
   build() {
@@ -696,20 +700,6 @@ export struct LiveClock {
       .fontFeature('"tnum" on')
       .maxLines(1)
   }
-}
-
-/** The live clock's text: whole seconds, then minutes and seconds (commandDuration `whole`) */
-function liveSeconds(ms: number): string {
-  const seconds = Math.floor(Math.max(0, ms) / 1000);
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  const params = new Map<string, string>();
-  params.set('m', `${m}`);
-  params.set('s', `${s}`);
-  if (m > 0) {
-    return s > 0 ? t('turns.elapsed.ms', params) : t('turns.elapsed.m', params);
-  }
-  return t('turns.elapsed.s', params);
 }
 
 /**

@@ -103,7 +103,7 @@ fn align_turn(s: &mut NormalizeState) {
   }
 }
 
-/// Only inside `[responded_at, ended_at]`, the window `turnOutputTps` divides by
+/// Only inside `[responded_at, ended_at]`: the wait for the first block is the model's own time to `turnOutputTps`
 fn live_turn(s: &mut NormalizeState) -> Option<&mut AgentTurn> {
   match s.turns.last_mut() {
     Some(Turn::Agent(t)) if t.started_at.is_some() && t.responded_at.is_some() && t.stop.is_none() && t.ended_at.is_none() => Some(t),
@@ -212,7 +212,7 @@ pub(super) fn close_before_seal(s: &mut NormalizeState, now: i64) {
 }
 
 /// After `end_turn` stamped `ended_at` and closed open foreground tools: fold a detached continuation's non-tool span
-/// into `idle_ms`, so `endedAt - respondedAt - foregroundToolMs - idleMs` stays the counted prompt's decode window
+/// into `idle_ms`, so `endedAt - startedAt - foregroundToolMs - idleMs` stays the counted prompt's model time
 pub(super) fn close_after_seal(s: &mut NormalizeState) {
   let Some(since) = s.idle.detached_since.take() else { return };
   let Some(Turn::Agent(t)) = s.turns.last_mut() else { return };

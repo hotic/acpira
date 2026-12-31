@@ -79,8 +79,8 @@ impl AcpSession {
     self.drop_warm();
   }
 
-  /// Warm processes of the agent read their token when they started, possibly before the store's was renewed
-  fn drop_warm(&self) {
+  /// Warm processes may have read their token or model catalog before a login or plan change.
+  pub(super) fn drop_warm(&self) {
     if let Some(pool) = &self.deps.pool {
       pool.invalidate(Some(&self.agent));
     }

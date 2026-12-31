@@ -562,6 +562,71 @@ async fn dispatch(op: &str, a: Value, id: u64, out: &Out, stdin: Option<mpsc::Un
       }
       Ok(json!({ "size": size, "offset": offset }))
     }
+    "storeBlobsGet" => {
+      use crate::remote::host_store::{BatchSingleBlob, open_single_batch_blob};
+      use crate::store::transcript_store::{TranscriptStore, is_session_id};
+      use std::path::PathBuf;
+      use std::sync::Arc;
+      use tokio::io::AsyncReadExt;
+      const MAX_BATCH_BLOBS: usize = 64;
+
+      let root = a.get("home").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(crate::store::data_dir::acpira_home);
+      let session_id = a
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_session_id(s))
+        .ok_or_else(|| WireError::new("invalid", "invalid session id"))?;
+      let max = a.get("max").and_then(Value::as_u64);
+      let names: Vec<String> = a
+        .get("names")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(MAX_BATCH_BLOBS)
+        .map(str::to_owned)
+        .collect();
+      let store = TranscriptStore::new(root.join("sessions"), Arc::new(|_: &str| {}), None);
+      let mut sent = Vec::new();
+      let mut empty = Vec::new();
+      let mut skipped = Vec::new();
+      let mut missing = Vec::new();
+      let mut errors = Vec::new();
+      let mut buf = vec![0u8; CHUNK];
+      for name in names {
+        match open_single_batch_blob(&store, session_id, &name, max).await {
+          BatchSingleBlob::Missing => missing.push(name),
+          BatchSingleBlob::Skipped => skipped.push(name),
+          BatchSingleBlob::Error => errors.push(name),
+          BatchSingleBlob::Ready { mut file, size } => {
+            if size == 0 {
+              drop(file);
+              empty.push(name.clone());
+              sent.push(name);
+            } else {
+              let mut read_err = None;
+              loop {
+                match file.read(&mut buf).await {
+                  Ok(0) => break,
+                  Ok(n) => out.chunks(id, &name, &buf[..n]).await,
+                  Err(e) => {
+                    read_err = Some(e);
+                    break;
+                  }
+                }
+              }
+              drop(file);
+              if read_err.is_some() {
+                errors.push(name);
+              } else {
+                sent.push(name);
+              }
+            }
+          }
+        }
+      }
+      Ok(json!({ "sent": sent, "empty": empty, "skipped": skipped, "missing": missing, "errors": errors }))
+    }
     other => Err(WireError::new("unknownOp", format!("unknown operation \"{other}\""))),
   }
 }

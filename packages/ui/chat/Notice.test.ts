@@ -43,6 +43,18 @@ function renderNotice(overrides: Partial<NoticeProps>): string {
 afterEach(() => setLocale('en'));
 
 describe('Notice missing-CLI and SSH auth UX', () => {
+  it.each(['error', 'auth_required'] as const)('repairs a broken engine from %s without launching the global installer', status => {
+    const pkg = '@openai/codex-win32-x64';
+    const markup = renderNotice({
+      status, error: 'node_modules/@openai/codex/bin/codex.js:108',
+      agent: { id: 'codex', name: 'Codex', available: false, accounts: true, nativeMissing: pkg, install: { command: 'npm install -g codex-acp' } },
+      onInstall: vi.fn(), onInstallInTerminal: vi.fn(),
+    });
+    expect(markup).toContain(pkg);
+    expect(markup).toContain('>Repair installation</button>');
+    expect(markup).not.toMatch(/npm install -g|codex\.js|Run in terminal|Sign in to Codex/);
+  });
+
   it('offers in-app Install, Run in terminal, and Run on this computer when the CLI is missing', () => {
     const markup = renderNotice({
       error: 'agy not found — install the Antigravity CLI first',
@@ -70,6 +82,7 @@ describe('Notice missing-CLI and SSH auth UX', () => {
     expect(running).toContain('Installing…');
     expect(running).toContain('Downloading package');
     expect(running).toContain('>Cancel</button>');
+    expect(running).not.toMatch(/<fieldset[^>]*disabled=""/);
     expect(running).not.toContain('>Install</button>');
     expect(running).not.toContain('Run in terminal');
 

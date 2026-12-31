@@ -396,7 +396,7 @@ const ACTOR: &str = r#"
 import { createInterface } from 'node:readline';
 import { writeFileSync, mkdirSync } from 'node:fs';
 const send = m => process.stdout.write(JSON.stringify(m) + '\n');
-let data = '', next = 1, done = false;
+let data = '', next = 1, ended = 0, done = false;
 const waits = new Map();
 const ask = (method, params) => new Promise(r => { const id = next++; waits.set(id, r); send({ jsonrpc: '2.0', id, method, params }); });
 const rl = createInterface({ input: process.stdin });
@@ -405,7 +405,9 @@ rl.on('line', async line => {
   const m = JSON.parse(line);
   if (m.id !== undefined && !m.method) { waits.get(m.id)?.(m.error ? { error: m.error.message } : m.result); return; }
   if (m.method === 'initialize') { data = m.params.plugin.data; mkdirSync(data, { recursive: true }); return send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } }); }
+  // Wait for both prompts in this test to settle before querying `turnsLeftOut`.
   if (m.method !== 'event' || m.params.type !== 'turn.ended' || done) return;
+  if (++ended < 2) return;
   done = true;
   const session = m.params.data.session;
   const out = {};

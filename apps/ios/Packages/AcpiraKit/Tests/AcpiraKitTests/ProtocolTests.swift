@@ -273,7 +273,7 @@ struct ProtocolTests {
                   #"{"type":"observeSubagent","sessionId":"s1","subagentId":"n1"}"#)
     let json = #"{"type":"subagent","sessionId":"s1","subagentId":"n1","rev":4,"running":false,"turns":[{"role":"user","text":"find the zebracorn"},{"role":"agent","blocks":[{"type":"tool_call","id":"call-1","kind":"search","verb":"Search","status":"completed"},{"type":"text","markdown":"in docs/"}],"stop":"end_turn"}]}"#
     let push = try decode(HostMsg.self, json)
-    guard case .subagent("s1", "n1", 4, false, let turns) = push, case .agent(let agent) = turns.last else {
+    guard case .subagent("s1", "n1", 4, false, let turns, nil) = push, case .agent(let agent) = turns.last else {
       Issue.record("not subagent: \(push)"); return
     }
     #expect(turns.first == .user(UserTurn(text: "find the zebracorn")))

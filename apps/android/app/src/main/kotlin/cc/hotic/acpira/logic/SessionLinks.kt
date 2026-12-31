@@ -1,6 +1,7 @@
 package cc.hotic.acpira.logic
 
 import cc.hotic.acpira.i18n.t
+import cc.hotic.acpira.model.Draft
 import cc.hotic.acpira.model.SessionSummary
 import cc.hotic.acpira.model.ToolCallBlock
 
@@ -251,6 +252,21 @@ object SessionLinks {
     }
     return Parsed(id, query?.let(::parseQuery) ?: Locator())
   }
+
+  /** Only a paste of links becomes chips. Keep the complete locator in the draft, not in its name. */
+  fun pasted(value: String, title: (String) -> String): List<Draft.File>? {
+    if ("://" !in value) return null
+    val files = linkedMapOf<String, Draft.File>()
+    for (part in value.trim().split(whitespace)) {
+      val parsed = parse(part) ?: return null
+      val uri = link(parsed.id, parsed.locator)
+      files.getOrPut(uri) { Draft.File(uri, title(parsed.id)) }
+    }
+    return files.values.toList()
+  }
+
+  fun chipLabel(name: String, locator: Locator): String =
+    locator.turn?.let { "$name (#$it${locator.to?.let { end -> "-$end" }.orEmpty()})" } ?: name
 
   /** The session a link points at; query, fragment and one trailing slash are ignored, and bare ids are no links */
   fun idOfLink(href: String): String? = parse(href)?.id

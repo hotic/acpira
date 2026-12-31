@@ -23,7 +23,7 @@ export const QuietEntranceContext = createContext<{ readonly current: boolean }>
 // Rows under `id` enter only with the first mount of that identity in a live turn. Rows that mount later under
 // the same instance (a branch that changes shape as the tool progresses) stay still; content that genuinely
 // appears later gets its own EntranceOnce
-export function EntranceOnce({ id, children }: { id: string; children: ReactNode }) {
+export function EntranceOnce({ id, children, skip }: { id: string; children: ReactNode; skip?: boolean }) {
   const { live, scope } = useContext(EntranceScopeContext);
   const quiet = useContext(QuietEntranceContext);
   const [enter, setEnter] = useState(() => {
@@ -31,7 +31,7 @@ export function EntranceOnce({ id, children }: { id: string; children: ReactNode
     const fresh = !entered.has(key);
     if (entered.size >= ENTERED_CAP) entered.clear();
     entered.add(key);
-    return live && fresh && !quiet.current;
+    return live && fresh && !skip && !quiet.current;
   });
   // Rows read the context once, at their own mount: the ones mounted with this commit keep their entrance
   useEffect(() => { if (enter) setEnter(false); }, [enter]);

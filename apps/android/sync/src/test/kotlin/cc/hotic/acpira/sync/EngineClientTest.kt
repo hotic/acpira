@@ -1,10 +1,12 @@
 package cc.hotic.acpira.sync
 
 import cc.hotic.acpira.model.ClientInfo
+import cc.hotic.acpira.model.Draft
 import cc.hotic.acpira.model.Hello
 import cc.hotic.acpira.model.HostMsg
 import cc.hotic.acpira.model.ShellEnv
 import cc.hotic.acpira.model.WebviewMsg
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.consumeAsFlow
@@ -24,11 +26,11 @@ import kotlin.test.assertTrue
 
 /** The envelope order the engine relies on, against a transport the test feeds by hand */
 class EngineClientTest {
-  private class FakeTransport : EngineTransport {
+  private class FakeTransport(val onSend: suspend (String) -> Boolean = { true }) : EngineTransport {
     val incoming = Channel<String>(Channel.UNLIMITED)
     val sent = mutableListOf<String>()
     override fun frames(): Flow<String> = incoming.consumeAsFlow()
-    override fun send(text: String): Boolean { sent += text; return true }
+    override suspend fun send(text: String): Boolean { sent += text; return onSend(text) }
     override fun close() { incoming.close() }
     fun types() = sent.map { Json.parseToJsonElement(it).jsonObject["type"]!!.jsonPrimitive.content }
   }
@@ -121,12 +123,47 @@ class EngineClientTest {
   }
 
   @Test
+  fun slowUploadKeepsItsPlaceUntilTheNativeWriteFinishes() = runTest {
+    for (writtenAge in listOf(null, 1_000L, 60_000L)) {
+      val gate = CompletableDeferred<Unit>()
+      val writing = CompletableDeferred<Unit>()
+      val wire = FakeTransport { line ->
+        if (line.contains("clip.mp4")) { writing.complete(Unit); gate.await() }
+        true
+      }
+      var time = 0L
+      val client = EngineClient(wire, hello, now = { time })
+      val video = WebviewMsg.Send("s", "clip", listOf(Draft.File("file:///clip.mp4", "clip.mp4", "AQID")), clientId = "video")
+      val next = WebviewMsg.Send("s", "next", clientId = "next")
+      client.start(backgroundScope)
+      wire.incoming.send("""{"type":"helloOk","requestId":"h1","protocolVersion":1}""")
+      client.post(video)
+      client.post(next)
+      writing.await()
+      time += 65_000
+      assertEquals(3, wire.sent.size)
+      if (writtenAge != null) {
+        gate.complete(Unit)
+        yield()
+        assertEquals(4, wire.sent.size)
+        time += writtenAge
+      }
+      wire.close()
+      client.events.toList()
+      gate.complete(Unit)
+      yield()
+      assertEquals(if (writtenAge == 60_000L) emptyList() else listOf(video, next), client.unsent())
+      assertEquals(if (writtenAge == null) 3 else 4, wire.sent.size)
+    }
+  }
+
+  @Test
   fun failedHelloOrAttachViewWriteClosesInsteadOfReportingConnected() = runTest {
     // 1. Failing the initial hello write ends the client immediately without waiting for helloTimeoutMs.
     val deadHello = object : EngineTransport {
       val incoming = Channel<String>(Channel.UNLIMITED)
       override fun frames(): Flow<String> = incoming.consumeAsFlow()
-      override fun send(text: String): Boolean = false
+      override suspend fun send(text: String): Boolean = false
       override fun close() { incoming.close() }
     }
     val c1 = EngineClient(deadHello, hello, helloTimeoutMs = 15_000)
@@ -140,7 +177,7 @@ class EngineClientTest {
       val incoming = Channel<String>(Channel.UNLIMITED)
       var writes = 0
       override fun frames(): Flow<String> = incoming.consumeAsFlow()
-      override fun send(text: String): Boolean = ++writes == 1
+      override suspend fun send(text: String): Boolean = ++writes == 1
       override fun close() { incoming.close() }
     }
     val c2 = EngineClient(deadAttach, hello)

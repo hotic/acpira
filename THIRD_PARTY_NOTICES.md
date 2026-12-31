@@ -34,3 +34,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Voice input
+
+| Used for | Project | License |
+|---|---|---|
+| `rust/patches/tinyasr/` and the downloaded language packs | [TinyASR](https://github.com/dkaraush/tinyasr) by dkaraush | Apache License 2.0 (`rust/patches/tinyasr/LICENSE`) |
+| The downloaded voice activity model | [Silero VAD](https://github.com/snakers4/silero-vad) by the Silero Team | MIT |
+
+The language packs were trained primarily on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).

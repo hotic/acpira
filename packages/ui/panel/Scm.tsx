@@ -1,7 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { GitMark, ProjectChange, ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmMark, ScmRepo, ScmStatus } from '@acpira/shared/protocol';
-import { parseRemoteFolder } from '@acpira/shared/remote';
+import { formatRemoteFolder, parseRemoteFolder } from '@acpira/shared/remote';
 import { ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Download, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, FolderTree, GitBranch, GitCommitHorizontal, Layers, List, ListTree, Minus, Pencil, Plus, RefreshCw, RotateCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
 import { getLocale, t, useLocale } from '../i18n';
 import { Button, CARET_TURN, IconButton } from '../ui/Button';
@@ -64,12 +64,13 @@ type ScmMenuTarget =
   | { kind: 'change'; key: string; change: ScmChange; staged: boolean }
   | { kind: 'dir'; key: string; path: string; staged: boolean; paths: string[] }
   | { kind: 'group'; key: string; staged: boolean }
+  | { kind: 'repo'; key: string; repo: ScmRepo }
   | { kind: 'commitFile'; key: string; commit: ScmCommit; change: ScmChange };
 
 const revealLabel = () => t(macOS ? 'session.project.revealFinder' : windowsOS ? 'session.project.revealExplorer' : 'session.project.revealFolder');
-const ctxItem = (key: string, Icon: typeof Copy, label: string, run: () => void, { disabled, danger }: { disabled?: boolean; danger?: boolean } = {}) => (
+const ctxItem = (key: string, Icon: typeof Copy, label: string, run: () => void, { disabled, danger, count }: { disabled?: boolean; danger?: boolean; count?: number } = {}) => (
   <DropdownMenu.Item key={key} disabled={disabled} className={danger ? 'text-danger' : undefined} onClick={run}>
-    <OptionContent icon={<Icon strokeWidth={1.5} />}>{label}</OptionContent>
+    <OptionContent icon={<Icon strokeWidth={1.5} />} trail={count ? <span className="shrink-0 text-3 text-fg-3 tabular-nums">{count}</span> : undefined}>{label}</OptionContent>
   </DropdownMenu.Item>
 );
 const ctxRule = (key: string) => <DropdownMenu.Separator key={key} className="my-1 h-px bg-line" />;
@@ -270,16 +271,40 @@ function BranchPick({ sessionId, repo, act, busy, done, className }: { sessionId
   );
 }
 
-// A repository's own menu, from its row's end: what moves commits, then where else to look at the folder. Always shown:
-// hidden until hover, the column under the pane's actions stands empty on every row but the picked one
-function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, canSync }: {
-  repo: ScmRepo; act: Act; onPull: (r: ScmRepo) => void; onSync: (r: ScmRepo) => void;
-  terminal: boolean; busy: boolean; spinning: boolean; done: boolean; canSync: boolean;
-}) {
-  const item = (Icon: typeof Check, label: string, run: () => void, trail?: number, lock = false) => (
-    <DropdownMenu.Item disabled={lock && busy} onClick={run}><OptionContent icon={<Icon strokeWidth={1.5} />} trail={trail ? <span className="shrink-0 text-3 text-fg-3 tabular-nums">{trail}</span> : undefined}>{label}</OptionContent></DropdownMenu.Item>
-  );
+interface RepoActs {
+  root: string; explorer?: boolean; terminal: boolean;
+  act: Act; onPull: (r: ScmRepo) => void; onSync: (r: ScmRepo) => void;
+}
+// What a repository offers, the same from its row's end and its right-click: what moves commits, its path, then where
+// else to look at the folder. The project folder itself, or a repository outside it, has no relative path or tree row
+function repoMenuItems(repo: ScmRepo, busy: boolean, { root, explorer, terminal, act, onPull, onSync }: RepoActs): ReactNode[] {
   const at = { repo: repo.dir };
+  const host = parseRemoteFolder(root);
+  const rel = relPath(host?.path ?? root, repo.dir);
+  // The engine names a host's repository by its path there; a terminal needs the host too
+  const cwd = host ? formatRemoteFolder(host.alias, repo.dir) : repo.dir;
+  const look = [
+    ...(rel !== undefined ? [ctxItem('reveal-tree', FolderTree, t('file.revealInTree'), () => panel.revealFile(root, rel, !!explorer))] : []),
+    ...(!host ? [ctxItem('reveal', FolderSearch, revealLabel(), () => vscodeApi().postMessage({ type: 'openPath', path: repo.dir, reveal: true }))] : []),
+    ...(terminal && cwd ? [ctxItem('terminal', SquareTerminal, t('panel.menu.terminal'), () => panel.openTerminal(cwd))] : []),
+  ];
+  return [
+    ctxItem('pull', ArrowDownToLine, t('scm.pull'), () => onPull(repo), { count: repo.behind, disabled: busy }),
+    ctxItem('push', ArrowUpFromLine, t('scm.push'), () => void act({ op: 'push', ...at }), { count: repo.ahead, disabled: busy }),
+    ctxItem('sync', RefreshCw, t('scm.sync'), () => onSync(repo), { disabled: busy }),
+    ctxItem('fetch', CloudDownload, t('scm.fetch'), () => void act({ op: 'fetch', ...at }), { disabled: busy }),
+    ctxRule('sep-copy'),
+    ctxItem('path', Copy, t('panel.menu.copyPath'), () => void navigator.clipboard.writeText(repo.dir)),
+    ...(rel !== undefined ? [ctxItem('rel', CopySlash, t('panel.menu.copyRelPath'), () => void navigator.clipboard.writeText(rel))] : []),
+    ...(look.length ? [ctxRule('sep-sys'), ...look] : []),
+  ];
+}
+
+// The menu at a repository row's end. Always shown: hidden until hover, the column under the pane's actions stands empty
+// on every row but the picked one
+function RepoMenu({ repo, acts, busy, spinning, done, canSync }: {
+  repo: ScmRepo; acts: RepoActs; busy: boolean; spinning: boolean; done: boolean; canSync: boolean;
+}) {
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger render={
@@ -288,15 +313,8 @@ function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, c
           <ActionIcon icon={Ellipsis} busy={spinning} done={done} className={canSync ? 'hidden group-data-[scm-narrow]/scm:inline-flex' : undefined} />
         </IconButton>
       } />
-      <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="sm"><DropdownMenu.Popup aria-label={t('scm.more')}>
-        {item(ArrowDownToLine, t('scm.pull'), () => onPull(repo), repo.behind, true)}
-        {item(ArrowUpFromLine, t('scm.push'), () => void act({ op: 'push', ...at }), repo.ahead, true)}
-        {item(RefreshCw, t('scm.sync'), () => onSync(repo), undefined, true)}
-        {item(CloudDownload, t('scm.fetch'), () => void act({ op: 'fetch', ...at }), undefined, true)}
-        {terminal && <>
-          <DropdownMenu.Separator className="my-1 h-px bg-line" />
-          {item(SquareTerminal, t('panel.menu.terminal'), () => { panel.openTerminal(repo.dir); })}
-        </>}
+      <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" className="w-max min-w-pop-sm"><DropdownMenu.Popup aria-label={t('scm.more')}>
+        {repoMenuItems(repo, busy, acts)}
       </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
@@ -305,11 +323,11 @@ function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, c
 // Cap the trailing group so long branch names leave room for the repository name. Only the branch shrinks inside the
 // group: the sync button and menu keep their slots so every row aligns with the pane's trailing actions.
 // here / doneHere: this repository's own operation in flight / just finished; other repositories never lock this row
-function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, terminal, here, doneHere }: {
+function RepoRow({ sessionId, repo, depth, picked, onPick, acts, menuOpen, onContextMenu, here, doneHere }: {
   sessionId: string; repo: ScmRepo; depth: number; picked: boolean; onPick: () => void;
-  act: Act; onPull: (r: ScmRepo) => void; onSync: (r: ScmRepo) => void;
-  terminal: boolean; here?: BusyOp; doneHere?: DoneOp;
+  acts: RepoActs; menuOpen: boolean; onContextMenu: () => void; here?: BusyOp; doneHere?: DoneOp;
 }) {
+  const { act, onSync } = acts;
   const Icon = repo.worktree ? Folders : BookMarked;
   const WORD = 'inline-flex h-ctl-sm min-w-0 items-center gap-1 rounded-md px-1 text-3 text-fg-2 transition-colors disabled:pointer-events-none hover:bg-active hover:text-fg-1 focus-visible:bg-active focus-visible:text-fg-1';
   const syncing = here === 'pull' || here === 'push' || here === 'sync' || here === 'fetch';
@@ -319,7 +337,7 @@ function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, 
   // One nested in another (a work tree too) starts under its parent's name: one icon and one gap in
   const lead: CSSProperties | undefined = depth ? { paddingLeft: `calc(${depth} * (var(--spacing-icon) + var(--spacing-gap-half)) + var(--spacing-gap-half) + 2px)` } : undefined;
   return (
-    <Row role="treeitem" aria-selected={picked} data-repo title={repo.dir} onClick={onPick} style={lead}
+    <Row role="treeitem" aria-selected={picked} data-repo data-scm-menu="" data-menu-open={menuOpen || undefined} title={repo.dir} onClick={onPick} onContextMenu={onContextMenu} style={lead}
       className={cn(TREE_ROW, 'pr-0 pl-2 [&>.row-trailing]:min-w-ctl [&>.row-trailing]:max-w-1/2 [&>.row-trailing]:justify-end', picked ? 'text-fg-1' : 'hover:text-fg-1')}
       lead={<Icon strokeWidth={1.5} className="size-icon" />}
       trailing={
@@ -331,7 +349,7 @@ function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, 
               <Counts behind={repo.behind} ahead={repo.ahead} fold />
             </button>
           )}
-          <RepoMenu repo={repo} act={act} onPull={onPull} onSync={onSync} terminal={terminal} busy={here !== undefined} spinning={syncing} done={synced} canSync={canSync} />
+          <RepoMenu repo={repo} acts={acts} busy={here !== undefined} spinning={syncing} done={synced} canSync={canSync} />
         </span>
       }>
       <span className="min-w-0 truncate">{repo.name}</span>
@@ -928,7 +946,9 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
       e.stopPropagation();
     }
   }, []);
+  const repoActs: RepoActs = { root, explorer, terminal, act, onPull: pullRepo, onSync: syncRepo };
   const renderCtxMenu = (target: ScmMenuTarget): ReactNode[] => {
+    if (target.kind === 'repo') return repoMenuItems(target.repo, busyOps.has(target.repo.dir), repoActs);
     if (target.kind === 'group') {
       return target.staged
         ? [ctxItem('unstage-all', Minus, t('scm.unstageAll'), () => acts.unstage([]))]
@@ -1025,7 +1045,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
       {!!repos?.length && (
         <Pane paneRef={reposPaneRef} label={t('scm.repos')} count={repos.length > 1 ? repos.length : undefined} open={fold.repos} onToggle={() => flip('repos')}>
           <div role="tree" aria-label={t('scm.repos')} className="pb-chip-gap">
-            {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} act={act} onPull={pullRepo} onSync={syncRepo} terminal={terminal} here={busyOps.get(r.dir)} doneHere={doneOps.get(r.dir)} />)}
+            {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} acts={repoActs}
+              menuOpen={ctxKey === `repo:${r.dir}`} onContextMenu={() => setCtxMenu({ kind: 'repo', key: `repo:${r.dir}`, repo: r })} here={busyOps.get(r.dir)} doneHere={doneOps.get(r.dir)} />)}
           </div>
         </Pane>
       )}

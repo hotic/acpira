@@ -28,7 +28,7 @@ async fn a_prompt_sent_while_running_goes_out_after_the_turn_ends() {
   let h = Harness::new(&fake, json!({}));
   let s = started(&h, "/tmp").await;
   let p = spawn_prompt(&s, "slow");
-  // A stop while still staging would discard the first prompt instead of cancelling an open turn.
+  // Exercise a stop after the peer has received the first prompt.
   wait_turns(&s, 2).await;
   prompt(&s, "hi").await;
   assert_eq!(view(&s)["queued"].as_array().unwrap().iter().map(|q| q["text"].clone()).collect::<Vec<_>>(), [json!("hi")]);
@@ -114,7 +114,7 @@ async fn send_now_cancels_the_active_turn_sends_the_selected_payload_once_and_ke
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn send_now_during_attachment_staging_drops_the_staging_and_goes_out() {
+async fn send_now_during_attachment_staging_keeps_the_stopped_message_and_goes_out() {
   let fake = fake_or_skip!();
   let h = Harness::new(&fake, json!({}));
   let s = started(&h, "/tmp").await;
@@ -125,10 +125,11 @@ async fn send_now_during_attachment_staging_drops_the_staging_and_goes_out() {
   let qid = view(&s)["queued"][0]["id"].as_str().unwrap().to_owned();
   s.send_queued(&qid).await.ok();
   // The attachment read is still blocked: the entry does not wait for it
-  let sent = settles(|| !s.is_running() && view(&s)["queued"].is_null() && turn_count(&s) == 2, 5000).await;
+  let sent = settles(|| !s.is_running() && view(&s)["queued"].is_null() && turn_count(&s) == 4, 5000).await;
   gate.release();
   running.await.unwrap();
   assert!(sent, "send-now waited for the staging read");
   let users: Vec<Value> = view(&s)["turns"].as_array().unwrap().iter().filter(|t| t["role"] == "user").map(|t| t["text"].clone()).collect();
-  assert_eq!(users, [json!("priority")]);
+  assert_eq!(users, [json!("original"), json!("priority")]);
+  expect_match(&view(&s)["turns"][1], json!({ "stop": "cancelled", "blocks": [] }));
 }

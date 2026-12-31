@@ -103,6 +103,33 @@ describe('providers contract', () => {
     expect(JSON.parse(readFileSync(join(data, 'secrets.json'), 'utf8'))).not.toHaveProperty(['acpira.provider.deep-seek']);
   });
 
+  it('updates other views when a pinned model or its source is switched off and back on', async () => {
+    const data = mkdtempSync(join(tmpdir(), 'acpira-persona-model-'));
+    dirs.push(data);
+    const persona = { name: 'Reviewer', agent: 'acpira', model: 'local/one', enabled: true };
+    writeFileSync(join(data, 'subagents.json'), JSON.stringify([persona]));
+    const s = new Shell(data, data);
+    shells.push(s);
+    await s.hello();
+    await s.open('settings');
+    await s.open('chat');
+    const save = async (source: boolean, model: boolean) => {
+      const provider: Provider = { id: 'local', name: 'Local', preset: 'custom', format: 'openai-chat',
+        baseUrl: 'https://example.com/v1', fullUrl: false, enabled: source,
+        models: [{ ...newModel('one'), enabled: model }, newModel('two')] };
+      const before = new Set(s.hostMsgs('chat'));
+      s.view('settings', { type: 'providerAction', action: { kind: 'save', provider } });
+      const { settings } = await s.hostMsg('chat', 'settings', m => !before.has(m));
+      expect(settings.subagents[0]).toMatchObject(persona);
+      expect(settings.unavailableSubagents ?? []).toEqual(source && model ? [] : ['reviewer']);
+    };
+    await save(true, true);
+    await save(false, true);
+    await save(true, false);
+    await save(true, true);
+    expect(JSON.parse(readFileSync(join(data, 'subagents.json'), 'utf8'))).toEqual([persona]);
+  });
+
   it('offers keyless sources despite legacy hiding and keeps both settings views consistent', async () => {
     const temp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d; };
     const data = temp('acpira-providers-data-');

@@ -94,7 +94,7 @@ pub(super) fn setup(server: &Server, session: &Session, params: &Value, mcp: &[c
     if let Some(wanted) = params.get("_meta").and_then(|m| m.get(crate::acp::REQUIRED_MODEL_META)).and_then(Value::as_str)
       && (st.model.as_deref() != Some(wanted) || config.find(wanted).is_none())
     {
-      return Err(format!("Sidekick could not use {wanted:?}; no replacement model was run."));
+      return Err(format!("The subagent could not use {wanted:?}; no replacement model was run."));
     }
     // A session opened before any model was configured takes the default now, and keeps it, with that model's effort
     if crate::acp::reconcile(&config, &server.catalog.get(), &mut st) {

@@ -121,3 +121,84 @@ async fn exercise_live_feed(take_over_here: bool) {
   observer.dispose();
   source.dispose();
 }
+
+/// The owner's tool rows can beat the mirror upload. A finished child will not send another revision.
+#[tokio::test(flavor = "multi_thread")]
+async fn live_child_media_reaches_the_observer_without_another_turn() {
+  use acpira_host::remote::peer::PeerLink;
+  use acpira_host::store::transcript_store::blob_name;
+  use crate::remote_peer::{ME, list_record, next_of};
+
+  let fake = crate::fake_or_skip!();
+  let lab = Lab::new();
+  let _stop = StopEngines::for_lab(&lab);
+  let id = "s-media";
+  let work = lab.path().join("hostfs/work");
+  let host = lab.host_home().join(".acpira/sessions");
+  std::fs::create_dir_all(&work).unwrap();
+  std::fs::create_dir_all(host.join(id)).unwrap();
+  let mut record = list_record(id, &work.to_string_lossy(), "Media", false);
+  record["copyOf"] = json!({ "machine": this_machine().0, "name": "Studio" });
+  std::fs::write(host.join(format!("{id}.json")), record.to_string()).unwrap();
+
+  let source = lab.engine("source");
+  let observer = lab.engine("observer");
+  for c in [&source, &observer] {
+    c.op(ConnectionOp::Add { alias: "example-host".into() }).await.unwrap();
+  }
+  let client = source.ensure("example-host", Duration::from_secs(30)).await.unwrap();
+  let mut owner = PeerLink::connect(&client, None, ME).await.unwrap();
+  owner.send(&json!({ "type": "sessionFeed", "update": { "kind": "offer", "sessions": [record], "control": false } }));
+  let other = Mgr::new(&lab.path().join("observer/sessions"), Opts { remote: Some(observer.clone()), ..Opts::fake(&fake).projects() });
+  other.init().await;
+  other.handle(json!({ "type": "categoryOp", "op": "addProject", "cwd": format!("ssh://example-host{}", work.display()) })).await;
+  wait(&other, "the shared session", 30_000, || other.session_ids().iter().any(|s| s == id)).await;
+  other.handle(json!({ "type": "selectSession", "id": id })).await;
+  let watch = next_of(&mut owner, |v| v["request"]["kind"] == "watch").await;
+  let push = |body| json!({ "type": "sessionFeed", "update": { "kind": "view", "id": id, "token": watch["token"], "body": body } });
+  record["rev"] = json!(1);
+  let cover = blob_name(".png", b"parent");
+  record["turns"][0]["attachments"] = json!([{ "kind": "image", "blob": cover, "mimeType": "image/png" }]);
+  owner.send(&push(json!({ "type": "session", "session": record })));
+  wait(&other, "live view", 10_000, || other.active().is_some_and(|v| v["runDevice"]["state"] == "live")).await;
+  other.handle(json!({ "type": "observeSubagent", "sessionId": id, "subagentId": "child" })).await;
+  next_of(&mut owner, |v| v["request"]["ids"] == json!(["child"])).await;
+
+  let pixels = b"only in child";
+  let video = b"recording lands later";
+  let png = blob_name(".png", pixels);
+  let mp4 = blob_name(".mp4", video);
+  std::fs::write(host.join(id).join(&png), pixels).unwrap();
+  owner.send(&push(json!({ "type": "subagent", "subagentId": "child", "rev": 9, "running": false,
+    "turns": [{ "role": "agent", "blocks": [
+      { "type": "tool_call", "id": "a", "verbKey": "verb.showVideo", "status": "completed",
+        "content": { "type": "image", "mimeType": "video/mp4", "blob": mp4, "uri": "/tmp/movie.mp4" } },
+      { "type": "tool_call", "id": "b", "verbKey": "verb.showImage", "status": "completed",
+        "content": { "type": "image", "mimeType": "image/png", "blob": png, "uri": "/tmp/beats.png" } },
+      { "type": "text", "markdown": "finished" }
+    ] }]
+  })));
+  let children = || other.events.lock().unwrap().iter().filter(|v| v["type"] == "subagent" && v["subagentId"] == "child").cloned().collect::<Vec<_>>();
+  wait(&other, "text ahead of the recording", 5_000, || !children().is_empty()).await;
+  let first = children().remove(0);
+  assert!(first["turns"].to_string().contains("finished"));
+  assert_eq!(first["running"], false);
+  assert_eq!(first["pendingBlobs"], true);
+  assert!(!first["turns"].to_string().contains(&mp4), "a player cannot open a remote-only blob");
+  wait(&other, "image in the child", 5_000, || children().last().is_some_and(|v| v["turns"].to_string().contains(&png))).await;
+  assert_eq!(other.store.read_blob(id, &png).await.unwrap(), pixels);
+  assert!(!other.active().unwrap()["turns"].to_string().contains(&cover));
+  std::fs::write(host.join(id).join(&cover), b"parent").unwrap();
+  std::fs::write(host.join(id).join(&mp4), video).unwrap();
+  wait(&other, "recording without a new revision from the owner", 8_000, || children().last().is_some_and(|v| v["turns"].to_string().contains(&mp4))).await;
+  assert_eq!(other.store.read_blob(id, &mp4).await.unwrap(), video);
+  let seen = children();
+  assert!(seen.windows(2).all(|p| p[0]["rev"].as_i64() < p[1]["rev"].as_i64()));
+  assert!(seen.last().unwrap()["turns"].to_string().contains(&png));
+  assert_ne!(seen.last().unwrap()["pendingBlobs"], true);
+  wait(&other, "late parent attachment", 8_000, || other.active().is_some_and(|v| v["turns"].to_string().contains(&cover))).await;
+  assert_eq!(other.store.read_blob(id, &cover).await.unwrap(), b"parent");
+  other.dispose().await;
+  observer.dispose();
+  source.dispose();
+}

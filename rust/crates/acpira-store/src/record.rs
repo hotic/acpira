@@ -345,6 +345,76 @@ pub struct TurnPartCache {
 }
 
 impl TurnPartCache {
+  /// Retain cached turn encodings up to `len` turns for seeding a forked child session without re-hashing unchanged blocks.
+  pub fn prefix(&self, len: usize) -> Self {
+    if len == 0 {
+      return Self::default();
+    }
+    let settled = len.saturating_sub(1);
+    let rows: Vec<Option<CachedTurn>> = self.rows.iter().take(settled).cloned().collect();
+    let live = self.live.as_ref().filter(|l| l.index == settled).cloned();
+    Self { rows, live }
+  }
+
+  /// Re-encode only the ~100-byte header of a cached agent turn at `index` (e.g. after clearing `acp_fork_point` or
+  /// `activity` during a fork) while preserving pre-serialized `blocks` and `RowHash`es in O(1) when `blocks` match
+  /// what the cache last observed; invalidates the entry so `encode` rebuilds it if `blocks` mutated since the last save.
+  pub fn rehead_agent_turn(&mut self, index: usize, turn: &mut Turn) {
+    let head_of = |t: &mut Turn| -> Option<(Vec<u8>, RowHash)> {
+      let blocks = std::mem::take(&mut t.as_agent_mut()?.blocks);
+      let head = serde_json::to_vec(&*t).unwrap_or_default();
+      let hash = row_hash(&head);
+      if let Some(a) = t.as_agent_mut() {
+        a.blocks = blocks;
+      }
+      Some((head, hash))
+    };
+    if let Some(slot) = self.rows.get_mut(index) {
+      let blocks_match = match (slot.as_ref(), turn.as_agent()) {
+        (Some(cached), Some(cur_a)) => cached
+          .seen
+          .as_deref()
+          .and_then(Turn::as_agent)
+          .is_some_and(|prev_a| prev_a.blocks == cur_a.blocks),
+        _ => false,
+      };
+      if blocks_match
+        && let Some(cached) = slot.as_mut()
+        && let Some((head, head_hash)) = head_of(turn)
+      {
+        let part = Arc::make_mut(&mut cached.part);
+        part.head = head;
+        part.head_hash = head_hash;
+        cached.seen = Some(Arc::new(turn.clone()));
+      } else {
+        *slot = None;
+      }
+      return;
+    }
+    if self.live.as_ref().is_some_and(|l| l.index == index) {
+      let blocks_match = match (self.live.as_ref(), turn.as_agent()) {
+        (Some(live), Some(cur_a)) => live.seen_head.is_some() && live.seen_blocks == cur_a.blocks,
+        _ => false,
+      };
+      if blocks_match
+        && let Some(live) = self.live.as_mut()
+        && let Some((head, head_hash)) = head_of(turn)
+      {
+        live.head = head;
+        live.head_hash = head_hash;
+        if let Some(a) = turn.as_agent_mut() {
+          let blocks = std::mem::take(&mut a.blocks);
+          live.seen_head = Some(turn.clone());
+          if let Some(a2) = turn.as_agent_mut() {
+            a2.blocks = blocks;
+          }
+        }
+      } else {
+        self.live = None;
+      }
+    }
+  }
+
   /// Pin one consistent save under the session lock (value-comparing mode). Also caches completed blocks of the live
   /// last agent turn so streaming saves avoid re-serializing and rehashing settled blocks in a long turn.
   pub fn encode(&mut self, turns: &mut [Turn]) -> Vec<Arc<TurnPart>> {

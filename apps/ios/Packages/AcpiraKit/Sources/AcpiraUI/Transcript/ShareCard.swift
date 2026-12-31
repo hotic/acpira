@@ -37,15 +37,6 @@ func shareMeta(title: String, agent: AgentId, agentName: String, usage: TurnUsag
   return meta
 }
 
-/// The option a reported id stands for: an exact match, else the only one differing by its `[…]` hint (Claude reports
-/// `fable[1m]` for an offered `fable`), as the webview's offeredModel matches it
-private func offeredOption(_ options: [SessionOption], _ id: String) -> SessionOption? {
-  if let exact = options.first(where: { $0.id == id }) { return exact }
-  let bare = { (s: String) -> Substring in s.hasSuffix("]") ? (s.lastIndex(of: "[").map { s[..<$0] } ?? Substring(s)) : Substring(s) }
-  let same = options.filter { bare($0.id) == bare(id) }
-  return same.count == 1 ? same[0] : nil
-}
-
 /// What a reply's picture holds: the image results that stay in view outside the process fold, then the reply's prose.
 /// Videos and widgets are left out: neither draws off screen
 struct ShareContent {

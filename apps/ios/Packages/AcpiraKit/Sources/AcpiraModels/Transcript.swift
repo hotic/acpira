@@ -145,6 +145,7 @@ public struct AgentInfo: Codable, Hashable, Sendable, Identifiable {
   public var disabled: Bool?
   /// Commands a probe looked for and did not find, and the directories it searched, for the install hint
   public var missing: [String]?
+  public var nativeMissing: String?
   public var searched: [String]?
   public var install: AgentInstall?
   public var update: String?

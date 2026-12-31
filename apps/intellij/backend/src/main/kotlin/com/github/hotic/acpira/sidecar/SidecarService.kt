@@ -51,6 +51,9 @@ class SidecarService(private val project: Project) : Disposable {
     private val outbox = SidecarOutbox()
     private val platform = IdePlatform(project, this)
     private val settings = AcpiraSettings.getInstance()
+    private val voice = VoiceWorker({ listOf(SidecarLocator.command().argv[0], "voice", "--home", SafeMode.home().toString()) }, ShellEnv::map, ::enqueue, Acpira.LOG::info) { view, message ->
+        for (v in views.values.toList()) if (view == null || view == v.viewId) v.onHostMessage(message)
+    }
     private val unsubscribeSettings: () -> Unit
     private var process: SidecarLink? = null
     private var starting = false
@@ -225,12 +228,15 @@ class SidecarService(private val project: Project) : Disposable {
     fun detach(viewId: String) {
         enqueue {
             if (views.remove(viewId) == null) return@enqueue
+            voice.pageGone(viewId)
             outbox.dropView(viewId)
             if (outbox.ready) write(JsonObject().apply { addProperty("type", "detachView"); addProperty("viewId", viewId) })
         }
     }
 
     fun webviewMessage(viewId: String, message: JsonElement) {
+        // Voice input is this process's own, with or without an engine
+        if (message.isJsonObject && message.asJsonObject.get("type")?.takeIf { it.isJsonPrimitive }?.asString == "voice") return enqueue { voice.send(viewId, message) }
         send(JsonObject().apply { addProperty("type", "webviewMessage"); addProperty("viewId", viewId); add("message", message) })
     }
 
@@ -282,6 +288,8 @@ class SidecarService(private val project: Project) : Disposable {
                 drainRefusals = 0
                 val attaches = views.values.map { attachEnvelope(it) }
                 for (e in outbox.flush(attaches)) process?.send(e)
+                // READY reloads the pages
+                views.keys.forEach(voice::pageGone)
                 setState(SidecarState.READY, null)
             }
             "helloReject" -> {
@@ -349,6 +357,7 @@ class SidecarService(private val project: Project) : Disposable {
         val p = process
         process = null
         AppExecutorUtil.getAppExecutorService().execute { p?.stop() }
+        voice.stop()
     }
 
     companion object {

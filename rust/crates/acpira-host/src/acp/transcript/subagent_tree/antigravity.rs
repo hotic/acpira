@@ -239,11 +239,13 @@ impl SubagentTree {
   }
 
   fn link_or_create_antigravity_call(&mut self, call_id: &str, spec: LaunchSpec, status: Option<&str>, ctx: &mut RouteCtx) -> String {
-    // Reuse an already-discovered disk/wire node for this worker if it has no launch call yet
+    // Only an unclaimed first round can precede its launch row. A send_message wake has no launch of its own.
     let existing = spec.key.as_deref().and_then(|k| {
       self.nodes.iter().position(|n| {
         n.dialect == Some(Dialect::Antigravity)
           && n.peer.tool_call_id.is_none()
+          && !terminal(n.status)
+          && n.agy_settled_step.is_none()
           && n.turn_index == ctx.turn_index as u64
           && n.agy_key.as_deref() == Some(k)
       })
@@ -358,6 +360,13 @@ impl SubagentTree {
         .or_else(|| child.title.as_deref().map(role_key));
       let by_cid = self.by(&self.by_session, &child.conversation_id);
       let pending_call = match_key.as_deref().and_then(|k| {
+        // Each poll repeats older children. Only a wire-only placeholder may yield its UUID to a same-role launch.
+        if let Some(i) = by_cid {
+          let n = &self.nodes[i];
+          if n.agy_key.is_some() || n.peer.tool_call_id.is_some() || n.restored || terminal(n.status) {
+            return None;
+          }
+        }
         self.nodes.iter().position(|n| {
           n.dialect == Some(Dialect::Antigravity)
             && n.peer.session_id.is_none()
@@ -510,9 +519,6 @@ impl SubagentTree {
     if keep.result.is_none() {
       keep.result = wire.result;
     }
-    if wire.ended_at.is_some() {
-      keep.ended_at = wire.ended_at;
-    }
     self.by_session.insert(child_cid.to_owned(), keep_id.to_owned());
     self.bump(keep_id);
   }
@@ -655,6 +661,72 @@ mod tests {
     assert_eq!(done.state, SubagentState::Completed);
     assert_eq!(done.idle, None);
     assert_eq!(done.result.as_deref(), Some("@core The form is ready"));
+  }
+
+  #[test]
+  fn same_role_retry_keeps_the_previous_report_on_its_original_launch() {
+    check_same_role_retry("10000000-0000-4000-8000-000000000001", "20000000-0000-4000-8000-000000000002", true);
+  }
+
+  #[test]
+  fn same_role_launches_first_seen_together_follow_spawn_order_not_uuid_order() {
+    check_same_role_retry("20000000-0000-4000-8000-000000000002", "10000000-0000-4000-8000-000000000001", false);
+  }
+
+  fn check_same_role_retry(first: &str, second: &str, poll_first: bool) {
+    use crate::acp::vendors::antigravity_subagents::AntigravityMetaCursor;
+
+    let dir = tempfile::tempdir().unwrap();
+    let children = dir.path().join("root/.system_generated/subagents");
+    let logs = dir.path().join(first).join(".system_generated/logs");
+    std::fs::create_dir_all(&children).unwrap();
+    std::fs::create_dir_all(&logs).unwrap();
+    let report = json!({"type": "PLANNER_RESPONSE", "status": "DONE", "step_index": 7, "content": "BLOCKED"});
+    std::fs::write(logs.join("transcript.jsonl"), report.to_string()).unwrap();
+    let mut cursor = AntigravityMetaCursor::new();
+    let mut t = tree();
+    let mut root = NormalizeState::new(vec![Turn::Agent(AgentTurn::default())]);
+    for (cid, call, kind, prompt, step, state) in [
+      (first, "call_a", "self", "Initial task", 12, "SUBAGENT_STATE_KILLED"),
+      (second, "call_b", "remote", "Retry with MCP", 19, "SUBAGENT_STATE_ALIVE"),
+    ] {
+      let inv = json!({
+        "sessionUpdate": "tool_call", "toolCallId": call, "kind": "other", "title": "Run invoke_subagent", "status": "completed",
+        "rawInput": { "Role": "Artist", "TypeName": kind, "Prompt": prompt }
+      });
+      assert!(apply_update(&mut root, &inv));
+      let mut ctx = RouteCtx { turn_index: 0, root_turns: &mut root.turns };
+      assert!(t.annotate_antigravity_root(&inv, &mut ctx));
+      let meta = json!({
+        "conversationId": cid, "subagentDescriptor": { "typeName": kind, "role": "Artist" }, "spawnStepIndex": step, "state": state
+      });
+      std::fs::write(children.join(format!("{cid}.json")), meta.to_string()).unwrap();
+      if cid == first && poll_first {
+        assert!(t.sync_antigravity(cursor.poll(dir.path(), "root", false).unwrap(), &mut ctx));
+      }
+    }
+    let mut ctx = RouteCtx { turn_index: 0, root_turns: &mut root.turns };
+    let read = json!({
+      "sessionUpdate": "tool_call", "toolCallId": format!("{second}:read"), "kind": "read", "title": "Read file", "status": "completed"
+    });
+    assert!(t.route_antigravity_child(&read, None, &mut ctx));
+    assert!(t.sync_antigravity(cursor.poll(dir.path(), "root", false).unwrap(), &mut ctx));
+    assert_eq!(t.len(), 2);
+    assert_eq!(ctx.root_turns[0].as_agent().unwrap().blocks.len(), 2);
+    let summaries = t.summaries();
+    let (a, b) = (&summaries[0].core, &summaries[1].core);
+    assert_eq!(ctx.root_tool("call_a").unwrap().subagent_id.as_ref(), Some(&a.id));
+    assert_eq!(ctx.root_tool("call_b").unwrap().subagent_id.as_ref(), Some(&b.id));
+    assert_eq!(a.peer.session_id.as_deref(), Some(first));
+    assert_eq!(a.task.as_deref(), Some("Initial task"));
+    assert_eq!(a.result.as_deref(), Some("BLOCKED"));
+    assert_eq!(a.state, SubagentState::Completed);
+    assert_eq!(b.peer.session_id.as_deref(), Some(second));
+    assert_eq!(b.task.as_deref(), Some("Retry with MCP"));
+    assert_eq!(b.result, None);
+    assert_eq!(b.ended_at, None);
+    assert_eq!(b.state, SubagentState::Running);
+    assert_eq!(b.tool_count, 1);
   }
 
   #[test]

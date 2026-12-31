@@ -207,7 +207,7 @@ impl SessionManager {
     let local = self.search_sessions(query);
     if viewer.has_list_scope() {
       let hits = local.await;
-      let mut snippets: HashMap<_, _> = hits.into_iter().map(|h| (h.id, h.snippet)).collect();
+      let mut by_id: HashMap<_, _> = hits.into_iter().map(|h| (h.id.clone(), h)).collect();
       let agents = self.agents();
       return self
         .sessions()
@@ -216,13 +216,11 @@ impl SessionManager {
         .filter_map(|s| {
           let name = agents.iter().find(|a| a.id == s.agent).map_or(s.agent.as_str(), |a| a.name.as_str());
           let title = fold(&format!("{}\n{name}", s.title));
-          let snippet = snippets.remove(&s.id);
-          (snippet.is_some() || terms.iter().all(|t| title.contains(t))).then(|| SessionHit {
+          let hit = by_id.remove(&s.id);
+          (hit.is_some() || terms.iter().all(|t| title.contains(t))).then(|| SessionHit {
             id: s.id.clone(),
-            snippet: snippet.unwrap_or_default(),
-            matched: None,
-            scattered: None,
             summary: Some(s),
+            ..hit.unwrap_or_default()
           })
         })
         .take(HITS_MAX)
@@ -252,7 +250,7 @@ impl SessionManager {
     let bin = registry
       .resolve_binary(agent)
       .await
-      .ok_or_else(|| crate::acp::agents::registry::not_found(&def))?;
+      .ok_or_else(|| registry.missing_error(&def))?;
     let acc = self.default_account(agent);
     let env = match (&acc, &self.deps.accounts) {
       (Some(a), Some(m)) => m.spawn_env_for(agent, a).await?,

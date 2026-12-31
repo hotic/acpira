@@ -155,6 +155,8 @@ class TranscriptCollectionView: UICollectionView {
   private var needsInitialBottomPosition = true
   private var bottomGlide: CADisplayLink?
   private var glideVelocity: CGFloat = 0
+  // UIKit rounds contentOffset to pixels; carry the unapplied fraction into the next spring step.
+  private var glideRemainder: CGFloat = 0
   /// The row whose end stays where it is through the layout pass in which an earlier part of the session takes its
   /// room above it (`keepEnd`)
   private var heldEnd: VisibleItem?
@@ -227,6 +229,7 @@ class TranscriptCollectionView: UICollectionView {
     bottomGlide?.invalidate()
     bottomGlide = nil
     glideVelocity = 0
+    glideRemainder = 0
   }
 
   private func snapToBottom() {
@@ -243,7 +246,7 @@ class TranscriptCollectionView: UICollectionView {
       return
     }
     let target = viewportGeometry.bottomOffset
-    let step = TranscriptViewportGeometry.glideStep(from: contentOffset.y, velocity: glideVelocity, to: target,
+    let step = TranscriptViewportGeometry.glideStep(from: contentOffset.y + glideRemainder, velocity: glideVelocity, to: target,
                                                     elapsed: link.targetTimestamp - link.timestamp)
     // A process can close while the spring still carries forward velocity. Its new end is a hard boundary, not a
     // spring target beyond which the scroll view may bounce (UIKit would clamp it again on the next layout).
@@ -252,6 +255,8 @@ class TranscriptCollectionView: UICollectionView {
     isRestoringBottomAnchor = true
     contentOffset.y = offset
     isRestoringBottomAnchor = false
+    let remainder = offset - contentOffset.y
+    glideRemainder = abs(remainder) <= 1 / traitCollection.displayScale ? remainder : 0
     if offset != step.offset || (offset == target && step.velocity == 0) { stopBottomGlide() }
   }
 

@@ -42,7 +42,7 @@ type Props = { groups: Groups; value: FindFilters; change: (next: FindFilters) =
 export function SessionFindFilters({ id, expanded, groups, value, change }: Props & { id: string; expanded: boolean }) {
   const choice = (key: 'scope' | 'source', label: string) =>
     <Choice label={label} items={groups[key]} value={value[key]} select={v => change({ ...value, [key]: v || undefined })} />;
-  return <Collapsible.Section open={expanded} className="session-find-panel">
+  return <Collapsible.Section open={expanded} className="session-find-panel items-stretch">
     <div id={id} className="grid grid-cols-[fit-content(30%)_minmax(0,1fr)] items-start gap-x-pad gap-y-gap-half border-b border-line px-card-pad py-gap text-3 text-fg-3 [&>span]:flex [&>span]:min-h-ctl-sm [&>span]:items-center">
       <span>{t('session.find.searchScope')}</span>
       <div className="flex min-w-0 flex-wrap items-center gap-1">

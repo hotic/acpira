@@ -689,7 +689,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
   case sessionHits(seq: Int, hits: [SessionHit])
   case sessionMatches(seq: Int, hits: [SessionMatch], filtered: Bool)
   /// One observed subagent's transcript, pushed to the viewer that asked for it; rev grows with every change
-  case subagent(sessionId: String, subagentId: String, rev: Int, running: Bool, turns: [Turn])
+  case subagent(sessionId: String, subagentId: String, rev: Int, running: Bool, turns: [Turn], pendingBlobs: Bool? = nil)
   /// Incremental tail update for an observed subagent; only to pages that said `subagentPatches` in ready
   case subagentPatch(patch: SubagentPatch)
   /// The answer to searchFiles with the same seq
@@ -798,7 +798,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case controls, shapes, commands, cwd, modeState, seq, hits, filtered
     case sessionId, subagentId, rev, running, turns, files, source, blob, size, markdown, error, entries, root, marks, text
     case hunks, id, data, title, cols, rows, replay, exit, requestId, undo, appearance, connections, path, parent, view, outcome
-    case reason, chunk, evicted, inbound
+    case reason, chunk, evicted, inbound, pendingBlobs
   }
 
   public init(from decoder: Decoder) throws {
@@ -838,7 +838,8 @@ public enum HostMsg: Codable, Hashable, Sendable {
                              filtered: try c.decode(Bool.self, forKey: .filtered))
     case "subagent":
       self = .subagent(sessionId: try str(.sessionId), subagentId: try str(.subagentId), rev: try int(.rev),
-                       running: try c.decode(Bool.self, forKey: .running), turns: try c.decode([Turn].self, forKey: .turns))
+                       running: try c.decode(Bool.self, forKey: .running), turns: try c.decode([Turn].self, forKey: .turns),
+                       pendingBlobs: try c.decodeIfPresent(Bool.self, forKey: .pendingBlobs))
     case "subagentPatch":
       self = .subagentPatch(patch: try c.decode(SubagentPatch.self, forKey: .patch))
     case "files": self = .files(seq: try int(.seq), files: try c.decode([FileHit].self, forKey: .files))
@@ -915,12 +916,13 @@ public enum HostMsg: Codable, Hashable, Sendable {
       try c.encode(seq, forKey: .seq)
       try c.encode(hits, forKey: .hits)
       try c.encode(filtered, forKey: .filtered)
-    case let .subagent(sessionId, subagentId, rev, running, turns):
+    case let .subagent(sessionId, subagentId, rev, running, turns, pendingBlobs):
       try c.encode(sessionId, forKey: .sessionId)
       try c.encode(subagentId, forKey: .subagentId)
       try c.encode(rev, forKey: .rev)
       try c.encode(running, forKey: .running)
       try c.encode(turns, forKey: .turns)
+      try c.encodeIfPresent(pendingBlobs, forKey: .pendingBlobs)
     case .subagentPatch(let patch):
       try c.encode(patch, forKey: .patch)
     case let .files(seq, files):

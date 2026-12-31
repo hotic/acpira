@@ -63,7 +63,7 @@ html,body,#root{margin:0;padding:0;height:100%;overflow:hidden}
 </head>
 <body class="${t.bodyClass}" style="${t.bodyStyle()}">
 <div id="root"></div>
-<script nonce="${page.nonce}">window.__acpira={host:${jsString(page.host)}};
+<script nonce="${page.nonce}">window.__acpira={host:${jsString(page.host)}${if (page.voice) ",voice:{}" else ""}};
 ${page.bridgeJs}</script>
 <script type="module" src="/webview/main.js"></script>
 </body>

@@ -41,8 +41,9 @@ const grammarAssets = {
 };
 const repoPath = path => relative(ROOT, path).split(sep).join('/');
 const sourceExtension = file => extname(file).toLowerCase();
-// Only build products, generated FFI and bundled third-party runtimes are outside the source gate.
-const generated = /^(?:apps\/android\/net\/|apps\/ios\/Packages\/AcpiraKit\/Artifacts\/|apps\/harmony\/entry\/src\/main\/ets\/generated\/)|\/Resources\/web\//;
+// Only build products, generated FFI, crates kept as upstream wrote them and bundled third-party runtimes are outside the
+// source gate.
+const generated = /^(?:rust\/patches\/|apps\/android\/net\/|apps\/ios\/Packages\/AcpiraKit\/Artifacts\/|apps\/harmony\/entry\/src\/main\/ets\/generated\/)|\/Resources\/web\//;
 
 function worktreeFiles() {
   let listed;

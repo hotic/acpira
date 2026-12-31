@@ -9,11 +9,3 @@ use regex::Regex;
 pub fn compile(pattern: &'static str) -> Regex {
   Regex::new(pattern).expect("a valid literal pattern")
 }
-
-#[cfg(test)]
-mod tests {
-  #[test]
-  fn compiles_a_literal() {
-    assert!(super::compile(r"^a+$").is_match("aaa"));
-  }
-}

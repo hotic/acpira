@@ -38,6 +38,7 @@ data class SessionHits(
   val summaries: List<SessionSummary> = emptyList(),
   val literals: Map<String, String> = emptyMap(),
   val invalid: Boolean = false,
+  val locations: Map<String, cc.hotic.acpira.model.SearchLocation> = emptyMap(),
 )
 
 /** The distinct lower-cased terms of a query */

@@ -93,7 +93,7 @@ describe('sidecar session contract', () => {
       await new Promise(r => setTimeout(r, 100));
       hits = await search('ZEBRACORN where');
     }
-    expect(hits).toEqual([{ id, snippet: 'where is the zebracorn' }]);
+    expect(hits).toEqual([{ id, snippet: 'where is the zebracorn', location: { turn: 1, text: 'where', source: 'user' } }]);
     expect(await search('zebracorn missing-term')).toEqual([]);
     expect(await search('')).toEqual([]);
     const find = async (query: string, matchCase = false) => {
@@ -101,7 +101,11 @@ describe('sidecar session contract', () => {
       s.view('V', { type: 'findInSessions', query, seq: mine, find: { session: id, source: 'user', regex: true, matchCase } });
       return s.hostMsg('V', 'sessionMatches', m => m.seq === mine);
     };
-    expect((await find('ZEBRA[a-z]+')).hits).toEqual([{ id, snippet: '…is the zebracorn', matched: 'zebracorn' }]);
+    expect((await find('ZEBRA[a-z]+')).hits).toEqual([{ id, snippet: '…is the zebracorn', matched: 'zebracorn',
+      location: { turn: 1, source: 'user', text: 'zebracorn' } }]);
+    s.view('V', { type: 'findInSessions', query: 'the zebracorn', seq: ++seq, find: { session: id, inChat: true } });
+    const thread = await s.hostMsg('V', 'sessionMatches', m => m.seq === seq);
+    expect(thread.hits[0]?.occurrences).toContainEqual([1, 'user', 1]);
     expect((await find('ZEBRA[a-z]+', true)).hits).toEqual([]);
     expect((await find('[')).filtered).toBe(false);
     expect(await search('ZEBRACORN where')).toEqual(hits);
@@ -236,7 +240,8 @@ describe('sidecar session contract', () => {
     s.view('W', { type: 'terminalInput', id: 'T', data: 'stty size; exit 5\r' });
     const ended = await s.hostMsg('W', 'terminalState', m => m.id === 'T' && !!m.exit);
     expect(ended.exit).toEqual({ code: 5 });
-    expect(text('W')).toContain('40 120');
+    // PTY stdout flush and child exit notification travel on separate tasks, so poll briefly for the final chunk.
+    await expect.poll(() => text('W'), { timeout: 5_000 }).toContain('40 120');
     s.view('W', { type: 'terminalKill', id: 'T' });
     // The same id opens a new shell
     s.view('W', { type: 'terminalOpen', id: 'T', cwd: at.cwd });

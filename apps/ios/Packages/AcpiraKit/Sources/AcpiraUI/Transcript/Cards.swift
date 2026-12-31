@@ -200,7 +200,9 @@ struct TurnAttachments: View {
         // A video shows its first frame and opens in Quick Look; another file on the computer opens in the chat's
         // file page, as a staged one does (FileOpener)
         case .file(let uri, let name):
-          if let video = VideoSource.of(uri: uri, name: name, session: media.session, loader: media.loader) {
+          if let link = SessionLinks.parse(uri) {
+            AttachmentPill(name: SessionLinks.chipLabel(name, link.locator), icon: .messageSquareText, onOpen: opener.open(uri: uri))
+          } else if let video = VideoSource.of(uri: uri, name: name, session: media.session, loader: media.loader) {
             VideoAttachmentTile(source: video, name: name) { preview = $0 }
           } else {
             AttachmentPill(name: name, icon: Attachment.isVideo(name: name) ? .fileVideo : .fileText,
@@ -799,7 +801,7 @@ struct TurnStats: View {
       ForEach(Array(tiles.enumerated()), id: \.offset) { i, tile in
         if i > 0 { Rectangle().fill(Palette.line).frame(width: Metrics.hairline) }
         VStack(alignment: .leading, spacing: Metrics.s0_5) {
-          figure(tile.value).lineLimit(1).minimumScaleFactor(0.8)
+          figure(tile.value).lineLimit(1).minimumScaleFactor(0.7)
           Text(web: tile.label).textStyle(WebType.text4).foregroundStyle(Palette.popFg3).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -275,6 +275,41 @@ struct MarkdownImageTests {
 }
 
 @MainActor
+struct PhotoAttachmentTests {
+  @Test func scrollingScreenshotKeepsReadableWidthAndOriginalBytes() async throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let context = try #require(CGContext(data: nil, width: 1080, height: 11880, bitsPerComponent: 8, bytesPerRow: 0,
+                                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+    let png = try #require(CGImageDestinationCreateWithURL(file as CFURL, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(png, try #require(context.makeImage()), nil)
+    try #require(CGImageDestinationFinalize(png))
+    let data = try Data(contentsOf: file)
+    let jpeg = try #require(await AttachmentImage.compressed(data))
+    let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect((726...728).contains(image.width))
+    #expect(image.height == 8000)
+    let original = try #require(PickedOriginal(file).attachment)
+    #expect(AppModel.drafts([original]) == [.image(mimeType: "image/png", data: data.base64EncodedString(), name: file.lastPathComponent)])
+  }
+
+  @Test func oversizedOriginalKeepsFileBytesInsteadOfSendingAPreview() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: file) }
+    var data = try #require(Data(base64Encoded: dotPNG))
+    data.append(Data(count: AttachmentImage.maxBytes))
+    try data.write(to: file)
+    let original = try #require(PickedOriginal(file).attachment)
+    guard case .file(let uri, _) = original, let url = URL(string: uri), AttachmentFile.isCopy(url) else {
+      Issue.record("Expected a local file attachment"); return
+    }
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    #expect(try Data(contentsOf: url) == data)
+  }
+}
+
+@MainActor
 struct MediaLoaderTests {
   @Test func transcriptCardPreservesPNGAlpha() async throws {
     // dotPNG is half-transparent red. Even a translucent second copy behind it would raise its alpha.

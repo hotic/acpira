@@ -7,9 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Voice input: dictate into the message box on the desktop app, VS Code, Cursor and IntelliJ with an offline speech model (TinyASR) that runs on the computer, in all nine interface languages. Settings → Voice holds the microphone, the spoken language, the downloaded language packs, a dictionary of names, and the shortcut (`Cmd/Ctrl+Shift+Space`). The macOS app can use the system's speech recognition instead.
+- Voice input on iOS: the waveform in an empty message box records through the system's speech recognition, the words gather in a bubble over the composer, and a tap on the bubble moves them into the field for editing.
+
 ### Planned
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
+
+## [2.2.9] - 2026-12-31
+
+### Added
+
+- Source Control repository row context menu: right-clicking a repository row opens the same actions as its end menu, adding Copy Path, Copy Relative Path, Reveal in Tree, and Open in Terminal (resolving remote repository paths through the host alias).
+- Persona availability gating and model labels: automatically disables subagent personas whose pinned model source is unavailable (without altering saved switches) and enforces strict pinned-model checks on the built-in agent, dimming unavailable rows and displaying resolved model names across `@` mentions and settings on desktop, IDE, iOS, Android, and HarmonyOS.
+- HarmonyOS turn statistics card: brings the full turn statistics card (tiles, chips, and request ID) to HarmonyOS.
+
+### Changed
+
+- Embedded mobile photo picker with per-pick originals toggle (iOS, Android, and HarmonyOS): replaces the separate Originals attach action with a unified photo and video picker carrying an opt-in originals switch for each selection, keeping immediate video tiles while photos load.
+- Transcript fold layout performance: limits transcript layout work while collapsible folds animate on desktop and IDE.
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Agents, accounts, and Source Control: detects missing native npm dependencies on installed agent CLIs and offers an in-place Repair Installation flow; lets Claude allowance rate-limit pauses expire without background polling (refreshing on demand or on fallback); refreshes live sessions and invalidates warm pools when a login expands an agent's model catalog while coalescing concurrent New Chat actions; preserves `FETCH_HEAD` during Source Control fetch and pull; keeps same-role Antigravity subagent retries on their own launches in spawn order; and instructs remote Antigravity delegates to define an MCP-enabled subagent type for workspace tools.
+- Turn statistics and desktop/IDE UI: times turn statistics decode rates from when the prompt is sent rather than the first streamed block across desktop, IDE, iOS, Android, and HarmonyOS (splitting turn duration from fold-head elapsed time and scaling oversized stat figures to fit), and keeps session row actions flush across branch-fold states.
+- Mobile (iOS and Android): distinguishes offline download errors from mid-transfer interruptions with dedicated copy, and keeps Dynamic Island agent marks monochrome on iOS.
+
+## [2.2.8] - 2026-12-29
+
+### Added
+
+- Engine-backed in-chat find and search deep links: in-chat find queries the session search index for match counts by turn and source (including collapsed tool folds), expanding folds as needed and jumping directly to match locations from in-chat navigation, the session list, and the find palette.
+- Original photo attachments on mobile (iOS, Android, and HarmonyOS): attach full-resolution original photos without re-encoding via an "Original photos" picker on iOS, size-aware original photo handling on Android, and HarmonyOS's system Original checkbox, sharing the message-size budget check across all shells (localized across all nine locales).
+- Pasted session links as chips across all shells: pasting `acpira://` session links (including same-session turn references) into the composer turns them into session chips with turn-range labels on desktop, IDE, iOS, Android, and HarmonyOS.
+
+### Changed
+
+- Faster session forking and host-side SSH fork export: builds fork snapshots directly from in-memory session state without JSON round-trips, reuses cached turn views when opening a fork, and truncates SSH fork-prefix Markdown on the host before transfer.
+- Read-group entrance, windowed diffs, and terminal output layout: animates grouped file reads as they enter, windows large diff panels with hover-only scrollbars, and adds horizontal scrolling with matching side gutters to terminal output cards.
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Agents, subagent steering, and SSH handover: queues subagent steer guidance while compaction is running and wakes pending relays after permissions or questions settle; preserves staged composer attachments and commits the typed prompt when stopping a turn before it starts; acknowledges handover journals for queue replay safety and retries SSH blob sync with backoff while masking absent blobs on pending child snapshots until they land; replaces English Antigravity auto-titles when the opening prompt is in CJK; and clarifies that `beforePermission` hook denials return a plain ACP rejection without scheduling a corrective follow-up.
+- Desktop, IDE, and Source Control: preserves list items immediately following a Git commit title in Source Control; keeps closed collapsible panels `inert` and lazy-mounts settled inline sidekick panels while keeping finished remote subagent observers subscribed until pending blobs arrive; releases bottom auto-follow on upward wheel events over widget iframes and clears stale scroll anchors on programmatic jumps; batches session-list FLIP retargeting, centers the dragged ghost mark, and stops unpicked sidekick rows in ModelPicker from spelling out inherited picks; shortens side-chat excerpt handoff labels with a dedicated composer tooltip; and fixes horizontal scrollbar gutter sizing in Context raw views.
+- Mobile (iOS, Android, and HarmonyOS): aligns iOS prompt body ink vertically in user bubbles while keeping slash-command and summon pills on their baseline, and brings session list, branch selection, and pairing transport parity across mobile shells.
 
 ## [2.2.7] - 2026-12-28
 

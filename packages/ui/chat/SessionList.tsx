@@ -76,7 +76,7 @@ export interface SessionListProps {
   // Present when the host can list an agent's own sessions: the filter row gets an "import" button
   onListNative?: (agent: AgentId) => void;
   onImportNative?: (agent: AgentId, s: NativeSessionInfo) => void;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, location?: SessionHit['location']) => void;
   onRename: (id: string, title: string) => void;
   onSuggestTitle?: (id: string) => Promise<string | undefined>;
   onDelete: (id: string) => void;
@@ -258,13 +258,13 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   // list renders, where asking after that render put the two one after the other
   const asked = useMemo(() => searchTerms(query).join(' '), [query]);
   // Content hits belong to the query they answered; a reply for an older query is ignored rather than mixed in
-  const [hits, setHits] = useState<{ q: string; snippets: Map<string, string>; summaries: SessionSummary[] }>();
+  const [hits, setHits] = useState<{ q: string; snippets: Map<string, SessionHit>; summaries: SessionSummary[] }>();
   useEffect(() => {
     if (!onSearch || !asked) { setHits(undefined); return; }
     let live = true;
     const timer = setTimeout(() => {
       void onSearch(asked).then(list => {
-        if (live) setHits({ q: asked, snippets: new Map(list.map(h => [h.id, h.snippet])), summaries: list.flatMap(h => h.summary ? [h.summary] : []) });
+        if (live) setHits({ q: asked, snippets: new Map(list.map(h => [h.id, h])), summaries: list.flatMap(h => h.summary ? [h.summary] : []) });
       });
     }, SEARCH_DEBOUNCE);
     return () => { live = false; clearTimeout(timer); };
@@ -615,7 +615,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   }));
   rowActions.current = {
     // A search-only row (a host session outside the list) gets no push: opening it reads it here too
-    select: s => { onSelect(s.id); if (s.state === 'unread' || s.unread) patchSearch(s.id, { state: s.state === 'unread' ? undefined : s.state, unread: false }); },
+    select: s => { onSelect(s.id, snippets?.get(s.id)?.location); if (s.state === 'unread' || s.unread) patchSearch(s.id, { state: s.state === 'unread' ? undefined : s.state, unread: false }); },
     edit: s => setEditing(s.id),
     rename: (s, title) => { setEditing(undefined); if (title.trim() && title.trim() !== s.title) { onRename(s.id, title); patchSearch(s.id, { title }); } },
     suggestTitle: onSuggestTitle ? s => onSuggestTitle(s.id) : undefined,
@@ -657,7 +657,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         session={s}
         agentName={nameOf(s.agent)}
         terms={terms}
-        snippet={snippets?.get(s.id)}
+        snippet={snippets?.get(s.id)?.snippet}
         active={s.id === activeId}
         time={rowTime(s).text}
         // Grouped, a row's project is its group, so only pinned rows (which sit above every group) name theirs. The desktop

@@ -18,6 +18,7 @@ use super::personas::{
   NO_SIDEKICK, SIDEKICK_CATEGORY, SIDEKICK_CONFIG, SIDEKICK_EFFORT_CATEGORY, SIDEKICK_EFFORT_CONFIG, SIDEKICK_FAST_CATEGORY, SIDEKICK_FAST_CONFIG, call_fits, idle_thread,
   node_persona, thread_persona, who,
 };
+use super::steer::SteerDelivery;
 use super::texts::{
   answer_text, busy, caller_answers, clip, dispatched_text, final_reply, group_dispatched_text, latest_user_request, norm, question_text, round_result,
 };
@@ -152,6 +153,7 @@ impl AcpSession {
       let _ = out.send(self.relay_stop(args.thread.as_deref().unwrap_or("")).await);
       return;
     }
+    let roster = roster.for_sender(self.settings_from().as_deref());
     // A new task naming a group (and no persona of that name) goes to each of its members
     let new_task = args.thread.as_deref().is_none_or(|t| t.trim().is_empty()) && !args.prompt.trim().is_empty();
     if new_task
@@ -420,11 +422,18 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         if prompt.is_empty() {
           return Ok(Start::Wait { thread: th, node: node.clone(), persona: shown });
         }
-        self.relay_steer(node, &th, prompt).await?;
+        let delivery = self.relay_steer(node, &th, prompt).await?;
         return Ok(if args.wait == Some(true) {
           Start::Wait { thread: th, node: node.clone(), persona: shown }
         } else {
-          Start::Ended(HubReply::Done(format!("Guidance sent to {} (thread: {th}). Its round continues.", who(&shown))))
+          Start::Ended(HubReply::Done(match delivery {
+            SteerDelivery::Sent => format!("Guidance sent to {} (thread: {th}). Its round continues.", who(&shown)),
+            SteerDelivery::Queued(hold) => format!(
+              "Guidance queued for {} (thread: {th}): {}. Its round continues; do not resend it.",
+              who(&shown),
+              hold.queued_note()
+            ),
+          }))
         });
       }
       if answers.is_some() {
@@ -609,7 +618,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       persona: persona.clone(),
       mode,
       approval,
-      settings_from: self.settings_from(),
+      settings_from: roster.sender().map(str::to_owned),
       peer,
       depth,
       prompt: brief.prompt,

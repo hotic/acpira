@@ -1,7 +1,7 @@
 [package]
 name = "acpira-desktop-tauri"
 description = "The Acpira desktop app: the chat webview and the Rust engine outside any IDE, in a Tauri shell"
-version = "2.2.7"
+version = "2.2.9"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -41,7 +41,7 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSUserDefaults", "NSDictionary", "NSArray", "NSError", "NSLocale", "NSSet"] }
 objc2-user-notifications = { version = "0.3", features = ["UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationSettings", "block2"] }
 block2 = "0.6"
-# Dictation (src/mac/dictation.rs): the microphone and the system's speech recognizer
+# The system's speech recognizer and the microphone for it (src/mac/speech.rs)
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "block2", "AVAudioApplication", "AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioIONode", "AVAudioNode", "AVAudioTime", "AVAudioTypes"] }
 objc2-speech = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-avf-audio", "SFSpeechRecognitionMetadata", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognizer", "SFTranscription"] }
 
@@ -71,6 +71,15 @@ lto = "fat"
 strip = "symbols"
 codegen-units = 1
 panic = "abort"
+
+# CI smoke exe (`package-windows.mjs --smoke`): keep release assertions/abort semantics while skipping fat LTO and
+# full optimization so push/PR smoke packaging does not pay 20+ minutes for a throwaway test binary
+[profile.smoke]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+strip = "none"
 
 # The engine's panic lints (rust/Cargo.toml [workspace.lints]), for the same reason: a release build aborts on a panic
 [lints.clippy]

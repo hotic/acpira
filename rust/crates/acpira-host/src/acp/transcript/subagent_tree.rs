@@ -937,7 +937,20 @@ impl SubagentTree {
   }
 
   pub fn to_records(&self) -> Vec<SubagentRecord> {
-    self.nodes.iter().map(|n| SubagentRecord { core: Self::core_of(n), turns: n.state.turns.clone(), rev: Some(n.rev) }).collect()
+    self.to_records_up_to(None).0
+  }
+
+  /// Return `(retained_records, retained_original_indices)` for subagents whose `turn_index <= max_turn`.
+  pub fn to_records_up_to(&self, max_turn: Option<usize>) -> (Vec<SubagentRecord>, Vec<usize>) {
+    let mut records = Vec::new();
+    let mut indices = Vec::new();
+    for (idx, n) in self.nodes.iter().enumerate() {
+      if max_turn.is_none_or(|cut| n.turn_index as usize <= cut) {
+        records.push(SubagentRecord { core: Self::core_of(n), turns: n.state.turns.clone(), rev: Some(n.rev) });
+        indices.push(idx);
+      }
+    }
+    (records, indices)
   }
 
   /// The records as borrowed views: serializing them never clones a child transcript

@@ -241,6 +241,21 @@ impl SessionDb {
     Ok(saved)
   }
 
+  /// Like `save_parts`, seeding a new fork's rows from a database-backed `source_id` inside SQLite so inherited compressed
+  /// blocks are copied at the B-tree level without re-compressing in Rust
+  pub fn save_fork_parts(
+    &self,
+    id: &str,
+    source_id: &str,
+    subagent_sources: &[usize],
+    parts: &RecordParts,
+    cache: &mut SaveCache,
+  ) -> Result<Saved> {
+    let saved = body::save_with_fork_seed(&mut self.writer.lock(), id, parts, cache, Some((source_id, subagent_sources)))?;
+    self.local_writes.fetch_add(1, Ordering::Release);
+    Ok(saved)
+  }
+
   /// Import or save a complete record, comparing against the stored row hashes
   pub fn save_record(&self, record: &SessionRecord) -> Result<SaveStats> {
     match self.save_parts(&record.id, &RecordParts::of(record.clone()), &mut SaveCache::default())? {
@@ -274,6 +289,18 @@ impl SessionDb {
   pub fn load_record(&self, id: &str) -> Result<Option<SessionRecord>> {
     let connection = self.reader.lock();
     if Self::stored_body(&connection, id)? == Some(BodyLocation::Database) { body::load(&connection, id).map(Some) } else { Ok(None) }
+  }
+
+  /// Read only the prefix up to `max_turn` (inclusive) and matching subagents of a database-backed session in one read
+  /// transaction, returning `(record, retained_subagent_indices, has_more_root_turns)`.
+  pub fn load_record_up_to(&self, id: &str, max_turn: usize) -> Result<Option<(SessionRecord, Vec<usize>, bool)>> {
+    let connection = self.reader.lock();
+    let tx = connection.unchecked_transaction()?;
+    if Self::stored_body(&tx, id)? == Some(BodyLocation::Database) {
+      body::load_up_to(&tx, id, max_turn).map(Some)
+    } else {
+      Ok(None)
+    }
   }
 
   /// A database body as record JSON, without parsing it (`body::raw`); `main_only` leaves the subagents out

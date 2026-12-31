@@ -190,7 +190,7 @@ fun FileDownload(
           file = got
           present(got)
         } catch (e: Exception) {
-          phase = DownloadPhase.Failed(VideoCache.message(e), stopped = e is VideoCache.Failure.Interrupted)
+          phase = DownloadPhase.Failed(VideoCache.message(context, e), stopped = e is VideoCache.Failure.Interrupted)
         }
       }
     }

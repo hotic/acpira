@@ -85,7 +85,7 @@ impl SessionManager {
       }
       // Older peers only answer plain history searches. Never broaden a content or matching constraint.
       if let Some(options) = &find && !run.has_feature(super::FIND_FEATURE) {
-        if options.source.is_some() || options.regex || options.match_case || options.whole_word || query.contains('"') {
+        if options.in_chat || options.source.is_some() || options.regex || options.match_case || options.whole_word || query.contains('"') {
           continue;
         }
         find = None;
@@ -553,6 +553,9 @@ impl SessionManager {
       run.shown.lock().get(&target).map(|s| s.view_id.clone()).unwrap_or_else(|| LIST_VIEW.to_owned())
     };
     Some(if run.send_to_view(&view_id, msg) {
+      if let W::UnobserveSubagent { subagent_id, .. } = m && let Some(s) = run.shown.lock().get_mut(&target) {
+        s.children.remove(subagent_id);
+      }
       if let W::Send { attachments, .. } | W::EditQueued { attachments, .. } = m {
         self.cache_sent_images(&run, &target, attachments).await;
       }
@@ -582,12 +585,14 @@ impl SessionManager {
         .is_some_and(|s| matches!(s.state, Some(acpira_shared::transcript::SummaryState::Working | acpira_shared::transcript::SummaryState::Waiting)))
   }
 
-  /// Fork a host session onto this machine (`host_action`): the host's engine is asked for the record only, and the
-  /// fork is this machine's own session in the host's folder
+  /// Fork a host session onto this machine (`host_action`): the host's engine is asked for the required prefix only, and
+  /// the fork is this machine's own session in the host's folder
   async fn fork_host_session(self: &Arc<Self>, v: &Arc<Viewer>, run: &Arc<HostRun>, id: &str, options: ForkOptions) -> Result<()> {
-    let source = run.record(id).await?;
-    let running = self.host_running(run, id);
-    self.fork_record(v, source, running, Some(run), options).await
+    let source = run.record_for_fork(id, options.turn_index).await?;
+    // A host advertising `FORK_PREFIX_FEATURE` already validated `resolve_fork_turn` against its authoritative running
+    // state and truncated `source.turns` to the cut; older hosts return the full transcript and validate `running` here.
+    let host_running = !run.has_feature(super::FORK_PREFIX_FEATURE) && self.host_running(run, id);
+    self.fork_record(v, source, host_running, Some(run), options).await
   }
 
   /// Fork a host session on its own SSH host (for an agent that does not run locally). Opens a dedicated host view

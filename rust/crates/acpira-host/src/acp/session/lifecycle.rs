@@ -11,6 +11,7 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 
 use acpira_shared::inventory::AgentHealthStage;
+use acpira_shared::model_shapes::{is_model_control, offered_model};
 use acpira_shared::transcript::*;
 
 use crate::acp::agents::lock_holder;
@@ -35,6 +36,27 @@ pub(super) const CLOSE_GRACE: Duration = Duration::from_secs(3);
 // would otherwise hold the session in Starting forever. The user-facing text (`host.newSessionTimeout`) names the
 // same number.
 const SESSION_OPEN_WAIT: Duration = Duration::from_secs(90);
+
+/// A strict expansion keeps every option, including its source and group. Only Claude's ids can be
+/// matched by context hint here. Two old variants must never both match the same new option.
+pub(crate) fn models_added(vendor: Vendor, controls: &SessionControls, model: &ConfigControl) -> bool {
+  let Some(old) = controls.options.iter().find(|o| o.id == model.id && is_model_control(o)) else { return false };
+  if old.options.len() >= model.options.len() {
+    return false;
+  }
+  fn key(o: &SessionOption) -> (&str, Option<&str>, Option<&str>) {
+    (&o.id, o.source.as_ref().map(|s| s.id.as_str()), o.group.as_ref().map(|g| g.id.as_str()))
+  }
+  let mut added: std::collections::HashSet<_> = model.options.iter().map(key).collect();
+  for option in &old.options {
+    let (id, source, group) = key(option);
+    let id = if vendor == Vendor::Claude { offered_model(model, id).unwrap_or(id) } else { id };
+    if !added.remove(&(id, source, group)) {
+      return false;
+    }
+  }
+  !added.is_empty()
+}
 
 /// Whether a failed session/resume or session/load is worth retrying without Acpira's MCP server: skip errors that
 /// already establish auth failure, a missing or locked session, or an unimplemented method.
@@ -123,6 +145,9 @@ impl AcpSession {
     Box::pin(async move {
       let closing = {
         let mut c = me.core.lock();
+        if c.status == SessionStatus::Closed {
+          return;
+        }
         c.status = SessionStatus::Starting;
         c.start_aborted = false;
         c.error = None;
@@ -133,8 +158,8 @@ impl AcpSession {
         me.drop_process(&mut c)
       };
       let result: Result<()> = async {
-        // An idle agy process may predate the same plan change that prompted the reconnect.
-        let allow_warm = closing.is_none() || me.vendor != Vendor::Antigravity;
+        // An idle process may predate the login, plan or config change that prompted the reconnect.
+        let allow_warm = closing.is_none();
         // Native session stores can hold a process lock until the old CLI exits
         if let Some(f) = closing {
           f.await;
@@ -255,7 +280,7 @@ impl AcpSession {
           .registry
           .resolve_binary(&self.agent)
           .await
-          .ok_or_else(|| crate::acp::agents::registry::not_found(&def))?;
+          .ok_or_else(|| self.deps.registry.missing_error(&def))?;
         self.log(&format!("spawn {bin} {} (cwd {}){account_note}", def.args.join(" "), self.cwd));
         let mut env = match (&account, &self.deps.accounts) {
           (Some(a), Some(h)) => {
@@ -374,7 +399,12 @@ impl AcpSession {
 
   async fn open_session(self: &Arc<Self>, fork: Option<fork::NativeFork>, confirmed: Option<&(String, String)>) -> Result<()> {
     let (proc, acp_id, importing) = {
-      let c = self.core.lock();
+      let mut c = self.core.lock();
+      // Claude has no transcript to resume until the first prompt. A fork or import can have native
+      // history even with an empty local view, so only discard an id we got from session/new.
+      if self.vendor == Vendor::Claude && c.unprompted && c.state.turns.is_empty() && !c.lineage.import_pending {
+        c.acp_session_id = None;
+      }
       (c.proc.clone().ok_or_else(|| anyhow!("no process"))?, c.acp_session_id.clone(), c.lineage.import_pending)
     };
     let caps = proc.caps().clone();
@@ -898,22 +928,26 @@ impl AcpSession {
     self.went_stale(false)
   }
 
-  /// An agy process can keep the smaller catalog it opened with while the subscription was expired.
+  /// A session can keep the smaller catalog it opened with while sign-in was settling.
   /// A strict expansion for the same login warrants a fresh process. Never copy the probe's defaults
   /// into a live session or let a partial probe take away a working model.
   pub(crate) fn refresh_if_models_added(self: &Arc<Self>, account: Option<&str>, model: &ConfigControl) {
     {
       let mut c = self.core.lock();
-      if self.vendor != Vendor::Antigravity || c.account_id.as_deref() != account || c.status != SessionStatus::Ready || !Self::restorable(&c) {
+      if c.account_id.as_deref() != account || c.status != SessionStatus::Ready
+        || !models_added(self.vendor, &c.state.controls, model)
+      {
         return;
       }
-      let Some(old) = c.state.controls.options.iter().find(|o| o.id == model.id) else { return };
-      if old.options.len() >= model.options.len() || !old.options.iter().all(|o| model.options.iter().any(|n| n.id == o.id)) {
+      // Another workspace may be the first to see the expansion. Even if this session cannot
+      // resume, the next chat here must not take the old process still waiting in its warm slot.
+      self.drop_warm();
+      if !Self::restorable(&c) {
         return;
       }
       c.adapter_stale = true;
-      // A pending selection releases the queue once its confirmed value is ready to replay.
-      if c.picks.adopt_pending || !c.picks.values.is_empty() || !Self::reserve_reopen(&mut c) {
+      // A pending selection or late reply releases the queue once it settles.
+      if c.picks.adopt_pending || !c.picks.values.is_empty() || c.peer.detached || c.late.capture.is_some() || !Self::reserve_reopen(&mut c) {
         return;
       }
     }
@@ -1007,9 +1041,8 @@ impl AcpSession {
 
   async fn reopen(self: &Arc<Self>) {
     let settings = acpira_shared::turn_settings::capture_turn_settings(&self.core.lock().state.controls);
-    if matches!(self.vendor, Vendor::Codex | Vendor::Antigravity) {
-      self.hold_settings(&settings);
-    }
+    // start() flushes queued prompts as soon as the agent is ready. Hold them through settings replay.
+    self.hold_settings(&settings);
     self.start().await;
     self.adopt_controls(settings).await;
   }
@@ -1143,6 +1176,60 @@ mod tests {
       "protocolVersion": 1,
       "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "resume": {} } }
     })
+  }
+
+  fn catalog(ids: &[&str]) -> ConfigControl {
+    ConfigControl {
+      id: "model".into(),
+      options: ids.iter().map(|id| SessionOption { id: (*id).into(), ..Default::default() }).collect(),
+      ..Default::default()
+    }
+  }
+
+  #[test]
+  fn catalog_expansion_requires_distinct_models_and_unambiguous_claude_aliases() {
+    let before = |ids: &[&str]| SessionControls { options: vec![catalog(ids)], ..Default::default() };
+    let old = before(&["sonnet", "fable"]);
+    let larger = catalog(&["sonnet", "fable[1m]", "opus"]);
+    assert!(models_added(Vendor::Claude, &old, &larger));
+    assert!(!models_added(Vendor::Other, &old, &larger));
+    for ids in [
+      ["sonnet", "fable", "fable"],
+      ["sonnet", "fable[1m]", "fable[2m]"],
+      ["sonnet", "opus", "haiku"],
+    ] {
+      assert!(!models_added(Vendor::Claude, &old, &catalog(&ids)), "{ids:?}");
+    }
+    assert!(!models_added(Vendor::Claude, &before(&["fable", "fable[1m]"]), &larger));
+    let mut changed = catalog(&["sonnet", "fable", "opus"]);
+    changed.options[1].group = Some(OptionGroup { id: "other".into(), name: "Other".into() });
+    assert!(!models_added(Vendor::Other, &old, &changed));
+  }
+
+  #[tokio::test]
+  async fn catalog_refresh_waits_for_a_busy_session_and_matches_the_exact_login() {
+    let (_dir, s) = make_session(hermes_record("native"));
+    let (_proc, _peer) = attach_duplex(&s, caps_init());
+    let new = catalog(&["a", "b"]);
+    for account in [None, Some("one")] {
+      {
+        let mut c = s.core.lock();
+        c.status = SessionStatus::Ready;
+        c.account_id = account.map(str::to_owned);
+        c.phase.running = true;
+        c.adapter_stale = false;
+        c.state.controls.options = vec![catalog(&["a"])];
+      }
+      for other in [None, Some("one"), Some("two")].into_iter().filter(|other| *other != account) {
+        s.refresh_if_models_added(other, &new);
+        assert!(!s.core.lock().adapter_stale);
+      }
+      s.refresh_if_models_added(account, &new);
+      let c = s.core.lock();
+      assert!(c.adapter_stale && c.phase.running);
+      assert_eq!(c.status, SessionStatus::Ready);
+      assert_eq!(c.state.controls.options, [catalog(&["a"])]);
+    }
   }
 
   #[tokio::test(start_paused = true)]

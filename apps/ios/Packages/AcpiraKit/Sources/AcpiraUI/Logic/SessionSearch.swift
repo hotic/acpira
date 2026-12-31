@@ -31,6 +31,7 @@ struct SessionHits: Equatable {
   var summaries: [SessionSummary] = []
   var find: SessionFindOptions?
   var literals: [String: String] = [:]
+  var locations: [String: SearchLocation] = [:]
   var invalid = false
 
   func answers(_ request: SessionQuery) -> Bool { query == request.text && find == request.find }

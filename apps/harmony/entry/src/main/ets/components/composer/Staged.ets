@@ -1,5 +1,6 @@
-import { pasteboard } from '@kit.BasicServicesKit';
+import { emitter, pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
+import { parseSessionLink, SESSION_LINK_EVENT, sessionChipLabel } from '../../logic/SessionLinks';
 import { Attachment } from '../../wire/Wire';
 import { Cmp, Metrics, Type } from '../../design/Tokens';
 import { PastedText } from '../../logic/Composing';
@@ -73,6 +74,20 @@ export struct AttachmentPill {
   }
 }
 
+/** A floor reference opens through the same route before and after sending. */
+@ComponentV2
+export struct SessionAttachmentPill {
+  @Require @Param file: Attachment;
+  @Param removable: boolean = false;
+  @Event onRemove: () => void = () => {};
+
+  build() {
+    AttachmentPill({ name: sessionChipLabel(this.file.name ?? '', this.file.uri ?? ''), icon: 'messageSquareText',
+      removable: this.removable, onRemove: () => this.onRemove(),
+      onOpen: () => emitter.emit(SESSION_LINK_EVENT, { data: { 'link': this.file.uri ?? '' } }) })
+  }
+}
+
 /** The strip inside the card over the text: quotes first as one chip, then photo tiles and file / text pills */
 @ComponentV2
 export struct StagedStrip {
@@ -125,7 +140,10 @@ export struct StagedStrip {
           } else if (a.kind === 'text') {
             // Removing one paste can leave another at the same index with the same name and ForEach key.
             TextAttachmentChip({ blob: this.draft.staged[i]?.blob, name: a.name ?? t('attach.pastedText'), removable: true,
+              isHandoff: this.draft.staged[i]?.context?.sourceId === 'acpira.sideChat',
               onRemove: () => this.remove(i) })
+          } else if (a.kind === 'file' && parseSessionLink(a.uri ?? '') !== undefined) {
+            SessionAttachmentPill({ file: a, removable: true, onRemove: () => this.remove(i) })
           } else if (a.kind === 'file') {
             AttachmentPill({ name: a.name ?? '', icon: 'fileText', removable: true, onRemove: () => this.remove(i) })
           } else if (a.kind === 'selection') {
@@ -287,6 +305,7 @@ export struct QuoteChip {
 export struct TextAttachmentChip {
   @Param blob: string | undefined = undefined;
   @Param name: string = '';
+  @Param isHandoff: boolean = false;
   @Param removable: boolean = false;
   @Event onRemove: () => void = () => {};
   @Local open: boolean = false;
@@ -294,9 +313,8 @@ export struct TextAttachmentChip {
     (): Promise<Uint8Array> => Promise.reject(new Error('No session'));
 
   build() {
-    AttachmentPill({ name: this.name, icon: 'fileText', removable: this.removable, onOpen: () => {
-      this.open = true;
-    }, onRemove: () => this.onRemove() })
+    AttachmentPill({ name: this.isHandoff ? t('sideChat.from') : this.name, icon: this.isHandoff ? 'cornerUpLeft' : 'fileText',
+      removable: this.removable, onOpen: () => { this.open = true; }, onRemove: () => this.onRemove() })
       // A wide window hangs a sheet off its host as a popup by default: centred there, the bottom sheet on a phone as before
       .bindSheet(this.open, this.sheet(), {
         preferType: SheetType.CENTER,

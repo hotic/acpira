@@ -120,7 +120,8 @@ extension AppModel {
   func branchMenu(_ id: String, index: Int, text: String, dismiss: @escaping () -> Void) -> [UIMenuElement] {
     guard let view = views[id], settledReply(id, index) != nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
     var items: [UIMenuElement] = []
-    if supportsForkBranch {
+    let session = summary(id)
+    if supportsForkBranch, session?.sideChatOf.flatMap({ summary($0) }) == nil, session?.branchOf.flatMap({ summary($0) }) == nil {
       let targets = forkTargets(agents, current: view.agent).filter { $0.available != false }
       let label = t("quote.sideChat")
       let icon = UIImage(systemName: "arrow.turn.down.right")

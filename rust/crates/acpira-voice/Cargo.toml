@@ -1,0 +1,40 @@
+[package]
+name = "acpira-voice"
+description = "Voice input: offline speech recognition (TinyASR), its language packs, and the `acpira voice` worker that listens"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "../../build_source_units.rs"
+
+
+[lib]
+doctest = false
+
+[features]
+# The worker of the desktop and IDE shells: the microphone, the pack downloads, the line protocol. The phones link the
+# recognizer alone; their apps record and download with their system's own means
+worker = ["dep:acpira-desktop", "dep:serde", "dep:serde_json", "dep:cpal", "dep:objc2", "dep:block2"]
+
+[dependencies]
+acpira-desktop = { path = "../acpira-desktop", optional = true }
+flate2.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2.workspace = true
+tinyasr = { path = "../../patches/tinyasr" }
+
+# Linux engines are static musl builds, which cannot load ALSA: src/capture/linux.rs runs the system's recorder
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+cpal = { version = "0.18", optional = true }
+
+# The microphone permission (src/capture/permission.rs); versions already in the tree
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", optional = true }
+objc2 = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

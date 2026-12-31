@@ -227,13 +227,14 @@ export struct NewSession {
           // composer: the agent's model, effort and modes as the composer's beans, set on the session it starts
           Composer({
             draft: this.model.composer.newDraft,
+            sessionTitle: (id: string): string => this.model.summary(id)?.title || id,
             pageHeight: this.pageHeight,
             placeholder: t('mobile.new.placeholder'),
             controls: this.model.composer.controlsFor(this.agent(), this.cwd()),
             agentId: this.agent(),
             hidden: this.model.composer.hiddenFor(this.agent()),
             commands: this.model.composer.commandsFor(this.agent(), this.cwd()),
-            personas: this.model.composer.personas,
+            personas: this.model.composer.personas(this.cwd()),
             goo: this.model.composer.newGoo,
             onSend: (text: string, staged: Attachment[]) => {
               this.model.composer.prepareStart(this.agent(), staged, this.cwd());

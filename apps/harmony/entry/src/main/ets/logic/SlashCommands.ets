@@ -1,4 +1,5 @@
-import { AgentInfo, FileHit, SessionOption, SettingsView, SlashCommand, SubagentGroup, SubagentPersona } from '../wire/Wire';
+import { AgentInfo, ConfigControl, FileHit, SessionOption, SettingsView, SlashCommand, SubagentGroup, SubagentPersona } from '../wire/Wire';
+import { isModelControl, offeredOption } from './Composing';
 import { ComposerControls } from './ModelCatalog';
 import { t } from '../store/L10n';
 
@@ -32,12 +33,15 @@ export interface MentionPersona {
 }
 
 /** MentionPersona.from (SlashCommands.swift): the enabled personas, then the enabled groups with an enabled member */
-export function personasOf(settings: SettingsView, agents: AgentInfo[]): MentionPersona[] {
-  const on = (settings.subagents ?? []).filter((p: SubagentPersona) => p.enabled);
+export function personasOf(settings: SettingsView, agents: AgentInfo[],
+  controls: (agent: string) => ConfigControl[] | undefined): MentionPersona[] {
+  const on = (settings.subagents ?? []).filter((p: SubagentPersona) => p.enabled && !settings.unavailableSubagents?.includes(p.id));
   const personas = on.map((p: SubagentPersona): MentionPersona => {
+    const model = p.model === undefined ? undefined : controls(p.agent)?.find(isModelControl);
     const out: MentionPersona = {
       id: p.id, name: p.name, agent: p.agent, cli: agents.find((a: AgentInfo) => a.id === p.agent)?.name ?? p.agent,
-      model: p.model, effort: p.effort !== undefined ? ComposerControls.effortLabel({ id: p.effort, name: p.effort }) : undefined,
+      model: model !== undefined && p.model !== undefined ? offeredOption(model.options, p.model)?.name ?? p.model : p.model,
+      effort: p.effort !== undefined ? ComposerControls.effortLabel({ id: p.effort, name: p.effort }) : undefined,
       group: false
     };
     return out;

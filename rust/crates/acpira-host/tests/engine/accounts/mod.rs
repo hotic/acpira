@@ -144,6 +144,7 @@ impl AccountProvider for FakeProvider {
   }
   fn quota(&self, cred: AccountCredential) -> Option<BoxFuture<Result<QuotaRead>>> {
     if cred.secret == "local" {
+      self.quota_reads.fetch_add(1, Ordering::SeqCst);
       let plan = self.plan.lock().unwrap().clone();
       return Some(Box::pin(async move { Ok(QuotaRead { quota: None, plan }) }));
     }
