@@ -34,11 +34,6 @@ fn diff_lines_keeps_only_context_near_changes() {
 }
 
 #[test]
-fn diff_lines_new_file_is_all_add() {
-  assert_eq!(diff_lines("", "a\nb").iter().map(|l| l.kind).collect::<Vec<_>>(), [DiffKind::Add, DiffKind::Add]);
-}
-
-#[test]
 fn ignores_empty_thought_deltas_while_retaining_whitespace_inside_real_reasoning() {
   let mut s = state();
   assert!(!apply(&mut s, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "" } })));

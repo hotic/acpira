@@ -9,14 +9,14 @@ import UIKit
 #endif
 
 @MainActor struct DiffRenderingTests {
-  private var largeDiff: [DiffLine] {
+  static var largeDiff: [DiffLine] {
     [DiffLine(kind: .hunk, text: "@@ -1,1321 +1,6 @@")]
       + (1...1321).map { (i: Int) in DiffLine(kind: .del, text: "-Removed line \(i)", oldLine: i) }
       + (1...6).map { (i: Int) in DiffLine(kind: .add, text: "+Replacement \(i)", newLine: i) }
   }
 
   @Test func cardRendersOnlyThePreviewWithoutLosingTheCopy() throws {
-    let lines = largeDiff
+    let lines = Self.largeDiff
     let preview = diffPreview(lines)
     #expect(preview.count < lines.count)
     #expect(preview.first == lines.first)
@@ -89,10 +89,13 @@ import UIKit
     }
     #expect(hasRail, "The expanded diff must keep its rail below the file heading")
   }
+}
 
-  #if canImport(UIKit)
+#if canImport(UIKit)
+@MainActor struct DiffRenderingUIKitTests {
   @Test(.serialized, arguments: [false, true])
   func fullDiffHasOneBoundedScrollableViewport(short: Bool) async throws {
+    let largeDiff = DiffRenderingTests.largeDiff
     var lines = short ? Array(largeDiff.prefix(4)) : largeDiff
     // A wide tail must become horizontally reachable even when it was not in the initial lazy viewport.
     lines[lines.count - 1].text += String(repeating: " wide", count: 60)
@@ -129,8 +132,8 @@ import UIKit
     }
     #expect(scroll.contentSize.width > scroll.bounds.width * 2)
   }
-  #endif
 }
+#endif
 
 /// A tool's output in the code sheet, cut into pieces short enough to draw (`textPieces`)
 @MainActor struct ToolOutputPieceTests {

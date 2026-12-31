@@ -49,17 +49,17 @@ describe('sidecar (stdio envelopes)', () => {
     expect(s.hostMsgs('A').filter(m => m.type === 'session' && m.session.id === sessionB)).toHaveLength(0);
     await s.hostMsg('A', 'sessions', m => m.sessions.some(x => x.id === sessionB && x.title === 'Fake title'));
 
-    // Detaching A stops its pushes; B keeps working
+    // Detaching A stops its pushes, and messages for a detached / unknown view are dropped without hurting B.
+    // Send a ghost message + one turn on B first as a stdin/stdout barrier so in-flight pushes from before detachView settle.
     s.send({ type: 'detachView', viewId: 'A' });
-    const before = s.hostMsgs('A').length;
+    s.view('A', { type: 'send', text: 'ghost' });
     s.view('B', { type: 'send', text: 'again' });
     await s.hostMsg('B', 'session', m => !m.session.running && m.session.turns.length === 4);
-    expect(s.hostMsgs('A').length).toBe(before);
-    // A message for a detached / unknown view is dropped, not fatal
-    s.view('A', { type: 'send', text: 'ghost' });
+    expect(s.stderr.some(l => l.includes('unknown view A'))).toBe(true);
+    const before = s.hostMsgs('A').length;
     s.view('B', { type: 'send', text: 'still here' });
     await s.hostMsg('B', 'session', m => !m.session.running && m.session.turns.length === 6);
-    expect(s.stderr.some(l => l.includes('unknown view A'))).toBe(true);
+    expect(s.hostMsgs('A').length).toBe(before);
   });
 
   it('dense session pushes coalesce per view and the idle frame arrives promptly', async () => {

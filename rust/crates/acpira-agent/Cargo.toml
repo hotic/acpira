@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 build = "../../build_source_units.rs"
 
+
+[lib]
+doctest = false
 [features]
 # The scripted model server tests use (this crate's and the engine's)
 mock = []

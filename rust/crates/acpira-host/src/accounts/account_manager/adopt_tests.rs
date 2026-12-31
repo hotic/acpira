@@ -220,3 +220,76 @@ async fn manual_quota_provider_skips_automatic_reads_and_adopts_cache() {
   assert_eq!(reads.load(Ordering::SeqCst), 1);
   assert_eq!(m2.get(&acc.id).unwrap().quota.unwrap().windows[0].remaining.0, 0.9);
 }
+
+#[tokio::test]
+async fn manual_quota_pause_ends_by_itself_and_fallback_reads_only_when_allowed() {
+  struct Manual {
+    agent: &'static str,
+    on_fallback: bool,
+    reads: Arc<AtomicUsize>,
+  }
+  impl AccountProvider for Manual {
+    fn agent(&self) -> &str {
+      self.agent
+    }
+    fn manual_quota(&self) -> bool {
+      true
+    }
+    fn quota_on_fallback(&self) -> bool {
+      self.on_fallback
+    }
+    fn import_local(&self) -> BoxFuture<Option<AccountDraft>> {
+      Box::pin(async { None })
+    }
+    fn login(&self) -> BoxFuture<Result<LoginFlow>> {
+      Box::pin(async { Err(anyhow!("no login here")) })
+    }
+    fn quota(&self, _cred: AccountCredential) -> Option<BoxFuture<Result<QuotaRead>>> {
+      self.reads.fetch_add(1, Ordering::SeqCst);
+      Some(Box::pin(async { Err(anyhow!("offline")) }))
+    }
+  }
+
+  let dir = tempfile::tempdir().unwrap();
+  let log: LogFn = Arc::new(|_| {});
+  let vault = Arc::new(FileVault::new(dir.path().join("secrets.json"), log.clone()));
+  let store = Arc::new(AccountStore::new(dir.path().join("accounts.json"), vault, log.clone()));
+  store.load().await.unwrap();
+  let draft = |label: &str| AccountDraft { label: label.into(), detail: None, secret: "/tmp/h".into(), meta: None };
+  let a = store.add("claude", draft("a@example.com")).await.unwrap();
+  store.add("claude", draft("b@example.com")).await.unwrap();
+  let other = store.add("antigravity", draft("c@example.com")).await.unwrap();
+  let (claude, agy) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+  let m = AccountManager::new(
+    store,
+    vec![
+      Arc::new(Manual { agent: "claude", on_fallback: true, reads: claude.clone() }),
+      Arc::new(Manual { agent: "antigravity", on_fallback: false, reads: agy.clone() }),
+    ],
+    log,
+    Arc::new(|_, _, _, _| {}),
+    Arc::new(|_, _| {}),
+  );
+  let pushes = Arc::new(AtomicUsize::new(0));
+  let seen = pushes.clone();
+  m.subscribe(Arc::new(move |_| {
+    seen.fetch_add(1, Ordering::SeqCst);
+  }));
+
+  // During the pause the account is rate limited; once it is over, opening the view pushes a list without the issue
+  let limited = |until_ms| QuotaFailure { issue: AccountQuotaIssue::RateLimited, at_ms: 0, until_ms, rate_limits: 1 };
+  m.quota_failures.lock().insert(a.id.clone(), limited(now_ms() + 60_000));
+  m.refresh_quota(&a.id, false).await;
+  assert_eq!(m.get(&a.id).unwrap().quota_issue, Some(AccountQuotaIssue::RateLimited));
+  assert_eq!(pushes.load(Ordering::SeqCst), 0);
+  m.quota_failures.lock().insert(a.id.clone(), limited(now_ms() - 1));
+  m.refresh_quota(&a.id, false).await;
+  assert_eq!(m.get(&a.id).unwrap().quota_issue, None);
+  assert_eq!((pushes.load(Ordering::SeqCst), claude.load(Ordering::SeqCst)), (1, 0));
+
+  // Running out reads both Claude accounts, but still never runs Antigravity's command
+  m.fallback("claude", Some(&a.id)).await;
+  assert!(claude.load(Ordering::SeqCst) >= 2);
+  m.fallback("antigravity", Some(&other.id)).await;
+  assert_eq!(agy.load(Ordering::SeqCst), 0);
+}

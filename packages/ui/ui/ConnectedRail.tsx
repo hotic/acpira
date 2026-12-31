@@ -2,6 +2,7 @@ import { useImperativeHandle, useLayoutEffect, useRef, useState, type AnimationE
 import { flushSync } from 'react-dom';
 import { cn } from './cn';
 import { cssTimeVar } from './cssTime';
+import { FOLD_MOTION_MS } from './foldMotion';
 import { railStep } from './railStep';
 import { isPaneResizing, onPaneResizeEnd } from './paneResize';
 
@@ -354,6 +355,8 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
   const settled = useRef<boolean[]>([]);
   const growFrame = useRef<number | undefined>(undefined);
   const lastTick = useRef(0);
+  // Until when a body rail follows its opening panel instead of easing after it
+  const followUntil = useRef(0);
   const settleFrame = useRef<number | undefined>(undefined);
   // A rail switched off as its panel closes retracts with the panel instead of vanishing on the first frame of
   // the close: for --dur-close it keeps measuring (its own inert rows included, bottoms clamped to the shrinking
@@ -390,7 +393,9 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
     lengths.current.length = next.length;
     targetsRef.current.length = next.length;
     settled.current.length = next.length;
-    const snap = motionDisabled(root) || retractingRef.current || isPaneResizing();
+    // A body rail ends at the panel's own bottom edge, already on the fold's curve: easing towards it lagged behind the
+    // card and kept laying the transcript out for as long again after the fold had stopped
+    const snap = motionDisabled(root) || retractingRef.current || isPaneResizing() || performance.now() < followUntil.current;
     let pending = false;
     let fresh = false;
     next.forEach((segment, index) => {
@@ -617,6 +622,7 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
     }
     if (!root) return;
     armedInCommit.current = true;
+    if (headOnly) followUntil.current = performance.now() + FOLD_MOTION_MS;
     const handle = getHandle();
     handle.fixed = undefined;
     reobserveResize(root, handle);

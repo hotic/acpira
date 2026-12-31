@@ -7,7 +7,8 @@ import { collectTextMatches } from '../chat/chatMatches';
 import { ToolCall } from '../chat/ToolCall';
 import { ToolGroup } from '../chat/ToolGroup';
 import { setLocale } from '../i18n';
-import { LazyPanelContext } from '../ui/Collapsible';
+import { Collapsible, LazyPanelContext } from '../ui/Collapsible';
+import { FOLD_MOTION_MS } from '../ui/foldMotion';
 import { DiffSearchActiveContext } from '../markdown/fileLinks';
 
 const highlightCalls = vi.hoisted(() => ({ count: 0 }));
@@ -105,6 +106,36 @@ describe('chat diff windowing and lazy mounting', () => {
       expect(host.querySelectorAll('.diff-source > span').length).toBeGreaterThan(0);
       expect(highlightCalls.count).toBe(1);
     } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('mounts the first rows with an opening fold and the rest, in place, once it rests', async () => {
+    const { DiffBlock } = await import('../markdown/CodeBlock');
+    const lines = makeLargeDiff(60);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const render = (open: boolean) => act(async () => {
+      root.render(createElement(LazyPanelContext.Provider, { value: true },
+        createElement(Collapsible.Section, { open }, createElement(DiffBlock, { lines, path: 'src/mid.tsx' }))));
+    });
+    vi.useFakeTimers();
+    try {
+      await render(false);
+      await render(true);
+      const first = [...host.querySelectorAll('.diff-row')];
+      expect(first).toHaveLength(24);
+      // The box standing in for the rest holds their height, so the panel opens to its final size
+      expect(host.querySelector<HTMLElement>('[data-pending]')?.style.getPropertyValue('--diff-block-rows')).toBe('36');
+      await act(async () => { vi.advanceTimersByTime(FOLD_MOTION_MS); });
+      const all = [...host.querySelectorAll('.diff-row')];
+      expect(all).toHaveLength(60);
+      expect(first.every((row, i) => row === all[i])).toBe(true);
+      expect(host.querySelector('[data-pending]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
       act(() => root.unmount());
       host.remove();
     }

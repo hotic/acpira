@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.MediaStore
 import android.os.Environment
@@ -150,10 +151,12 @@ object VideoCache {
     class Interrupted : Failure("interrupted")
   }
 
-  /** The line a card shows for a failed open */
-  fun message(error: Throwable): String =
-    if (error is Failure.Unreadable || (error is MediaLoader.Failure && error.message == "not staged")) t("mobile.download.unreadable")
-    else t("mobile.download.interrupted")
+  /** The line a card shows for a failed open; a transfer that stopped while the phone had no network says so */
+  fun message(context: Context, error: Throwable): String = when {
+    error is Failure.Unreadable || (error is MediaLoader.Failure && error.message == "not staged") -> t("mobile.download.unreadable")
+    context.getSystemService(ConnectivityManager::class.java)?.activeNetwork == null -> t("mobile.download.offline")
+    else -> t("mobile.download.interrupted")
+  }
 
   /** Kept videos together; the oldest go first past it */
   private const val BUDGET = 512L shl 20
@@ -322,7 +325,7 @@ fun AgentVideoView(video: ImageRef) {
         playing = VideoCache.file(context, source, media.loader)
         if (poster == null) poster = runCatching { VideoCache.poster(context, source, media.loader, pixels) }.getOrNull()
       } catch (e: Exception) {
-        failure = VideoCache.message(e)
+        failure = VideoCache.message(context, e)
       } finally {
         opening = false
       }
@@ -411,7 +414,7 @@ fun VideoAttachmentTile(
           try {
             onOpen(VideoCache.file(context, source, media.loader))
           } catch (e: Exception) {
-            media.model?.showToast(VideoCache.message(e))
+            media.model?.showToast(VideoCache.message(context, e))
           } finally {
             opening = false
           }

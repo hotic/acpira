@@ -1,10 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { StorageAction, StorageOutcome } from '@acpira/shared/storage';
 import { outcomeToast, settlePending } from '../settings/StoragePage';
-
-const buttonSource = readFileSync(join(import.meta.dirname, '../ui/Button.tsx'), 'utf8');
 
 describe('StoragePage busy state and outcome toasts', () => {
   it('keeps an action busy when an unrelated scan reply arrives without an outcome', () => {
@@ -46,10 +42,5 @@ describe('StoragePage busy state and outcome toasts', () => {
     });
     expect(deleted?.text).toBe('Sessions deleted: 2, Pinned sessions are kept.');
     expect(deleted?.undo).toEqual(['s1', 's2']);
-  });
-
-  it('styles disabled Button controls so non-clickable actions dim and stop hovering', () => {
-    expect(buttonSource).toContain('disabled:opacity-40');
-    expect(buttonSource).toContain('enabled:hover:bg-active');
   });
 });

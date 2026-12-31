@@ -253,7 +253,7 @@ async fn a_copy_whose_owner_still_works_on_it_is_read_only_until_taken_over() {
 async fn a_host_takeover_stops_the_turn_still_running_here() {
   let fake = fake_or_skip!();
   let dir = tempfile::tempdir().unwrap();
-  let m = Mgr::new(dir.path(), Opts::with_agents(fake.setting(json!({ "env": { "FAKE_SLOW_STEP_MS": "150" } })), "fake"));
+  let m = Mgr::new(dir.path(), Opts::with_agents(fake.setting(json!({ "env": { "FAKE_SLOW_STEP_MS": "500" } })), "fake"));
   m.init().await;
   m.new_session(None).await;
   m.handle(json!({ "type": "send", "text": "first" })).await;
@@ -272,5 +272,6 @@ async fn a_host_takeover_stops_the_turn_still_running_here() {
   assert_eq!(saved.forked_from.as_ref().map(|f| f.session_id.as_str()), Some(id.as_str()));
   assert_eq!(saved.turns.len(), 4, "{:#?}", saved.turns);
   assert!(matches!(&saved.turns[2], Turn::User(u) if u.text == "slow"));
+  assert!(matches!(&saved.turns[3], Turn::Agent(a) if a.stop == Some(acpira_shared::transcript::TurnStop::Cancelled)), "{:#?}", saved.turns[3]);
   m.dispose().await;
 }

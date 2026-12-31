@@ -280,7 +280,7 @@ impl AcpSession {
           .registry
           .resolve_binary(&self.agent)
           .await
-          .ok_or_else(|| crate::acp::agents::registry::not_found(&def))?;
+          .ok_or_else(|| self.deps.registry.missing_error(&def))?;
         self.log(&format!("spawn {bin} {} (cwd {}){account_note}", def.args.join(" "), self.cwd));
         let mut env = match (&account, &self.deps.accounts) {
           (Some(a), Some(h)) => {

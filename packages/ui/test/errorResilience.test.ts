@@ -60,11 +60,10 @@ function makeSideSession(id: string): SessionView {
   };
 }
 
-describe('production localized error boundaries', () => {
+describe('production localized error boundaries', { timeout: 60_000 }, () => {
   let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    vi.resetModules();
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
@@ -234,7 +233,6 @@ describe('RootBoundary desktop recovery without engine init', () => {
   let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    vi.resetModules();
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 

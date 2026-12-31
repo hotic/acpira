@@ -11,7 +11,6 @@ use acpira_shared::i18n::{Language, Locale, resolve_locale};
 use acpira_shared::inventory::{AgentHealth, AgentInventory, AgentRuntimeInfo};
 use acpira_shared::settings::{SettingsView, sanitize_setting};
 
-use crate::acp::agents::adapter_info::read_adapter_info;
 use crate::acp::agents::registry::AgentRegistry;
 use crate::acp::agents::version;
 use crate::acp::transport::rpc::BoxFuture;
@@ -178,11 +177,15 @@ impl SettingsCenter {
   /// Scan one agent's extension points fresh; `cwd` is the project whose files count (the view's)
   pub async fn inventory(&self, agent: &str, cwd: &str) -> AgentInventory {
     let registry = (self.deps.registry)();
-    let binary = registry.resolve_binary(agent).await;
+    let launcher = registry.resolve_launcher(agent).await;
     let custom_binary = (self.deps.agent_command_override)(agent);
-    let (adapter, cli_version) = match (&binary, registry.try_get(agent)) {
-      (Some(b), Some(def)) => tokio::join!(read_adapter_info(b, def), version::installed_version(b, def)),
-      _ => (None, None),
+    let cli_version = match (&launcher, registry.try_get(agent)) {
+      (Some(l), Some(def)) if l.native_missing().is_none() => version::installed_version(&l.binary, def).await,
+      _ => None,
+    };
+    let (binary, adapter) = match launcher {
+      Some(l) => (Some(l.binary), l.adapter),
+      None => (None, None),
     };
     let env = ScanEnv::new((self.deps.home)(), cwd.to_owned());
     scan_inventory(

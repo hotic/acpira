@@ -45,6 +45,19 @@ function renderAgent(agent: AgentInfo, extra: Partial<AgentInventory> = {}, inst
 afterEach(() => setLocale('en'));
 
 describe('agent installation settings', () => {
+  it.each(['overview', 'accounts'] as const)('offers native repair in %s without sending the user to a broken CLI', tab => {
+    const pkg = '@openai/codex-win32-x64';
+    const agent = { id: 'codex', name: 'Codex', accounts: true, available: false, nativeMissing: pkg, install: { command: 'npm install -g codex-acp' } };
+    const markup = renderToStaticMarkup(page({
+      agent, accounts: [], settings: DEFAULT_SETTINGS, env: { home: '/preview', cwd: '/preview' }, on: handlers,
+      install: { agent: 'codex', status: 'failed', error: 'Package download failed', log: [] },
+    }, tab));
+    expect(markup).toContain(pkg);
+    expect(markup).toContain('Package download failed');
+    expect(markup).toContain('>Repair installation</button>');
+    expect(markup).not.toMatch(/Add account|npm install -g/);
+  });
+
   it.each([
     ['codex', ['codex-acp']], ['claude', ['claude-agent-acp']], ['dsh', ['dsh']], ['pi', ['pi-acp', 'pi']], ['codex', ['node']],
   ] as const)('names the missing executables for %s without appending them to the description', (id, missing) => {

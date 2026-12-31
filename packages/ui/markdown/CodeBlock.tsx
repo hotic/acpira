@@ -2,6 +2,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, ty
 import { flushSync } from 'react-dom';
 import type { DiffLine, DiffSource } from '@acpira/shared/transcript';
 import { cn } from '../ui/cn';
+import { FoldOpeningContext } from '../ui/foldMotion';
 import { useTheme, type Theme } from '../look';
 import { diffCopyText, plainDiffRows, type CodeDiffRow } from './codeDiff';
 import { promoteHighlight, requestCodeHighlightDelta, requestDiffHighlight } from './diffHighlight';
@@ -382,43 +383,51 @@ function ensureScrollTracker() {
 // A slow or failed worker must not keep a review unreadable. Normally the first rows arrive already coloured.
 const REVIEW_PLAIN_AFTER_MS = 400;
 const DIFF_BLOCK = 40;
+// Rows a diff mounts while the fold around it opens, a few more than --code-output-max shows. The rest are a box of
+// their height until the fold rests: building them all held the click for several frames
+const OPENING_ROWS = 24;
 interface DiffChunkMeta { start: number; codeRows: number; hunkRows: number; widthText: string }
 interface DiffChunk extends DiffChunkMeta { rows: CodeDiffRow[] }
 function buildDiffChunkMeta(lines: DiffLine[]): DiffChunkMeta[] {
   const out: DiffChunkMeta[] = [];
-  const total = lines.length;
-  for (let i = 0; i < total; i += DIFF_BLOCK) {
-    const end = Math.min(total, i + DIFF_BLOCK);
-    let codeRows = 0;
-    let hunkRows = 0;
-    const widthLines: string[] = [];
-    for (let idx = i; idx < end; idx++) {
-      const line = lines[idx]!;
-      if (line.kind === 'hunk') {
-        if (idx > 0 && idx < total - 1) hunkRows++;
-      } else {
-        codeRows++;
-        const src = line.text.slice(1);
-        if (src) widthLines.push(src);
-      }
-    }
-    out.push({ start: i, codeRows, hunkRows, widthText: widthLines.join('\n') });
-  }
+  for (let i = 0; i < lines.length; i += DIFF_BLOCK) out.push(diffChunkMeta(lines, i, Math.min(lines.length, i + DIFF_BLOCK)));
   return out;
+}
+function diffChunkMeta(lines: DiffLine[], start: number, end: number): DiffChunkMeta {
+  let codeRows = 0;
+  let hunkRows = 0;
+  const widthLines: string[] = [];
+  for (let idx = start; idx < end; idx++) {
+    const line = lines[idx]!;
+    if (line.kind === 'hunk') {
+      if (idx > 0 && idx < lines.length - 1) hunkRows++;
+    } else {
+      codeRows++;
+      const src = line.text.slice(1);
+      if (src) widthLines.push(src);
+    }
+  }
+  return { start, codeRows, hunkRows, widthText: widthLines.join('\n') };
 }
 
 function chunkDiffRows(rows: CodeDiffRow[], meta: readonly DiffChunkMeta[]): DiffChunk[] {
   return meta.map(m => ({ ...m, rows: rows.slice(m.start, m.start + DIFF_BLOCK) }));
 }
 
-function pendingChunkHeight(chunk: DiffChunk, saved?: number): CSSProperties {
-  if (saved && saved > 0) return { '--diff-block-rows': chunk.rows.length, height: saved } as CSSProperties;
+function pendingChunkHeight(chunk: DiffChunkMeta, saved?: number): CSSProperties {
+  const count = chunk.codeRows + chunk.hunkRows;
+  if (saved && saved > 0) return { '--diff-block-rows': count, height: saved } as CSSProperties;
   // Resolve --gap directly on the chunk so compact/airy shell densities size hunks (1.25 + 2 * 0.5 = 2.25 * --gap) accurately.
   const height = chunk.hunkRows > 0
     ? `calc(${chunk.codeRows} * var(--code-output-line-height) + ${chunk.hunkRows} * var(--gap) * 2.25)`
     : `calc(${chunk.codeRows} * var(--code-output-line-height))`;
-  return { '--diff-block-rows': chunk.rows.length, height } as CSSProperties;
+  return { '--diff-block-rows': count, height } as CSSProperties;
 }
+
+// Unmounted rows' longest lines at no height: they keep the diff as wide as it will be
+const PendingWidth = ({ text }: { text: string }) => text
+  ? <div aria-hidden="true" className="pointer-events-none invisible h-0 overflow-clip pl-diff-gutter pr-pad whitespace-pre select-none">{text}</div>
+  : null;
 
 // Where a diff sits in the session: the tool call and which of its diffs (counted in `contents`, or `content` alone)
 export interface DiffLocation { toolCallId: string; nth: number }
@@ -458,7 +467,8 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
       cancelScrollX();
       scrolledX.current = false;
       horzHint.current = false;
-      lastScrollY.current = el?.scrollTop ?? 0;
+      // A scroller just mounted is at its top. Reading that here laid the transcript out inside the click
+      lastScrollY.current = 0;
     }
     diffScroller.current = el;
     if (!el) return;
@@ -474,6 +484,8 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
   const chatChunked = !whole && lines.length > DIFF_BLOCK * 2;
   const chunkMeta = useMemo(() => (whole || chatChunked ? buildDiffChunkMeta(lines) : undefined), [whole, chatChunked, lines]);
   const blocks = useMemo(() => (chunkMeta ? chunkDiffRows(rows, chunkMeta) : undefined), [rows, chunkMeta]);
+  const opening = useContext(FoldOpeningContext) && !whole && !forceMountAll && lines.length > OPENING_ROWS;
+  const openingRest = useMemo(() => opening ? diffChunkMeta(lines, OPENING_ROWS, chunkMeta ? DIFF_BLOCK : lines.length) : undefined, [opening, lines, chunkMeta]);
   const windowChunks = !forceMountAll && (whole ? !!windowed : chatChunked) && !!blocks && blocks.length > 2 && typeof IntersectionObserver !== 'undefined';
   const [nearBlocks, setNearBlocks] = useState<ReadonlySet<number>>(() => new Set(initialChunkIndices(blocks?.length ?? 2, initialAnchor)));
   const nearBlocksRef = useRef<ReadonlySet<number>>(nearBlocks);
@@ -610,6 +622,15 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
       }) : '\u200b'}</span>
     </div>;
 
+  // One shape for both states, or React would rebuild the first rows when the rest arrive
+  const rowsFrom = (list: CodeDiffRow[], start: number) => {
+    const rest = start === 0 ? openingRest : undefined;
+    return <>
+      {(rest ? list.slice(0, OPENING_ROWS) : list).map((row, k) => renderRow(row, start + k))}
+      {rest && <div data-pending style={pendingChunkHeight(rest)}><PendingWidth text={rest.widthText} /></div>}
+    </>;
+  };
+
   return <div ref={root} className="group/code-output code-output diff-surface" data-language={language ?? 'plain'}>
     <OutputCopy text={copyText} label={source !== undefined && (!source.omitted || fetchable) ? t('code.copySource') : t('code.copyVisible')}
       read={fetchable ? readSource : undefined} />
@@ -697,19 +718,14 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
       }}>
       <div className="diff-table min-w-full w-max font-mono text-mono leading-code-output">
         {blocks ? blocks.map((chunk, b) => {
-          const mounted = !windowChunks || nearBlocks.has(b);
+          const mounted = openingRest ? b === 0 : !windowChunks || nearBlocks.has(b);
           return (
             <div key={b} ref={windowChunks ? chunkRef : undefined} data-chunk={b} data-pending={!mounted || undefined}
               className="diff-block flow-root" style={mounted ? { '--diff-block-rows': chunk.rows.length } as CSSProperties : pendingChunkHeight(chunk, savedChunkHeights.current[b])}>
-              {!mounted && chunk.widthText && (
-                <div aria-hidden="true" className="pointer-events-none invisible h-0 overflow-clip pl-diff-gutter pr-pad whitespace-pre select-none">
-                  {chunk.widthText}
-                </div>
-              )}
-              {mounted && chunk.rows.map((row, k) => renderRow(row, chunk.start + k))}
+              {mounted ? rowsFrom(chunk.rows, chunk.start) : <PendingWidth text={chunk.widthText} />}
             </div>
           );
-        }) : rows.map(renderRow)}
+        }) : rowsFrom(rows, 0)}
       </div>
     </div>
   </div>;

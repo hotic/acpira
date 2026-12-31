@@ -65,8 +65,8 @@ const FOLD_CLOSED: CSSProperties = { gridTemplateRows: 'minmax(0, 0fr)', opacity
 // (a hidden box would become the scroll container of the sticky rows inside)
 function Fold({ open, children }: { open: boolean; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out" style={open ? FOLD_OPEN : FOLD_CLOSED}>
-      <div className="min-h-0 overflow-clip">{children}</div>
+    <div className="grid grid-cols-[minmax(0,1fr)] items-start overflow-clip transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out" style={open ? FOLD_OPEN : FOLD_CLOSED}>
+      <div className="min-w-0">{children}</div>
     </div>
   );
 }

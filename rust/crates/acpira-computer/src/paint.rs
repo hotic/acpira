@@ -318,8 +318,9 @@ mod tests {
     assert_eq!(pointer(2.0, Some(1.0)).pixels[(POINTER_TIP.1 * 2.0) as usize * clicked.width + ((POINTER_TIP.0 - 20.0) * 2.0) as usize], 0);
   }
 
-  /// Writes the bitmaps as raw BGRA files for a look: `CU_PAINT_DUMP=<dir> cargo test -p acpira-computer paint`.
+  /// Writes the bitmaps as raw BGRA files for a look: `CU_PAINT_DUMP=<dir> cargo test -p acpira-computer paint -- --ignored`.
   #[test]
+  #[ignore = "manual debug helper that dumps bitmaps when CU_PAINT_DUMP is set"]
   fn dump() {
     let Ok(dir) = std::env::var("CU_PAINT_DUMP") else { return };
     for (name, bitmap) in [("frame", frame((640, 400), 16.0, 2.0)), ("pointer", pointer(2.0, None)), ("ripple", pointer(2.0, Some(0.4)))] {

@@ -146,24 +146,20 @@ class MobilePerfBenchTest {
   }
 
   /**
-   * Build the exact `WebviewMsg.Ready` message that `AppModel.kt` sends on this branch, using reflection so this bench
-   * compiles identically before and after `textAppends` is added to `WebviewMsg.Ready`.
+   * Build the exact `WebviewMsg.Ready` message that `AppModel.kt` sends on this branch, enabling `textAppends` and
+   * `subagentPatches` whenever `AppModel.kt` enables them.
    */
   private fun readyMessage(spec: Spec): WebviewMsg {
-    val appWantsTextAppends = spec.appModelPath?.let { path ->
-      val src = runCatching { File(path).readText() }.getOrDefault("")
-      Regex("""WebviewMsg\.Ready\([^)]*textAppends\s*=\s*true""").containsMatchIn(src)
-    } ?: false
-    if (appWantsTextAppends) {
-      val ctor = WebviewMsg.Ready::class.java.constructors.firstOrNull { c ->
-        c.parameterTypes.size == 4 && c.parameterTypes[0] == Boolean::class.javaPrimitiveType
-      }
-      if (ctor != null) {
-        @Suppress("UNCHECKED_CAST")
-        return ctor.newInstance(true, true, true, true) as WebviewMsg
-      }
-    }
-    return WebviewMsg.Ready(patches = true, listPatches = true, window = true)
+    val src = spec.appModelPath?.let { path -> runCatching { File(path).readText() }.getOrDefault("") }.orEmpty()
+    val appWantsTextAppends = Regex("""WebviewMsg\.Ready\([^)]*textAppends\s*=\s*true""").containsMatchIn(src)
+    val appWantsSubagentPatches = Regex("""WebviewMsg\.Ready\([^)]*subagentPatches\s*=\s*true""").containsMatchIn(src)
+    return WebviewMsg.Ready(
+      patches = true,
+      listPatches = true,
+      window = true,
+      textAppends = appWantsTextAppends,
+      subagentPatches = appWantsSubagentPatches,
+    )
   }
 
   private class SpyTransport(port: Int, token: String) : EngineTransport {
@@ -290,17 +286,15 @@ class MobilePerfBenchTest {
     val visibleTurns = if (inspectHead) agentTurns.take(4) else agentTurns.takeLast(6)
     var parsedVisible = 0
     for (turn in visibleTurns) {
-      if (turn is AgentTurn) {
-        val shown = displayTurn(turn, absorbedNotices(turn))
-        val sections = splitPlanSections(shown.blocks, emptySet())
-        for (sec in sections) {
-          val split = splitCodexBlocks(sec.blocks)
-          groupProcess(split.process)
-          for (tb in split.reply) {
-            if (tb.markdown.isNotBlank()) {
-              val blocks = Markdown.parseCached(tb.markdown.trim('\n'))
-              parsedVisible += materializeVisibleBlocks(blocks, inspectHead)
-            }
+      val shown = displayTurn(turn, absorbedNotices(turn))
+      val sections = splitPlanSections(shown.blocks, emptySet())
+      for (sec in sections) {
+        val split = splitCodexBlocks(sec.blocks)
+        groupProcess(split.process)
+        for (tb in split.reply) {
+          if (tb.markdown.isNotBlank()) {
+            val blocks = Markdown.parseCached(tb.markdown.trim('\n'))
+            parsedVisible += materializeVisibleBlocks(blocks, inspectHead)
           }
         }
       }

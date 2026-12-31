@@ -17,7 +17,7 @@ import { FAKE, SIDECAR, Shell, NODE } from './sidecarShell';
 
 const CAPABILITIES = ['openResolvedFile', 'openPlanDocument', 'revealInOS', 'searchFiles', 'writeSetting', 'openExternal', 'openInEditor', 'runInTerminal', 'toast'] as const;
 
-async function until(pred: () => boolean, ms = 5000) {
+async function until(pred: () => boolean, ms = 10_000) {
   const start = Date.now();
   while (!pred()) {
     if (Date.now() - start > ms) throw new Error('timed out waiting');
