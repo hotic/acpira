@@ -149,6 +149,7 @@ fun PromptField(
   fieldModifier: Modifier = Modifier,
   fill: Boolean = false,
   below: String? = null,
+  enabled: Boolean = true,
   onLines: (Int) -> Unit = {},
 ) {
   val density = LocalDensity.current
@@ -179,6 +180,7 @@ fun PromptField(
   Column(modifier) {
     BasicTextField(
       state = state,
+      enabled = enabled,
       inputTransformation = input,
       outputTransformation = tint,
       textStyle = TextStyle(color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine),

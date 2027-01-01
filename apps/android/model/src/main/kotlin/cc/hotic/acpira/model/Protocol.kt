@@ -119,6 +119,8 @@ data class SettingsView(
   val subagents: List<SubagentPersona> = emptyList(),
   val unavailableSubagents: List<String> = emptyList(),
   val subagentGroups: List<SubagentGroup> = emptyList(),
+  /** Custom vocabulary shared from the paired computer for speech recognition biasing */
+  val voiceWords: List<String> = emptyList(),
 )
 
 /** How an account action comes in: import the CLI's own login, log in a new one, `auto`, or unlock the credential store */

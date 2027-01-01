@@ -276,6 +276,10 @@ class AppModel(
     private set
   var motion by mutableStateOf(options.motion && prefs.getBoolean("motion", true))
     private set
+  /** Local voice dictation switch and spoken language on this device (store/AndroidDictation.kt) */
+  val voice = VoicePrefs(context)
+  // A scripted take can finish with Send. Keep it on the synthetic wire even with mixed launch extras.
+  val voicePopup = options.popup?.takeIf { wire === Wire.Demo && it.startsWith("voice") }
 
   fun pickTheme(id: String) {
     theme = id

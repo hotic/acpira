@@ -179,6 +179,8 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
         // The agent's newest session's commands give the draft its `/` list, since the CLI only starts with the first
         // prompt; `@` summons the personas, but there is no session yet to search files in
         assist = ComposerAssist(commands = model.commands(agent, cwd), personas = personas),
+        sessionKey = draft,
+        voicePopup = model.voicePopup,
       )
       }
     },

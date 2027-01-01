@@ -33,7 +33,9 @@ import androidx.compose.ui.platform.testTag
 import cc.hotic.acpira.design.LocalNavLead
 import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.NavLead
+import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
+import cc.hotic.acpira.logic.DictationText
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -78,6 +80,12 @@ fun Root(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel? = null) {
     LocalPairing provides pairing,
     LocalSessionSummary provides remember(model) { model::summary },
     LocalHiddenModels provides model.settings.hiddenOptions,
+    // Local voice switch, spoken language and paired computer's custom vocabulary
+    LocalVoiceSettings provides VoiceSettings(
+      enabled = model.voice.available && model.voice.enabled,
+      resolvedLanguage = DictationText.resolveSpokenLanguage(model.voice.language, model.language, L10n.locale),
+      words = model.settings.voiceWords,
+    ),
     // The transcript's folds, rails and entrances read the motion switch (the webview's motion axis)
     cc.hotic.acpira.design.LocalMotion provides model.motion,
     LocalImageFilter provides if (model.imageRendering == "nearest") FilterQuality.None else FilterQuality.Low,

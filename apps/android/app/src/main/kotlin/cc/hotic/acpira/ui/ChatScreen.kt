@@ -175,8 +175,8 @@ fun ChatScreen(model: AppModel, id: String) {
   // `edit` raise the account sheet or take the newest prompt in for editing
   LaunchedEffect(goo) {
     val popup = model.options.popup ?: return@LaunchedEffect
-    // The media layer opens its own popup
-    if (popup == "lightbox") return@LaunchedEffect
+    // The media layer and composer voice demo open their own popups
+    if (popup == "lightbox" || popup.startsWith("voice")) return@LaunchedEffect
     if (model.motion) delay(POPUP_DELAY_MS)
     when (popup) {
       "account" -> return@LaunchedEffect model.openAccount(id)
@@ -563,6 +563,8 @@ fun ChatScreen(model: AppModel, id: String) {
             onCompact = { model.compact(id) },
           ),
           syncing = model.syncing(id),
+          sessionKey = id,
+          voicePopup = model.voicePopup,
         )
       }
       }
