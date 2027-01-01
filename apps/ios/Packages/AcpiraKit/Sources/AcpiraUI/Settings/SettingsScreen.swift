@@ -19,6 +19,8 @@ enum Prefs {
   static let textSize = "acpira.textSize"
   static let imageRendering = "acpira.imageRendering"
   static let motion = "acpira.motion"
+  /// Voice input, this phone's own: the computer's switch is about its microphone
+  static let voiceInput = "acpira.voiceInput"
   /// The process group (`ProcessPrefs`): the step kinds left out (raw names, comma-separated), whether steps keep their
   /// icons, whether a finished turn's process stays open
   static let hiddenSteps = "acpira.process.hidden"
@@ -105,7 +107,7 @@ struct SettingsScreen: View {
             Text(verbatim: languageName(id)).tag(id)
           }
         }
-        SpokenLanguagePicker()
+        VoiceInputRows()
         Picker(t("mobile.textSize"), selection: Binding(get: { TextSize.resolve(textSize).rawValue }, set: { id in
           let picked = TextSize.resolve(id)
           Tokens.setTextSize(picked)
@@ -180,6 +182,16 @@ struct SettingsScreen: View {
   private var version: String {
     let info = Bundle.main.infoDictionary
     return "\(info?["CFBundleShortVersionString"] as? String ?? "0") (\(info?["CFBundleVersion"] as? String ?? "0"))"
+  }
+}
+
+/// Voice input's switch, and while it is on the language it listens for
+struct VoiceInputRows: View {
+  @AppStorage(Prefs.voiceInput) private var voiceInput = true
+
+  var body: some View {
+    Toggle(t("voice.start"), isOn: $voiceInput).tint(.green)
+    if voiceInput { SpokenLanguagePicker() }
   }
 }
 

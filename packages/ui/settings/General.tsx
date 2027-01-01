@@ -8,9 +8,9 @@ import { AgentMark } from '../chat/AgentMark';
 import { MarkSvg } from '../chrome/marks';
 import { playChime } from '../effects/chime';
 import { t } from '../i18n';
-import { languageName } from '../chat/VoiceBar';
-import { canDictate, useVoice, voiceLanguage } from '../voice';
-import { Field, ItemRow, Meta, NumberField, Section, Select, Switch } from '../chrome/controls';
+import { Button } from '../ui/Button';
+import { canDictate, useVoiceOn } from '../voice';
+import { Field, NumberField, Section, Select, Switch } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
 import { TourSection } from './TourSection';
 import { VoiceDialog } from './VoiceDialog';
@@ -35,7 +35,7 @@ const openerIcon = (o: FileOpener): ReactNode => (
 // no About page). `voice`: the voice input dialog is open
 export function General({ settings, agents, on, onTour, voice, onVoice }: { settings: SettingsView; agents: AgentInfo[]; on: SettingsHandlers; onTour?: () => void; voice?: boolean; onVoice?: (open: boolean) => void }) {
   const desktop = useDesktop();
-  const spoken = useVoice();
+  const voiceOn = useVoiceOn();
   // `auto` follows the host's language: the editor's in an IDE, the system's in the desktop app (app.getLocale)
   const languages = LANGUAGES.map(l => ({ value: l, label: t(desktop && l === 'auto' ? 'settings.language.system' : `settings.language.${l}` as const) }));
   // Switched-off and missing agents are not offered; a default that is either reads as the agent new sessions actually fall back to
@@ -71,9 +71,14 @@ export function General({ settings, agents, on, onTour, voice, onVoice }: { sett
       </Section>
 
       <Section title={t('settings.group.input')}>
-        {/* Opens its dialog from anywhere on the row, as Storage's cleanups and the subagents do */}
-        {canDictate() && <ItemRow title={<span data-search-anchor>{t('voice.start')}</span>} desc={t('settings.voice.desc')} onEdit={() => onVoice?.(true)} editLabel={t('voice.start')}
-          trailing={<Meta>{languageName(voiceLanguage(spoken))}</Meta>} />}
+        {canDictate() && <>
+          <Field label={t('voice.start')} desc={t('settings.voice.inputDesc')}>
+            <Switch checked={voiceOn} onChange={v => on.setSetting('voiceInput', v)} label={t('voice.start')} />
+          </Field>
+          <Field label={t('settings.voice.setup')} desc={t('settings.voice.desc')} disabled={!voiceOn}>
+            <Button disabled={!voiceOn} aria-haspopup="dialog" onClick={() => onVoice?.(true)}>{t('settings.providers.manage')}</Button>
+          </Field>
+        </>}
         <Field label={t('settings.shareEditorSelection')} desc={t('settings.shareEditorSelection.desc')}>
           <Switch checked={settings.shareEditorSelection} onChange={v => on.setSetting('shareEditorSelection', v)} label={t('settings.shareEditorSelection')} />
         </Field>
@@ -131,7 +136,7 @@ export function General({ settings, agents, on, onTour, voice, onVoice }: { sett
         </Field>
       </Section>
       {onTour && <TourSection onStart={onTour} />}
-      {voice && canDictate() && <VoiceDialog on={on} onClose={() => onVoice?.(false)} />}
+      {voice && voiceOn && <VoiceDialog on={on} onClose={() => onVoice?.(false)} />}
     </>
   );
 }

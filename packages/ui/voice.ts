@@ -14,7 +14,7 @@ export const canDictate = () => shell() !== undefined;
 // The system's own recognizer, offered beside the offline model (macOS desktop app)
 export const hasSystemSpeech = () => !!shell()?.system;
 
-type Prefs = Pick<SettingsView, 'voiceEngine' | 'voiceDevice' | 'voiceLanguage' | 'voiceWords' | 'voiceAutoWords' | 'locale'>;
+type Prefs = Pick<SettingsView, 'voiceInput' | 'voiceEngine' | 'voiceDevice' | 'voiceLanguage' | 'voiceWords' | 'voiceAutoWords' | 'locale'>;
 
 export interface VoiceState {
   // Unknown until the shell answered `info`
@@ -29,6 +29,7 @@ export interface VoiceState {
 
 // An engine older than this page sends none of them
 const pickPrefs = (s: Partial<Prefs>): Prefs => ({
+  voiceInput: s.voiceInput ?? DEFAULT_SETTINGS.voiceInput,
   voiceEngine: s.voiceEngine ?? DEFAULT_SETTINGS.voiceEngine,
   voiceDevice: s.voiceDevice ?? DEFAULT_SETTINGS.voiceDevice,
   voiceLanguage: s.voiceLanguage ?? DEFAULT_SETTINGS.voiceLanguage,
@@ -44,6 +45,9 @@ const update = (next: Partial<VoiceState>) => { state = { ...state, ...next }; f
 
 export const voiceState = () => state;
 export const useVoice = () => useSyncExternalStore(subscribe, voiceState);
+// Whether voice input shows anywhere but on its own settings row: the shell can hear, and the user has not switched it off
+export const voiceOn = () => canDictate() && state.prefs.voiceInput;
+export const useVoiceOn = () => useSyncExternalStore(subscribe, voiceOn);
 
 export function setVoicePrefs(settings: Partial<Prefs>) {
   const prefs = pickPrefs(settings);

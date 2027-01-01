@@ -178,8 +178,9 @@ export interface SettingsView {
   panelFiles: boolean;
   panelTerminal: boolean;
   panelBrowser: boolean;
-  // Voice input: the recognizer (VOICE_ENGINES), the microphone's id ('' is the system's default one), the spoken language
+  // Voice input: whether it is there at all, the recognizer (VOICE_ENGINES), the microphone's id ('' is the system's default one), the spoken language
   // (VOICE_LANGUAGE_AUTO or a code), the user's own words, and whether names from the workspace join them
+  voiceInput: boolean;
   voiceEngine: VoiceEngine;
   voiceDevice: string;
   voiceLanguage: string;
@@ -190,8 +191,8 @@ export interface SettingsView {
 }
 
 // Keys the webview may write back; the host maps them onto acpira.<key> at user scope
-export type SettingKey = 'language' | 'defaultAgent' | 'agentOrder' | 'disabledAgents' | 'sessionScope' | 'sessionListPosition' | 'autoTitle' | 'autoCompact' | 'compactAtTokens' | 'hiddenOptions' | 'accountSwitch' | 'theme' | 'uiFontSize' | 'codeFontSize' | 'diffMarkers' | 'imageRendering' | 'fontSmoothing' | 'shareEditorSelection' | 'steerQueued' | 'sideHandoffMode' | 'notifySound' | 'notifySystem' | 'planAutoApprove' | 'antigravityForkCache' | 'sshLocalAgents' | 'subagents' | 'agentCpuCap' | 'agentPriority' | 'proxy' | 'secretsStore' | 'openFilesWith' | 'desktopLayout' | 'panelScope' | 'panelFiles' | 'panelTerminal' | 'panelBrowser' | 'voiceEngine' | 'voiceDevice' | 'voiceLanguage' | 'voiceWords' | 'voiceAutoWords' | 'keybindings';
-export const SETTING_KEYS: SettingKey[] = ['language', 'defaultAgent', 'agentOrder', 'disabledAgents', 'sessionScope', 'sessionListPosition', 'autoTitle', 'autoCompact', 'compactAtTokens', 'hiddenOptions', 'accountSwitch', 'theme', 'uiFontSize', 'codeFontSize', 'diffMarkers', 'imageRendering', 'fontSmoothing', 'shareEditorSelection', 'steerQueued', 'sideHandoffMode', 'notifySound', 'notifySystem', 'planAutoApprove', 'antigravityForkCache', 'sshLocalAgents', 'subagents', 'agentCpuCap', 'agentPriority', 'proxy', 'secretsStore', 'openFilesWith', 'desktopLayout', 'panelScope', 'panelFiles', 'panelTerminal', 'panelBrowser', 'voiceEngine', 'voiceDevice', 'voiceLanguage', 'voiceWords', 'voiceAutoWords', 'keybindings'];
+export type SettingKey = 'language' | 'defaultAgent' | 'agentOrder' | 'disabledAgents' | 'sessionScope' | 'sessionListPosition' | 'autoTitle' | 'autoCompact' | 'compactAtTokens' | 'hiddenOptions' | 'accountSwitch' | 'theme' | 'uiFontSize' | 'codeFontSize' | 'diffMarkers' | 'imageRendering' | 'fontSmoothing' | 'shareEditorSelection' | 'steerQueued' | 'sideHandoffMode' | 'notifySound' | 'notifySystem' | 'planAutoApprove' | 'antigravityForkCache' | 'sshLocalAgents' | 'subagents' | 'agentCpuCap' | 'agentPriority' | 'proxy' | 'secretsStore' | 'openFilesWith' | 'desktopLayout' | 'panelScope' | 'panelFiles' | 'panelTerminal' | 'panelBrowser' | 'voiceInput' | 'voiceEngine' | 'voiceDevice' | 'voiceLanguage' | 'voiceWords' | 'voiceAutoWords' | 'keybindings';
+export const SETTING_KEYS: SettingKey[] = ['language', 'defaultAgent', 'agentOrder', 'disabledAgents', 'sessionScope', 'sessionListPosition', 'autoTitle', 'autoCompact', 'compactAtTokens', 'hiddenOptions', 'accountSwitch', 'theme', 'uiFontSize', 'codeFontSize', 'diffMarkers', 'imageRendering', 'fontSmoothing', 'shareEditorSelection', 'steerQueued', 'sideHandoffMode', 'notifySound', 'notifySystem', 'planAutoApprove', 'antigravityForkCache', 'sshLocalAgents', 'subagents', 'agentCpuCap', 'agentPriority', 'proxy', 'secretsStore', 'openFilesWith', 'desktopLayout', 'panelScope', 'panelFiles', 'panelTerminal', 'panelBrowser', 'voiceInput', 'voiceEngine', 'voiceDevice', 'voiceLanguage', 'voiceWords', 'voiceAutoWords', 'keybindings'];
 
 // The settings each shell keeps in its own store, since they follow the window's shape: the session list's side and scope
 // (the desktop app always lists every project on the left) and sharing the editor selection (IDE shells only). Every
@@ -255,6 +256,7 @@ export const DEFAULT_SETTINGS: SettingsView = {
   panelFiles: true,
   panelTerminal: true,
   panelBrowser: true,
+  voiceInput: true,
   voiceEngine: 'local',
   voiceDevice: '',
   voiceLanguage: VOICE_LANGUAGE_AUTO,
@@ -282,6 +284,7 @@ export function sanitizeSetting<K extends SettingKey>(key: K, value: unknown): S
     case 'panelFiles':
     case 'panelTerminal':
     case 'panelBrowser':
+    case 'voiceInput':
     case 'voiceAutoWords':
       return (typeof value === 'boolean' ? value : fallback) as SettingsView[K];
     case 'compactAtTokens': {

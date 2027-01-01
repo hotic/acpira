@@ -34,6 +34,7 @@ import { SharedPage, type SharedState } from './SharedPage';
 import { SubagentsPage } from './SubagentsPage';
 import { StoragePage, type StorageState } from './StoragePage';
 import { UsagePage } from '../usage/UsagePage';
+import { useVoiceOn } from '../voice';
 import type { UsageView } from '@acpira/shared/usage';
 import { ConnectionsPage } from './ConnectionsPage';
 import { useConnections } from '../remote/api';
@@ -270,7 +271,8 @@ export function SettingsShell(p: SettingsShellProps) {
   // The rail's search over the pages this shell shows (About lives in the desktop rail only)
   const searchPages: SearchPage[] = ['general', 'appearance', 'shortcuts', 'models', 'subagents', 'plugins', 'shared',
     ...(remote || access ? ['connections' as const] : []), 'usage', 'storage', ...(desktop ? ['about' as const] : [])];
-  const index = useMemo(() => searchIndex(p.agents, searchPages, desktop), [p.agents, searchPages.join(), desktop, p.locale]);
+  const voiceOn = useVoiceOn();
+  const index = useMemo(() => searchIndex(p.agents, searchPages, desktop), [p.agents, searchPages.join(), desktop, p.locale, voiceOn]);
   const search = useRef<HTMLInputElement>(null);
   // Desktop: ⌘[ / ⌘] (Ctrl elsewhere) step through the trail as the title row's buttons do; back past the first page is the chat.
   // ⌘B toggles the narrow navigation page, ⌘K opens and focuses the rail's search, ⌘/ jumps straight to Shortcuts

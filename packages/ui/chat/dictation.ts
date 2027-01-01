@@ -4,7 +4,7 @@ import type { VoiceFailure } from '@acpira/shared/protocol';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { t } from '../i18n';
 import { vscodeApi } from '../vscodeApi';
-import { askVoiceInfo, listen, onVoiceGone, packFor, setVoicePrefs, useVoice, voiceEngine, voiceKnown, voiceLanguage, voiceState, type Listening } from '../voice';
+import { askVoiceInfo, listen, onVoiceGone, packFor, setVoicePrefs, useVoice, useVoiceOn, voiceEngine, voiceKnown, voiceLanguage, voiceState, type Listening } from '../voice';
 import { still } from '../ui/Fold';
 import { changedTail, leadIn, stillThere, type Spoken } from './voiceText';
 
@@ -41,6 +41,7 @@ export function useDictation({ field, resetKey, words, write, onNotice }: {
   onNotice: (text: string) => void;
 }) {
   const voice = useVoice();
+  const on = useVoiceOn();
   const [state, setState] = useState<DictationState>('idle');
   const [spoken, setSpoken] = useState<Spoken>();
   const [take, setTake] = useState<Take>({ levels: [] });
@@ -75,7 +76,8 @@ export function useDictation({ field, resetKey, words, write, onNotice }: {
     own.current?.listening.cancel();
     if (own.current) settle();
   }, [settle]);
-  useEffect(() => () => { waiting.current = undefined; setAsking(false); drop(); }, [drop, resetKey]);
+  // Switched off in the middle of a take, it leaves the words heard so far
+  useEffect(() => () => { waiting.current = undefined; setAsking(false); drop(); }, [drop, resetKey, on]);
 
   // Replaces the words of this dictation in the field; false when they are no longer there
   const type = useCallback((to: string): boolean => {

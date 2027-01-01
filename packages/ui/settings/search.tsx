@@ -6,7 +6,7 @@ import type { MsgKey } from '@acpira/shared/i18n/core';
 import type { PluginKind } from '@acpira/shared/plugins';
 import type { AgentInfo } from '@acpira/shared/transcript';
 import { t } from '../i18n';
-import { canDictate, hasSystemSpeech } from '../voice';
+import { canDictate, hasSystemSpeech, voiceOn } from '../voice';
 import { UsageGlyph } from '../usage/UsageGlyph';
 import type { SettingsPage } from './Nav';
 
@@ -46,7 +46,7 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
   switch (page) {
     case 'general': return ['settings.group.basic', 'settings.language', 'settings.defaultAgent',
       ...(desktop ? ['settings.openFilesWith', 'settings.autoTitle'] as const : ['settings.autoTitle', 'settings.sessionScope'] as const),
-      'settings.group.input', ...(canDictate() ? ['voice.start' as const] : []), 'settings.shareEditorSelection', 'settings.steerQueued', 'settings.sideHandoffMode', 'settings.compaction.title', 'settings.autoCompact',
+      'settings.group.input', ...(canDictate() ? ['voice.start', 'settings.voice.setup'] as const : []), 'settings.shareEditorSelection', 'settings.steerQueued', 'settings.sideHandoffMode', 'settings.compaction.title', 'settings.autoCompact',
       'settings.compactAt', 'settings.group.run', 'settings.accountSwitch', 'settings.agentCpuCap', 'settings.agentPriority', 'settings.proxy', 'settings.secretsStore',
       'settings.notifications.title', 'settings.notifySound', 'settings.notifySystem'];
     case 'appearance': return ['settings.group.ui', desktop ? 'settings.desktopLayout' : 'settings.sessionListPosition', 'settings.theme', 'settings.imageRendering', 'settings.motion', 'settings.pauseMotionOnBlur',
@@ -54,7 +54,7 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
       'settings.diffMarkers', 'settings.reportLink', 'settings.panels', 'settings.plugins.files', 'settings.plugins.terminal', 'settings.plugins.browser',
       ...(desktop ? ['settings.panelScope' as const] : []), 'settings.text.title', 'settings.uiFontSize', 'settings.codeFontSize', 'settings.fontSmoothing'];
     case 'shortcuts': {
-      const visible = SHORTCUT_DEFS.filter(d => desktop || !d.desktopOnly);
+      const visible = SHORTCUT_DEFS.filter(d => (desktop || !d.desktopOnly) && (d.id !== 'dictate' || voiceOn()));
       const groups = (['general', 'chat', 'sessions', 'panel'] as const).filter(g => visible.some(d => d.group === g));
       return [...groups.map(g => SHORTCUT_GROUP_LABEL[g]), ...visible.map(d => SHORTCUT_LABEL[d.id])];
     }
@@ -67,7 +67,7 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
 }
 
 // What the voice input dialog on General holds
-const voiceHolds = (): MsgKey[] => (canDictate()
+const voiceHolds = (): MsgKey[] => (voiceOn()
   ? [...(hasSystemSpeech() ? ['settings.voice.engine' as const] : []), 'settings.voice.device', 'settings.voice.pack', 'settings.voice.packs', 'settings.voice.words', 'settings.voice.words.auto'] : []);
 
 export const pageName = (page: SearchPage) => t(`settings.nav.${page}`);

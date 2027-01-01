@@ -120,6 +120,7 @@ impl SettingsCenter {
       panel_files: read("panelFiles").as_bool().unwrap_or(true),
       panel_terminal: read("panelTerminal").as_bool().unwrap_or(true),
       panel_browser: read("panelBrowser").as_bool().unwrap_or(true),
+      voice_input: read("voiceInput").as_bool().unwrap_or(true),
       voice_engine: str_of("voiceEngine"),
       voice_device: str_of("voiceDevice"),
       voice_language: str_of("voiceLanguage"),

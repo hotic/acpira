@@ -152,4 +152,14 @@ describe('dictation into a prompt field', () => {
     expect(notices).toHaveLength(2);
     expect(dictation.state).toBe('idle');
   });
+
+  it('ends a take when voice input is switched off, leaving the words', () => {
+    listen();
+    hear('fix the bug');
+    const id = startId();
+    act(() => setVoicePrefs({ ...DEFAULT_SETTINGS, locale: 'en', voiceInput: false }));
+    expect(sent.at(-1)).toEqual({ type: 'voice', op: 'cancel', id });
+    expect(dictation.state).toBe('idle');
+    expect(el.value).toBe('fix the bug');
+  });
 });

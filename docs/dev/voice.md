@@ -36,7 +36,7 @@ Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpi
 
 ## iOS
 
-- The system recognizer only (`AcpiraUI/Chat/Dictation.swift`); `VoiceDraft.swift` is the take, `VoiceBar.swift` the recorder and its bubble. The phone listens itself and sends text, so the paired computer needs no microphone, and of the voice settings only `voiceWords` reaches it.
+- The system recognizer only (`AcpiraUI/Chat/Dictation.swift`); `VoiceDraft.swift` is the take, `VoiceBar.swift` the recorder and its bubble. The phone listens itself and sends text, so the paired computer needs no microphone, and of the voice settings only `voiceWords` reaches it: its on/off switch is its own (`Prefs.voiceInput`), the computer's being about that computer's microphone.
 - A take that ends unasked (a call, the background, the recognizer's minute) goes to the field, never out as a message.
 - `-popup voice`, `voice.edit` and `voice.hold` play a scripted take in the simulator.
 - Open: the offline model on phones needs a binding in `acpira-mobile`. Android and HarmonyOS have no voice input yet.

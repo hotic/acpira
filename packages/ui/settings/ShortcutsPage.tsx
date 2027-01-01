@@ -18,6 +18,7 @@ import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import { imeKey } from '../ui/ime';
+import { useVoiceOn } from '../voice';
 import { ItemRow, Note, SearchBox, Section } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
 
@@ -64,6 +65,7 @@ const GROUPS: readonly ShortcutGroup[] = ['general', 'chat', 'sessions', 'panel'
 export function ShortcutsPage({ settings, on }: { settings: SettingsView; on: SettingsHandlers }) {
   useLocale();
   const desktop = useDesktop();
+  const voiceOn = useVoiceOn();
   const [query, setQuery] = useState('');
   const [recording, setRecording] = useState<ShortcutId>();
   const rowBox = useRef<HTMLDivElement>(null);
@@ -126,13 +128,15 @@ export function ShortcutsPage({ settings, on }: { settings: SettingsView; on: Se
 
   const q = query.trim().toLowerCase();
   const filtered = useMemo(() => {
-    if (!q) return defs;
-    return defs.filter(d => {
+    // Left in `defs`: a chord given to another shortcut meanwhile is still taken from it
+    const shown = voiceOn ? defs : defs.filter(d => d.id !== 'dictate');
+    if (!q) return shown;
+    return shown.filter(d => {
       const label = t(SHORTCUT_LABEL[d.id]).toLowerCase();
       const chord = formatShortcut(effectiveShortcut(d.id, map), macOS).toLowerCase();
       return label.includes(q) || chord.includes(q);
     });
-  }, [defs, map, q]);
+  }, [defs, map, q, voiceOn]);
 
   const renderRow = (d: ShortcutDef) => {
     const active = effectiveShortcut(d.id, map);

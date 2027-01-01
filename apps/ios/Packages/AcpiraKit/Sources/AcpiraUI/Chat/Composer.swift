@@ -73,6 +73,7 @@ struct Composer: View {
   @State private var holdingPlate = false
   /// A message being spoken (VoiceBar.swift), and the bar's width for its bubble
   @State private var voice = VoiceDraft()
+  @AppStorage(Prefs.voiceInput) private var voiceInput = true
   @State private var barWidth: CGFloat = 0
   @Environment(\.voiceWords) private var voiceWords
   @Environment(\.scenePhase) private var scene
@@ -172,7 +173,7 @@ struct Composer: View {
     Metrics.barCtl * (voiceBesideStop ? 2 : 1) + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm)
   }
   /// A run holds the end slot with its stop, so the waveform stands before it
-  private var voiceBesideStop: Bool { session.running && !filled }
+  private var voiceBesideStop: Bool { voiceInput && session.running && !filled }
 
   /// Queued, or starting a session, a spoken message gets no card in this thread to fly to
   private var voiceFlies: Bool { placeholder == nil && !session.running && !session.turns.isEmpty }
@@ -404,7 +405,7 @@ struct Composer: View {
             }
             .modifier(TakeTurns(shown: !recording))
             .allowsHitTesting(!recording)
-            VoiceSendSlot(wave: !filled && !session.running && !recording, onVoice: startVoice) { send }
+            VoiceSendSlot(wave: voiceInput && !filled && !session.running && !recording, onVoice: startVoice) { send }
           }
           .padding([.trailing, .bottom], expanded ? Metrics.s1 : 0)
           .animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1) }

@@ -52,7 +52,7 @@ pub const VOICE_LANGUAGE_AUTO: &str = "auto";
 pub const MAX_VOICE_WORDS: usize = 100;
 pub const MAX_VOICE_WORD_CHARS: usize = 60;
 
-pub const SETTING_KEYS: [&str; 42] = [
+pub const SETTING_KEYS: [&str; 43] = [
   "language",
   "defaultAgent",
   "agentOrder",
@@ -89,6 +89,7 @@ pub const SETTING_KEYS: [&str; 42] = [
   "panelFiles",
   "panelTerminal",
   "panelBrowser",
+  "voiceInput",
   "voiceEngine",
   "voiceDevice",
   "voiceLanguage",
@@ -183,6 +184,9 @@ pub struct SettingsView {
   pub panel_terminal: bool,
   #[serde(default = "default_panel_files")]
   pub panel_browser: bool,
+  /// Voice input: whether it is there at all
+  #[serde(default = "default_voice_input")]
+  pub voice_input: bool,
   /// Voice input: the recognizer (`VOICE_ENGINES`)
   #[serde(default = "default_voice_engine")]
   pub voice_engine: String,
@@ -265,6 +269,10 @@ fn default_side_handoff_mode() -> String {
 }
 
 fn default_panel_files() -> bool {
+  true
+}
+
+fn default_voice_input() -> bool {
   true
 }
 
@@ -386,7 +394,7 @@ pub fn sanitize_setting(key: &str, value: &Value) -> Value {
   match key {
     "language" => Value::from(one_of(value, &LANGUAGE_TAGS, "auto")),
     "defaultAgent" => Value::from(value.as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("acpira")),
-    "autoCompact" | "panelFiles" | "panelTerminal" | "panelBrowser" | "voiceAutoWords" => Value::from(value.as_bool().unwrap_or(true)),
+    "autoCompact" | "panelFiles" | "panelTerminal" | "panelBrowser" | "voiceInput" | "voiceAutoWords" => Value::from(value.as_bool().unwrap_or(true)),
     "autoTitle" | "fontSmoothing" | "antigravityForkCache" => Value::from(value.as_bool().unwrap_or(false)),
     "shareEditorSelection" => Value::from(value.as_bool().unwrap_or(true)),
     "steerQueued" => Value::from(value.as_bool().unwrap_or(false)),

@@ -36,7 +36,7 @@ import type { SqueezeLevel } from './useFitStage';
 import { imeKey } from '../ui/ime';
 import { hitShortcut } from '../keybindings';
 import { SlotPieces } from '../plugins/Pieces';
-import { canDictate, voiceState } from '../voice';
+import { useVoiceOn, voiceState } from '../voice';
 import { useDictation, type Dictation } from './dictation';
 import { useVoiceLead, VoiceBar, VoiceButton } from './VoiceBar';
 import { autoWords } from './voiceText';
@@ -200,6 +200,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   };
   const { spoken, dictation } = useDictation({ field: textarea, resetKey: p.resetKey, words: dictationWords, write: updateText, onNotice: p.onNotice });
   const dictating = dictation.state !== 'idle';
+  const voiceOn = useVoiceOn();
   const removeDrafts = useCallback((gone: number[]) => setDrafts(d => d.filter((_, j) => !gone.includes(j))), [setDrafts]);
   const updateDraft = useCallback((i: number, next: Draft) => setDrafts(d => d.map((x, j) => (j === i ? next : x))), [setDrafts]);
   // The editor's live selection: offered as a chip beside the mode, clicked away to leave it out of this prompt
@@ -589,7 +590,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   }, [p.main, p.edit, p.floating, p.sessionId]);
 
   useEffect(() => {
-    if (!p.main || p.edit || !canDictate()) return;
+    if (!p.main || p.edit || !voiceOn) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented || !hitShortcut(e, 'dictate')) return;
       if ((document.activeElement?.closest('[data-side-id]')?.getAttribute('data-side-id') ?? undefined) !== (p.floating ? p.sessionId : undefined)) return;
@@ -603,7 +604,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [p.main, p.edit, p.floating, p.sessionId]);
+  }, [p.main, p.edit, p.floating, p.sessionId, voiceOn]);
 
   // The recorder's keys, wherever the focus is in the field: Esc takes the words back, Enter in the text sends them
   const onRecorderKey = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -892,8 +893,9 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
   const slotKey = p.resetKey ?? '';
   // The small takeover button sits on the card's 8px corner line even when the send glyph has a wider inset.
   const recording = p.dictation.state !== 'idle';
+  const voiceOn = useVoiceOn();
   const row = useRef<HTMLDivElement>(null);
-  const lead = useVoiceLead({ row, session: slotKey, empty: canDictate() && p.empty && !p.showStop, recording });
+  const lead = useVoiceLead({ row, session: slotKey, empty: voiceOn && p.empty && !p.showStop, recording });
   const bar = cn('group/bar @container box-content flex min-h-ctl min-w-0 items-center gap-1 pl-pad pt-1 pb-corner-b',
     p.draftToolbar ? 'pr-2' : 'pr-composer-end');
   // Keep plugin frames mounted across session switches, including while the draft toolbar replaces the controls.
@@ -973,7 +975,7 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
         ))}
       </fieldset>
       {p.editCancel && <IconButton size="sm" className="rounded-sm" title={t('history.cancel')} aria-label={t('history.cancel')} onClick={p.editCancel}><X /></IconButton>}
-      {canDictate() && <>
+      {voiceOn && <>
         <VoiceButton dictation={p.dictation} disabled={p.disabled} lead={lead} onOpenChange={p.onOpenChange} />
         <VoiceBar dictation={p.dictation} />
       </>}
