@@ -45,6 +45,8 @@ public extension Motion {
   /// A word's drop out of the bar, and the word on it
   static let voiceRise = Animation.smooth(duration: 0.6)
   static let voiceWord = Animation.spring(response: 0.5, dampingFraction: 0.7)
+  /// A word heard differently, turning into the other
+  static let voiceTurn = Animation.easeOut(duration: 0.2)
   /// The slot at the bar's end trading the waveform for send
   static let voiceSlot = Animation.spring(response: 0.34, dampingFraction: 0.68)
   /// Two things in one place: the one leaving is gone before the other shows

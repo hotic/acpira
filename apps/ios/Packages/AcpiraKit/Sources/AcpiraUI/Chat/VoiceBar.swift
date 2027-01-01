@@ -301,6 +301,9 @@ private struct RisingWord: View {
     Text(web: word.text, paragraph: false).textStyle(WebType.text1)
       .foregroundStyle(Palette.fgStrong)
       .fixedSize()
+      // Heard differently, it turns into the other word where it stands
+      .contentTransition(motion ? .opacity : .identity)
+      .animation(motion ? Motion.voiceTurn : nil, value: word.text)
       .scaleEffect(there ? 1 : 0.35)
       .blur(radius: there ? 0 : Metrics.s1)
       // A word whose line has risen out of the bubble's top
@@ -309,6 +312,8 @@ private struct RisingWord: View {
       .animation(motion ? home ? Motion.voiceHome : Motion.voiceWord : nil, value: there)
       // The words already up keep their place on the bubble as a new line lifts it
       .animation(motion ? Motion.voiceGrow : nil, value: rest.minY + word.frame.minY)
+      // and glide along the line as one before them gets longer or shorter
+      .animation(motion ? Motion.voiceGrow : nil, value: word.frame.midX)
       .onAppear { up = true }
       .allowsHitTesting(false)
       .accessibilityHidden(true)
