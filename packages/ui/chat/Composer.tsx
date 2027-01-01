@@ -595,11 +595,10 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       if (e.isComposing || e.defaultPrevented || !hitShortcut(e, 'dictate')) return;
       if ((document.activeElement?.closest('[data-side-id]')?.getAttribute('data-side-id') ?? undefined) !== (p.floating ? p.sessionId : undefined)) return;
       if (modelKeyState.current.disabled || modelKeyState.current.sending) return;
-      const { state, asking, setAsking, begin, stop } = dictationRef.current;
-      if (fieldRef.current?.closest('[inert]') || (!asking && document.querySelector('[role="dialog"]'))) return;
+      const { state, begin, stop } = dictationRef.current;
+      if (fieldRef.current?.closest('[inert]') || document.querySelector('[role="dialog"]')) return;
       e.preventDefault();
       if (state !== 'idle') stop();
-      else if (asking) setAsking(false);
       else begin();
     };
     window.addEventListener('keydown', onKey);
@@ -976,7 +975,7 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
       </fieldset>
       {p.editCancel && <IconButton size="sm" className="rounded-sm" title={t('history.cancel')} aria-label={t('history.cancel')} onClick={p.editCancel}><X /></IconButton>}
       {voiceOn && <>
-        <VoiceButton dictation={p.dictation} disabled={p.disabled} lead={lead} onOpenChange={p.onOpenChange} />
+        <VoiceButton dictation={p.dictation} disabled={p.disabled} lead={lead} />
         <VoiceBar dictation={p.dictation} />
       </>}
       {/* Last in the row: voice.css keeps it in place under the recorder. A take that began on the microphone in its place

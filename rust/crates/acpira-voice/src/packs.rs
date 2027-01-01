@@ -176,6 +176,11 @@ impl Store {
     self.has(&pack.model) && self.has(&VAD)
   }
 
+  /// Whether a dictation can be heard at all
+  pub fn any(&self) -> bool {
+    PACKS.iter().any(|p| self.installed(p))
+  }
+
   /// What a pack still needs, the small shared file first
   pub fn missing(&self, pack: &'static Pack) -> Vec<&'static Packed> {
     [&VAD, &pack.model].into_iter().filter(|f| !self.has(f)).collect()

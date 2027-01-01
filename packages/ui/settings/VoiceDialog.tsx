@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Download, Mic, Plus, Trash2, X } from 'lucide-react';
 import { MAX_VOICE_WORDS, MAX_VOICE_WORD_CHARS, VOICE_LANGUAGE_AUTO, voiceWords, type VoiceEngine } from '@acpira/shared/settings';
-import { t } from '../i18n';
+import { getLocale, t } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { askVoiceInfo, hasSystemSpeech, packFor, postVoice, useVoice, voiceEngine, voiceLanguage, type VoicePack } from '../voice';
-import { languageName, packSize, PackProgress } from '../chat/VoiceBar';
 import { DialogBody, Field, ItemRow, Note, Section, SectionAction, Select, SettingsDialog, Switch } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
+
+const languageName = (lang: string) => {
+  const name = new Intl.DisplayNames([getLocale()], { type: 'language' }).of(lang) ?? lang;
+  return name.charAt(0).toLocaleUpperCase(getLocale()) + name.slice(1);
+};
+
+// A pack's download in whole megabytes, as the update page counts
+const packSize = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
 
 const SEPARATORS = /[,，、;；\n]/;
 
@@ -16,7 +23,17 @@ const SEPARATORS = /[,，、;；\n]/;
 export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: () => void }) {
   const voice = useVoice();
   const { voiceDevice, voiceLanguage: picked } = voice.prefs;
-  const engine = voiceEngine(voice);
+  // The offline engine picked here before it has a pack: the packs show, and the system's recognizer serves until one is there
+  const [picking, setPicking] = useState(false);
+  const pending = voiceEngine(voice) === 'system' && voice.prefs.voiceEngine === 'local' && (picking || !!voice.packs?.some(p => p.progress !== undefined || p.error));
+  const engine = pending ? 'local' : voiceEngine(voice);
+  // The first pack is what was missing. Saying so has the engine look again and tell every other window
+  const have = voice.packs?.some(p => p.installed);
+  const had = useRef(have);
+  useEffect(() => {
+    if (have && had.current === false) on.setSetting('voiceInput', true);
+    had.current = have;
+  }, [have, on]);
   // A microphone plugged in while the window was in the background shows once the window is back
   useEffect(() => {
     askVoiceInfo();
@@ -40,18 +57,17 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
   ];
   // A tag picked with the other engine reads as its language here
   const language = languages.find(l => l.value === picked) ?? languages.find(l => l.value.split('-')[0] === picked.split('-')[0]);
-  // Offline it is a pack on disk that is chosen (the one to download first while there is none). One shared by several
-  // languages cannot tell them apart, so each of them is a choice
+  // Offline it is a pack on disk that is chosen. One shared by several languages cannot tell them apart, so each of them is a choice
   const lang = voiceLanguage(voice, 'local');
   const needed = packFor(voice, lang);
-  const choices = (voice.packs ?? []).filter(p => p.installed || p.id === needed?.id)
+  const choices = (voice.packs ?? []).filter(p => p.installed)
     .flatMap(p => (p.langs.length > 1 ? p.langs.map(l => ({ value: l, label: languageName(l) })) : [{ value: p.langs[0]!, label: packName(p) }]));
   return (
     <SettingsDialog icon={<Mic />} title={t('voice.start')} pinTop onClose={onClose}><DialogBody>
       <Section>
         {hasSystemSpeech() && (
-          <Field label={t('settings.voice.engine')}>
-            <Select<VoiceEngine> options={engines} value={engine} onChange={v => on.setSetting('voiceEngine', v)} label={t('settings.voice.engine')} />
+          <Field label={t('settings.voice.engine')} desc={pending ? t('settings.voice.engine.untilPack') : undefined}>
+            <Select<VoiceEngine> options={engines} value={engine} onChange={v => { setPicking(v === 'local'); on.setSetting('voiceEngine', v); }} label={t('settings.voice.engine')} />
           </Field>
         )}
         <Field label={t('settings.voice.device')}>
@@ -61,7 +77,7 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
           <Field label={t('settings.voice.language')}>
             <Select options={languages} value={language?.value ?? VOICE_LANGUAGE_AUTO} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.language')} />
           </Field>
-        ) : needed && (
+        ) : choices.length > 0 && (
           <Field label={t('settings.voice.pack')}>
             <Select options={choices} value={lang} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.pack')} />
           </Field>
@@ -114,6 +130,18 @@ function PackRow({ pack }: { pack: VoicePack }) {
         <IconButton size="sm" className="-mr-ctl-sm-bleed" title={label} aria-label={label} onClick={() => post(op)}>{icon}</IconButton>
       </>}
     />
+  );
+}
+
+function PackProgress({ value, label, className }: { value: number; label: string; className?: string }) {
+  const pct = Math.round(value * 100);
+  return (
+    <span className={`flex min-w-0 items-center gap-2 ${className ?? ''}`}>
+      <span role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={label} className="h-(--quota-track) min-w-0 flex-1 overflow-hidden rounded-full bg-active">
+        <span className="block h-full rounded-full bg-fg-3 transition-[width] duration-(--quota-fill-duration) ease-out" style={{ width: `${pct}%` }} />
+      </span>
+      <span className="w-9 shrink-0 text-right text-3 text-fg-3 tabular-nums">{pct}%</span>
+    </span>
   );
 }
 

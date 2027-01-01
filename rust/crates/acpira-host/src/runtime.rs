@@ -364,6 +364,10 @@ impl HostRuntime {
       health: Arc::new(move |a| m3.agent_health(a)),
       home: Arc::new(move || phome.home()),
       shared: crate::shared_config::SharedConfig::new(root.clone(), log.clone()),
+      voice_pack: {
+        let packs = acpira_voice::packs::Store::of_home(&root);
+        Arc::new(move || packs.any())
+      },
       agent_config_path: agent_config.path().to_owned(),
       agent_command_override: Arc::new(move |agent| ac_read.command_override(agent)),
       set_agent_command: Arc::new(move |agent, path| {

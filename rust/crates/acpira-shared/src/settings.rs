@@ -202,6 +202,10 @@ pub struct SettingsView {
   /// Voice input: whether names from the workspace join `voice_words`
   #[serde(default = "default_voice_auto_words")]
   pub voice_auto_words: bool,
+  /// Voice input: whether a language pack is on this machine's disk. Nobody's setting: the engine looks, so that a page knows
+  /// before its shell has started the listening process
+  #[serde(default = "default_voice_pack")]
+  pub voice_pack: bool,
   /// User-customized keyboard shortcuts (missing: default, "": unbound)
   #[serde(default)]
   pub keybindings: KeybindingMap,
@@ -282,6 +286,10 @@ fn default_voice_engine() -> String {
 
 fn default_voice_language() -> String {
   VOICE_LANGUAGE_AUTO.into()
+}
+
+fn default_voice_pack() -> bool {
+  true
 }
 
 fn default_voice_auto_words() -> bool {

@@ -14,7 +14,7 @@ export const canDictate = () => shell() !== undefined;
 // The system's own recognizer, offered beside the offline model (macOS desktop app)
 export const hasSystemSpeech = () => !!shell()?.system;
 
-type Prefs = Pick<SettingsView, 'voiceInput' | 'voiceEngine' | 'voiceDevice' | 'voiceLanguage' | 'voiceWords' | 'voiceAutoWords' | 'locale'>;
+type Prefs = Pick<SettingsView, 'voiceInput' | 'voiceEngine' | 'voiceDevice' | 'voiceLanguage' | 'voiceWords' | 'voiceAutoWords' | 'voicePack' | 'locale'>;
 
 export interface VoiceState {
   // Unknown until the shell answered `info`
@@ -35,6 +35,7 @@ const pickPrefs = (s: Partial<Prefs>): Prefs => ({
   voiceLanguage: s.voiceLanguage ?? DEFAULT_SETTINGS.voiceLanguage,
   voiceWords: s.voiceWords ?? DEFAULT_SETTINGS.voiceWords,
   voiceAutoWords: s.voiceAutoWords ?? DEFAULT_SETTINGS.voiceAutoWords,
+  voicePack: s.voicePack ?? true,
   locale: s.locale ?? DEFAULT_SETTINGS.locale,
 });
 
@@ -45,8 +46,13 @@ const update = (next: Partial<VoiceState>) => { state = { ...state, ...next }; f
 
 export const voiceState = () => state;
 export const useVoice = () => useSyncExternalStore(subscribe, voiceState);
+// A language pack is on disk: as the shell told, or the engine while the shell was not asked
+const havePack = (v: VoiceState) => v.packs?.some(p => p.installed) ?? !!v.prefs.voicePack;
+// Whether there is anything to recognize speech with. Where the system brings nothing, a pack comes first, and the voice
+// settings are the one place to get it: until then voice input is off everywhere else
+export const canRecognize = (v: VoiceState) => hasSystemSpeech() || havePack(v);
 // Whether voice input shows anywhere but on its own settings row: the shell can hear, and the user has not switched it off
-export const voiceOn = () => canDictate() && state.prefs.voiceInput;
+export const voiceOn = () => canDictate() && state.prefs.voiceInput && canRecognize(state);
 export const useVoiceOn = () => useSyncExternalStore(subscribe, voiceOn);
 
 export function setVoicePrefs(settings: Partial<Prefs>) {
@@ -61,7 +67,8 @@ export function setVoiceAgents(agents: string[]) {
 export const postVoice = (op: VoiceOp) => vscodeApi().postMessage(op);
 export const askVoiceInfo = () => postVoice({ type: 'voice', op: 'info' });
 
-export const voiceEngine = (v: VoiceState): VoiceEngine => (v.prefs.voiceEngine === 'system' && hasSystemSpeech() ? 'system' : 'local');
+// The engine a dictation uses: the picked one, the system's in place of the offline one while that has no pack
+export const voiceEngine = (v: VoiceState): VoiceEngine => (hasSystemSpeech() && (v.prefs.voiceEngine === 'system' || !havePack(v)) ? 'system' : 'local');
 
 const code = (lang: string) => lang.split('-')[0]!;
 

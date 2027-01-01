@@ -334,7 +334,7 @@ class ContractTest {
     check(SettingsView.serializer(), TS.interfaceFields(shared("settings.ts"), "SettingsView"), setOf(
       "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection",
       "agentCpuCap", "agentPriority", "proxy", "secretsStore", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "antigravityForkCache", "keybindings",
-      "voiceInput", "voiceEngine", "voiceDevice", "voiceLanguage", "voiceAutoWords",
+      "voiceInput", "voiceEngine", "voiceDevice", "voiceLanguage", "voiceAutoWords", "voicePack",
     ))
     for ((s, name) in listOf(
       FileHit.serializer() to "FileHit", ProjectEntry.serializer() to "ProjectEntry", ProjectHunk.serializer() to "ProjectHunk",

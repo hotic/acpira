@@ -1,25 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Mic, Square, X } from 'lucide-react';
 import { useAppearance } from '../appearance';
-import { getLocale, t, useLocale } from '../i18n';
+import { t, useLocale } from '../i18n';
 import { shortcutHint, useActiveKeybindings } from '../keybindings';
-import { Button, IconButton } from '../ui/Button';
+import { IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
 import { still } from '../ui/Fold';
-import { Popover } from '../ui/Popover';
-import { packFor, postVoice, hasSystemSpeech, useVoice, voiceLanguage } from '../voice';
 import type { Dictation, Take } from './dictation';
 
 // The press leaves the caret and the selection in the field, where the words go
 const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
-
-export const languageName = (lang: string) => {
-  const name = new Intl.DisplayNames([getLocale()], { type: 'language' }).of(lang) ?? lang;
-  return name.charAt(0).toLocaleUpperCase(getLocale()) + name.slice(1);
-};
-
-// A pack's download in whole megabytes, as the update page counts
-export const packSize = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
 
 const GIVE_WAY = { duration: 200, easing: 'cubic-bezier(.2, 0, 0, 1)' };
 
@@ -50,67 +40,20 @@ export function useVoiceLead({ row, session, empty, recording }: { row: RefObjec
   return lead;
 }
 
-// The microphone: on send's own square while there is nothing to send (`lead`), small beside it otherwise (voice.css).
-// Without the language's pack its press opens the download, which goes on into the recording
-export const VoiceButton = memo(function VoiceButton({ dictation, disabled, lead, onOpenChange }: { dictation: Dictation; disabled: boolean; lead: boolean; onOpenChange: (open: boolean) => void }) {
+// The microphone: on send's own square while there is nothing to send (`lead`), small beside it otherwise (voice.css)
+export const VoiceButton = memo(function VoiceButton({ dictation, disabled, lead }: { dictation: Dictation; disabled: boolean; lead: boolean }) {
   useLocale();
   useActiveKeybindings();
-  const { asking, setAsking, begin } = dictation;
   const { send } = useAppearance();
   const hint = shortcutHint('dictate');
   const label = t('voice.start');
   return (
-    <span className={cn('voice-mic', send === 'accent' && '[--send-bg-on:var(--accent)] [--send-ink-on:var(--accent-fg)]')} data-lead={lead || undefined}><Popover.Root open={asking} onOpenLifecycle={onOpenChange} onOpenChange={open => { if (open) begin(); else setAsking(false); }}>
-      <Popover.Trigger render={<IconButton size="sm" className="rounded-sm" disabled={disabled}
-        title={hint ? `${label} (${hint})` : label} aria-label={label} onMouseDown={keepFocus}><Mic strokeWidth={1.75} /></IconButton>} />
-      <Popover.Portal><Popover.Positioner side="top" align="end" width="md"><Popover.Popup aria-label={label} className="p-pad">
-        <PackPrompt onSystem={dictation.useSystem} />
-      </Popover.Popup></Popover.Positioner></Popover.Portal>
-    </Popover.Root></span>
-  );
-});
-
-function PackPrompt({ onSystem }: { onSystem: () => void }) {
-  const voice = useVoice();
-  const lang = voiceLanguage(voice, 'local');
-  const pack = packFor(voice, lang);
-  if (!pack) return null;
-  const busy = pack.progress !== undefined;
-  const get = () => postVoice({ type: 'voice', op: 'download', pack: pack.id });
-  return (
-    <div className="flex flex-col gap-gap">
-      <div className="flex flex-col gap-1">
-        <span className="text-2 font-medium text-fg-1">{t('voice.pack.title', { language: languageName(lang) })}</span>
-        <span className="text-3 text-fg-2" title={pack.error}>
-          {pack.error && !busy ? t('voice.pack.failed') : t('voice.pack.desc', { size: packSize(pack.bytes) })}
-        </span>
-      </div>
-      {/* One line in both states, so the start of the download moves nothing */}
-      <div className="flex h-ctl items-center justify-end gap-2">
-        {busy ? <>
-          <PackProgress value={pack.progress!} label={t('voice.pack.title', { language: languageName(lang) })} className="flex-1" />
-          <IconButton size="sm" title={t('voice.pack.cancel')} aria-label={t('voice.pack.cancel')} onMouseDown={keepFocus}
-            onClick={() => postVoice({ type: 'voice', op: 'cancelDownload', pack: pack.id })}><X strokeWidth={1.75} /></IconButton>
-        </> : <>
-          {hasSystemSpeech() && <Button onMouseDown={keepFocus} onClick={onSystem}>{t('voice.pack.useSystem')}</Button>}
-          <Button variant="primary" onMouseDown={keepFocus} onClick={get}>{t(pack.error ? 'common.retry' : 'voice.pack.download')}</Button>
-        </>}
-      </div>
-    </div>
-  );
-}
-
-export function PackProgress({ value, label, className }: { value: number; label: string; className?: string }) {
-  const pct = Math.round(value * 100);
-  return (
-    <span className={`flex min-w-0 items-center gap-2 ${className ?? ''}`}>
-      <span role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={label} className="h-(--quota-track) min-w-0 flex-1 overflow-hidden rounded-full bg-active">
-        <span className="block h-full rounded-full bg-fg-3 transition-[width] duration-(--quota-fill-duration) ease-out" style={{ width: `${pct}%` }} />
-      </span>
-      <span className="w-9 shrink-0 text-right text-3 text-fg-3 tabular-nums">{pct}%</span>
+    <span className={cn('voice-mic', send === 'accent' && '[--send-bg-on:var(--accent)] [--send-ink-on:var(--accent-fg)]')} data-lead={lead || undefined}>
+      <IconButton size="sm" className="rounded-sm" disabled={disabled} title={hint ? `${label} (${hint})` : label} aria-label={label}
+        onMouseDown={keepFocus} onClick={dictation.begin}><Mic strokeWidth={1.75} /></IconButton>
     </span>
   );
-}
+});
 
 // The recorder, over the toolbar's own row while a dictation runs (voice.css): cancel, the wave, the time, stop.
 // Send stays the toolbar's, where it was

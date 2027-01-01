@@ -186,6 +186,8 @@ export interface SettingsView {
   voiceLanguage: string;
   voiceWords: string[];
   voiceAutoWords: boolean;
+  // Whether a language pack is on disk. Nobody's setting: the engine looks (an older one does not say)
+  voicePack?: boolean;
   // User-customized keyboard shortcuts (missing: default, "": unbound)
   keybindings: KeybindingMap;
 }

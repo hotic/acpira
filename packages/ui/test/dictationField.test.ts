@@ -8,7 +8,7 @@ import { DEFAULT_SETTINGS } from '@acpira/shared/settings';
 const sent: Record<string, unknown>[] = [];
 vi.mock('../vscodeApi', () => ({ vscodeApi: () => ({ postMessage: (m: Record<string, unknown>) => { sent.push(m); } }) }));
 
-const { receiveVoice, setVoicePrefs } = await import('../voice');
+const { receiveVoice, setVoicePrefs, voiceOn } = await import('../voice');
 const { useDictation } = await import('../chat/dictation');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -158,22 +158,25 @@ describe('dictation into a prompt field', () => {
     expect(started().at(-1)).toMatchObject({ lang: 'zh' });
   });
 
-  it('asks for the pack first, and records once its download is there', () => {
+  it('has nothing to offer without a pack, except where the system recognizes speech itself', () => {
     packs(false, false);
+    expect(voiceOn()).toBe(false);
+    window.__acpira!.voice = { system: true };
+    shell({ state: 'system', langs: ['en-US'] });
+    expect(voiceOn()).toBe(true);
     act(() => dictation.begin());
-    expect(started()).toHaveLength(0);
-    expect(dictation.asking).toBe(true);
+    expect(started().at(-1)).toMatchObject({ engine: 'system', lang: 'en-US' });
+    // The pack picked in the settings has arrived
     packs(false, true);
-    expect(started()).toHaveLength(1);
-    expect(dictation.asking).toBe(false);
+    act(() => dictation.begin());
+    expect(started().at(-1)).toMatchObject({ engine: 'local', lang: 'en' });
   });
 
-  it('starts nothing for a download that ends after its popover was closed', () => {
+  it('says so when the pack is gone by the time of the press', () => {
     packs(false, false);
     act(() => dictation.begin());
-    act(() => dictation.setAsking(false));
-    packs(true, true);
     expect(started()).toHaveLength(0);
+    expect(notices).toHaveLength(1);
   });
 
   it('says why it could not listen, and that the listening process ended', () => {

@@ -40,6 +40,8 @@ pub struct SettingsDeps {
   pub health: crate::util::Lookup<AgentHealth>,
   pub home: Arc<dyn Fn() -> String + Send + Sync>,
   pub shared: Arc<SharedConfig>,
+  /// Whether a language pack of voice input is on disk
+  pub voice_pack: Arc<dyn Fn() -> bool + Send + Sync>,
   /// The persona file behind the `subagents` key (`relay/roster.rs`)
   pub roster: Arc<crate::relay::roster::Roster>,
   /// The built-in agent's model sources (providers.json + their keys)
@@ -126,6 +128,7 @@ impl SettingsCenter {
       voice_language: str_of("voiceLanguage"),
       voice_words: list("voiceWords"),
       voice_auto_words: read("voiceAutoWords").as_bool().unwrap_or(true),
+      voice_pack: (self.deps.voice_pack)(),
       keybindings: serde_json::from_value(read("keybindings")).unwrap_or_default(),
     }
   }

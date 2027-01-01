@@ -109,6 +109,7 @@ fn deps(store: Store) -> SettingsDeps {
     home: Arc::new(|| "/home".into()),
     // Nothing here runs a shared action, so the ledger is never written
     shared: acpira_host::shared_config::SharedConfig::new(std::env::temp_dir().join("acpira-bridge-shared"), Arc::new(|_: &str| {})),
+    voice_pack: Arc::new(|| false),
     roster: Arc::new(acpira_host::relay::roster::Roster::new(&std::env::temp_dir().join("acpira-bridge-roster"))),
     // Nothing here edits a model source either
     providers: Arc::new(acpira_host::providers::ProviderStore::new(
