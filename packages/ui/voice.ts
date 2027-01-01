@@ -61,12 +61,20 @@ export const voiceEngine = (v: VoiceState): VoiceEngine => (v.prefs.voiceEngine 
 
 const code = (lang: string) => lang.split('-')[0]!;
 
-// The language a dictation takes: the picked one, or the interface's. The offline engine knows codes, the system full tags
+// A pack's language that fits the user best: the one in use, the interface's, or its first
+export function packLanguage(v: VoiceState, pack: VoicePack): string {
+  return [code(v.prefs.voiceLanguage), code(v.prefs.locale)].find(l => pack.langs.includes(l)) ?? pack.langs[0]!;
+}
+
+// The language a dictation takes: the picked one, or the interface's. The offline engine knows codes, the system full tags.
+// Offline the choice is between the packs on disk: with the wanted one gone or never downloaded, another that is there serves
 export function voiceLanguage(v: VoiceState, engine = voiceEngine(v)): string {
   const want = v.prefs.voiceLanguage === VOICE_LANGUAGE_AUTO ? v.prefs.locale : v.prefs.voiceLanguage;
   if (engine === 'system') return v.system?.find(l => l === want) ?? v.system?.find(l => code(l) === code(want)) ?? v.system?.[0] ?? want;
-  const known = v.packs?.some(p => p.langs.includes(code(want))) ?? true;
-  return known ? code(want) : 'en';
+  const pack = packFor(v, code(want));
+  const there = pack?.installed ? undefined : v.packs?.find(p => p.installed);
+  if (there) return packLanguage(v, there);
+  return pack || !v.packs ? code(want) : 'en';
 }
 
 // Chinese is written as the interface is; with an interface in another language, as the user's system has it

@@ -333,7 +333,7 @@ impl Worker {
     PACKS
       .iter()
       .map(|p| {
-        let mut v = json!({ "id": p.id, "langs": p.langs, "bytes": self.bytes(p), "installed": self.store.installed(p) });
+        let mut v = json!({ "id": p.id, "langs": p.langs, "also": p.also, "bytes": self.bytes(p), "installed": self.store.installed(p) });
         if let Some(d) = self.downloads.get(p.id) {
           v["progress"] = json!(d.done as f64 / d.total.max(1) as f64);
         }

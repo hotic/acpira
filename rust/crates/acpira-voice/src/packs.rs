@@ -32,6 +32,9 @@ pub struct Pack {
   pub id: &'static str,
   /// The recognizer's own language codes this pack is offered for
   pub langs: &'static [&'static str],
+  /// Languages it also hears without being asked for them, a whole sentence or words in between (tried 2027-01-01;
+  /// `fr-de` and `en-es-it-pt` hear nothing in English)
+  pub also: &'static [&'static str],
   pub model: Packed,
 }
 
@@ -43,12 +46,12 @@ pub const VAD: Packed = Packed {
   unpacked: 2_204_103,
 };
 
-/// `zh` also writes the English words of a Chinese sentence, which `en-ru-uk` cannot do the other way round: the
-/// language is what the user picked, never guessed from the audio
+/// A pack of several languages needs to be told which one is spoken: under another's name it writes nonsense or nothing
 pub const PACKS: &[Pack] = &[
   Pack {
     id: "zh",
     langs: &["zh"],
+    also: &["en"],
     model: Packed {
       name: "zh.tzf.gz",
       size: 37_248_441,
@@ -59,6 +62,7 @@ pub const PACKS: &[Pack] = &[
   Pack {
     id: "en-ru-uk",
     langs: &["en", "ru", "uk"],
+    also: &[],
     model: Packed {
       name: "en-ru-uk.tzf.gz",
       size: 33_400_935,
@@ -69,6 +73,7 @@ pub const PACKS: &[Pack] = &[
   Pack {
     id: "ja",
     langs: &["ja"],
+    also: &["en"],
     model: Packed {
       name: "ja.tzf.gz",
       size: 38_764_152,
@@ -79,6 +84,7 @@ pub const PACKS: &[Pack] = &[
   Pack {
     id: "ko",
     langs: &["ko"],
+    also: &["en"],
     model: Packed {
       name: "ko.tzf.gz",
       size: 37_771_646,
@@ -89,6 +95,7 @@ pub const PACKS: &[Pack] = &[
   Pack {
     id: "fr-de",
     langs: &["fr", "de"],
+    also: &[],
     model: Packed {
       name: "fr-de.tzf.gz",
       size: 32_274_593,
@@ -99,6 +106,7 @@ pub const PACKS: &[Pack] = &[
   Pack {
     id: "en-es-it-pt",
     langs: &["es", "it", "pt"],
+    also: &[],
     model: Packed {
       name: "en-es-it-pt.tzf.gz",
       size: 32_201_841,

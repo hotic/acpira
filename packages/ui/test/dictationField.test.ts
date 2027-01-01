@@ -116,6 +116,16 @@ describe('dictation into a prompt field', () => {
     expect(el.value).toBe('');
   });
 
+  it('listens with the pack on disk when the wanted one is not there', () => {
+    act(() => setVoicePrefs({ ...DEFAULT_SETTINGS, locale: 'zh-CN', voiceLanguage: 'ja' }));
+    packs(false, true);
+    listen();
+    expect(started().at(-1)).toMatchObject({ lang: 'en' });
+    packs(true, true);
+    listen();
+    expect(started().at(-1)).toMatchObject({ lang: 'zh' });
+  });
+
   it('asks for the pack first, and records once its download is there', () => {
     packs(false, false);
     act(() => dictation.begin());

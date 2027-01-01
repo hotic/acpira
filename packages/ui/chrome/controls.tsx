@@ -287,6 +287,16 @@ export function Segmented<V extends string>({ items, value, onChange, label, cla
   );
 }
 
+// The round mark of a row in a pick-one list (ItemRow `lead` with `onPick`), inside a RadioGroup
+export function PickMark({ value, label, disabled }: { value: string; label: string; disabled?: boolean }) {
+  return (
+    <Radio.Root value={value} disabled={disabled} aria-label={label} render={<button type="button" />} nativeButton
+      className="flex size-icon shrink-0 items-center justify-center rounded-full border border-line-strong transition-colors focus-visible:ring-2 focus-visible:ring-fg-3 disabled:opacity-40 data-[checked]:border-fg-1 data-[checked]:bg-fg-1">
+      <Radio.Indicator className="size-1.5 rounded-full bg-bg-0" />
+    </Radio.Root>
+  );
+}
+
 // The settings pages' dialog frame: a scrim over the settings shell, a head (an optional mark, the title with a fg-3
 // subtitle, an optional control such as the item's switch, close), the body, and an optional footer. A click on the
 // scrim closes. Inside, Sections and Groups render as filled blocks. `tall` gives a tabbed dialog one fixed height, so
@@ -656,6 +666,8 @@ export interface ItemRowProps {
   editKeyShortcuts?: string;
   // Row is picked up or sliding into its new slot after a drag
   dragging?: boolean;
+  // One of several to choose from: `lead` is its radio, which keeps the keyboard, and a click elsewhere on the row picks it
+  onPick?: () => void;
   // The whole row is the button
   onClick?: () => void;
   // Greyed out as a whole (disabled server, missing file)
@@ -675,9 +687,9 @@ const divHover = 'relative isolate cursor-pointer before:absolute before:inset-y
 const divDragging = 'relative isolate cursor-grabbing before:absolute before:inset-y-(--hover-y) before:inset-x-(--hover-out) before:rounded-(--hover-r) before:-z-10 before:bg-(--settings-drag-bg) before:shadow-pop before:ring-1 before:ring-inset before:ring-line-strong';
 const OWN_CONTROL = 'button:not([data-row-key]), a, input, textarea, select, label, [role="switch"], [role="checkbox"], [role="menu"]';
 
-export function ItemRow({ lead, title, desc, extra, extraWide, trailing, onOpen, reserveOpen, onEdit, editLabel, editKeyShortcuts, dragging, onClick, dim, className }: ItemRowProps) {
+export function ItemRow({ lead, title, desc, extra, extraWide, trailing, onOpen, reserveOpen, onEdit, editLabel, editKeyShortcuts, dragging, onPick, onClick, dim, className }: ItemRowProps) {
   const Tag = onClick ? 'button' : 'div';
-  const press = !onClick ? onEdit ?? onOpen : undefined;
+  const press = !onClick ? onEdit ?? onOpen ?? onPick : undefined;
   // A click on one of the row's own controls (a switch, remove, …) stays theirs; anywhere else on the row opens
   const pressFrom = press ? (e: MouseEvent<HTMLElement>) => {
     const hit = (e.target as Element).closest(OWN_CONTROL);

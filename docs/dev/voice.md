@@ -21,7 +21,7 @@ Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpi
 
 - A pack fits only the recognizer it was built with, so its digest is compiled in (`packs.rs`) and the build's signature covers it; no manifest is fetched. Sources in order: `dl.acpira.com`, the project's `voice-models-<n>` Release, the author's repository at a pinned commit (`docs/releasing.md`).
 - One copy per machine in `<ACPIRA_HOME>/models/asr/`, shared by every shell. A download resumes from its partial file.
-- `zh` also writes English, words inside Chinese and whole sentences alike; `en-ru-uk` hears nothing in Chinese speech. One pack is in use at a time. The language is the user's pick, never guessed from the audio.
+- The user picks a pack, one at a time; `voiceLanguage` keeps the language that means. A pack of several (`en-ru-uk`, `fr-de`, `en-es-it-pt`) has to be told which is spoken: under another's name it writes nonsense or nothing. `zh`, `ja` and `ko` also hear English, whole sentences included (`also` in `packs.rs`); the others hear nothing outside their own.
 - `zh` writes Simplified in one take and Traditional in the next. `script: 'hans'` on `start` turns it all into Simplified (`script.rs`); a Traditional interface gets what the model wrote, since the way back is ambiguous.
 - `rust/patches/tinyasr` is the author's crate at the pinned commit, unchanged: the published 0.1.0 has no context words. It is optimized in dev builds too, being unusable otherwise.
 - Context words raise a term's odds only: a long list costs time on every partial result and starts to put words where none were said, hence the caps (100 of the user's own, the rest from the workspace and agent names).

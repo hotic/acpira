@@ -373,7 +373,8 @@ export function isSafeExternalUrl(url: string): boolean {
 export type VoiceFailure = 'microphone' | 'noDevice' | 'noRecorder' | 'model' | 'unavailable' | 'speech' | 'off';
 // A pack is downloaded once and covers every language in `langs`. `bytes` is what its download still transfers, the
 // published size once installed; `progress` (0..1) while it downloads
-export interface VoicePack { id: string; langs: string[]; bytes: number; installed: boolean; progress?: number; error?: string }
+// langs: what it can be asked to hear, one at a time; also: what it hears beside any of them
+export interface VoicePack { id: string; langs: string[]; also?: string[]; bytes: number; installed: boolean; progress?: number; error?: string }
 export interface VoiceDevice { id: string; name: string; default?: boolean }
 // `id` is the page's number for one dictation. `text` always carries everything said so far, since a recognizer goes back
 // on its words. `packs`, `system` and `gone` reach every page: the packs changed, the languages the system's recognizer
