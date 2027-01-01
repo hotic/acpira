@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Download, Mic, Plus, Trash2, X } from 'lucide-react';
+import { Download, Plus, Trash2, X } from 'lucide-react';
 import { MAX_VOICE_WORDS, MAX_VOICE_WORD_CHARS, VOICE_LANGUAGE_AUTO, voiceWords, type VoiceEngine } from '@acpira/shared/settings';
 import { getLocale, t } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
-import { askVoiceInfo, hasSystemSpeech, packFor, postVoice, useVoice, voiceEngine, voiceLanguage, type VoicePack } from '../voice';
-import { DialogBody, Field, ItemRow, Note, Section, SectionAction, Select, SettingsDialog, Switch } from '../chrome/controls';
+import { askVoiceInfo, canRecognize, hasSystemSpeech, packFor, postVoice, useVoice, voiceEngine, voiceLanguage, type VoicePack } from '../voice';
+import { Field, ItemRow, Note, Section, SectionAction, Select, Switch } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
 
 const languageName = (lang: string) => {
@@ -18,10 +18,14 @@ const packSize = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_000_000)
 
 const SEPARATORS = /[,，、;；\n]/;
 
-// Voice input, opened from General's Input group: what recognizes, from which microphone, with which pack (the system's
-// recognizer: in which language), and the user's own words. Its shortcut is on the Shortcuts page with the others
-export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: () => void }) {
+// Voice input's groups on General: the switch, what recognizes, from which microphone, with which pack (the system's
+// recognizer: in which language), the packs, and the user's own words. Switched off, only the switch is left; with nothing
+// to recognize speech yet, the switch waits for the first pack, offered right under it. Its shortcut is on the Shortcuts page
+export function VoiceSettings({ on }: { on: SettingsHandlers }) {
   const voice = useVoice();
+  const needsPack = !canRecognize(voice);
+  const active = !needsPack && voice.prefs.voiceInput;
+  const open = active || needsPack;
   const { voiceDevice, voiceLanguage: picked } = voice.prefs;
   // The offline engine picked here before it has a pack: the packs show, and the system's recognizer serves until one is there
   const [picking, setPicking] = useState(false);
@@ -36,10 +40,11 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
   }, [have, on]);
   // A microphone plugged in while the window was in the background shows once the window is back
   useEffect(() => {
+    if (!open) return;
     askVoiceInfo();
     window.addEventListener('focus', askVoiceInfo);
     return () => window.removeEventListener('focus', askVoiceInfo);
-  }, []);
+  }, [open]);
   const engines = [
     { value: 'local' as const, label: t('settings.voice.engine.local'), description: t('settings.voice.engine.localDesc') },
     { value: 'system' as const, label: t('settings.voice.engine.system'), description: t('settings.voice.engine.systemDesc') },
@@ -63,17 +68,20 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
   const choices = (voice.packs ?? []).filter(p => p.installed)
     .flatMap(p => (p.langs.length > 1 ? p.langs.map(l => ({ value: l, label: languageName(l) })) : [{ value: p.langs[0]!, label: packName(p) }]));
   return (
-    <SettingsDialog icon={<Mic />} title={t('voice.start')} pinTop onClose={onClose}><DialogBody>
-      <Section>
-        {hasSystemSpeech() && (
+    <>
+      <Section title={t('settings.group.voice')}>
+        <Field label={t('voice.start')} desc={t(needsPack ? 'settings.voice.needsPack' : 'settings.voice.inputDesc')} disabled={needsPack}>
+          <Switch checked={active} disabled={needsPack} onChange={v => on.setSetting('voiceInput', v)} label={t('voice.start')} />
+        </Field>
+        {active && hasSystemSpeech() && (
           <Field label={t('settings.voice.engine')} desc={pending ? t('settings.voice.engine.untilPack') : undefined}>
             <Select<VoiceEngine> options={engines} value={engine} onChange={v => { setPicking(v === 'local'); on.setSetting('voiceEngine', v); }} label={t('settings.voice.engine')} />
           </Field>
         )}
-        <Field label={t('settings.voice.device')}>
+        {active && <Field label={t('settings.voice.device')}>
           <Select options={devices} value={voiceDevice} onChange={v => on.setSetting('voiceDevice', v)} label={t('settings.voice.device')} />
-        </Field>
-        {engine === 'system' ? (
+        </Field>}
+        {active && (engine === 'system' ? (
           <Field label={t('settings.voice.language')}>
             <Select options={languages} value={language?.value ?? VOICE_LANGUAGE_AUTO} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.language')} />
           </Field>
@@ -81,13 +89,13 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
           <Field label={t('settings.voice.pack')}>
             <Select options={choices} value={lang} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.pack')} />
           </Field>
-        )}
+        ))}
       </Section>
 
-      {engine === 'local' && <Packs packs={voice.packs} needed={needed} />}
+      {open && engine === 'local' && <Packs packs={voice.packs} needed={needed} />}
 
-      <Dictionary words={voice.prefs.voiceWords} auto={voice.prefs.voiceAutoWords} on={on} />
-    </DialogBody></SettingsDialog>
+      {active && <Dictionary words={voice.prefs.voiceWords} auto={voice.prefs.voiceAutoWords} on={on} />}
+    </>
   );
 }
 
