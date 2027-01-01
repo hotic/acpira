@@ -128,6 +128,7 @@ class FilesTest {
     assertNull(cc.hotic.acpira.ui.fileKind("src/index.ts"))
     assertNull(cc.hotic.acpira.ui.fileKind("src/mod.mts"))
     assertNull(cc.hotic.acpira.ui.fileKind("logo.svg"))
+    assertNull(cc.hotic.acpira.ui.fileKind("index.html"))
     assertNull(cc.hotic.acpira.ui.fileKind("archive.zip"))
     assertTrue(cc.hotic.acpira.ui.opensDirectly("image.png"))
     assertTrue(!cc.hotic.acpira.ui.opensDirectly("archive.zip"))
@@ -135,5 +136,22 @@ class FilesTest {
     assertEquals("0:00", cc.hotic.acpira.ui.formatMediaTime(-1000L))
     assertEquals("1:05", cc.hotic.acpira.ui.formatMediaTime(65_900L))
     assertEquals("1:01:01", cc.hotic.acpira.ui.formatMediaTime(3_661_000L))
+  }
+
+  @Test fun htmlPreviewAndNavigationPolicy() {
+    assertTrue(isHtmlPath("index.html"))
+    assertTrue(isHtmlPath("dist/REPORT.HTM"))
+    assertTrue(!isHtmlPath("html"))
+    assertTrue(!isHtmlPath("src/app.tsx"))
+
+    assertEquals(cc.hotic.acpira.ui.HtmlNavDecision.ALLOW, cc.hotic.acpira.ui.decideHtmlNavigation("https://acpira-local.invalid/#sec", isMainFrame = true, hasGesture = true, allowedLocalPath = null))
+    assertEquals(cc.hotic.acpira.ui.HtmlNavDecision.CANCEL, cc.hotic.acpira.ui.decideHtmlNavigation("https://acpira-local.invalid/other.html", isMainFrame = true, hasGesture = true, allowedLocalPath = null))
+    assertEquals(cc.hotic.acpira.ui.HtmlNavDecision.OPEN_EXTERNAL, cc.hotic.acpira.ui.decideHtmlNavigation("https://example.com/docs", isMainFrame = true, hasGesture = true, allowedLocalPath = null))
+    assertEquals(cc.hotic.acpira.ui.HtmlNavDecision.CANCEL, cc.hotic.acpira.ui.decideHtmlNavigation("https://example.com/docs", isMainFrame = true, hasGesture = false, allowedLocalPath = null))
+    assertEquals(cc.hotic.acpira.ui.HtmlNavDecision.CANCEL, cc.hotic.acpira.ui.decideHtmlNavigation("acpira://pair/token", isMainFrame = true, hasGesture = true, allowedLocalPath = null))
+    assertEquals(cc.hotic.acpira.ui.HtmlNavDecision.ALLOW, cc.hotic.acpira.ui.decideHtmlNavigation("https://acpira-local.invalid/index.html#p2", isMainFrame = true, hasGesture = true, allowedLocalPath = "/index.html"))
+    assertEquals(cc.hotic.acpira.ui.HtmlNavDecision.CANCEL, cc.hotic.acpira.ui.decideHtmlNavigation("file:///etc/hosts", isMainFrame = true, hasGesture = true, allowedLocalPath = "/index.html"))
+    assertEquals(cc.hotic.acpira.ui.HtmlNavDecision.CANCEL, cc.hotic.acpira.ui.decideHtmlNavigation("file:///etc/hosts", isMainFrame = false, hasGesture = false, allowedLocalPath = "/index.html"))
+    assertEquals(cc.hotic.acpira.ui.HtmlNavDecision.ALLOW, cc.hotic.acpira.ui.decideHtmlNavigation("about:srcdoc", isMainFrame = false, hasGesture = false, allowedLocalPath = "/index.html"))
   }
 }

@@ -44,6 +44,7 @@ import cc.hotic.acpira.store.DecodedImage
 import cc.hotic.acpira.store.MediaLoader
 import cc.hotic.acpira.store.StagedFile
 import cc.hotic.acpira.store.fileName
+import cc.hotic.acpira.store.isHtmlPath
 import cc.hotic.acpira.store.isVideoName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,6 +87,7 @@ private sealed interface InlineContent {
   data class Video(val file: File) : InlineContent
   data class Audio(val file: File) : InlineContent
   data class Pdf(val file: File) : InlineContent
+  data class Html(val file: File) : InlineContent
 }
 
 private sealed interface DownloadPhase {
@@ -159,12 +161,13 @@ fun FileDownload(
   LaunchedEffect(phase) { onReadyFile((phase as? DownloadPhase.Ready)?.file) }
 
   suspend fun present(got: File) {
-    val content: InlineContent? = when (kind) {
-      FileKind.IMAGE -> withContext(Dispatchers.Default) { MediaLoader.decodeNow(got.readBytes()) }?.let { InlineContent.Image(it) }
-      FileKind.VIDEO -> InlineContent.Video(got)
-      FileKind.AUDIO -> InlineContent.Audio(got)
-      FileKind.PDF -> InlineContent.Pdf(got)
-      null -> null
+    val content: InlineContent? = when {
+      isHtmlPath(path) -> InlineContent.Html(got)
+      kind == FileKind.IMAGE -> withContext(Dispatchers.Default) { MediaLoader.decodeNow(got.readBytes()) }?.let { InlineContent.Image(it) }
+      kind == FileKind.VIDEO -> InlineContent.Video(got)
+      kind == FileKind.AUDIO -> InlineContent.Audio(got)
+      kind == FileKind.PDF -> InlineContent.Pdf(got)
+      else -> null
     }
     if (content != null) {
       phase = DownloadPhase.Ready(got, content)
@@ -219,6 +222,7 @@ fun FileDownload(
       is InlineContent.Video -> InlineVideoView(content.file) { fallbackExternal(current.file) }
       is InlineContent.Audio -> InlineAudioView(content.file) { fallbackExternal(current.file) }
       is InlineContent.Pdf -> InlinePdfView(content.file) { fallbackExternal(current.file) }
+      is InlineContent.Html -> InlineHtmlView(HtmlSource.File(content.file))
     }
     DownloadPhase.Loading -> Column(
       Modifier.fillMaxSize().navigationBarsPadding().readableWidth().padding(Metrics.pad).testTag("download"),

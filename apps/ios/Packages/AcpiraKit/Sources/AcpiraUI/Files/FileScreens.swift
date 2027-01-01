@@ -81,10 +81,10 @@ struct DiffCounts: View {
 /// first: on a phone the source is the slower way to read a document
 @MainActor private var previewMarkdown = true
 
-/// One project file, read-only, its changes marked; opens at `line` or else at the first change. A Markdown file
-/// opens rendered and an SVG drawn unless a link named its line, with a bar toggle back to the marked source. Media
-/// and documents (`FileDownload.Kind`) download and render inline directly inside the page; binaries and oversized
-/// files offer their download instead
+/// One project file, read-only, its changes marked; opens at `line` or else at the first change. Markdown, SVG and
+/// HTML files open rendered unless a link named their line, with a bar toggle back to the marked source; oversized HTML
+/// files download and render inline directly without a prompt. Media and documents (`FileDownload.Kind`) download and
+/// render inline directly inside the page; binaries and other oversized files offer their download instead
 struct FileScreen: View {
   let sessionId: String
   let path: String
@@ -102,8 +102,8 @@ struct FileScreen: View {
     self.path = path
     self.line = line
     // A linked line can only be placed in the source
-    // An SVG opens drawn, whatever Markdown was last left in
-    _preview = State(initialValue: line == nil && (isSvgPath(path) || isMarkdownPath(path) && previewMarkdown))
+    // An SVG or HTML file opens rendered, whatever Markdown was last left in
+    _preview = State(initialValue: line == nil && (isSvgPath(path) || isHtmlPath(path) || isMarkdownPath(path) && previewMarkdown))
   }
 
   var body: some View {
@@ -111,10 +111,14 @@ struct FileScreen: View {
       switch content {
       case _ where FileDownload.opensDirectly(path):
         FileDownload(sessionId: sessionId, path: path)
+      case .failed(.tooLarge)? where isHtmlPath(path):
+        FileDownload(sessionId: sessionId, path: path)
       case .failed(let error)? where error == .binary || error == .tooLarge:
         FileDownload(sessionId: sessionId, path: path, reason: message(error))
       case .lines(let lines)? where preview:
-        if isSvgPath(path) { SvgPreview(text: currentText(lines)) } else { markdownPreview(lines) }
+        if isSvgPath(path) { SvgPreview(text: currentText(lines)) }
+        else if isHtmlPath(path) { HtmlPage(source: .text(currentText(lines))).ignoresSafeArea(edges: .bottom) }
+        else { markdownPreview(lines) }
       case .lines(let lines)?:
         rows(lines)
       case .failed(let error)?:
@@ -132,24 +136,24 @@ struct FileScreen: View {
       content = await model.file(sessionId, path: path)
     }
     .toolbar {
-      let svg = isSvgPath(path)
-      if svg || isMarkdownPath(path), case .lines? = content {
+      let svg = isSvgPath(path), html = isHtmlPath(path)
+      if svg || html || isMarkdownPath(path), case .lines? = content {
         ToolbarItem(placement: .primaryAction) {
           Button {
             preview.toggle()
-            if !svg { previewMarkdown = preview }
+            if !svg && !html { previewMarkdown = preview }
           } label: {
-            Image(systemName: (svg ? "photo" : "book") + (preview ? ".fill" : ""))
+            Image(systemName: (svg ? "photo" : html ? "safari" : "book") + (preview ? ".fill" : ""))
           }
           .barButtonBase()
-          .accessibilityLabel(Text(web: t(svg ? "panel.imagePreview" : "panel.markdownPreview")))
+          .accessibilityLabel(Text(web: t(svg ? "panel.imagePreview" : html ? "mobile.attach.preview" : "panel.markdownPreview")))
           .accessibilityAddTraits(preview ? .isSelected : [])
         }
       }
     }
-    // Coloured again when the scheme changes: the first pass can run before a pinned theme reaches the page
-    .task(id: Highlight(content: content, theme: CodeTheme(scheme))) {
-      guard case .lines(let lines)? = content, codeLanguage(path) != nil else { return }
+    // Coloured again when the scheme changes or when switching from preview to source
+    .task(id: Highlight(content: content, theme: CodeTheme(scheme), preview: preview)) {
+      guard !preview, case .lines(let lines)? = content, codeLanguage(path) != nil else { return }
       let theme = CodeTheme(scheme), path = path
       tokens = await Task.detached(priority: .utility) { SyntaxHighlighter.shared.diff(lines, path: path, theme: theme) }.value
     }
@@ -158,6 +162,7 @@ struct FileScreen: View {
   private struct Highlight: Equatable {
     var content: FileContent?
     var theme: CodeTheme
+    var preview: Bool
   }
 
   private func rows(_ lines: [DiffLine]) -> some View {
@@ -282,6 +287,12 @@ nonisolated func isMarkdownPath(_ path: String) -> Bool {
 }
 
 nonisolated func isSvgPath(_ path: String) -> Bool { fileName(path).lowercased().hasSuffix(".svg") }
+
+nonisolated func isHtmlPath(_ path: String) -> Bool {
+  let name = fileName(path)
+  guard let dot = name.lastIndex(of: ".") else { return false }
+  return ["html", "htm"].contains(name[name.index(after: dot)...].lowercased())
+}
 
 /// FileViewer.tsx previewText: YAML front matter (a plan's or a skill's header) would render as a rule and a setext
 /// heading, so it shows as a YAML block. Also normalizes `<picture>` (selecting the active theme's `<source>`) and

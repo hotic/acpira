@@ -113,9 +113,36 @@ import Testing
     #expect(FileDownload.kind("src/mod.mts") == nil)
     #expect(FileDownload.kind("certs/server.key") == nil)
     #expect(FileDownload.kind("logo.svg") == nil)
+    #expect(FileDownload.kind("index.html") == nil)
     #expect(FileDownload.kind("archive.zip") == nil)
     #expect(FileDownload.opensDirectly("image.png"))
     #expect(!FileDownload.opensDirectly("archive.zip"))
+  }
+
+  @Test func htmlPreviewAndNavigationPolicy() {
+    #expect(isHtmlPath("index.html"))
+    #expect(isHtmlPath("dist/REPORT.HTM"))
+    #expect(!isHtmlPath("html"))
+    #expect(!isHtmlPath("src/app.tsx"))
+
+    // Text-loaded HTML allows its base URL, in-page anchors, and external link handoff, blocking local/app redirects
+    #expect(HtmlNavigationPolicy.decide(url: HtmlNavigationPolicy.localBaseURL, isMainFrame: true, isLinkActivated: false, started: false, allowedFileURL: nil) == .allow)
+    #expect(HtmlNavigationPolicy.decide(url: URL(string: "https://acpira-local.invalid/#sec"), isMainFrame: true, isLinkActivated: true, started: true, allowedFileURL: nil) == .allow)
+    #expect(HtmlNavigationPolicy.decide(url: URL(string: "https://acpira-local.invalid/other.html"), isMainFrame: true, isLinkActivated: true, started: true, allowedFileURL: nil) == .cancel)
+    let ext = URL(string: "https://example.com/docs")!
+    #expect(HtmlNavigationPolicy.decide(url: ext, isMainFrame: true, isLinkActivated: true, started: true, allowedFileURL: nil) == .openInBrowser(ext))
+    #expect(HtmlNavigationPolicy.decide(url: ext, isMainFrame: true, isLinkActivated: false, started: true, allowedFileURL: nil) == .cancel)
+    #expect(HtmlNavigationPolicy.decide(url: URL(string: "acpira://pair/token"), isMainFrame: true, isLinkActivated: true, started: true, allowedFileURL: nil) == .cancel)
+    #expect(HtmlNavigationPolicy.decide(url: URL(string: "about:srcdoc"), isMainFrame: false, isLinkActivated: false, started: true, allowedFileURL: nil) == .allow)
+
+    // File-loaded HTML confines file:// access to the staged file itself (including hash navigation)
+    let staged = HtmlNavigationPolicy.normalizedDocumentURL(URL(fileURLWithPath: "/tmp/open/abc/index.html"))
+    let sameHash = URL(string: staged.absoluteString + "#chapter-2")!
+    let sibling = URL(fileURLWithPath: "/tmp/open/abc/secret.txt")
+    #expect(HtmlNavigationPolicy.decide(url: staged, isMainFrame: true, isLinkActivated: false, started: false, allowedFileURL: staged) == .allow)
+    #expect(HtmlNavigationPolicy.decide(url: sameHash, isMainFrame: true, isLinkActivated: true, started: true, allowedFileURL: staged) == .allow)
+    #expect(HtmlNavigationPolicy.decide(url: sibling, isMainFrame: true, isLinkActivated: true, started: true, allowedFileURL: staged) == .cancel)
+    #expect(HtmlNavigationPolicy.decide(url: sibling, isMainFrame: false, isLinkActivated: false, started: true, allowedFileURL: staged) == .cancel)
   }
 
   @Test func mediaTimeFormatting() {

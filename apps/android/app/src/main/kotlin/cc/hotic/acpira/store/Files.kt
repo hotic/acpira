@@ -161,6 +161,8 @@ fun isMarkdownPath(path: String): Boolean = fileName(path).substringAfterLast('.
 
 fun isSvgPath(path: String): Boolean = fileName(path).endsWith(".svg", ignoreCase = true)
 
+fun isHtmlPath(path: String): Boolean = fileName(path).substringAfterLast('.', "").lowercase() in setOf("html", "htm")
+
 private val RASTER_IMAGE_EXT = setOf("png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "heif")
 
 fun isRasterImagePath(path: String): Boolean = fileName(path).substringAfterLast('.', "").lowercase() in RASTER_IMAGE_EXT
