@@ -1,6 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { LengthMetrics } from '@kit.ArkUI';
-import { AgentBlock, Attachment, PlanEntry, Question, QuestionAnswer, QuestionOption, QueuedPrompt, SessionGoal, Turn } from '../wire/Wire';
+import { AgentBlock, Attachment, PlanEntry, Question, QuestionAnswer, QuestionOption, QueuedPrompt, SessionGoal, Turn, ViewNote } from '../wire/Wire';
 import { Cmp, Metrics, Type } from '../design/Tokens';
 import { firstLine, goalHeadMeta, goalStatusLabel, isContextLengthError } from '../logic/Composing';
 import { t } from '../store/L10n';
@@ -14,6 +14,69 @@ import { TextAttachmentChip } from './composer/Staged';
 // floats just above them, and queued prompts are faint bubbles at the thread's end.
 
 const KEYS: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/** An ordinary mirror can continue in a new session. A native lock can be retried without taking it over. */
+@ComponentV2
+export struct TakeOverCard {
+  @Param mirror: boolean = false;
+  @Param canTakeOver: boolean = false;
+  @Param error: string = '';
+  @Param note: ViewNote | undefined = undefined;
+  @Event onTakeOver: () => void = () => {};
+  @Event onRetry: () => void = () => {};
+  @Event onNewSession: () => void = () => {};
+
+  private explanation(): string {
+    if (!this.mirror) return t('notice.takeOver.text');
+    if (this.note !== undefined) {
+      const values = this.note.params;
+      const params = new Map<string, string>();
+      if (values !== undefined) Object.keys(values).forEach((key: string) => params.set(key, values[key]));
+      const text = t(this.note.key, params);
+      if (text !== this.note.key) return text;
+    }
+    return this.error || t('notice.readonly.text');
+  }
+
+  build() {
+    Column({ space: Metrics.s2 }) {
+      Row({ space: Metrics.s2 }) {
+        Lucide({ name: this.mirror ? 'eye' : 'triangleAlert', tint: $r('app.color.warn'), extent: Metrics.icon })
+        Text(t(this.mirror ? 'notice.readonly.title' : 'notice.takeOver.title'))
+          .fontSize(Type.text2)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.fg_strong'))
+          .layoutWeight(1)
+        if (!this.mirror) {
+          CardCorner({ icon: 'rotateCcw', label: t('common.retry'), onTap: () => this.onRetry() })
+            .id('notice.retry')
+        }
+      }
+      .width('100%')
+      Text(this.explanation())
+        .fontSize(Type.text3)
+        .lineHeight(Cmp.text3Line)
+        .fontColor($r('app.color.pop_fg2'))
+        .maxLines(6)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Flex({ justifyContent: FlexAlign.End, alignItems: ItemAlign.Center, wrap: FlexWrap.Wrap,
+        space: { main: LengthMetrics.vp(Metrics.s2), cross: LengthMetrics.vp(Metrics.s2) } }) {
+        if (this.mirror) {
+          CardButton({ label: t('notice.continueNew'), primary: !this.canTakeOver, onTap: () => this.onNewSession() })
+        }
+        if (this.canTakeOver) {
+          CardButton({ label: t('notice.takeOver'), primary: true, onTap: () => this.onTakeOver() })
+            .id('notice.primary')
+        }
+      }
+      .width('100%')
+    }
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: Metrics.pad, right: Metrics.pad, top: Cmp.s3, bottom: Cmp.s3 })
+    .attributeModifier(DOCK_CARD)
+    .id('notice')
+  }
+}
 
 /** One question's picks: chosen option ids, the Other field's state and its text */
 interface QPick {

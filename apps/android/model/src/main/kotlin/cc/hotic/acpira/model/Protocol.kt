@@ -639,7 +639,7 @@ sealed interface WebviewMsg {
     val category: String? = null,
     val settings: TurnSettings? = null,
   ) : WebviewMsg
-  data class RenameSession(val id: String, val title: String) : WebviewMsg
+  data class RenameSession(val id: String, val title: String, val seq: Int? = null) : WebviewMsg
   /**
    * A title for the session from its conversation, written by the model; answered with suggestSessionTitleResult
    * echoing requestId. Only an engine whose helloOk.features has `suggestTitle` answers
@@ -909,7 +909,7 @@ sealed interface WebviewMsg {
         opt("agent", m.agent); opt("category", m.category); opt("cwd", m.cwd); m.chat?.let { put("chat", it) }
         m.settings?.let { put("settings", it.toJson()) }
       }
-      is RenameSession -> { put("id", m.id); put("title", m.title) }
+      is RenameSession -> { put("id", m.id); put("title", m.title); m.seq?.let { put("seq", it) } }
       is SuggestSessionTitle -> { put("requestId", m.requestId); put("id", m.id) }
       is DeleteSession -> { put("id", m.id); opt("requestId", m.requestId) }
       is RestoreSession -> put("id", m.id)

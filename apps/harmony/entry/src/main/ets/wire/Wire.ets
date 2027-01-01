@@ -185,9 +185,25 @@ export interface ForkOrigin {
   agent?: string;
 }
 
+/** The shared session's source, separate from the computer running the SSH workspace. */
+export interface RunDevice {
+  name: string;
+  state: string;
+}
+
+export interface ViewNote {
+  key: string;
+  params?: Record<string, string>;
+}
+
 export interface SessionView {
   id: string;
   remoteAuth?: RemoteAuth;
+  runDevice?: RunDevice;
+  standbyCopy?: boolean;
+  canTakeOver?: boolean;
+  error?: string;
+  errorNote?: ViewNote;
   agent: string;
   title: string;
   cwd: string;
@@ -870,7 +886,9 @@ export function viewWithTurns(view: SessionView, turns: Turn[]): SessionView {
     id: view.id, agent: view.agent, title: view.title, cwd: view.cwd, status: view.status, running: view.running,
     rev: view.rev, turns: turns, controls: view.controls, usage: view.usage, commands: view.commands, queued: view.queued,
     sideHandoffs: view.sideHandoffs, canSteer: view.canSteer, goal: view.goal, goalActions: view.goalActions, subagents: view.subagents,
-    earlier: view.earlier, remoteAuth: view.remoteAuth, forkedFrom: view.forkedFrom
+    earlier: view.earlier, remoteAuth: view.remoteAuth, forkedFrom: view.forkedFrom,
+    runDevice: view.runDevice, standbyCopy: view.standbyCopy, canTakeOver: view.canTakeOver,
+    error: view.error, errorNote: view.errorNote
   };
   return out;
 }
