@@ -334,7 +334,7 @@ class ContractTest {
     check(SettingsView.serializer(), TS.interfaceFields(shared("settings.ts"), "SettingsView"), setOf(
       "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection",
       "agentCpuCap", "agentPriority", "proxy", "secretsStore", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "antigravityForkCache", "keybindings",
-      "voiceEngine", "voiceDevice", "voiceLanguage", "voiceWords", "voiceAutoWords",
+      "voiceInput", "voiceEngine", "voiceDevice", "voiceLanguage", "voiceWords", "voiceAutoWords",
     ))
     for ((s, name) in listOf(
       FileHit.serializer() to "FileHit", ProjectEntry.serializer() to "ProjectEntry", ProjectHunk.serializer() to "ProjectHunk",
@@ -521,7 +521,7 @@ private object Samples {
     WebviewMsg.SelectSession("s1"),
     WebviewMsg.DeselectSession("s1"),
     WebviewMsg.NewSession("claude", "/w", chat = true, category = "c1", settings = edit.settings),
-    WebviewMsg.RenameSession("s1", "Renamed"),
+    WebviewMsg.RenameSession("s1", "Renamed", 1),
     WebviewMsg.SuggestSessionTitle("t1", "s1"),
     WebviewMsg.DeleteSession("s1", "d1"),
     WebviewMsg.RestoreSession("s1"),

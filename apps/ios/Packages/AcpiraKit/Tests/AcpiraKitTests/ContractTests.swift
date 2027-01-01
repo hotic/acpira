@@ -139,7 +139,7 @@ struct ContractTests {
     try checkStruct(state.settings, try need(TS.interface(Self.source("settings.ts"), "SettingsView")), leftOut: [
       "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection",
       "agentCpuCap", "agentPriority", "proxy", "secretsStore", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "antigravityForkCache", "keybindings",
-      "voiceEngine", "voiceDevice", "voiceLanguage", "voiceAutoWords",
+      "voiceInput", "voiceEngine", "voiceDevice", "voiceLanguage", "voiceAutoWords",
     ])
     let subagents = try Self.source("subagents.ts")
     try checkStruct(try need(state.settings.subagents.first), try need(TS.interface(subagents, "SubagentPersona")))
@@ -597,7 +597,7 @@ enum ContractSamples {
     .selectSession(id: "s1"),
     .deselectSession(id: "s1"),
     .newSession(agent: "claude", category: "c1", cwd: "/w", chat: true, settings: edit.settings),
-    .renameSession(id: "s1", title: "Renamed"),
+    .renameSession(id: "s1", title: "Renamed", seq: 1),
     .suggestSessionTitle(requestId: "t1", id: "s1"),
     .deleteSession(id: "s1", requestId: "d1"),
     .restoreSession(id: "s1"),
