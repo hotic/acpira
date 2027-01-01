@@ -18,7 +18,7 @@ fn table() -> &'static Table {
   READ.get_or_init(|| {
     let (pairs, rest) = TABLE.split_once('\n').unwrap_or((TABLE, ""));
     let pairs: Vec<char> = pairs.chars().collect();
-    let chars = pairs.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+    let chars = pairs.as_chunks::<2>().0.iter().map(|[from, to]| (*from, *to)).collect();
     let mut words: HashMap<char, Vec<_>> = HashMap::new();
     for (from, to) in rest.lines().filter_map(|l| l.split_once('\t')) {
       if let Some(first) = from.chars().next() {
@@ -37,13 +37,13 @@ pub(crate) fn simplified(text: &str) -> String {
   let mut out = String::with_capacity(text.len());
   let mut rest = text;
   while let Some(c) = rest.chars().next() {
-    let word = t.words.get(&c).and_then(|list| list.iter().find(|(from, _)| rest.starts_with(from)));
-    if let Some((from, to)) = word {
+    let word = t.words.get(&c).and_then(|list| list.iter().find_map(|(from, to)| Some((rest.strip_prefix(from)?, to))));
+    if let Some((after, to)) = word {
       out.push_str(to);
-      rest = &rest[from.len()..];
+      rest = after;
     } else {
       out.push(t.chars.get(&c).copied().unwrap_or(c));
-      rest = &rest[c.len_utf8()..];
+      rest = rest.strip_prefix(c).unwrap_or_default();
     }
   }
   out
