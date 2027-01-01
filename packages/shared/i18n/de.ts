@@ -2386,6 +2386,7 @@ export const de = {
   'settings.voice.words.autoDesc': 'Agenten, Dateien und Funktionen aus dem Chat werden beim Namen erkannt',
   'settings.voice.words.add': 'Wort hinzufügen',
   'settings.group.run': 'Ausführung',
+  'settings.voice.packs.add': 'Sprache hinzufügen',
   'settings.group.ui': 'Oberfläche',
   'settings.nav.plugins': 'Plugins',
   'settings.plugins.interface': 'Oberfläche',

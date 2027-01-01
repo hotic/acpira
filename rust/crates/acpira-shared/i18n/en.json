@@ -2456,6 +2456,7 @@
   "settings.voice.words.autoDesc": "Agents, files and functions mentioned in the chat are recognized by name",
   "settings.voice.words.add": "Add a word",
   "settings.group.run": "Running",
+  "settings.voice.packs.add": "Add language",
   "settings.group.ui": "Interface",
   "devices.title": "Devices",
   "devices.buttonPairing": "Devices (pairing)",

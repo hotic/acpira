@@ -2420,6 +2420,7 @@ export const ja = {
   'settings.voice.words.autoDesc': '会話に出てくるエージェント、ファイル、関数の名前をそのまま認識します',
   'settings.voice.words.add': '単語を追加',
   'settings.group.run': '実行',
+  'settings.voice.packs.add': '言語を追加',
   'settings.group.ui': 'インターフェース',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': 'デバイス',

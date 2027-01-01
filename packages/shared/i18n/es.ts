@@ -2417,6 +2417,7 @@ export const es = {
   'settings.voice.words.autoDesc': 'Los agentes, archivos y funciones mencionados en el chat se reconocen por su nombre',
   'settings.voice.words.add': 'Añadir una palabra',
   'settings.group.run': 'Ejecución',
+  'settings.voice.packs.add': 'Añadir idioma',
   'settings.group.ui': 'Interfaz',
   'settings.agentTab.prompts': 'Prompts',
   'settings.agentTab.skills': 'Skills',

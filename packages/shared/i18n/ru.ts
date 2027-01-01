@@ -2456,6 +2456,7 @@ export const ru = {
   'settings.voice.words.autoDesc': 'Агенты, файлы и функции, упомянутые в чате, распознаются по именам',
   'settings.voice.words.add': 'Добавить слово',
   'settings.group.run': 'Работа',
+  'settings.voice.packs.add': 'Добавить язык',
   'settings.group.ui': 'Интерфейс',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': 'Устройства',

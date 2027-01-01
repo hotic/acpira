@@ -2491,6 +2491,7 @@ export const en = {
   'settings.voice.words.autoDesc': 'Agents, files and functions mentioned in the chat are recognized by name',
   'settings.voice.words.add': 'Add a word',
   'settings.group.run': 'Running',
+  'settings.voice.packs.add': 'Add language',
   'settings.group.ui': 'Interface',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': 'Devices',

@@ -2448,6 +2448,7 @@ export const zhTW = {
   'settings.voice.words.autoDesc': '依原樣辨識對話中提到的 Agent、檔案和函式名稱',
   'settings.voice.words.add': '新增詞語',
   'settings.group.run': '執行',
+  'settings.voice.packs.add': '新增語言',
   'settings.group.ui': '介面',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': '裝置',

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Download, Mic, Trash2, X } from 'lucide-react';
+import { Download, Mic, Plus, Trash2, X } from 'lucide-react';
 import { MAX_VOICE_WORDS, MAX_VOICE_WORD_CHARS, VOICE_LANGUAGE_AUTO, voiceWords, type VoiceEngine } from '@acpira/shared/settings';
 import { t } from '../i18n';
 import { IconButton } from '../ui/Button';
+import { DropdownMenu } from '../ui/DropdownMenu';
 import { askVoiceInfo, hasSystemSpeech, packFor, postVoice, useVoice, voiceEngine, voiceLanguage, type VoicePack } from '../voice';
 import { languageName, packSize, PackProgress } from '../chat/VoiceBar';
-import { DialogBody, Field, ItemRow, Note, Section, Select, SettingsDialog, Switch } from '../chrome/controls';
+import { DialogBody, Field, ItemRow, Note, Section, SectionAction, Select, SettingsDialog, Switch } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
 
 const SEPARATORS = /[,，、;；\n]/;
@@ -67,12 +68,23 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
 
 const packName = (pack: VoicePack) => pack.langs.map(languageName).join(t('common.listSep'));
 
-// The packs on this machine, and the one the spoken language still needs: picking a language brings its pack
+// The packs on this machine, and the one the spoken language still needs; the others wait in the menu
 function Packs({ packs, needed }: { packs: VoicePack[] | undefined; needed: VoicePack | undefined }) {
-  const shown = packs?.filter(p => p.installed || p.progress !== undefined || !!p.error || p.id === needed?.id);
+  const here = (p: VoicePack) => p.installed || p.progress !== undefined || !!p.error || p.id === needed?.id;
+  const more = packs?.filter(p => !here(p)) ?? [];
   return (
-    <Section title={t('settings.voice.packs')}>
-      {shown ? shown.map(p => <PackRow key={p.id} pack={p} />) : <Note shimmer>{t('settings.loading')}</Note>}
+    <Section title={t('settings.voice.packs')} stableHead action={more.length > 0 && <DropdownMenu.Root>
+      <DropdownMenu.Trigger render={<SectionAction icon={<Plus />} className="data-[popup-open]:bg-hover data-[popup-open]:text-fg-1">{t('settings.voice.packs.add')}</SectionAction>} />
+      <DropdownMenu.Portal><DropdownMenu.Positioner align="end" width="md"><DropdownMenu.Popup>
+        {more.map(p => (
+          <DropdownMenu.Item key={p.id} onClick={() => postVoice({ type: 'voice', op: 'download', pack: p.id })}>
+            <span className="min-w-0 flex-1 truncate">{packName(p)}</span>
+            <span className="shrink-0 text-3 text-fg-3 tabular-nums">{packSize(p.bytes)}</span>
+          </DropdownMenu.Item>
+        ))}
+      </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
+    </DropdownMenu.Root>}>
+      {packs ? packs.filter(here).map(p => <PackRow key={p.id} pack={p} />) : <Note shimmer>{t('settings.loading')}</Note>}
     </Section>
   );
 }

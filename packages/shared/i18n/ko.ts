@@ -2415,6 +2415,7 @@ export const ko = {
   'settings.voice.words.autoDesc': '대화에 나온 에이전트, 파일, 함수 이름을 그대로 인식합니다',
   'settings.voice.words.add': '단어 추가',
   'settings.group.run': '실행',
+  'settings.voice.packs.add': '언어 추가',
   'settings.group.ui': '인터페이스',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': '기기',

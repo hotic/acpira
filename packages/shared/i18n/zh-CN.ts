@@ -2498,6 +2498,7 @@ export const zhCN = {
   'settings.voice.words.autoDesc': '按原样识别对话中提到的 Agent、文件和函数名',
   'settings.voice.words.add': '添加词语',
   'settings.group.run': '运行',
+  'settings.voice.packs.add': '添加语言',
   'settings.group.ui': '界面',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': '设备',

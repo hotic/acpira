@@ -2390,6 +2390,7 @@ export const fr = {
   'settings.voice.words.autoDesc': 'Les agents, fichiers et fonctions cités dans la discussion sont reconnus par leur nom',
   'settings.voice.words.add': 'Ajouter un mot',
   'settings.group.run': 'Exécution',
+  'settings.voice.packs.add': 'Ajouter une langue',
   'settings.nav.plugins': 'Plugins',
   'settings.plugins.interface': 'Interface',
   'settings.plugins.files': 'Arborescence de fichiers',

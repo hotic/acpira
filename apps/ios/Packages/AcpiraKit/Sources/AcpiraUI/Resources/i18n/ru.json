@@ -2436,6 +2436,7 @@
   "settings.voice.words.autoDesc": "Агенты, файлы и функции, упомянутые в чате, распознаются по именам",
   "settings.voice.words.add": "Добавить слово",
   "settings.group.run": "Работа",
+  "settings.voice.packs.add": "Добавить язык",
   "settings.group.ui": "Интерфейс",
   "devices.title": "Устройства",
   "devices.buttonPairing": "Устройства (идёт связывание)",
