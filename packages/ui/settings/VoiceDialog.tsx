@@ -115,8 +115,9 @@ function Dictionary({ words, auto, on }: { words: string[]; auto: boolean; on: S
   };
   return (
     <Section title={t('settings.voice.words')}>
-      <div className="py-(--setting-row-pad)">
-        <div className="flex min-h-ctl cursor-text flex-wrap items-center gap-1 rounded-md border border-line bg-chip p-[calc((var(--ctl)-var(--ctl-sm))/2-1px)] focus-within:border-line-strong"
+      {/* As far from the rules above and below as from the block's sides (`px-3`) */}
+      <div className="py-3">
+        <div className="flex min-h-ctl cursor-text flex-wrap items-center gap-1.5 rounded-md border border-line bg-chip p-[calc(--spacing(2)-1px)] focus-within:border-line-strong"
           onMouseDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}>
           {words.map(w => (
             <span key={w} className="inline-flex h-ctl-sm max-w-full items-center rounded-sm bg-hover pl-2 text-3 text-fg-1">
