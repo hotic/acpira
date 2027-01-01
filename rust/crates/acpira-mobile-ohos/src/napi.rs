@@ -9,7 +9,7 @@ use napi_derive_ohos::napi;
 use napi_ohos::bindgen_prelude::{AsyncTask, Uint8Array};
 use napi_ohos::{Env, Error, Result, Status, Task};
 
-use crate::bridge::{self, Computer, DialReport, Greeting, LinkEvent, NamedComputer, Relays, call};
+use crate::bridge::{self, Computer, DialReport, Greeting, LinkEvent, NamedComputer, Relays, VoiceFile, VoiceHeard, VoiceOptions, VoicePack, call};
 
 fn told<T>(r: std::result::Result<T, String>) -> Result<T> {
   r.map_err(|message| Error::new(Status::GenericFailure, message))
@@ -194,5 +194,84 @@ impl Link {
   #[napi]
   pub fn close(&self) {
     self.inner.close();
+  }
+}
+
+/// The offline recognizer's language packs in one folder of the app
+#[napi]
+pub fn voice_packs(dir: String) -> VoicePacks {
+  VoicePacks { inner: m::VoicePacks::new(dir) }
+}
+
+#[napi]
+pub struct VoicePacks {
+  inner: Arc<m::VoicePacks>,
+}
+
+#[napi]
+impl VoicePacks {
+  #[napi]
+  pub fn list(&self) -> Vec<VoicePack> {
+    self.inner.list().into_iter().map(Into::into).collect()
+  }
+
+  /// What a pack still needs, in the order to fetch it
+  #[napi]
+  pub fn missing(&self, id: String) -> Result<Vec<VoiceFile>> {
+    let files = told(self.inner.missing(id).map_err(|e| bridge::voice_failure(&e)))?;
+    Ok(files.into_iter().map(Into::into).collect())
+  }
+
+  /// Checks the download at `path` and unpacks it into the folder; the download is gone afterwards either way
+  #[napi]
+  pub async fn accept(&self, name: String, path: String) -> Result<()> {
+    let packs = self.inner.clone();
+    // Seconds of hashing and unpacking: off the worker that carries the links
+    let done = tokio::task::spawn_blocking(move || packs.accept(name, path).map_err(|e| bridge::voice_failure(&e))).await;
+    told(done.unwrap_or_else(|e| Err(format!("Voice: {e}"))))
+  }
+
+  #[napi]
+  pub fn remove(&self, id: String) -> Result<()> {
+    told(self.inner.remove(id).map_err(|e| bridge::voice_failure(&e)))
+  }
+
+  /// Starts a take; the models are read on its own thread, and audio pushed meanwhile waits for them
+  #[napi]
+  pub fn listen(&self, options: VoiceOptions) -> Result<VoiceTake> {
+    Ok(VoiceTake { inner: told(self.inner.listen(options.into()).map_err(|e| bridge::voice_failure(&e)))? })
+  }
+}
+
+/// One recording becoming text
+#[napi]
+pub struct VoiceTake {
+  inner: Arc<m::VoiceTake>,
+}
+
+#[napi]
+impl VoiceTake {
+  /// 16-bit little-endian mono samples at the take's rate; copied before this returns
+  #[napi]
+  pub fn push(&self, pcm: Uint8Array) {
+    self.inner.push(bridge::samples(&pcm));
+  }
+
+  /// No more audio: the last words follow, then `done`
+  #[napi]
+  pub fn stop(&self) {
+    self.inner.stop();
+  }
+
+  /// Ends without another word
+  #[napi]
+  pub fn cancel(&self) {
+    self.inner.cancel();
+  }
+
+  /// What was heard next; null once the take is over
+  #[napi]
+  pub async fn next(&self) -> Option<VoiceHeard> {
+    self.inner.next().await.map(Into::into)
   }
 }

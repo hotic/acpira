@@ -20,6 +20,9 @@ export class PrefKey {
   /** Phone-local voice input switch and spoken language (separate from the paired computer's mic switch) */
   static readonly voiceInput: string = 'voiceInput';
   static readonly voiceLanguage: string = 'voiceLanguage';
+  /** The offline model or the system's recognizer, and the offline model's language (store/OfflineModels.ets) */
+  static readonly voiceEngine: string = 'voiceEngine';
+  static readonly voiceOfflineLanguage: string = 'voiceOfflineLanguage';
   /** The list's grouping: time | project | agent | none */
   static readonly listView: string = 'listView';
   /** Where pins sit by project: top | project */

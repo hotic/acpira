@@ -382,3 +382,140 @@ describe('Dictation and VoiceDraft end-to-end pipeline', () => {
     expect(voicePrefs.effectiveMotion(model.motion)).toBe(false);
   });
 });
+
+describe('OfflineModels', () => {
+  /** A shelf of packs: `fr-de` cannot be fetched, `en-ru-uk` never arrives */
+  function shelf(here: string[], ...takes: unknown[]) {
+    const have = new Set(here);
+    return {
+      heard: [] as unknown[],
+      packs: () => [['zh', ['zh'], ['en']], ['en-ru-uk', ['en', 'ru', 'uk'], []], ['fr-de', ['fr', 'de'], []]]
+        .map(([id, langs, also]) => ({ id, langs, also, bytes: 39_000_000, installed: have.has(id as string) })),
+      async download(pack: string, under: { abort: () => void }, progress: (part: number) => void) {
+        progress(0.5);
+        if (pack === 'fr-de') throw new Error('offline');
+        if (pack === 'en-ru-uk') await new Promise((_, reject) => { under.abort = () => reject(new Error('cancelled')); });
+        have.add(pack);
+      },
+      remove: (pack: string) => { have.delete(pack); },
+      listen(options: unknown) { this.heard.push(options); return takes.shift(); },
+    };
+  }
+
+  function models(service: unknown, system = true) {
+    const { OfflineModels, VoiceEngine } = voiceMod.OfflineModelsMod;
+    const m = new OfflineModels(() => system);
+    m.load(service);
+    m.pickEngine(VoiceEngine.Local);
+    m.pickLanguage('zh');
+    return m;
+  }
+
+  /** The library's take: what `say` is given comes out of `next` in order */
+  function take() {
+    const queue: Array<{ kind: string; text: string } | null> = [];
+    let wake = () => {};
+    return {
+      pushed: [] as Uint8Array[], calls: [] as string[],
+      say(kind: string, text = '') { queue.push({ kind, text }); wake(); },
+      push(pcm: Uint8Array) { this.pushed.push(pcm); },
+      stop() { this.calls.push('stop'); },
+      cancel() { this.calls.push('cancel'); queue.push(null); wake(); },
+      async next() {
+        while (queue.length === 0) await new Promise<void>(r => { wake = r; });
+        return queue.shift();
+      },
+    };
+  }
+
+  it('hears through the system until a pack is there, and again once it is gone', async () => {
+    const m = models(shelf([]));
+    expect([m.usable, m.engine, m.needed.id]).toEqual([true, 'system', 'zh']);
+    const done = m.download('zh');
+    expect(m.progress.get('zh')).toBe(0.5);
+    await done;
+    expect([m.engine, m.spoken.lang, m.progress.size]).toEqual(['local', 'zh', 0]);
+    m.remove('zh');
+    expect([m.engine, m.spoken]).toEqual(['system', undefined]);
+    expect(models(shelf([]), false).usable).toBe(false);
+    expect(models(undefined).engine).toBe('system');
+  });
+
+  it('serves with another pack when the wanted one is missing', () => {
+    const m = models(shelf(['fr-de']));
+    m.pickLanguage('de');
+    expect(m.spoken.lang).toBe('de');
+    m.pickLanguage('zh');
+    expect(m.spoken.lang).toBe('fr');
+  });
+
+  it('tells a failed download from a cancelled one, which another may follow at once', async () => {
+    const m = models(shelf([]));
+    await m.download('fr-de');
+    expect(m.failed).toEqual(['fr-de']);
+    const first = m.download('en-ru-uk');
+    m.cancelDownload('en-ru-uk');
+    const second = m.download('en-ru-uk');
+    await first;
+    expect(m.progress.get('en-ru-uk')).toBe(0.5);
+    m.cancelDownload('en-ru-uk');
+    await second;
+    expect([m.progress.size, m.failed]).toEqual([0, ['fr-de']]);
+  });
+
+  it('writes Chinese as the app is', () => {
+    const { writesSimplified } = voiceMod.OfflineModelsMod;
+    expect(writesSimplified('zh-CN', ['zh-Hant-TW'])).toBe(true);
+    expect(writesSimplified('zh-TW', [])).toBe(false);
+    expect(writesSimplified('en', ['en-US', 'zh-Hant-HK'])).toBe(false);
+    expect(writesSimplified('en', ['en-US'])).toBe(true);
+  });
+
+  it('runs a take through the offline model: audio in, whole texts out, the last words after stop', async () => {
+    const { Dictation } = voiceMod.DictationMod;
+    const t = take();
+    const late = take();
+    const service = shelf(['zh'], t, late);
+    let onData = (_: Uint8Array) => {};
+    let stopped = false;
+    const backend = {
+      loadRecognizer: () => { throw new Error('the system recognizer is not asked'); },
+      requestMicrophone: async () => true,
+      startCapture: async (data: (b: Uint8Array) => void) => { onData = data; return { async stop() { stopped = true; } }; },
+    };
+    const said: string[] = [];
+    const dictation = new Dictation(backend, models(service));
+    dictation.setListener({
+      onListening: () => said.push('listening'), onLevel: () => {}, onText: (x: string) => said.push(x),
+      onEnded: () => said.push('ended'), onFailed: (why: string) => said.push(`failed:${why}`),
+    });
+    dictation.start([' Acpira ', 'Acpira', '']);
+    await vi.waitFor(() => expect(said).toEqual(['listening']));
+    expect(service.heard).toEqual([{ pack: 'zh', lang: 'zh', simplified: true, rate: 16000, words: ['Acpira'] }]);
+    onData(makePcm16([1, 2, 3]));
+    expect(t.pushed).toHaveLength(1);
+    t.say('text', '帮我');
+    await vi.waitFor(() => expect(said).toEqual(['listening', '帮我']));
+    dictation.stop();
+    expect([stopped, t.calls]).toEqual([true, ['stop']]);
+    t.say('text', '帮我看一下');
+    t.say('done');
+    await vi.waitFor(() => expect(said).toEqual(['listening', '帮我', '帮我看一下', 'ended']));
+
+    // Dropped: nothing more is said, whatever the library still has
+    dictation.start([]);
+    await vi.waitFor(() => expect(said.at(-1)).toBe('listening'));
+    dictation.cancel();
+    late.say('text', '迟到');
+    await new Promise(r => setTimeout(r));
+    expect(said.at(-1)).toBe('listening');
+
+    // The recognizer breaking down is told, and the microphone let go
+    const broken = take();
+    const failing = new Dictation(backend, models(shelf(['zh'], broken)));
+    failing.setListener({ onListening() {}, onLevel() {}, onText() {}, onEnded() {}, onFailed: (why: string) => said.push(why) });
+    failing.start([]);
+    broken.say('failed', 'no model');
+    await vi.waitFor(() => expect(said.at(-1)).toBe('unavailable'));
+  });
+});

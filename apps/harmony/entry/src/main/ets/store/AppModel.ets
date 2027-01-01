@@ -13,6 +13,8 @@ import { demoAccounts, demoAgents, demoNow, demoSessions, demoView } from './Dem
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { ListHost, SessionLists } from './SessionLists';
 import { loadDisplayPrefs, PrefKey, prefs } from './Prefs';
+import { offlineModels } from './OfflineModels';
+import { tinyVoice } from '../remote/TinyVoice';
 import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
 import { arrangeAgents, isUnread, newestSummaries } from './SessionLogic';
@@ -661,6 +663,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     this.textSize = resolveTextSize(prefs.string(PrefKey.textSize, 'default'));
     this.motion = prefs.bool(PrefKey.motion, true);
     loadDisplayPrefs();
+    offlineModels.load(context !== undefined ? tinyVoice(context) : undefined);
     this.lists.restore();
     setLocale(this.language, systemLanguage);
     setTextSize(this.textSize);

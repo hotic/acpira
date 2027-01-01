@@ -1,6 +1,6 @@
 # Voice input
 
-Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpira-voice`), or the system recognizer on macOS desktop and mobile. iOS has both. Audio stays on the machine with TinyASR.
+Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpira-voice`), or the system recognizer on macOS desktop and mobile. The phones have both. Audio stays on the machine with TinyASR.
 
 ## Shape
 
@@ -40,11 +40,13 @@ Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpi
 - The phone listens itself and sends text, so the paired computer needs no microphone. Of the computer's voice settings only `voiceWords` applies. Each phone keeps its own switch and language.
 - A take that ends unasked (a call, the background, the recognizer's minute) goes to the field, never out as a message.
 - A partial result can insert words before an unchanged suffix. Indexing by position makes the suffix replay its entrance from the bar. Keep matches across results and line wraps. Fading a whole word when the recognizer adds punctuation also dims the letters that stayed.
-- iOS (`AcpiraUI/Chat/Dictation.swift`) hears with the offline model once a pack is on the phone (`OfflineModels.swift`, default) and with the system recognizer until then. The phone keeps packs of its own in Application Support, fetched in its settings. TinyASR runs with `low_cpu`: on six recordings played on a Mac the final text was the same as without it, for ~40% less CPU and half the partial results.
-- Android (`store/AndroidDictation.kt`) takes results from the system recognizer. Its installed service decides whether it can stream partial results. A service can still deliver its final correction after the user taps send.
-- HarmonyOS (`store/Dictation.ets`) loads [Core Speech Kit](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/hms-ai-speechrecognizer/) at runtime. The public OpenHarmony SDK and Previewer lack it. Audio capture callbacks can split the recognizer's 40 ms PCM frames.
+- All three hear with the offline model once a pack is on the phone (`OfflineModels.swift` / `.kt` / `.ets`, default) and with the system recognizer until then; a phone with neither shows no wave button. The phone keeps packs of its own, fetched in its settings. TinyASR runs with `low_cpu`: on six recordings played on a Mac the final text was the same as without it, for ~40% less CPU and half the partial results.
+- Android's system recognizer (`store/AndroidDictation.kt`): the installed service decides whether it can stream partial results. A service can still deliver its final correction after the user taps send.
+- HarmonyOS (`store/Dictation.ets`) records for both recognizers itself. For the system's it loads [Core Speech Kit](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/hms-ai-speechrecognizer/) at runtime. The public OpenHarmony SDK and Previewer lack it. Audio capture callbacks can split the recognizer's 40 ms PCM frames.
 - `-popup voice`, `voice.edit` and `voice.hold` play a scripted take in the iOS simulator (`popup=…` on Android). On HarmonyOS, build with `PREVIEW_FIXTURE=voice` for a static take in `pages/Preview`.
-- Open: speed, heat and accuracy of TinyASR on a real phone; Android and HarmonyOS can use the same binding (`acpira-mobile/src/voice.rs`).
+- HarmonyOS `http`: `readTimeout` covers the whole answer, so a pack's download sets none and watches for a quiet spell itself (`remote/TinyVoice.ets`).
+- An emulator's microphone is silent: recognition there was tried with a recording pushed in the samples' place.
+- Open: speed, heat and accuracy of TinyASR on a real phone.
 
 ## Trying it
 

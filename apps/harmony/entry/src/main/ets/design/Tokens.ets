@@ -165,6 +165,8 @@ export class FormMetrics {
   static readonly radius: number = 20;
   static readonly sectionGap: number = 24;
   static readonly dot: number = 7;
+  /** A voice pack's download in its row */
+  static readonly packBar: number = 96;
 }
 
 /** The quota bars (apps/ios Tokens.swift quotaTrack / quotaWide) */

@@ -123,6 +123,7 @@ export const deviceInfo = { sdkApiVersion: 26 };
 export const bundleManager = {};
 export const abilityAccessCtrl = {};
 export const camera = {};
+export const http = {};
 export const cameraPicker = {};
 export const webview = {};
 export const buffer = { from(s) { return Buffer.from(s); } };
@@ -208,7 +209,8 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     ${existsSync(join(etsRoot, 'store/VoiceDraft.ets')) ? `
     export * as VoiceLogic from ${JSON.stringify(join(etsRoot, 'logic/VoiceLogic.ets'))};
     export * as VoiceDraftMod from ${JSON.stringify(join(etsRoot, 'store/VoiceDraft.ets'))};
-    export * as DictationMod from ${JSON.stringify(join(etsRoot, 'store/Dictation.ets'))};` : ''}
+    export * as DictationMod from ${JSON.stringify(join(etsRoot, 'store/Dictation.ets'))};
+    export * as OfflineModelsMod from ${JSON.stringify(join(etsRoot, 'store/OfflineModels.ets'))};` : ''}
     export { pickPhotos, pickFiles } from ${JSON.stringify(join(etsRoot, 'store/AttachPickers.ets'))};
     export { photoAccessHelper } from '@kit.MediaLibraryKit';
     export { fileIo, picker } from '@kit.CoreFileKit';

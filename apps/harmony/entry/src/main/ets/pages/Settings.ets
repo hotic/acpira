@@ -4,9 +4,9 @@ import { notificationManager } from '@kit.NotificationKit';
 import { AccountInfo, AccountQuota, AgentInfo, LocalAccountInfo } from '../wire/Wire';
 import { FormMetrics, ListMetrics, Metrics, TEXT_SIZES, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
-import { activeVoiceLanguage, dictationLanguages, voiceAvailable } from '../store/Dictation';
 import { currentLocale, LOCALES, t } from '../store/L10n';
-import { imageRendering, PrefKey, prefs, processLook, voicePrefs } from '../store/Prefs';
+import { offlineModels } from '../store/OfflineModels';
+import { imageRendering, PrefKey, prefs, processLook } from '../store/Prefs';
 import { STEP_KINDS } from '../logic/Folding';
 import { AgentMark, Lucide } from '../components/Glyphs';
 import { QuotaBars } from '../components/QuotaBars';
@@ -14,6 +14,7 @@ import { Lead, LeadButton } from '../components/ChatBar';
 import { MenuCard, MenuRow, menuOptions } from '../components/Menu';
 import { confirmDestructive, openTextPrompt, PromptArgs } from '../components/Dialogs';
 import { PairedComputer } from '../remote/Stores';
+import { VoiceSections } from './VoiceSettings';
 
 // Settings (apps/ios Settings/SettingsScreen.swift and EngineSettings.swift, apps/android ui/SettingsScreen.kt and
 // AgentSettings.kt): grouped sections on the form page. The look of the app (theme, language, motion), the agents (the
@@ -35,19 +36,19 @@ export class SettingsRoutes {
 }
 
 /** One choice of a pick row: its value and the name it reads as */
-class Choice {
+export class Choice {
   value: string = '';
   name: string = '';
 }
 
-function choice(value: string, name: string): Choice {
+export function choice(value: string, name: string): Choice {
   const c = new Choice();
   c.value = value;
   c.name = name;
   return c;
 }
 
-function voiceLanguageName(id: string): string {
+export function voiceLanguageName(id: string): string {
   try {
     const label = i18n.System.getDisplayLanguage(id, currentLocale(), true);
     return label.length > 0 ? label : id;
@@ -146,7 +147,7 @@ export struct FormSection {
 
 /** The hairline between rows, from the text's start (past the mark with `lead`) to the card's end */
 @Builder
-function rowRule(lead: boolean) {
+export function rowRule(lead: boolean) {
   Divider()
     .color($r('app.color.line'))
     .strokeWidth(Metrics.hairline)
@@ -203,7 +204,7 @@ struct ValueRow {
 
 /** A row whose value opens a menu of choices at the row's end; the picked one carries a tick */
 @ComponentV2
-struct PickRow {
+export struct PickRow {
   @Param label: string = '';
   @Param value: string = '';
   @Param choices: Choice[] = [];
@@ -259,7 +260,7 @@ struct PickRow {
 
 /** A switch row: the whole row flips it; the switch keeps the system's green so "on" reads as on */
 @ComponentV2
-struct SwitchRow {
+export struct SwitchRow {
   @Param label: string = '';
   @Param on: boolean = false;
   @Param active: boolean = true;
@@ -370,22 +371,6 @@ export struct SettingsPage {
           choices: [choice('auto', t('mobile.language.system'))].concat(LOCALES.map((l: string) => choice(l, t(`settings.language.${l}`)))),
           onPick: (v: string) => this.model.pickLanguage(v)
         })
-        if (voiceAvailable()) {
-          rowRule(false)
-          SwitchRow({
-            label: t('voice.start'), on: voicePrefs.enabled, tag: 'settings.voiceInput',
-            onChange: (on: boolean) => voicePrefs.setEnabled(on)
-          })
-          if (voicePrefs.enabled && dictationLanguages().length > 1) {
-            rowRule(false)
-            PickRow({
-              label: t('settings.voice.language'), value: voicePrefs.language.length > 0 ? voicePrefs.language : activeVoiceLanguage(),
-              tag: 'settings.voiceLanguage',
-              choices: dictationLanguages().map((id: string) => choice(id, voiceLanguageName(id))),
-              onPick: (v: string) => voicePrefs.setLanguage(v)
-            })
-          }
-        }
         rowRule(false)
         PickRow({
           label: t('mobile.textSize'), value: this.model.textSize, tag: 'settings.textSize',
@@ -400,6 +385,10 @@ export struct SettingsPage {
         })
         rowRule(false)
         SwitchRow({ label: t('settings.motion'), on: this.model.motion, tag: 'settings.motion', onChange: (on: boolean) => this.model.pickMotion(on) })
+      }
+      // A phone without a recognizer, in a build without the offline model: nothing to set
+      if (offlineModels.usable || offlineModels.packs.length > 0) {
+        VoiceSections()
       }
       // How a turn's work reads, the desktop's Process group: which step kinds it lists (a page of its own), then the
       // two switches, titles alone like the other switches here

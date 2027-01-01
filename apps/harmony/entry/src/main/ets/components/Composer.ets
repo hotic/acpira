@@ -11,7 +11,8 @@ import { MentionPersona, PromptEdit, SigilSpan, SlashCommands } from '../logic/S
 import { leadIn } from '../logic/VoiceLogic';
 import { AttachSource, ComposerDraft, FileSearch, Goo } from '../store/Composing';
 import { attachmentsTooBig, pickFiles, pickPhotos, takePhoto } from '../store/AttachPickers';
-import { dictationFailureText, voiceAvailable } from '../store/Dictation';
+import { dictationFailureText } from '../store/Dictation';
+import { offlineModels } from '../store/OfflineModels';
 import { t } from '../store/L10n';
 import { VoiceDraft, VoiceEnd, VoicePhase } from '../store/VoiceDraft';
 import { AgentMark, Lucide } from './Glyphs';
@@ -57,9 +58,8 @@ export struct Composer {
   @Param goo: Goo = new Goo();
   /** Screenshots (`-popup` on iOS): focus, context, quotes, expand, voice, voice.hold */
   @Param popup: string = '';
-  /** Local voice input toggle, capability flag, vocabulary hints, session scope, motion and foreground state */
+  /** Local voice input toggle, vocabulary hints, session scope, motion and foreground state */
   @Param voiceInput: boolean = true;
-  @Param voiceSupported: boolean = voiceAvailable();
   @Param voiceWords: string[] = [];
   @Param voiceScope: string = '';
   @Param motion: boolean = true;
@@ -197,7 +197,7 @@ export struct Composer {
   }
 
   private voiceEnabled(): boolean {
-    return this.voiceSupported && this.voiceInput && !this.watching && !this.locked;
+    return offlineModels.usable && this.voiceInput && !this.watching && !this.locked;
   }
 
   private voiceBesideStop(): boolean {

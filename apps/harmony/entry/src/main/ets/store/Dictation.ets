@@ -4,10 +4,13 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { i18n } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DictationText, matchLanguages, normalizeVoiceLexicon, PcmChunker, pcm16Loudness } from '../logic/VoiceLogic';
+import { VoiceTake } from '../remote/Net';
 import { t } from './L10n';
+import { OfflineModels, offlineModels, VoiceEngine } from './OfflineModels';
 import { PrefKey, prefs } from './Prefs';
 
-// Native phone speech recognition for HarmonyOS (apps/ios Chat/Dictation.swift).
+// Speech to text on the phone (apps/ios Chat/Dictation.swift): the microphone into the offline model
+// (store/OfflineModels.ets) once it has a pack, else into the system's recognizer.
 // Captures 16 kHz mono 16-bit PCM via `@kit.AudioKit` AudioCapturer (giving real loudness levels for the live wave
 // and system audio-focus interruption handling) and feeds 1280-byte frames into HarmonyOS Core Speech Kit
 // (`speechRecognizer`, loaded dynamically at runtime so this app still builds cleanly against the public OpenHarmony SDK).
@@ -18,6 +21,11 @@ const TAG = 'AcpiraVoice';
 const MICROPHONE: Permissions = 'ohos.permission.MICROPHONE';
 /** How long final words may arrive after the microphone stops. */
 const LAST_WORDS_MS = 1500;
+/** The offline model says itself when it is done; this is for one that never does. */
+const LAST_WORDS_OFFLINE_MS = 20000;
+/** What the capture records at, for either recognizer. */
+const SAMPLE_RATE = 16000;
+const OFFLINE_WORDS = 100;
 /** CoreSpeechKit writeAudio chunk size: 40 ms at 16 kHz, 1 channel, 16-bit PCM. */
 const PCM_CHUNK_BYTES = 1280;
 /** CoreSpeechKit error codes. */
@@ -383,6 +391,9 @@ function businessCode(err: Object | undefined): number {
 
 export class Dictation {
   private readonly backend: DictationBackend;
+  private readonly models: OfflineModels;
+  /** The offline model's side of the run, in place of `engine` and `activeSession` */
+  private take: VoiceTake | undefined = undefined;
   private listener: DictationListener | undefined = undefined;
   /** Monotonic run id: any async completion or callback from an earlier run is discarded. */
   private run: number = 0;
@@ -396,8 +407,9 @@ export class Dictation {
   private lastWordsTimer: number = -1;
   private stopping: boolean = false;
 
-  constructor(backend?: DictationBackend) {
+  constructor(backend?: DictationBackend, models?: OfflineModels) {
     this.backend = backend ?? defaultBackend;
+    this.models = models ?? offlineModels;
   }
 
   setListener(listener: DictationListener): void {
@@ -420,12 +432,18 @@ export class Dictation {
   /** Stops the microphone immediately; waits briefly for final ASR words, then emits `onEnded`. */
   stop(): void {
     if (this.stopping) return;
+    if (this.take !== undefined) {
+      this.stopping = true;
+      this.stopCapture();
+      this.take.stop();
+      this.endAfter(LAST_WORDS_OFFLINE_MS);
+      return;
+    }
     if (this.capture === undefined && this.activeSession.length === 0) {
       this.end();
       return;
     }
     this.stopping = true;
-    const mine = this.run;
     const sid = this.activeSession;
     const engine = this.engine;
     this.stopCapture();
@@ -448,12 +466,17 @@ export class Dictation {
       this.end();
       return;
     }
+    this.endAfter(LAST_WORDS_MS);
+  }
+
+  private endAfter(ms: number): void {
+    const mine = this.run;
     clearTimeout(this.lastWordsTimer);
     this.lastWordsTimer = setTimeout(() => {
       if (mine === this.run) {
         this.end();
       }
-    }, LAST_WORDS_MS);
+    }, ms);
   }
 
   cancel(): void {
@@ -465,6 +488,8 @@ export class Dictation {
     this.activeSession = '';
     this.chunker.reset();
     this.stopCapture();
+    this.take?.cancel();
+    this.take = undefined;
     if (this.engine !== undefined && sid.length > 0) {
       try {
         this.engine.cancel(sid);
@@ -481,6 +506,10 @@ export class Dictation {
   }
 
   private async begin(mine: number, words: string[], context?: common.UIAbilityContext): Promise<void> {
+    if (this.models.engine === VoiceEngine.Local) {
+      await this.beginOffline(mine, words, context);
+      return;
+    }
     const api = this.backend.loadRecognizer();
     if (api === undefined) {
       if (mine === this.run) this.fail(DictationFailure.Unavailable);
@@ -579,21 +608,74 @@ export class Dictation {
       }
     }
 
+    await this.record(mine, (bytes: Uint8Array) => {
+      const chunks = this.chunker.push(bytes);
+      for (let i = 0; i < chunks.length; i++) {
+        try {
+          engine.writeAudio(sessionId, chunks[i]);
+        } catch (e) {
+          // A synchronous failure need not be followed by onError. Release the microphone now.
+          if (mine === this.run) this.fail(DictationFailure.Unavailable);
+          return;
+        }
+      }
+    });
+  }
+
+  private async beginOffline(mine: number, words: string[], context?: common.UIAbilityContext): Promise<void> {
+    const granted = await this.backend.requestMicrophone(context);
+    if (mine !== this.run) return;
+    if (!granted) {
+      this.fail(DictationFailure.Microphone);
+      return;
+    }
+    const terms = Array.from(new Set(words.map((w: string) => w.trim()).filter((w: string) => w.length > 0)));
+    const take = this.models.listen(SAMPLE_RATE, terms.slice(0, OFFLINE_WORDS));
+    if (take === undefined) {
+      this.fail(DictationFailure.Unavailable);
+      return;
+    }
+    this.take = take;
+    this.follow(mine, take);
+    await this.record(mine, (bytes: Uint8Array) => take.push(bytes));
+  }
+
+  private async follow(mine: number, take: VoiceTake): Promise<void> {
+    while (true) {
+      let kind = 'failed';
+      let text = '';
+      try {
+        const heard = await take.next();
+        // null: over without a word about it, the recognizer broke down
+        if (heard !== null) {
+          kind = heard.kind;
+          text = heard.text;
+        }
+      } catch (e) {
+        text = `${e}`;
+      }
+      if (mine !== this.run) return;
+      if (kind === 'text') {
+        if (text.length > 0) this.listener?.onText(text);
+      } else if (kind === 'done') {
+        this.end();
+        return;
+      } else {
+        hilog.warn(DOMAIN, TAG, 'offline take: %{public}s', text);
+        this.fail(DictationFailure.Unavailable);
+        return;
+      }
+    }
+  }
+
+  /** The microphone on, its audio going to `write`; the run listens from then on. */
+  private async record(mine: number, write: (bytes: Uint8Array) => void): Promise<void> {
     try {
       const handle = await this.backend.startCapture(
         (bytes: Uint8Array) => {
           if (mine !== this.run || this.stopping) return;
           this.listener?.onLevel(pcm16Loudness(bytes));
-          const chunks = this.chunker.push(bytes);
-          for (let i = 0; i < chunks.length; i++) {
-            try {
-              engine.writeAudio(sessionId, chunks[i]);
-            } catch (e) {
-              // A synchronous failure need not be followed by onError. Release the microphone now.
-              if (mine === this.run) this.fail(DictationFailure.Unavailable);
-              return;
-            }
-          }
+          write(bytes);
         },
         () => {
           if (mine === this.run && !this.stopping) {
