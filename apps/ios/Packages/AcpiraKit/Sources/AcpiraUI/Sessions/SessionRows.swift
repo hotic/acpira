@@ -937,6 +937,8 @@ struct StateMark: View {
     glyph(moving: !held && (motion || state == .working))
       .breathing(held)
       .frame(width: Metrics.stateSlot, height: Metrics.stateSlot)
+      // Keep the rotation centred in its slot when a project menu moves the list into or out of its preview.
+      .geometryGroup()
       .accessibilityElement()
       .accessibilityLabel(Text(web: t(state == .background && unread ? "session.state.backgroundUnread" : "session.state.\(state.rawValue)")))
   }
