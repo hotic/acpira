@@ -884,12 +884,13 @@ struct AccountBar {
 
   @Computed
   get limited(): boolean {
-    return !this.agent.localAccount && this.saved.length > 0 && this.saved.every((a: AccountInfo) => a.quotaIssue === 'rate_limited');
+    return !this.agent.localAccount && this.saved.length > 0 && this.saved.every((a: AccountInfo) => a.quotaIssue === 'rate_limited' || !!a.quotaRetryAt);
   }
 
   @Computed
   get answer(): string {
-    return `${this.agent.id}:${this.timestamps.join('|')}:${this.limited}`;
+    const retries = this.saved.map((a: AccountInfo) => a.quotaRetryAt ?? '');
+    return `${this.agent.id}:${this.timestamps.join('|')}:${retries.join('|')}:${this.limited}`;
   }
 
   private cooldown(): number {

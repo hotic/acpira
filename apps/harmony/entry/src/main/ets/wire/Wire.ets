@@ -54,6 +54,7 @@ export interface AccountInfo {
   quota?: AccountQuota;
   /** Why there are no fresh figures (rate_limited | expired | unavailable); absent while `quota` is fresh */
   quotaIssue?: string;
+  quotaRetryAt?: string;
   /** The plugin that lists this account, and its tag shown in place of a plan */
   plugin?: string;
   badge?: string;
