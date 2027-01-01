@@ -23,12 +23,12 @@ export const packSize = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_0
 
 const GIVE_WAY = { duration: 200, easing: 'cubic-bezier(.2, 0, 0, 1)' };
 
-// Whether the microphone stands in send's place, lit: as long as there is nothing to send. `held` keeps the answer through a
-// dictation and the sending after it, so the row under the recorder comes back as it left. Typing moves the model chip and the
-// glyphs to their new places; around a recording they are hidden and just stand there
-export function useVoiceLead({ row, session, empty, held, recording }: { row: RefObject<HTMLElement | null>; session: string; empty: boolean; held: boolean; recording: boolean }): boolean {
+// Whether the microphone stands in send's place, lit: as long as there is nothing to send. A dictation keeps the answer, so the
+// row under the recorder comes back as it left, or with send in place when its words went straight out. Typing moves the model
+// chip and the glyphs to their new places; around a recording they are hidden and just stand there
+export function useVoiceLead({ row, session, empty, recording }: { row: RefObject<HTMLElement | null>; session: string; empty: boolean; recording: boolean }): boolean {
   const [lead, setLead] = useState(empty);
-  if (!held && lead !== empty) setLead(empty);
+  if (!recording && lead !== empty) setLead(empty);
   const before = useRef({ session, lead, recording });
   useLayoutEffect(() => {
     const { session: last, lead: led, recording: recorded } = before.current;

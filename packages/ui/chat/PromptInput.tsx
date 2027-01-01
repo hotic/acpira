@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, type CSSProperties, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
 import { useMergedRefs } from '../ui/mergeRefs';
 import { cn } from '../ui/cn';
 import { markRoom, type CommandMark } from './slashCommands';
@@ -27,15 +27,28 @@ export function commandSegments(value: string, marks: readonly CommandMark[]): R
 // Words that settled long ago need no element of their own
 const LIVE_WORDS = 80;
 
+// Words that arrive together come up one after another, all of them under way before the next result (~330 ms)
+const WORD_STEP_MS = 45;
+const WORDS_WITHIN_MS = 200;
+
+// Its delay is the one it came with: a later render must not restart the word
+function SpokenWord({ text, delay }: { text: string; delay: number }) {
+  const [own] = useState(delay);
+  return <span className="voice-word" style={own ? { animationDelay: `${own}ms` } : undefined}>{text}</span>;
+}
+
 // The draft while it is dictated into: each word comes up into its place once (voice.css), the rest stands as it was
 function SpokenText({ value, spoken, marks }: { value: string; spoken: Spoken; marks: readonly CommandMark[] }) {
   const words = wordPieces(spoken.text);
   const settled = Math.max(0, words.length - LIVE_WORDS);
   const end = spoken.at + spoken.text.length;
+  const shown = useRef(0);
+  useLayoutEffect(() => { shown.current = words.length; }, [words.length]);
+  const step = Math.min(WORD_STEP_MS, WORDS_WITHIN_MS / Math.max(1, words.length - shown.current));
   return <>
     {commandSegments(value.slice(0, spoken.at), marks.filter(m => m.start + m.name.length < spoken.at))}
     {words.slice(0, settled).join('')}
-    {words.slice(settled).map((w, i) => <span key={settled + i} className="voice-word">{w}</span>)}
+    {words.slice(settled).map((w, i) => <SpokenWord key={settled + i} text={w} delay={Math.round(Math.max(0, settled + i - shown.current) * step)} />)}
     {value.slice(end)}
   </>;
 }

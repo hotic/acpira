@@ -42,6 +42,7 @@ import { useVoiceLead, VoiceBar, VoiceButton } from './VoiceBar';
 import { autoWords } from './voiceText';
 
 // motion.css acp-rewrite-in, and a frame to spare: the field drops data-rewritten once the wipe is over
+const TURN_STARTS_WITHIN_MS = 2500;
 const REWRITE_WIPE_MS = 600;
 
 export interface ComposerProps {
@@ -257,6 +258,15 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const canSend = !p.disabled && !sending && reading === 0 && hasContent;
   // A follow-up uses the same send path as Enter; pending attachment reads / sends keep it from becoming a stop action.
   const showStop = (p.stoppable ?? p.running) && !hasContent && !command && reading === 0 && !sending;
+  // Sent, and the turn it starts not reported yet: the field is empty but the row stays as it was, for send turns into stop
+  // next. A message that starts no turn gives the microphone its place back after a while
+  const [awaiting, setAwaiting] = useState(false);
+  if (awaiting && (p.stoppable ?? p.running)) setAwaiting(false);
+  useEffect(() => {
+    if (!awaiting) return;
+    const id = setTimeout(() => setAwaiting(false), TURN_STARTS_WITHIN_MS);
+    return () => clearTimeout(id);
+  }, [awaiting]);
   const sendingRef = useRef(false);
   const resetGen = useRef(0);
   const [lastReset, setLastReset] = useState(p.resetKey);
@@ -319,6 +329,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         setDrafts([]);
         setDismissed(undefined);
         setSlashDismissed(undefined);
+        setAwaiting(true);
       }
     } catch (e) {
       p.onNotice(e instanceof Error ? e.message : String(e));
@@ -511,6 +522,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     setReading(0);
     sendingRef.current = false;
     setSending(false);
+    setAwaiting(false);
     clearTimeout(rewritten.current);
     setRewrite(undefined);
     dragDepth.current = 0;
@@ -740,9 +752,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         disabled={!!p.disabled}
         running={p.running}
         showStop={showStop}
-        sendFilled={canSend && rewrite !== 'busy'}
-        empty={!hasContent && !command && reading === 0}
-        voiceBusy={dictating || sendSpoken || sending}
+        sendFilled={(canSend && rewrite !== 'busy') || sending || (awaiting && !hasContent)}
+        empty={!hasContent && !command && reading === 0 && !sendSpoken && !sending && !awaiting}
         theme={p.theme}
         main={!!p.main}
         edit={!!p.edit}
@@ -812,10 +823,8 @@ interface ComposerToolbarProps {
   running: boolean;
   showStop: boolean;
   sendFilled: boolean;
-  // Nothing to send: the microphone is the row's main button
+  // Nothing to send and nothing on its way out: the microphone is the row's main button
   empty: boolean;
-  // A dictation runs, or what it heard is on its way out
-  voiceBusy: boolean;
   theme: 'dark' | 'light';
   main: boolean;
   edit: boolean;
@@ -884,7 +893,7 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
   // The small takeover button sits on the card's 8px corner line even when the send glyph has a wider inset.
   const recording = p.dictation.state !== 'idle';
   const row = useRef<HTMLDivElement>(null);
-  const lead = useVoiceLead({ row, session: slotKey, empty: canDictate() && p.empty && !p.showStop, held: p.voiceBusy, recording });
+  const lead = useVoiceLead({ row, session: slotKey, empty: canDictate() && p.empty && !p.showStop, recording });
   const bar = cn('group/bar @container box-content flex min-h-ctl min-w-0 items-center gap-1 pl-pad pt-1 pb-corner-b',
     p.draftToolbar ? 'pr-2' : 'pr-composer-end');
   // Keep plugin frames mounted across session switches, including while the draft toolbar replaces the controls.
