@@ -105,6 +105,7 @@ struct SettingsScreen: View {
             Text(verbatim: languageName(id)).tag(id)
           }
         }
+        SpokenLanguagePicker()
         Picker(t("mobile.textSize"), selection: Binding(get: { TextSize.resolve(textSize).rawValue }, set: { id in
           let picked = TextSize.resolve(id)
           Tokens.setTextSize(picked)
@@ -122,7 +123,6 @@ struct SettingsScreen: View {
         // --ok) so "on" reads as on, as in every system app
         Toggle(t("settings.motion"), isOn: $motion).tint(.green)
       }
-      VoiceSettingsSection()
       ProcessSettingsSection()
       // The engine's own settings, shared with the computer
       EngineSettingsSections()
@@ -184,19 +184,17 @@ struct SettingsScreen: View {
 }
 
 /// The language voice input listens for, one of the phone's own; a single one leaves nothing to pick
-struct VoiceSettingsSection: View {
+struct SpokenLanguagePicker: View {
   @State private var language = Dictation.language ?? ""
 
   var body: some View {
     if Dictation.languages.count > 1 {
-      Section(t("settings.nav.voice")) {
-        Picker(t("settings.voice.language"), selection: Binding(get: { language }, set: { id in
-          Dictation.pick(id)
-          language = id
-        })) {
-          ForEach(Dictation.languages, id: \.self) { id in
-            Text(verbatim: Locale(identifier: L10n.locale).localizedString(forIdentifier: id) ?? id).tag(id)
-          }
+      Picker(t("settings.voice.language"), selection: Binding(get: { language }, set: { id in
+        Dictation.pick(id)
+        language = id
+      })) {
+        ForEach(Dictation.languages, id: \.self) { id in
+          Text(verbatim: Locale(identifier: L10n.locale).localizedString(forIdentifier: id) ?? id).tag(id)
         }
       }
     }

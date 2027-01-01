@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Voice input: dictate into the message box on the desktop app, VS Code, Cursor and IntelliJ with an offline speech model (TinyASR) that runs on the computer, in all nine interface languages. Settings → Voice holds the microphone, the spoken language, the downloaded language packs, a dictionary of names, and the shortcut (`Cmd/Ctrl+Shift+Space`). The macOS app can use the system's speech recognition instead.
+- Voice input: dictate into the message box on the desktop app, VS Code, Cursor and IntelliJ with an offline speech model (TinyASR) that runs on the computer, in all nine interface languages. Settings → General → Voice input holds the microphone, the spoken language, the downloaded language packs and a dictionary of names, and the shortcut (`Cmd/Ctrl+Shift+Space`) is with the others under Shortcuts. The macOS app can use the system's speech recognition instead.
 - Voice input on iOS: the waveform in an empty message box records through the system's speech recognition, the words gather in a bubble over the composer, and a tap on the bubble moves them into the field for editing.
 
 ### Planned

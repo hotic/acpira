@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
-import { Blocks, BrainCircuit, HardDrive, Info, Keyboard, Layers, Mic, Network, Palette, SlidersHorizontal, Workflow } from 'lucide-react';
+import { Blocks, BrainCircuit, HardDrive, Info, Keyboard, Layers, Network, Palette, SlidersHorizontal, Workflow } from 'lucide-react';
 import { SHORTCUT_DEFS } from '@acpira/shared/keybindings';
 import { SHORTCUT_GROUP_LABEL, SHORTCUT_LABEL } from './ShortcutsPage';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import type { PluginKind } from '@acpira/shared/plugins';
 import type { AgentInfo } from '@acpira/shared/transcript';
 import { t } from '../i18n';
-import { hasSystemSpeech } from '../voice';
+import { canDictate, hasSystemSpeech } from '../voice';
 import { UsageGlyph } from '../usage/UsageGlyph';
 import type { SettingsPage } from './Nav';
 
@@ -24,10 +24,10 @@ export interface SearchEntry {
   anchor?: string;
 }
 
-export type SearchPage = 'general' | 'appearance' | 'shortcuts' | 'voice' | 'models' | 'subagents' | 'plugins' | 'shared' | 'connections' | 'usage' | 'storage' | 'about';
+export type SearchPage = 'general' | 'appearance' | 'shortcuts' | 'models' | 'subagents' | 'plugins' | 'shared' | 'connections' | 'usage' | 'storage' | 'about';
 
 const ICON: Record<SearchPage, ReactNode> = {
-  general: <SlidersHorizontal />, appearance: <Palette />, shortcuts: <Keyboard />, voice: <Mic />, models: <BrainCircuit />, subagents: <Workflow />, plugins: <Blocks />,
+  general: <SlidersHorizontal />, appearance: <Palette />, shortcuts: <Keyboard />, models: <BrainCircuit />, subagents: <Workflow />, plugins: <Blocks />,
   shared: <Layers />, connections: <Network />, usage: <UsageGlyph />, storage: <HardDrive />, about: <Info />,
 };
 
@@ -46,7 +46,7 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
   switch (page) {
     case 'general': return ['settings.group.basic', 'settings.language', 'settings.defaultAgent',
       ...(desktop ? ['settings.openFilesWith', 'settings.autoTitle'] as const : ['settings.autoTitle', 'settings.sessionScope'] as const),
-      'settings.group.input', 'settings.shareEditorSelection', 'settings.steerQueued', 'settings.sideHandoffMode', 'settings.compaction.title', 'settings.autoCompact',
+      'settings.group.input', 'settings.shareEditorSelection', 'settings.steerQueued', 'settings.sideHandoffMode', ...(canDictate() ? ['voice.start' as const] : []), 'settings.compaction.title', 'settings.autoCompact',
       'settings.compactAt', 'settings.group.run', 'settings.accountSwitch', 'settings.agentCpuCap', 'settings.agentPriority', 'settings.proxy', 'settings.secretsStore',
       'settings.notifications.title', 'settings.notifySound', 'settings.notifySystem'];
     case 'appearance': return ['settings.group.ui', desktop ? 'settings.desktopLayout' : 'settings.sessionListPosition', 'settings.theme', 'settings.imageRendering', 'settings.motion', 'settings.pauseMotionOnBlur',
@@ -58,8 +58,6 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
       const groups = (['general', 'chat', 'sessions', 'panel'] as const).filter(g => visible.some(d => d.group === g));
       return [...groups.map(g => SHORTCUT_GROUP_LABEL[g]), ...visible.map(d => SHORTCUT_LABEL[d.id])];
     }
-    case 'voice': return ['settings.voice.recognition', ...(hasSystemSpeech() ? ['settings.voice.engine' as const] : []), 'settings.voice.device', 'settings.voice.language', 'settings.voice.shortcut', 'settings.voice.packs',
-      'settings.voice.words', 'settings.voice.words.auto'];
     case 'subagents': return ['subagents.page.list', 'subagents.groups.list', 'decision.title'];
     case 'shared': return ['settings.shared.tab.skills', 'settings.shared.tab.mcp', 'settings.shared.tab.prompts'];
     case 'connections': return ['connections.hosts'];
@@ -67,6 +65,10 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
     default: return [];
   }
 }
+
+// What the voice input dialog on General holds
+const voiceHolds = (): MsgKey[] => (canDictate()
+  ? [...(hasSystemSpeech() ? ['settings.voice.engine' as const] : []), 'settings.voice.device', 'settings.voice.language', 'settings.voice.packs', 'settings.voice.words', 'settings.voice.words.auto'] : []);
 
 export const pageName = (page: SearchPage) => t(`settings.nav.${page}`);
 
@@ -79,6 +81,7 @@ export function searchIndex(agents: AgentInfo[], pages: SearchPage[], desktop: b
       const label = t(key);
       out.push({ label, where, icon: ICON[page], page: { kind: page } as SettingsPage, anchor: label });
     }
+    if (page === 'general') for (const key of voiceHolds()) out.push({ label: t(key), where: t('voice.start'), icon: ICON.general, page: { kind: 'general', voice: true } });
     // Every agent opens its dialog on the Models page; every plugins filter opens on the Plugins page
     if (page === 'models') for (const a of agents) out.push({ label: a.name, where, icon: ICON.models, page: { kind: 'agent', id: a.id } });
     if (page === 'plugins') {

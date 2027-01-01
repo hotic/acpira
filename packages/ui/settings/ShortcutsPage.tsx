@@ -61,10 +61,10 @@ export const SHORTCUT_GROUP_LABEL: Record<ShortcutGroup, MsgKey> = {
 
 const GROUPS: readonly ShortcutGroup[] = ['general', 'chat', 'sessions', 'panel'];
 
-// A shortcut's row, its press recording the next chord: this page's list, and the one row of the voice page. `box` holds
-// the rows
-export function useShortcutRows(settings: SettingsView, on: SettingsHandlers) {
+export function ShortcutsPage({ settings, on }: { settings: SettingsView; on: SettingsHandlers }) {
+  useLocale();
   const desktop = useDesktop();
+  const [query, setQuery] = useState('');
   const [recording, setRecording] = useState<ShortcutId>();
   const rowBox = useRef<HTMLDivElement>(null);
   const map: KeybindingMap = settings.keybindings ?? {};
@@ -124,12 +124,22 @@ export function useShortcutRows(settings: SettingsView, on: SettingsHandlers) {
     };
   });
 
-  const renderRow = (d: ShortcutDef, name?: string) => {
+  const q = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    if (!q) return defs;
+    return defs.filter(d => {
+      const label = t(SHORTCUT_LABEL[d.id]).toLowerCase();
+      const chord = formatShortcut(effectiveShortcut(d.id, map), macOS).toLowerCase();
+      return label.includes(q) || chord.includes(q);
+    });
+  }, [defs, map, q]);
+
+  const renderRow = (d: ShortcutDef) => {
     const active = effectiveShortcut(d.id, map);
     const formatted = formatShortcut(active, macOS);
     const customized = map[d.id] !== undefined;
     const isRecording = recording === d.id;
-    const label = name ?? t(SHORTCUT_LABEL[d.id]);
+    const label = t(SHORTCUT_LABEL[d.id]);
     return (
       <div key={d.id} data-shortcut-row={d.id}>
         <ItemRow
@@ -167,26 +177,8 @@ export function useShortcutRows(settings: SettingsView, on: SettingsHandlers) {
     );
   };
 
-  return { box: rowBox, defs, map, renderRow };
-}
-
-export function ShortcutsPage({ settings, on }: { settings: SettingsView; on: SettingsHandlers }) {
-  useLocale();
-  const [query, setQuery] = useState('');
-  const { box, defs, map, renderRow } = useShortcutRows(settings, on);
-
-  const q = query.trim().toLowerCase();
-  const filtered = useMemo(() => {
-    if (!q) return defs;
-    return defs.filter(d => {
-      const label = t(SHORTCUT_LABEL[d.id]).toLowerCase();
-      const chord = formatShortcut(effectiveShortcut(d.id, map), macOS).toLowerCase();
-      return label.includes(q) || chord.includes(q);
-    });
-  }, [defs, map, q]);
-
   return (
-    <div ref={box} className="flex flex-col gap-(--section-gap)">
+    <div ref={rowBox} className="flex flex-col gap-(--section-gap)">
       <SearchBox value={query} onChange={setQuery} label={t('settings.shortcuts.search')} />
       {filtered.length === 0 ? (
         <Section>
@@ -198,7 +190,7 @@ export function ShortcutsPage({ settings, on }: { settings: SettingsView; on: Se
           if (!items.length) return null;
           return (
             <Section key={group} title={t(SHORTCUT_GROUP_LABEL[group])}>
-              {items.map(d => renderRow(d))}
+              {items.map(renderRow)}
             </Section>
           );
         })

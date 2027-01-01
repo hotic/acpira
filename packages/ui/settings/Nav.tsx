@@ -1,12 +1,11 @@
 import { useState, type CSSProperties, type ReactNode, type Ref } from 'react';
-import { ArrowLeft, Blocks, BrainCircuit, HardDrive, Info, Keyboard, Layers, Mic, Network, Palette, SlidersHorizontal, Workflow } from 'lucide-react';
+import { ArrowLeft, Blocks, BrainCircuit, HardDrive, Info, Keyboard, Layers, Network, Palette, SlidersHorizontal, Workflow } from 'lucide-react';
 import { cn } from '../ui/cn';
 import { UpdateDot } from '../ui/UpdateDot';
 import type { SettingsPage } from '../chrome/settingsPage';
 import { TitleSpace } from '../shell/DesktopFrame';
 import { NavDivider, NavEmpty, NavSearch } from '../chat/NavRows';
 import { shortcutLabel } from '../desktop';
-import { canDictate } from '../voice';
 import { scrollToAnchor, searchHits, type SearchEntry } from './search';
 import { UsageGlyph } from '../usage/UsageGlyph';
 import { t } from '../i18n';
@@ -16,7 +15,7 @@ export type { SettingsPage };
 // Two pages are the same place (a click on the page already shown adds nothing to the trail)
 export const samePage = (a: SettingsPage, b: SettingsPage) => JSON.stringify(a) === JSON.stringify(b);
 
-type RailId = 'general' | 'appearance' | 'shortcuts' | 'voice' | 'models' | 'plugins' | 'subagents' | 'shared' | 'connections' | 'usage' | 'storage' | 'about';
+type RailId = 'general' | 'appearance' | 'shortcuts' | 'models' | 'plugins' | 'subagents' | 'shared' | 'connections' | 'usage' | 'storage' | 'about';
 // The rail entry a page lights: an agent's dialog sits on the Models page
 export const railOf = (p: SettingsPage): RailId => (p.kind === 'agent' ? 'models' : p.kind);
 
@@ -154,7 +153,6 @@ export function PageRail({ page, onPage, onBack, desktop, drawer, railRef, inert
             {item('general', t('settings.nav.general'), <SlidersHorizontal />)}
             {item('appearance', t('settings.nav.appearance'), <Palette />)}
             {item('shortcuts', t('settings.nav.shortcuts'), <Keyboard />)}
-            {canDictate() && item('voice', t('settings.nav.voice'), <Mic />)}
             {item('models', t('settings.nav.models'), <BrainCircuit />)}
             {item('subagents', t('settings.nav.subagents'), <Workflow />)}
             {item('plugins', t('settings.nav.plugins'), <Blocks />)}

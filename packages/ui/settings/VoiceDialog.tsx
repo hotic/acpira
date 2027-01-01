@@ -1,24 +1,22 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Download, Plus, Trash2, X } from 'lucide-react';
-import { MAX_VOICE_WORDS, MAX_VOICE_WORD_CHARS, VOICE_LANGUAGE_AUTO, voiceWords, type SettingsView, type VoiceEngine } from '@acpira/shared/settings';
+import { Download, Mic, Trash2, X } from 'lucide-react';
+import { MAX_VOICE_WORDS, MAX_VOICE_WORD_CHARS, VOICE_LANGUAGE_AUTO, voiceWords, type VoiceEngine } from '@acpira/shared/settings';
 import { t } from '../i18n';
 import { IconButton } from '../ui/Button';
-import { DropdownMenu } from '../ui/DropdownMenu';
 import { askVoiceInfo, hasSystemSpeech, packFor, postVoice, useVoice, voiceEngine, voiceLanguage, type VoicePack } from '../voice';
 import { languageName, packSize, PackProgress } from '../chat/VoiceBar';
-import { Field, ItemRow, Note, Section, SectionAction, Select, Switch } from '../chrome/controls';
+import { DialogBody, Field, ItemRow, Note, Section, Select, SettingsDialog, Switch } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
-import { useShortcutRows } from './ShortcutsPage';
 
 const SEPARATORS = /[,，、;；\n]/;
 
-// Voice input: what recognizes, from which microphone, in which language, the packs on disk and the user's own words
-export function VoicePage({ settings, on }: { settings: SettingsView; on: SettingsHandlers }) {
+// Voice input, opened from General's Input group: what recognizes, from which microphone, in which language, the packs on
+// disk and the user's own words. Its shortcut is on the Shortcuts page with the others
+export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: () => void }) {
   const voice = useVoice();
   const { voiceDevice, voiceLanguage: picked } = voice.prefs;
   const engine = voiceEngine(voice);
-  const shortcuts = useShortcutRows(settings, on);
-  // A microphone plugged in while the page was in the background shows once the window is back
+  // A microphone plugged in while the window was in the background shows once the window is back
   useEffect(() => {
     askVoiceInfo();
     window.addEventListener('focus', askVoiceInfo);
@@ -44,10 +42,9 @@ export function VoicePage({ settings, on }: { settings: SettingsView; on: Settin
   ];
   // A tag picked with the other engine reads as its language here
   const language = languages.find(l => l.value === picked) ?? languages.find(l => l.value.split('-')[0] === picked.split('-')[0]);
-  const dictate = shortcuts.defs.find(d => d.id === 'dictate');
   return (
-    <>
-      <Section title={t('settings.voice.recognition')}>
+    <SettingsDialog icon={<Mic />} title={t('voice.start')} pinTop onClose={onClose}><DialogBody>
+      <Section>
         {hasSystemSpeech() && (
           <Field label={t('settings.voice.engine')}>
             <Select<VoiceEngine> options={engines} value={engine} onChange={v => on.setSetting('voiceEngine', v)} label={t('settings.voice.engine')} />
@@ -59,35 +56,23 @@ export function VoicePage({ settings, on }: { settings: SettingsView; on: Settin
         <Field label={t('settings.voice.language')}>
           <Select options={languages} value={language?.value ?? VOICE_LANGUAGE_AUTO} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.language')} />
         </Field>
-        {dictate && <div ref={shortcuts.box}>{shortcuts.renderRow(dictate, t('settings.voice.shortcut'))}</div>}
       </Section>
 
       {engine === 'local' && <Packs packs={voice.packs} needed={packFor(voice, voiceLanguage(voice, 'local'))} />}
 
       <Dictionary words={voice.prefs.voiceWords} auto={voice.prefs.voiceAutoWords} on={on} />
-    </>
+    </DialogBody></SettingsDialog>
   );
 }
 
 const packName = (pack: VoicePack) => pack.langs.map(languageName).join(t('common.listSep'));
 
-// The packs on this machine, and the one the spoken language still needs; the others wait in the menu
+// The packs on this machine, and the one the spoken language still needs: picking a language brings its pack
 function Packs({ packs, needed }: { packs: VoicePack[] | undefined; needed: VoicePack | undefined }) {
-  const here = (p: VoicePack) => p.installed || p.progress !== undefined || !!p.error || p.id === needed?.id;
-  const more = packs?.filter(p => !here(p)) ?? [];
+  const shown = packs?.filter(p => p.installed || p.progress !== undefined || !!p.error || p.id === needed?.id);
   return (
-    <Section title={t('settings.voice.packs')} stableHead action={more.length > 0 && <DropdownMenu.Root>
-      <DropdownMenu.Trigger render={<SectionAction icon={<Plus />} className="data-[popup-open]:bg-hover data-[popup-open]:text-fg-1">{t('settings.voice.packs.add')}</SectionAction>} />
-      <DropdownMenu.Portal><DropdownMenu.Positioner align="end" width="md"><DropdownMenu.Popup>
-        {more.map(p => (
-          <DropdownMenu.Item key={p.id} onClick={() => postVoice({ type: 'voice', op: 'download', pack: p.id })}>
-            <span className="min-w-0 flex-1 truncate">{packName(p)}</span>
-            <span className="shrink-0 text-3 text-fg-3 tabular-nums">{packSize(p.bytes)}</span>
-          </DropdownMenu.Item>
-        ))}
-      </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
-    </DropdownMenu.Root>}>
-      {packs ? packs.filter(here).map(p => <PackRow key={p.id} pack={p} />) : <Note shimmer>{t('settings.loading')}</Note>}
+    <Section title={t('settings.voice.packs')}>
+      {shown ? shown.map(p => <PackRow key={p.id} pack={p} />) : <Note shimmer>{t('settings.loading')}</Note>}
     </Section>
   );
 }

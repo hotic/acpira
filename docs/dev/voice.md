@@ -5,7 +5,7 @@ Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpi
 ## Shape
 
 - The shell listens, never the engine: macOS grants the microphone to the app the user talks into (the responsible process), and the machine engine belongs to none. Each shell starts `acpira voice` as its own child on a page's first `voice` message and relays both ways without reading: `acpira-desktop/src/voice.rs`, `engine-client/voice.ts`, IntelliJ's `VoiceWorker.kt` are one design in three languages. The wire is at the top of `worker.rs`.
-- The page asks nothing until the first press or the settings page, so a window nobody dictates in runs no process. An idle one ends after 3 minutes (the model holds ~80 MB).
+- The page asks nothing until the first press or the voice settings, so a window nobody dictates in runs no process. An idle one ends after 3 minutes (the model holds ~80 MB).
 - `window.__acpira.voice` is the shell saying it can listen; `system: true` adds the system's recognizer (`apps/desktop/src/mac/speech.rs`, in the app itself). Both answer `info`: the worker with packs and microphones, the system recognizer with its languages.
 - No button where the shell runs away from the microphone: VS Code in a remote or browser window (the extension runs on that host), IntelliJ in split mode (the backend does). Audio would have to be recorded in the page, and VS Code's webviews are refused the microphone.
 - The recognizer goes back on its words, so `text` always carries the whole dictation and the page replaces only the tail that changed (`voiceText.ts`), typed through `execCommand` to keep undo. The field is read-only meanwhile, which is what keeps the tail where it was.
