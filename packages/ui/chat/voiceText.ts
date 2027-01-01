@@ -20,15 +20,6 @@ export function changedTail(prev: string, next: string): { keep: number; text: s
   return { keep, text: next.slice(keep) };
 }
 
-const SHORT: Record<string, string> = { zh: '中', ja: '日', ko: '한' };
-
-// `zh` → 中, `en-US` → EN: enough to tell the user's own few languages apart, the region only where two share a language
-export function languageTag(lang: string, all: readonly string[]): string {
-  const [code, ...rest] = lang.split('-');
-  const shared = all.filter(l => l.split('-')[0] === code).length > 1;
-  return shared && rest.length ? `${code}-${rest.at(-1)}`.toUpperCase() : SHORT[code!] ?? code!.toUpperCase();
-}
-
 // One CJK character or one word a piece, the punctuation after it kept with it: breaks where the textarea breaks
 export const wordPieces = (s: string): string[] => s.match(/[\u2e80-\u9fff][，。、？！：；]?|[^\s\u2e80-\u9fff]+\s*|\s+/g) ?? [];
 

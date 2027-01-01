@@ -36,18 +36,21 @@ final class Dictation {
   var onEvent: (Event) -> Void = { _ in }
 
   private static let languageKey = "dictation.language"
-  /// The user's languages the recognizer knows
-  static private(set) var languages: [String] = []
+  /// The user's languages the recognizer knows; iOS starts the app anew when they change
+  static let languages: [String] = {
+    #if os(iOS)
+    DictationText.languages(preferred: Locale.preferredLanguages, supported: SFSpeechRecognizer.supportedLocales().map(\.identifier))
+    #else
+    []
+    #endif
+  }()
   /// The one spoken: the last pick, else the system's first
   static var language: String? {
     let saved = UserDefaults.standard.string(forKey: languageKey)
     return saved.flatMap { languages.contains($0) ? $0 : nil } ?? languages.first
   }
 
-  static func nextLanguage() {
-    guard let language, languages.count > 1, let at = languages.firstIndex(of: language) else { return }
-    UserDefaults.standard.set(languages[(at + 1) % languages.count], forKey: languageKey)
-  }
+  static func pick(_ language: String) { UserDefaults.standard.set(language, forKey: languageKey) }
 
   #if os(iOS)
   /// How long the last words may take after the microphone is off
@@ -118,7 +121,6 @@ final class Dictation {
   }
 
   private func listen(_ mine: Int, _ words: [String]) throws {
-    Self.languages = DictationText.languages(preferred: Locale.preferredLanguages, supported: SFSpeechRecognizer.supportedLocales().map(\.identifier))
     guard let language = Self.language, let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)), recognizer.isAvailable else {
       return fail(.unavailable)
     }

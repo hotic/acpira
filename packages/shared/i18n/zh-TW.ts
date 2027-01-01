@@ -529,7 +529,6 @@ export const zhTW = {
   'voice.stop': '停止並保留文字',
   'voice.starting': '正在開啟麥克風…',
   'voice.listening': '正在聽…',
-  'voice.language.next': '{language}，點按切換',
   'voice.pack.title': '{language}語音包',
   'voice.pack.desc': '需要下載 {size}。辨識在本機完成，錄音不會離開這台電腦。',
   'voice.pack.download': '下載',
@@ -2449,8 +2448,8 @@ export const zhTW = {
   'settings.voice.words': '詞典',
   'settings.voice.words.auto': '工作階段裡的名稱',
   'settings.voice.words.autoDesc': '依原樣辨識對話中提到的 Agent、檔案和函式名稱',
-  'settings.voice.words.find': '新增或尋找詞語',
-  'settings.voice.words.add': '新增',
+  'settings.voice.words.add': '新增詞語',
+  'settings.voice.packs.add': '新增語言',
   'settings.group.run': '執行',
   'settings.group.ui': '介面',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)

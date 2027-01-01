@@ -6,7 +6,7 @@ import SwiftUI
 // dropped; and where each word stands in the bubble over the bar.
 
 @Observable final class VoiceDraft {
-  enum Phase { case off, starting, listening, ending, dropping }
+  enum Phase { case off, starting, listening, ending, sending, dropping }
   /// What becomes of the words: sent as they are, or put in the field
   enum End { case send, edit }
   struct Taken: Equatable {
@@ -19,6 +19,8 @@ import SwiftUI
   private(set) var said = ""
   /// The bubble's way out of the bar, 0…1
   private(set) var out: CGFloat = 0
+  /// The sent bubble's way into the thread, 0…1
+  private(set) var flight: CGFloat = 0
   /// A finished take, for the composer to act on
   private(set) var taken: Taken?
   private(set) var failure: Dictation.Failure?
@@ -30,10 +32,9 @@ import SwiftUI
 
   @ObservationIgnored private let dictation = Dictation()
   @ObservationIgnored private var end = End.edit
-  /// What was said before the language changed
-  @ObservationIgnored private var before = ""
-  @ObservationIgnored private var words: [String] = []
   @ObservationIgnored var motion = true
+  /// A sent take's bubble flies into the thread: its prompt gets a card there
+  @ObservationIgnored var flies = false
 
   /// The bar is the recorder
   var on: Bool { phase == .starting || phase == .listening || phase == .ending }
@@ -46,8 +47,7 @@ import SwiftUI
 
   /// `silent`: the events come from somewhere else (`VoiceDemo`)
   func start(words: [String], silent: Bool = false) {
-    said = ""; before = ""; samples = []; started = nil; ended = nil; out = 0; failure = nil
-    self.words = words
+    said = ""; samples = []; started = nil; ended = nil; out = 0; flight = 0; failure = nil
     phase = .starting
     if !silent { dictation.start(words: words) }
   }
@@ -74,12 +74,26 @@ import SwiftUI
     }
   }
 
-  /// The next of the user's languages; the microphone goes on in it, after what was said
-  func nextLanguage() {
-    guard phase == .listening else { return }
-    Dictation.nextLanguage()
-    before = said
-    dictation.start(words: words)
+  /// Carries the sent bubble to its prompt's card; a prompt that shows no card (it revised a plan) just goes
+  func fly(_ prompt: VoiceFlight.Prompt) async {
+    let flight = VoiceFlight.shared
+    for _ in 0..<Self.cardWait where flight.target == nil && phase == .sending { try? await Task.sleep(for: .milliseconds(16)) }
+    if phase == .sending, flight.prompt == prompt, flight.target != nil {
+      withAnimation(Motion.voiceFly) { self.flight = 1 }
+      try? await Task.sleep(for: .seconds(Motion.voiceFlyTime))
+    }
+    guard flight.prompt == prompt else { return }
+    flight.land()
+    // The card shows before the bubble over it goes
+    try? await Task.sleep(for: .milliseconds(32))
+    land()
+  }
+
+  /// The flight is over, or its composer has gone
+  func land() {
+    guard phase == .sending else { return }
+    phase = .off
+    said = ""
   }
 
   func hear(_ event: Dictation.Event) {
@@ -94,7 +108,7 @@ import SwiftUI
     case .text(let text):
       guard phase == .listening || phase == .ending else { return }
       let first = said.isEmpty
-      said = before + DictationText.leadIn(before: before, text)
+      said = text
       if first { withAnimation(motion ? Motion.voiceOpen : nil) { out = 1 } }
     case .ended:
       // The recognizer has its own end too (a minute on Apple's servers): the words go to the field, not off unasked
@@ -112,6 +126,10 @@ import SwiftUI
     let text = said.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.isEmpty { return drop() }
     taken = Taken(text: text, end: end)
+    if end == .send, flies, motion {
+      phase = .sending
+      return
+    }
     withAnimation(motion ? Motion.turnIn : nil) {
       phase = .off
       said = ""
@@ -120,6 +138,8 @@ import SwiftUI
 
   /// More levels than any screen's width of wave holds
   private static let kept = 2000
+  /// The frames a prompt's card may take to show in the thread
+  private static let cardWait = 15
 }
 
 struct VoiceWord: Identifiable, Equatable {

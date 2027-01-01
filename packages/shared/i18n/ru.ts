@@ -526,7 +526,6 @@ export const ru = {
   'voice.stop': 'Остановить и оставить текст',
   'voice.starting': 'Включение микрофона…',
   'voice.listening': 'Слушаю…',
-  'voice.language.next': '{language}, нажмите, чтобы сменить',
   'voice.pack.title': 'Голосовой пакет: {language}',
   'voice.pack.desc': 'Нужно скачать {size}. Речь распознаётся на этом компьютере и никуда не отправляется.',
   'voice.pack.download': 'Скачать',
@@ -2457,8 +2456,8 @@ export const ru = {
   'settings.voice.words': 'Словарь',
   'settings.voice.words.auto': 'Имена из сессии',
   'settings.voice.words.autoDesc': 'Агенты, файлы и функции, упомянутые в чате, распознаются по именам',
-  'settings.voice.words.find': 'Добавить или найти слово',
-  'settings.voice.words.add': 'Добавить',
+  'settings.voice.words.add': 'Добавить слово',
+  'settings.voice.packs.add': 'Добавить язык',
   'settings.group.run': 'Работа',
   'settings.group.ui': 'Интерфейс',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)

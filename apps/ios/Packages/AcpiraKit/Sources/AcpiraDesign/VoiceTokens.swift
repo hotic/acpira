@@ -29,6 +29,8 @@ public extension Metrics {
   /// A quiet moment's bar in the wave, and a loud one's
   static let voiceQuiet: Double = 0.26
   static let voiceLoud: Double = 0.92
+  /// How much faster than its flight a sent bubble sheds the card's look for the thread's
+  static let voiceShed: CGFloat = 1.6
 }
 
 public extension Motion {
@@ -37,6 +39,9 @@ public extension Motion {
   static let voiceGrow = Animation.spring(response: 0.42, dampingFraction: 0.82)
   static let voiceHome = Animation.smooth(duration: 0.34)
   static let voiceHomeTime: Double = 0.36
+  /// The sent bubble's flight into the thread, and when it has settled there
+  static let voiceFly = Animation.spring(response: 0.52, dampingFraction: 0.86)
+  static let voiceFlyTime: Double = 0.62
   /// A word's drop out of the bar, and the word on it
   static let voiceRise = Animation.smooth(duration: 0.6)
   static let voiceWord = Animation.spring(response: 0.5, dampingFraction: 0.7)

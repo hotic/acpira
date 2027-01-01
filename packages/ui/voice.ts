@@ -60,11 +60,6 @@ export const voiceEngine = (v: VoiceState): VoiceEngine => (v.prefs.voiceEngine 
 
 const code = (lang: string) => lang.split('-')[0]!;
 
-// The languages that can be spoken right now: those of the packs on disk, or the system's
-export function voiceLanguages(v: VoiceState, engine = voiceEngine(v)): string[] {
-  return engine === 'system' ? v.system ?? [] : (v.packs ?? []).filter(p => p.installed).flatMap(p => p.langs);
-}
-
 // The language a dictation takes: the picked one, or the interface's. The offline engine knows codes, the system full tags
 export function voiceLanguage(v: VoiceState, engine = voiceEngine(v)): string {
   const want = v.prefs.voiceLanguage === VOICE_LANGUAGE_AUTO ? v.prefs.locale : v.prefs.voiceLanguage;

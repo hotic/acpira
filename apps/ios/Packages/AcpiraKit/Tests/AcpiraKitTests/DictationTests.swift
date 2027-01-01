@@ -30,8 +30,6 @@ import Testing
     let supported = ["de-DE", "en-CA", "en-GB", "en-US", "fr-CA", "fr-FR", "zh-CN", "zh-HK", "zh-TW", "ja-JP"]
     #expect(DictationText.languages(preferred: ["en-US", "zh-Hans-US"], supported: supported) == ["en-US", "zh-CN"])
     #expect(DictationText.languages(preferred: ["zh-Hant-HK", "zh-Hant-TW", "fr-CA", "en-SG"], supported: supported) == ["zh-HK", "zh-TW", "fr-CA", "en-US"])
-    #expect(DictationText.tag("en-US", among: ["en-US", "zh-CN"]) == "EN")
-    #expect(DictationText.tag("zh-TW", among: ["zh-CN", "zh-TW"]) == "ZH-TW")
   }
 }
 
@@ -53,6 +51,22 @@ import Testing
     draft.hear(.ended)
     #expect(draft.taken?.text == "Run the tests" && draft.taken?.end == .send)
     #expect(draft.phase == .off)
+  }
+
+  @Test func aSentBubbleFliesOnlyToItsOwnCard() {
+    let draft = take([.listening, .text("Go on")])
+    draft.flies = true; draft.motion = true
+    draft.finish(.send)
+    draft.hear(.ended)
+    #expect(draft.taken?.text == "Go on" && draft.phase == .sending && !draft.on)
+    draft.land()
+    #expect(draft.phase == .off && draft.said.isEmpty)
+
+    let flight = VoiceFlight()
+    flight.start(.init(text: "Go on", from: 4))
+    #expect(flight.carries("Go on", at: 4) && !flight.carries("Go on", at: 2) && !flight.carries("Go on", at: nil))
+    flight.land()
+    #expect(!flight.carries("Go on", at: 4))
   }
 
   @Test func anEndNobodyAskedForKeepsTheWordsAsADraft() {

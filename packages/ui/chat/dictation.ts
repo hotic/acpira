@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { VoiceEngine } from '@acpira/shared/settings';
 import type { VoiceFailure } from '@acpira/shared/protocol';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { t } from '../i18n';
 import { vscodeApi } from '../vscodeApi';
-import { askVoiceInfo, listen, onVoiceGone, packFor, setVoicePrefs, useVoice, voiceEngine, voiceKnown, voiceLanguage, voiceLanguages, voiceState, type Listening } from '../voice';
+import { askVoiceInfo, listen, onVoiceGone, packFor, setVoicePrefs, useVoice, voiceEngine, voiceKnown, voiceLanguage, voiceState, type Listening } from '../voice';
+import { still } from '../ui/Fold';
 import { changedTail, leadIn, stillThere, type Spoken } from './voiceText';
 
 // Dictation into a prompt field: the words arrive as they are spoken, each message with everything said so far, and are
@@ -18,6 +19,8 @@ const FAILED: Record<Exclude<VoiceFailure, 'model'>, MsgKey> = {
   speech: 'voice.failed.speech',
   off: 'voice.failed.off',
 };
+
+const LINE_ANIM_ID = 'voice-line';
 
 // The last words are recognized in a fraction of a second; past this the listening process hangs
 const STOP_WITHIN_MS = 5000;
@@ -41,6 +44,18 @@ export function useDictation({ field, resetKey, words, write, onNotice }: {
   const [state, setState] = useState<DictationState>('idle');
   const [spoken, setSpoken] = useState<Spoken>();
   const [take, setTake] = useState<Take>({ levels: [] });
+  // A line more raises the field instead of jumping it, and at its tallest the newest line stays in sight: nobody types here
+  const tall = useRef<number>(undefined);
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el || !spoken) { tall.current = undefined; return; }
+    for (const a of el.getAnimations?.() ?? []) if (a.id === LINE_ANIM_ID) a.cancel();
+    const from = tall.current, to = el.offsetHeight;
+    tall.current = to;
+    // At its full height first, or the scroll would push the first line out for as long as the field grows
+    if (spoken.at + spoken.text.length === el.value.length) el.scrollTop = el.scrollHeight;
+    if (from && to > from && !still(el)) el.animate([{ height: `${from}px` }, { height: `${to}px` }], { id: LINE_ANIM_ID, duration: 180, easing: 'cubic-bezier(.2, 0, 0, 1)' });
+  }, [field, spoken]);
   // The language's pack is not on disk: the microphone's popover asks to download it
   const [asking, setAsking] = useState(false);
   // Started before the shell told which packs there are
@@ -178,28 +193,9 @@ export function useDictation({ field, resetKey, words, write, onNotice }: {
     begin('system');
   }, [begin]);
 
-  // The next language that can be spoken; while listening the microphone goes on in it, after what was said
-  const languages = useMemo(() => voiceLanguages(voice), [voice]);
-  const nextLanguage = useCallback(() => {
-    const v = voiceState();
-    const all = voiceLanguages(v);
-    if (all.length < 2) return;
-    const next = all[(all.indexOf(voiceLanguage(v)) + 1) % all.length]!;
-    setVoicePrefs({ ...v.prefs, voiceLanguage: next });
-    vscodeApi().postMessage({ type: 'setSetting', key: 'voiceLanguage', value: next });
-    const el = field.current;
-    const cur = own.current;
-    if (!cur || !el) return;
-    const end = cur.spoken.at + cur.spoken.text.length;
-    drop();
-    el.setSelectionRange(end, end);
-    start(voiceEngine(v), next);
-  }, [drop, field, start]);
-
-  const language = languages.length > 1 ? lang : undefined;
   // Apart from `spoken`, which changes with every word: the toolbar reads only this
-  const dictation = useMemo(() => ({ state, take, begin, stop, cancel, language, languages, nextLanguage, asking, setAsking, useSystem }),
-    [state, take, begin, stop, cancel, language, languages, nextLanguage, asking, useSystem]);
+  const dictation = useMemo(() => ({ state, take, begin, stop, cancel, asking, setAsking, useSystem }),
+    [state, take, begin, stop, cancel, asking, useSystem]);
   return { spoken, dictation };
 }
 

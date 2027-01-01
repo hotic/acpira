@@ -122,6 +122,7 @@ struct SettingsScreen: View {
         // --ok) so "on" reads as on, as in every system app
         Toggle(t("settings.motion"), isOn: $motion).tint(.green)
       }
+      VoiceSettingsSection()
       ProcessSettingsSection()
       // The engine's own settings, shared with the computer
       EngineSettingsSections()
@@ -179,6 +180,26 @@ struct SettingsScreen: View {
   private var version: String {
     let info = Bundle.main.infoDictionary
     return "\(info?["CFBundleShortVersionString"] as? String ?? "0") (\(info?["CFBundleVersion"] as? String ?? "0"))"
+  }
+}
+
+/// The language voice input listens for, one of the phone's own; a single one leaves nothing to pick
+struct VoiceSettingsSection: View {
+  @State private var language = Dictation.language ?? ""
+
+  var body: some View {
+    if Dictation.languages.count > 1 {
+      Section(t("settings.nav.voice")) {
+        Picker(t("settings.voice.language"), selection: Binding(get: { language }, set: { id in
+          Dictation.pick(id)
+          language = id
+        })) {
+          ForEach(Dictation.languages, id: \.self) { id in
+            Text(verbatim: Locale(identifier: L10n.locale).localizedString(forIdentifier: id) ?? id).tag(id)
+          }
+        }
+      }
+    }
   }
 }
 

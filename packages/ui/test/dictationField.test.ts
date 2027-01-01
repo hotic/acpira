@@ -103,15 +103,6 @@ describe('dictation into a prompt field', () => {
     expect(el.value).toBe('');
   });
 
-  it('goes on in the next language after what was said', () => {
-    listen();
-    hear('Hello');
-    act(() => dictation.nextLanguage());
-    expect(sent.slice(-3)).toMatchObject([{ type: 'setSetting', key: 'voiceLanguage', value: 'ru' }, { op: 'cancel' }, { op: 'start', lang: 'ru' }]);
-    hear('привет');
-    expect(el.value).toBe('Hello привет');
-  });
-
   it('asks for the pack first, and records once its download is there', () => {
     packs(false, false);
     act(() => dictation.begin());

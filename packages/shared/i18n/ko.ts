@@ -525,7 +525,6 @@ export const ko = {
   'voice.stop': '중지하고 텍스트 유지',
   'voice.starting': '마이크를 여는 중…',
   'voice.listening': '듣는 중…',
-  'voice.language.next': '{language}, 클릭하여 전환',
   'voice.pack.title': '{language} 음성 팩',
   'voice.pack.desc': '{size}를 다운로드해야 합니다. 인식은 이 컴퓨터에서 이루어지며 녹음은 외부로 전송되지 않습니다.',
   'voice.pack.download': '다운로드',
@@ -2416,8 +2415,8 @@ export const ko = {
   'settings.voice.words': '사전',
   'settings.voice.words.auto': '세션에 나온 이름',
   'settings.voice.words.autoDesc': '대화에 나온 에이전트, 파일, 함수 이름을 그대로 인식합니다',
-  'settings.voice.words.find': '단어 추가 또는 찾기',
-  'settings.voice.words.add': '추가',
+  'settings.voice.words.add': '단어 추가',
+  'settings.voice.packs.add': '언어 추가',
   'settings.group.run': '실행',
   'settings.group.ui': '인터페이스',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)

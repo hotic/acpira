@@ -38,7 +38,7 @@ import { hitShortcut } from '../keybindings';
 import { SlotPieces } from '../plugins/Pieces';
 import { canDictate, voiceState } from '../voice';
 import { useDictation, type Dictation } from './dictation';
-import { VoiceBar, VoiceButton } from './VoiceBar';
+import { useVoiceLead, VoiceBar, VoiceButton } from './VoiceBar';
 import { autoWords } from './voiceText';
 
 // motion.css acp-rewrite-in, and a frame to spare: the field drops data-rewritten once the wipe is over
@@ -741,6 +741,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         running={p.running}
         showStop={showStop}
         sendFilled={canSend && rewrite !== 'busy'}
+        empty={!hasContent && !command && reading === 0}
+        voiceBusy={dictating || sendSpoken || sending}
         theme={p.theme}
         main={!!p.main}
         edit={!!p.edit}
@@ -810,6 +812,10 @@ interface ComposerToolbarProps {
   running: boolean;
   showStop: boolean;
   sendFilled: boolean;
+  // Nothing to send: the microphone is the row's main button
+  empty: boolean;
+  // A dictation runs, or what it heard is on its way out
+  voiceBusy: boolean;
   theme: 'dark' | 'light';
   main: boolean;
   edit: boolean;
@@ -877,6 +883,8 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
   const slotKey = p.resetKey ?? '';
   // The small takeover button sits on the card's 8px corner line even when the send glyph has a wider inset.
   const recording = p.dictation.state !== 'idle';
+  const row = useRef<HTMLDivElement>(null);
+  const lead = useVoiceLead({ row, session: slotKey, empty: canDictate() && p.empty && !p.showStop, held: p.voiceBusy, recording });
   const bar = cn('group/bar @container box-content flex min-h-ctl min-w-0 items-center gap-1 pl-pad pt-1 pb-corner-b',
     p.draftToolbar ? 'pr-2' : 'pr-composer-end');
   // Keep plugin frames mounted across session switches, including while the draft toolbar replaces the controls.
@@ -886,7 +894,7 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
   );
   if (p.draftToolbar) return <div className={bar}>{p.draftToolbar}{pieces}</div>;
   return (
-    <div className={cn(bar, 'voice-row')} data-squeezed={p.squeeze > 0 || undefined} data-recording={recording || undefined}>
+    <div ref={row} className={cn(bar, 'voice-row')} data-squeezed={p.squeeze > 0 || undefined} data-recording={recording || undefined} data-voice-lead={lead || undefined}>
       <fieldset key={`left:${slotKey}`} disabled={p.controlsDisabled} className="m-0 flex min-w-0 shrink-0 items-center gap-1 border-0 p-0">
         {/* -ml-2 cancels the leading quiet chip's px-1.5 plus the ~2px optical margin inside 24x24 icon viewBoxes so
             the visible glyph aligns flush under the --pad text / caret line while its hover box sits in an 8px corner */}
@@ -957,11 +965,12 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
       </fieldset>
       {p.editCancel && <IconButton size="sm" className="rounded-sm" title={t('history.cancel')} aria-label={t('history.cancel')} onClick={p.editCancel}><X /></IconButton>}
       {canDictate() && <>
-        <VoiceButton dictation={p.dictation} disabled={p.disabled} onOpenChange={p.onOpenChange} />
+        <VoiceButton dictation={p.dictation} disabled={p.disabled} lead={lead} onOpenChange={p.onOpenChange} />
         <VoiceBar dictation={p.dictation} />
       </>}
-      {/* Last in the row: voice.css keeps it in place under the recorder */}
-      <SendButton running={p.showStop && !recording} filled={p.sendFilled} theme={p.theme} onClick={p.showStop && !recording ? p.onStop : p.onSendClick} />
+      {/* Last in the row: voice.css keeps it in place under the recorder. A take that began on the microphone in its place
+          finds it lit from the start */}
+      <SendButton running={p.showStop && !recording} filled={p.sendFilled || (lead && recording)} theme={p.theme} onClick={p.showStop && !recording ? p.onStop : p.onSendClick} />
     </div>
   );
 });

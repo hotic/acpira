@@ -57,10 +57,4 @@ nonisolated struct DictationText {
   }
 
   private static let usual = ["en": "en-US", "es": "es-ES", "fr": "fr-FR", "de": "de-DE", "pt": "pt-BR"]
-
-  /// `en-US` → EN, with the region where two of the user's languages share the code
-  static func tag(_ language: String, among all: [String]) -> String {
-    let code = language.prefix { $0 != "-" }
-    return all.filter { $0.prefix { $0 != "-" } == code }.count > 1 ? language.uppercased() : code.uppercased()
-  }
 }

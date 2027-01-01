@@ -70,6 +70,7 @@ struct UserMessageCard: View {
             .padding(.horizontal, Metrics.s3 + Metrics.s0_5)
             .padding(.vertical, Metrics.s2_5)
             .background(shape.fill(Palette.bg0).overlay(shape.fill(Palette.bubbleBg)))
+            .modifier(VoiceLanding(text: shown, index: index))
         }
       }
       .modifier(PromptMenu(show: edit != nil || !shown.isEmpty, shape: shape) {

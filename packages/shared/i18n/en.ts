@@ -526,7 +526,6 @@ export const en = {
   'voice.stop': 'Stop and keep the text',
   'voice.starting': 'Starting the microphone…',
   'voice.listening': 'Listening…',
-  'voice.language.next': '{language}, click to switch',
   'voice.pack.title': '{language} voice pack',
   'voice.pack.desc': '{size} to download. Speech is recognized on this computer and never leaves it.',
   'voice.pack.download': 'Download',
@@ -2492,8 +2491,8 @@ export const en = {
   'settings.voice.words': 'Dictionary',
   'settings.voice.words.auto': 'Names from the session',
   'settings.voice.words.autoDesc': 'Agents, files and functions mentioned in the chat are recognized by name',
-  'settings.voice.words.find': 'Add or find a word',
-  'settings.voice.words.add': 'Add',
+  'settings.voice.words.add': 'Add a word',
+  'settings.voice.packs.add': 'Add language',
   'settings.group.run': 'Running',
   'settings.group.ui': 'Interface',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)

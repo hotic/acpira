@@ -1,13 +1,14 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Mic, Square, X } from 'lucide-react';
 import { useAppearance } from '../appearance';
 import { getLocale, t, useLocale } from '../i18n';
 import { shortcutHint, useActiveKeybindings } from '../keybindings';
-import { Button, Chip, IconButton } from '../ui/Button';
+import { Button, IconButton } from '../ui/Button';
+import { cn } from '../ui/cn';
+import { still } from '../ui/Fold';
 import { Popover } from '../ui/Popover';
 import { packFor, postVoice, hasSystemSpeech, useVoice, voiceLanguage } from '../voice';
 import type { Dictation, Take } from './dictation';
-import { languageTag } from './voiceText';
 
 // The press leaves the caret and the selection in the field, where the words go
 const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
@@ -20,21 +21,52 @@ export const languageName = (lang: string) => {
 // A pack's download in whole megabytes, as the update page counts
 export const packSize = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_000_000))} MB`;
 
-// The microphone beside send. Without the language's pack its press opens the download, which goes on into the recording
-export const VoiceButton = memo(function VoiceButton({ dictation, disabled, onOpenChange }: { dictation: Dictation; disabled: boolean; onOpenChange: (open: boolean) => void }) {
+const GIVE_WAY = { duration: 200, easing: 'cubic-bezier(.2, 0, 0, 1)' };
+
+// Whether the microphone stands in send's place, lit: as long as there is nothing to send. `held` keeps the answer through a
+// dictation and the sending after it, so the row under the recorder comes back as it left. Typing moves the model chip and the
+// glyphs to their new places; around a recording they are hidden and just stand there
+export function useVoiceLead({ row, session, empty, held, recording }: { row: RefObject<HTMLElement | null>; session: string; empty: boolean; held: boolean; recording: boolean }): boolean {
+  const [lead, setLead] = useState(empty);
+  if (!held && lead !== empty) setLead(empty);
+  const before = useRef({ session, lead, recording });
+  useLayoutEffect(() => {
+    const { session: last, lead: led, recording: recorded } = before.current;
+    before.current = { session, lead, recording };
+    const el = row.current;
+    const send = el?.lastElementChild;
+    // Another session's draft is simply there
+    if (!el || !send || last !== session || still(el)) return;
+    // Send's arrow comes up where the microphone's glyph was
+    if (led && !recorded && (!lead || recording)) send.querySelector('svg')?.animate([{ opacity: 0, transform: 'translateY(5px) scale(.7)' }, { opacity: 1, transform: 'none' }], GIVE_WAY);
+    if (led === lead || recording || recorded) return;
+    const mic = el.querySelector<HTMLElement>('.voice-mic');
+    if (!mic) return;
+    const dx = (lead ? -1 : 1) * (mic.querySelector('button')!.offsetWidth + parseFloat(getComputedStyle(el).columnGap));
+    for (let e = mic.previousElementSibling; e; e = e.tagName === 'FIELDSET' ? null : e.previousElementSibling) {
+      e.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], GIVE_WAY);
+    }
+  }, [row, session, lead, recording]);
+  return lead;
+}
+
+// The microphone: on send's own square while there is nothing to send (`lead`), small beside it otherwise (voice.css).
+// Without the language's pack its press opens the download, which goes on into the recording
+export const VoiceButton = memo(function VoiceButton({ dictation, disabled, lead, onOpenChange }: { dictation: Dictation; disabled: boolean; lead: boolean; onOpenChange: (open: boolean) => void }) {
   useLocale();
   useActiveKeybindings();
   const { asking, setAsking, begin } = dictation;
+  const { send } = useAppearance();
   const hint = shortcutHint('dictate');
   const label = t('voice.start');
   return (
-    <Popover.Root open={asking} onOpenLifecycle={onOpenChange} onOpenChange={open => { if (open) begin(); else setAsking(false); }}>
-      <Popover.Trigger render={<IconButton size="sm" className="shrink-0 rounded-sm" disabled={disabled}
+    <span className={cn('voice-mic', send === 'accent' && '[--send-bg-on:var(--accent)] [--send-ink-on:var(--accent-fg)]')} data-lead={lead || undefined}><Popover.Root open={asking} onOpenLifecycle={onOpenChange} onOpenChange={open => { if (open) begin(); else setAsking(false); }}>
+      <Popover.Trigger render={<IconButton size="sm" className="rounded-sm" disabled={disabled}
         title={hint ? `${label} (${hint})` : label} aria-label={label} onMouseDown={keepFocus}><Mic strokeWidth={1.75} /></IconButton>} />
       <Popover.Portal><Popover.Positioner side="top" align="end" width="md"><Popover.Popup aria-label={label} className="p-pad">
         <PackPrompt onSystem={dictation.useSystem} />
       </Popover.Popup></Popover.Positioner></Popover.Portal>
-    </Popover.Root>
+    </Popover.Root></span>
   );
 });
 
@@ -80,18 +112,17 @@ export function PackProgress({ value, label, className }: { value: number; label
   );
 }
 
-// The recorder, over the toolbar's own row while a dictation runs (voice.css): cancel, the wave, the time, the language,
-// stop. Send stays the toolbar's, where it was
+// The recorder, over the toolbar's own row while a dictation runs (voice.css): cancel, the wave, the time, stop.
+// Send stays the toolbar's, where it was
 export const VoiceBar = memo(function VoiceBar({ dictation }: { dictation: Dictation }) {
   useLocale();
-  const { state, take, language, languages, nextLanguage, cancel, stop } = dictation;
+  const { state, take, cancel, stop } = dictation;
   const on = state !== 'idle';
   return (
     <div className="voice-face" aria-hidden={!on} inert={!on}>
       <IconButton size="sm" className="voice-x shrink-0 rounded-sm" title={`${t('voice.cancel')} (Esc)`} aria-label={t('voice.cancel')} onMouseDown={keepFocus} onClick={cancel}><X strokeWidth={1.75} /></IconButton>
       {on ? <Wave take={take} /> : <span className="voice-wave" />}
       {on && <Clock from={take.from} />}
-      {on && language && <Chip caret={false} className="shrink-0" title={t('voice.language.next', { language: languageName(language) })} onMouseDown={keepFocus} onClick={nextLanguage}>{languageTag(language, languages)}</Chip>}
       <IconButton size="sm" className="shrink-0 rounded-sm" disabled={state === 'ending'} title={t('voice.stop')} aria-label={t('voice.stop')} onMouseDown={keepFocus} onClick={() => stop()}><Square className="size-3! fill-current" strokeWidth={0} /></IconButton>
     </div>
   );

@@ -13,6 +13,29 @@
 .voice-x svg { transform: rotate(-90deg) scale(.5); transition: transform .12s ease; }
 .voice-row[data-recording] .voice-x svg { transform: none; transition: transform .42s cubic-bezier(.3, 1.5, .5, 1) .05s; }
 
+/* The microphone in send's place, on a square like send's; with something to send it steps left and goes quiet, and send is
+   lit on the same spot. The row's own width stays what it is with the small microphone, so the model chip never refits */
+.voice-mic { position: relative; flex-shrink: 0; width: var(--ctl-sm); height: var(--ctl-sm); }
+.voice-mic > button { position: absolute; inset: 0 0 auto auto; transition: transform .2s cubic-bezier(.2, 0, 0, 1), color .12s ease; }
+.voice-mic[data-lead] { width: 0; margin-left: -4px; }
+.voice-row[data-voice-lead] > fieldset:last-of-type { margin-left: calc(var(--ctl-sm) + 4px); }
+.voice-mic[data-lead]::before {
+  content: ''; position: absolute; left: calc(100% + 4px); top: calc((100% - var(--send-size)) / 2); width: var(--send-size); height: var(--send-size);
+  border-radius: var(--radius-md); background: var(--send-bg-on);
+}
+.voice-mic[data-lead] > button { transform: translateX(calc((var(--ctl-sm) + var(--send-size)) / 2 + 4px)); color: var(--send-ink-on); background: none; }
+.voice-mic[data-lead]:hover::before, .voice-mic[data-lead]:focus-within::before { filter: brightness(1.08); }
+.voice-mic[data-lead]:has(> button:disabled)::before { background: var(--send-bg); box-shadow: var(--send-ring); }
+.voice-mic[data-lead] > button:disabled { color: var(--send-ink); opacity: 1; }
+/* One lit square at any moment: send's while it shows, the microphone's otherwise, neither fading */
+.voice-row:has(> .voice-mic) > .send-btn { transition: none; }
+.voice-row[data-voice-lead]:not([data-recording]) > :last-child { visibility: hidden; }
+.voice-row[data-voice-lead] > .voice-mic { opacity: 1; visibility: visible; transition: none; }
+.voice-row[data-voice-lead][data-recording] > .voice-mic::before { content: none; }
+.voice-row[data-voice-lead] > .voice-mic svg { transition: opacity .14s ease .06s; }
+.voice-row[data-voice-lead][data-recording] > .voice-mic > button { visibility: hidden; }
+.voice-row[data-voice-lead][data-recording] > .voice-mic svg { opacity: 0; }
+
 /* The words come up out of the wave into their place in the draft */
 .voice-word { display: inline-block; white-space: pre-wrap; animation: voice-word .46s cubic-bezier(.22, 1.25, .36, 1) both; }
 @keyframes voice-word {

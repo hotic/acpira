@@ -173,6 +173,9 @@ struct Composer: View {
   }
   /// A run holds the end slot with its stop, so the waveform stands before it
   private var voiceBesideStop: Bool { session.running && !filled }
+
+  /// Queued, or starting a session, a spoken message gets no card in this thread to fly to
+  private var voiceFlies: Bool { placeholder == nil && !session.running && !session.turns.isEmpty }
   /// lineLimit's bound, past anything FieldHeight lets through
   private static let growLines = 1000
   /// The lines from which the card offers the whole-screen editor (ChatGPT's expand corner)
@@ -233,6 +236,7 @@ struct Composer: View {
                waiting: VideoJobs.shared.pending(staged)) {
       if voice.on {
         Haptics.play(.send)
+        voice.flies = voiceFlies
         voice.finish(.send)
       } else if session.running && !filled {
         Haptics.play(.stop)
@@ -259,7 +263,15 @@ struct Composer: View {
   /// A take that ended: off as a message, or into the field (a tap on its bubble, a call, the recognizer's own end)
   private func takeVoice(_ taken: VoiceDraft.Taken) {
     switch taken.end {
-    case .send: onSend(taken.text, [])
+    case .send:
+      if voice.phase == .sending {
+        let prompt = VoiceFlight.Prompt(text: taken.text, from: session.turnBase + session.turns.count)
+        VoiceFlight.shared.start(prompt)
+        onSend(taken.text, [])
+        Task { await voice.fly(prompt) }
+      } else {
+        onSend(taken.text, [])
+      }
     case .edit:
       text += DictationText.leadIn(before: text, taken.text)
       if scene == .active { focusField() }
@@ -467,7 +479,10 @@ struct Composer: View {
     .onChange(of: voice.taken) { _, taken in if let taken { takeVoice(taken) } }
     .onChange(of: voice.failure) { _, failure in if let failure { actions.toast(failure.text, .mic) } }
     .onChange(of: scene) { _, now in if now == .background { voice.finish(.edit) } }
-    .onDisappear { voice.drop() }
+    .onDisappear {
+      voice.drop()
+      if voice.phase == .sending { VoiceFlight.shared.land(); voice.land() }
+    }
     .onChange(of: focusKey) { _, key in if key != nil { focusField() } }
     // A photo preview ends typing; closing it must not request the keyboard again after the chat has reappeared.
     .onChange(of: media.lightbox?.item?.id) { _, item in if item != nil { focused = false } }
@@ -698,6 +713,7 @@ struct Composer: View {
       Task {
         if motion { try? await Task.sleep(for: .seconds(1)) }
         voice.motion = motion
+        voice.flies = voiceFlies
         await VoiceDemo.play(voice, then: popup == "voice.hold" ? nil : popup == "voice.edit" ? .edit : .send)
       }
       return

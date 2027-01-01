@@ -2,7 +2,7 @@ import AcpiraDesign
 import SwiftUI
 
 // Voice input in the composer's bar. An empty field's trailing slot is a waveform, a draft turns it into send
-// (Messages). A tap on the waveform turns the bar into the recorder: ×, the live wave, the language, the time, send.
+// (Messages). A tap on the waveform turns the bar into the recorder: ×, the live wave, the time, send.
 // What is recognized leaves the bar as drops of its own glass, each carrying a word up into a bubble over it; a tap on
 // the bubble puts the words in the field to correct them.
 
@@ -109,7 +109,7 @@ private struct LiveWave: View {
   private static let silence: CGFloat = 0.02
 }
 
-/// ×, the wave, the language, the time: laid over the bar, whose chips it stands in for. Send keeps its place at the end
+/// ×, the wave, the time: laid over the bar, whose chips it stands in for. Send keeps its place at the end
 struct RecorderFace: View {
   var draft: VoiceDraft
   @Environment(\.motionEnabled) private var motion
@@ -132,18 +132,6 @@ struct RecorderFace: View {
       LiveWave(draft: draft)
         // Drawn out of the slot's own waveform
         .scaleEffect(x: on ? 1 : 0.12, y: on ? 1 : 0.5, anchor: .trailing)
-      if draft.phase == .listening, Dictation.languages.count > 1, let language = Dictation.language {
-        Button { draft.nextLanguage() } label: {
-          Text(verbatim: DictationText.tag(language, among: Dictation.languages))
-            .textStyle(TypeScale.text3)
-            .foregroundStyle(Palette.cmpFg2)
-            .frame(minWidth: Metrics.ctlSm, minHeight: Metrics.barCtl)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressButtonStyle())
-        .accessibilityLabel(Text(web: t("settings.voice.language")))
-        .accessibilityValue(Text(verbatim: language))
-      }
       TimelineView(.periodic(from: draft.started ?? .now, by: 0.25)) { time in
         let s = Int(draft.seconds(time.date))
         Text(verbatim: String(format: "%d:%02d", s / 60, s % 60))
@@ -197,7 +185,7 @@ struct VoiceGlass: View {
 
   var body: some View {
     ZStack(alignment: .topLeading) {
-      if draft.phase != .off {
+      if draft.phase != .off, draft.phase != .sending {
         BubbleGlass(out: draft.out, width: bubble.size.width, height: bubble.size.height, bar: bubble.bar)
           .animation(motion ? Motion.voiceGrow : nil, value: bubble.size)
           .transition(.identity)
@@ -279,7 +267,12 @@ struct VoiceWords: View {
 
   var body: some View {
     ZStack(alignment: .topLeading) {
-      if draft.phase != .off {
+      if draft.phase == .sending {
+        GeometryReader { bar in
+          FlyingBubble(t: draft.flight, start: bubble.rest, origin: bar.frame(in: .global).origin, words: words)
+        }
+        .transition(.identity)
+      } else if draft.phase != .off {
         ForEach(words) { RisingWord(word: $0, bubble: bubble, home: draft.phase == .dropping).transition(.identity) }
         if draft.on, !words.isEmpty {
           Button { draft.finish(.edit) } label: { Color.clear.contentShape(Rectangle()) }

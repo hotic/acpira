@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { autoWords, changedTail, languageTag, leadIn, stillThere } from '../chat/voiceText';
+import { autoWords, changedTail, leadIn, stillThere } from '../chat/voiceText';
 
 describe('dictated text', () => {
   it('spaces the first words off the text before them, except in CJK', () => {
@@ -21,12 +21,6 @@ describe('dictated text', () => {
     expect(changedTail('fix the', 'fix the bug')).toEqual({ keep: 7, text: ' bug' });
     expect(changedTail('fix the bag', 'fix the bug')).toEqual({ keep: 9, text: 'ug' });
     expect(changedTail('a😀', 'a😁')).toEqual({ keep: 1, text: '😁' });
-  });
-
-  it('names a language by its code, with the region where two share it', () => {
-    expect(languageTag('en-US', ['en-US', 'zh-CN'])).toBe('EN');
-    expect(languageTag('zh', ['zh', 'en'])).toBe('中');
-    expect(languageTag('zh-Hant-TW', ['zh-Hans-CN', 'zh-Hant-TW'])).toBe('ZH-TW');
   });
 
   it('gathers the names a recognizer could not guess', () => {
