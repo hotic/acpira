@@ -2,14 +2,14 @@
 @layer utilities {
   /* Voice input (chat/VoiceBar.tsx). The recorder stands in for the toolbar's controls: they leave at once, it comes in after
      them, and the row keeps its height and its send button */
-  /* --mic-room: what the model chip's own padding leaves on the microphone's other side. Send is a filled square with none, and
-     without it the glyph stands closer to send than to the chip's caret */
-  .voice-row { position: relative; --mic-room: 6px; }
+  /* The model chip has 6px of padding of its own, send is a filled square with none. The microphone stands --mic-shift, half of
+     that, towards the chip, so its glyph is midway between the chip's caret and send; the row is no wider for it */
+  .voice-row { position: relative; --mic-shift: 3px; }
   .voice-row > :not(.voice-face, :last-child) { transition: opacity .14s ease .1s, visibility 0s .1s; }
   .voice-row[data-recording] > :not(.voice-face, :last-child) { opacity: 0; visibility: hidden; transition: opacity .09s ease, visibility 0s .09s; }
   .voice-face {
     position: absolute; inset-block: 0; left: 0; right: calc(var(--composer-end) + var(--send-size)); display: flex; align-items: center; gap: 4px;
-    padding: 4px calc(4px + var(--mic-room)) var(--spacing-corner-b) 8px; opacity: 0; visibility: hidden; transition: opacity .09s ease, visibility 0s .09s;
+    padding: 4px calc(4px + var(--mic-shift)) var(--spacing-corner-b) 8px; opacity: 0; visibility: hidden; transition: opacity .09s ease, visibility 0s .09s;
   }
   .voice-row[data-recording] > .voice-face { opacity: 1; visibility: visible; transition: opacity .18s ease .08s; }
   .voice-wave { flex: 1; min-width: 0; height: 20px; transform-origin: 100% 50%; transform: scaleX(.15); transition: transform .12s ease; }
@@ -19,10 +19,10 @@
 
   /* The microphone in send's place, on a square like send's; with something to send it steps left and goes quiet, and send is
      lit on the same spot. The row's own width stays what it is with the small microphone, so the model chip never refits */
-  .voice-mic { position: relative; flex-shrink: 0; width: calc(var(--ctl-sm) + var(--mic-room)); height: var(--ctl-sm); }
-  .voice-mic > button { position: absolute; inset: 0 0 auto auto; transform: translateX(calc(-1 * var(--mic-room))); transition: transform .2s cubic-bezier(.2, 0, 0, 1), color .12s ease; }
+  .voice-mic { position: relative; flex-shrink: 0; width: var(--ctl-sm); height: var(--ctl-sm); }
+  .voice-mic > button { position: absolute; inset: 0 0 auto auto; transform: translateX(calc(-1 * var(--mic-shift))); transition: transform .2s cubic-bezier(.2, 0, 0, 1), color .12s ease; }
   .voice-mic[data-lead] { width: 0; margin-left: -4px; }
-  .voice-row[data-voice-lead] > fieldset:last-of-type { margin-left: calc(var(--ctl-sm) + var(--mic-room) + 4px); }
+  .voice-row[data-voice-lead] > fieldset:last-of-type { margin-left: calc(var(--ctl-sm) + 4px); }
   .voice-mic[data-lead]::before {
     content: ''; position: absolute; left: calc(100% + 4px); top: calc((100% - var(--send-size)) / 2); width: var(--send-size); height: var(--send-size);
     border-radius: var(--radius-md); background: var(--send-bg-on);

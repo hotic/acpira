@@ -42,8 +42,7 @@ export function useVoiceLead({ row, session, empty, recording }: { row: RefObjec
     if (led === lead || recording || recorded) return;
     const mic = el.querySelector<HTMLElement>('.voice-mic');
     if (!mic) return;
-    const look = getComputedStyle(el);
-    const dx = (lead ? -1 : 1) * (mic.querySelector('button')!.offsetWidth + parseFloat(look.getPropertyValue('--mic-room')) + parseFloat(look.columnGap));
+    const dx = (lead ? -1 : 1) * (mic.querySelector('button')!.offsetWidth + parseFloat(getComputedStyle(el).columnGap));
     for (let e = mic.previousElementSibling; e; e = e.tagName === 'FIELDSET' ? null : e.previousElementSibling) {
       e.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], GIVE_WAY);
     }
