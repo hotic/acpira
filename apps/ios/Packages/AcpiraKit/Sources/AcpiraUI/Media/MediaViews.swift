@@ -357,10 +357,11 @@ struct AttachmentThumbnail: View {
   var name: String?
   var side = Metrics.thumb
   @Environment(\.media) private var media
+  @Environment(\.inMessageBubble) private var inBubble
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: Metrics.rSm)
-    let tile = shape.fill(Palette.chip).frame(width: side, height: side)
+    let shape = RoundedRectangle(cornerRadius: inBubble ? Metrics.rMd : Metrics.rSm)
+    let tile = shape.fill(inBubble ? Palette.active : Palette.chip).frame(width: side, height: side)
     let source = MediaSource.stored(blob, session: media.session)
     MediaImage(source: source) { image in
       Button { media.lightbox?.open(LightboxItem(image: image, name: name, source: source)) } label: {

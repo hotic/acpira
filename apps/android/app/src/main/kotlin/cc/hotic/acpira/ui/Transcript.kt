@@ -158,11 +158,12 @@ val LocalPromptMarks = androidx.compose.runtime.staticCompositionLocalOf { Promp
 val LocalProcessPrefs = androidx.compose.runtime.compositionLocalOf { cc.hotic.acpira.logic.ProcessPrefs() }
 
 /**
- * The prompt: a right-aligned bubble that always leaves `bubbleInset` free on its left; attachments ride above it. Its
- * `/command` and `@persona` tokens are painted as the composer painted them (Cards.swift UserMessageCard markedPrompt).
- * A long press opens its menu when [onToast] is given: Edit and resend ([onEdit], while the session is idle), Copy, Set
- * as goal ([onGoal], on the newest typed prompt where the agent takes a goal) and Select text, which hands the bubble
- * to the system's range selection with every word selected (history.selectText)
+ * The prompt: a right-aligned bubble that always leaves `bubbleInset` free on its left; attachments sit above the text
+ * inside the same bubble so attachment-only prompts keep a bubble too. Its `/command` and `@persona` tokens are painted
+ * as the composer painted them (Cards.swift UserMessageCard markedPrompt). A long press opens its menu when actions are
+ * available: Edit and resend ([onEdit], while the session is idle), Copy, Set as goal ([onGoal], on the newest typed
+ * prompt where the agent takes a goal) and Select text, which hands the text to the system's range selection with every
+ * word selected (history.selectText)
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -174,55 +175,70 @@ fun UserBubble(
   onGoal: (() -> Unit)? = null,
 ) {
   if (turn.auto == true) return
-  Column(
+  val attachments = turn.attachments.orEmpty()
+  val hasAttachments = attachments.any { it !is Attachment.Unknown }
+  val shown = turn.text.trimEnd()
+  val hasText = shown.isNotBlank()
+  if (!hasAttachments && !hasText) return
+  val context = LocalContext.current
+  val haptics = LocalHapticFeedback.current
+  var menu by remember { mutableStateOf(false) }
+  // The bubble's text handed to range selection (Select text) until its selection is dropped
+  var selecting by remember { mutableStateOf(false) }
+  // A recorded command keeps its pill even after the agent stops advertising it
+  val names = LocalPromptMarks.current.let { m -> m.copy(commands = m.commands + listOfNotNull(turn.command)) }
+  val bounds = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
+  val hasMenu = onEdit != null || (hasText && onToast != null)
+  Box(
     Modifier.fillMaxWidth().padding(start = Metrics.bubbleInset, end = Metrics.pad).alpha(if (pending) 0.55f else 1f),
-    horizontalAlignment = Alignment.End,
-    verticalArrangement = Arrangement.spacedBy(Metrics.s2),
+    contentAlignment = Alignment.CenterEnd,
   ) {
-    val attachments = turn.attachments.orEmpty()
-    if (attachments.isNotEmpty()) TurnAttachments(attachments)
-    val shown = turn.text.trimEnd()
-    if (shown.isNotBlank()) {
-      val context = LocalContext.current
-      val haptics = LocalHapticFeedback.current
-      var menu by remember { mutableStateOf(false) }
-      // The bubble handed to range selection (Select text) until its selection is dropped
-      var selecting by remember { mutableStateOf(false) }
-      // A recorded command keeps its pill even after the agent stops advertising it
-      val names = LocalPromptMarks.current.let { m -> m.copy(commands = m.commands + listOfNotNull(turn.command)) }
-      val bounds = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
-      Box {
-        Box(
-          Modifier.onGloballyPositioned { bounds[0] = it.boundsInRoot() }
-            .background(Palette.bubbleBg, RoundedCornerShape(Metrics.rBubble))
-            .then(if (onToast == null || selecting) Modifier else Modifier.pointerInput(Unit) {
-              detectTapGestures(onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true })
-            })
-            .padding(horizontal = Metrics.pad + Metrics.s1, vertical = Metrics.gap)
-            .testTag("bubble"),
-        ) {
-          if (selecting) {
-            val state = androidx.compose.foundation.text.selection.rememberSelectionState()
-            // Every word selected, then back to the plain bubble once the reader drops the selection
-            cc.hotic.acpira.ui.prose.SelectAllWhile(true, state, { bounds[0] }) { selecting = false }
-            androidx.compose.foundation.text.selection.SelectionContainer(
-              state,
-              Modifier.appendTextContextMenuComponents {
-                // The prompt's own actions stay next to the selection's (Cards.swift promptActions)
-                onEdit?.let { edit -> item(BubbleEditKey, t("history.edit")) { state.clear(); close(); edit() } }
-                onGoal?.let { goal -> item(BubbleGoalKey, t("goal.setFromPrompt")) { state.clear(); close(); goal() } }
-              },
-            ) { MarkedPrompt(shown, names) }
-          } else {
-            MarkedPrompt(shown, names)
+    Box {
+      Column(
+        Modifier
+          .background(Palette.bubbleBg, RoundedCornerShape(Metrics.rBubble))
+          .then(if (!hasMenu || selecting) Modifier else Modifier.pointerInput(hasMenu, selecting) {
+            detectTapGestures(onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true })
+          })
+          .then(
+            if (hasText) Modifier.padding(horizontal = Metrics.pad + Metrics.s1, vertical = Metrics.gap)
+            else Modifier.padding(Metrics.s3),
+          )
+          .testTag("bubble"),
+        verticalArrangement = Arrangement.spacedBy(Metrics.s2),
+      ) {
+        if (hasAttachments) {
+          CompositionLocalProvider(LocalInMessageBubble provides true) {
+            TurnAttachments(attachments)
           }
         }
-        AppMenu(expanded = menu, onDismiss = { menu = false }) {
-          onEdit?.let { edit ->
-            AppMenuItem(
-              t("history.edit"), onClick = { menu = false; edit() }, modifier = Modifier.testTag("bubble.edit"), icon = { MenuGlyph("pencil") },
-            )
+        if (hasText) {
+          Box(Modifier.onGloballyPositioned { bounds[0] = it.boundsInRoot() }) {
+            if (selecting) {
+              val state = androidx.compose.foundation.text.selection.rememberSelectionState()
+              // Every word selected, then back to the plain bubble once the reader drops the selection
+              cc.hotic.acpira.ui.prose.SelectAllWhile(true, state, { bounds[0] }) { selecting = false }
+              androidx.compose.foundation.text.selection.SelectionContainer(
+                state,
+                Modifier.appendTextContextMenuComponents {
+                  // The prompt's own actions stay next to the selection's (Cards.swift promptActions)
+                  onEdit?.let { edit -> item(BubbleEditKey, t("history.edit")) { state.clear(); close(); edit() } }
+                  onGoal?.let { goal -> item(BubbleGoalKey, t("goal.setFromPrompt")) { state.clear(); close(); goal() } }
+                },
+              ) { MarkedPrompt(shown, names) }
+            } else {
+              MarkedPrompt(shown, names)
+            }
           }
+        }
+      }
+      AppMenu(expanded = menu, onDismiss = { menu = false }) {
+        onEdit?.let { edit ->
+          AppMenuItem(
+            t("history.edit"), onClick = { menu = false; edit() }, modifier = Modifier.testTag("bubble.edit"), icon = { MenuGlyph("pencil") },
+          )
+        }
+        if (hasText) {
           AppMenuItem(
             t("common.copy"),
             onClick = {

@@ -386,11 +386,12 @@ fun VideoAttachmentTile(
   /** The frame to show before the file itself can be read (the original's, while it compresses) */
   still: ImageBitmap? = null,
   /** The tile's corner: a sent one's, or the composer strip's */
-  corner: Dp = Metrics.rSm,
+  corner: Dp = if (LocalInMessageBubble.current) Metrics.rMd else Metrics.rSm,
   onOpen: (File) -> Unit,
 ) {
   val media = LocalMedia.current
   val context = LocalContext.current
+  val inBubble = LocalInMessageBubble.current
   val scope = rememberCoroutineScope()
   val pixels = with(LocalDensity.current) { side.roundToPx() }
   var poster by remember(source) { mutableStateOf<ImageBitmap?>(null) }
@@ -407,7 +408,7 @@ fun VideoAttachmentTile(
     Modifier
       .size(side)
       .clip(shape)
-      .background(Palette.chip)
+      .background(if (inBubble) Palette.active else Palette.chip)
       .clickable(enabled = !busy) {
         opening = true
         scope.launch {

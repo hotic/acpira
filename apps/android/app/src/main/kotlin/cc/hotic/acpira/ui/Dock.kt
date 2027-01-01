@@ -447,6 +447,11 @@ private fun GoalMenu(goal: SessionGoal, actions: List<GoalAction>, onAction: (Go
  */
 @Composable
 fun QueueBubble(item: QueuedPrompt, steer: Boolean, onSend: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
+  val attachments = item.attachments.orEmpty()
+  val hasAttachments = attachments.any { it !is cc.hotic.acpira.model.Attachment.Unknown }
+  val shown = item.text.trim()
+  val hasText = shown.isNotEmpty()
+  if (!hasAttachments && !hasText) return
   var menu by remember { mutableStateOf(false) }
   val sending = item.sending == true
   Box(Modifier.fillMaxWidth().padding(start = Metrics.bubbleInset, end = Metrics.pad), contentAlignment = Alignment.CenterEnd) {
@@ -454,16 +459,23 @@ fun QueueBubble(item: QueuedPrompt, steer: Boolean, onSend: () -> Unit, onEdit: 
       // The whole bubble is the menu's button, attachments included, so a prompt of attachments alone opens it too
       // (Dock.swift: the bubble is the Menu's label); a cover over it takes the taps its tiles would take
       Box(Modifier.alpha(QUEUED_BUBBLE)) {
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Metrics.s2)) {
-          val shown = item.text.trim()
-          item.attachments?.takeIf { it.isNotEmpty() }?.let { BubbleAttachments(it) }
-          if (shown.isNotEmpty()) {
-            Box(
-              Modifier.clip(RoundedCornerShape(Metrics.rBubble)).background(Palette.bubbleBg)
-                .padding(horizontal = Metrics.pad + Metrics.s1, vertical = Metrics.gap),
-            ) {
-              Text(shown, color = Palette.fgStrong, fontSize = Type.body, lineHeight = Type.bodyLine, maxLines = QUEUED_LINES, overflow = TextOverflow.Ellipsis)
+        Column(
+          Modifier
+            .clip(RoundedCornerShape(Metrics.rBubble))
+            .background(Palette.bubbleBg)
+            .then(
+              if (hasText) Modifier.padding(horizontal = Metrics.pad + Metrics.s1, vertical = Metrics.gap)
+              else Modifier.padding(Metrics.s3),
+            ),
+          verticalArrangement = Arrangement.spacedBy(Metrics.s2),
+        ) {
+          if (hasAttachments) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalInMessageBubble provides true) {
+              BubbleAttachments(attachments)
             }
+          }
+          if (hasText) {
+            Text(shown, color = Palette.fgStrong, fontSize = Type.body, lineHeight = Type.bodyLine, maxLines = QUEUED_LINES, overflow = TextOverflow.Ellipsis)
           }
         }
         Box(

@@ -353,31 +353,42 @@ struct QueueBubble: View {
     .disabled(item.sending == true)
     .padding(.leading, Metrics.bubbleInset)
     .frame(maxWidth: .infinity, alignment: .trailing)
-    .accessibilityLabel(Text(web: item.text))
+    .accessibilityLabel(Text(web: item.text.isEmpty ? t("export.label.attachments") : item.text))
     .accessibilityHint(Text(web: t("queue.title")))
   }
 
-  /// Laid out as UserMessageCard lays the sent turn (attachments over the bubble, outside it), so it lands in place
+  /// Laid out as UserMessageCard lays the sent turn (attachments and text inside the same bubble), so it lands in place
   private var bubble: some View {
     let shown = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
     let attachments = item.attachments ?? []
+    let hasAttachments = attachments.contains { if case .unknown = $0 { false } else { true } }
+    let hasText = !shown.isEmpty
     let shape = RoundedRectangle(cornerRadius: Metrics.rBubble)
-    return VStack(alignment: .trailing, spacing: Metrics.s2) {
-      if !attachments.isEmpty { TurnAttachments(attachments: attachments) }
-      if !shown.isEmpty {
-        Text(web: shown)
-          .textStyle(WebType.text1)
-          .foregroundStyle(Palette.fgStrong)
-          .lineLimit(Self.lines)
-          .truncationMode(.tail)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.horizontal, Metrics.s3 + Metrics.s0_5)
-          .padding(.vertical, Metrics.s2_5)
-          .background(shape.fill(Palette.bg0).overlay(shape.fill(Palette.bubbleBg)))
+    return Group {
+      if hasAttachments || hasText {
+        VStack(alignment: .leading, spacing: Metrics.s2) {
+          if hasAttachments {
+            TurnAttachments(attachments: attachments)
+              .environment(\.inMessageBubble, true)
+          }
+          if hasText {
+            Text(web: shown)
+              .textStyle(WebType.text1)
+              .foregroundStyle(Palette.fgStrong)
+              .lineLimit(Self.lines)
+              .truncationMode(.tail)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        .padding(.leading, hasText ? Metrics.s3 + Metrics.s0_5 : Metrics.s3)
+        .padding(.trailing, hasText ? Metrics.s3 + Metrics.s0_5 : Metrics.s3)
+        .padding(.top, hasAttachments ? Metrics.s3 : Metrics.s2_5)
+        .padding(.bottom, hasText ? Metrics.s2_5 : Metrics.s3)
+        .background(shape.fill(Palette.bg0).overlay(shape.fill(Palette.bubbleBg)))
+        .contentShape(shape)
+        .opacity(Metrics.queuedBubble)
       }
     }
-    .contentShape(Rectangle())
-    .opacity(Metrics.queuedBubble)
   }
 }
 

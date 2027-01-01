@@ -12,6 +12,7 @@ struct PhotoSurface {
   @Param original: boolean = false;
   @Param full: boolean = false;
   @Param tile: boolean = false;
+  @Param tileRadius: number = Metrics.rSm;
   @Param limit: number = WebMetrics.agentImage;
   @Param syncLoad: boolean = false;
   @Event failed: () => void = () => {};
@@ -100,7 +101,7 @@ struct PhotoSurface {
       .width(this.full ? '100%' : this.tile ? WebMetrics.thumb : undefined)
       .height(this.full ? '100%' : this.tile ? WebMetrics.thumb : undefined)
       .constraintSize({ maxHeight: this.full ? '100%' : this.limit, maxWidth: '100%' })
-      .borderRadius(this.full ? 0 : this.tile ? Metrics.rSm : Metrics.rLg)
+      .borderRadius(this.full ? 0 : this.tile ? this.tileRadius : Metrics.rLg)
       .onVisibleAreaChange([0], (visible: boolean) => {
         if (visible === this.visible) return;
         this.visible = visible;
@@ -245,6 +246,7 @@ export struct ChatImage {
   @Param mime: string = '';
   @Param label: string = '';
   @Param tile: boolean = false;
+  @Param tileRadius: number = Metrics.rSm;
   @Param limit: number = WebMetrics.agentImage;
   @BuilderParam placeholder: () => void;
   @Local picture: LoadedPhoto | undefined = undefined;
@@ -290,7 +292,7 @@ export struct ChatImage {
   build() {
     if (this.picture !== undefined) {
       PhotoSurface({
-        picture: this.picture, limit: this.limit, tile: this.tile, syncLoad: this.shareSnapshot,
+        picture: this.picture, limit: this.limit, tile: this.tile, tileRadius: this.tileRadius, syncLoad: this.shareSnapshot,
         failed: () => { this.picture = undefined; },
         measured: (w: number, h: number) => { if (this.picture) this.picture = measuredPhoto(this.picture, w, h); }
       })

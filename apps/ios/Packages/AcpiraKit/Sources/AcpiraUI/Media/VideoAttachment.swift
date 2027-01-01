@@ -225,16 +225,17 @@ struct VideoAttachmentTile: View {
   @Environment(\.media) private var media
   @Environment(\.sessionActions) private var actions
   @Environment(\.displayScale) private var scale
+  @Environment(\.inMessageBubble) private var inBubble
   @State private var poster: CGImage?
   @State private var opening = false
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: Metrics.rSm)
+    let shape = RoundedRectangle(cornerRadius: inBubble ? Metrics.rMd : Metrics.rSm)
     let transfer = VideoCache.shared.transfers[source]
     let busy = opening || progress != nil || transfer != nil
     Button(action: open) {
       ZStack {
-        shape.fill(Palette.chip)
+        shape.fill(inBubble ? Palette.active : Palette.chip)
         if let frame = poster ?? still ?? VideoCache.shared.cached(source) {
           Image(decorative: frame, scale: 1).resizable().scaledToFill()
           // The play mark on its own disc reads on any frame

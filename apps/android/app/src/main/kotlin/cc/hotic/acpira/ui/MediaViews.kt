@@ -465,6 +465,9 @@ fun ImageResultRow(block: ToolCallBlock, grouped: Boolean, row: @Composable () -
 
 // Attachments
 
+/** Attachments inside a user prompt bubble adapt their fill and corner radius to sit concentrically on `bubbleBg` */
+val LocalInMessageBubble = compositionLocalOf { false }
+
 /**
  * Attachments.tsx AttachmentTag as a thumbnail: transparent artwork fits whole, opaque photos fill the square; a tap
  * opens the whole picture in the Lightbox. The glyph stands in while it loads and when it cannot
@@ -472,9 +475,11 @@ fun ImageResultRow(block: ToolCallBlock, grouped: Boolean, row: @Composable () -
 @Composable
 fun AttachmentThumbnail(blob: String?, name: String?, side: Dp = Metrics.thumb) {
   val media = LocalMedia.current
-  val shape = RoundedCornerShape(Metrics.rSm)
+  val inBubble = LocalInMessageBubble.current
+  val shape = RoundedCornerShape(if (inBubble) Metrics.rMd else Metrics.rSm)
+  val fill = if (inBubble) Palette.active else Palette.chip
   val glyph = @Composable {
-    Box(Modifier.size(side).background(Palette.chip, shape), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(side).background(fill, shape), contentAlignment = Alignment.Center) {
       Lucide("image", Palette.fg3, size = Metrics.icon)
     }
   }
@@ -500,11 +505,13 @@ fun AttachmentThumbnail(blob: String?, name: String?, side: Dp = Metrics.thumb) 
  */
 @Composable
 fun AttachmentPill(name: String, icon: String, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null, onRemove: (() -> Unit)? = null) {
+  val inBubble = LocalInMessageBubble.current
+  val shape = RoundedCornerShape(if (inBubble) Metrics.rMd else Metrics.rSm)
   Row(
     modifier
       .height(WebMetrics.ctlSm)
-      .background(Palette.chip, RoundedCornerShape(Metrics.rSm))
-      .clip(RoundedCornerShape(Metrics.rSm))
+      .background(if (inBubble) Palette.active else Palette.chip, shape)
+      .clip(shape)
       .padding(horizontal = Metrics.s2),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(Metrics.s1),
@@ -526,21 +533,25 @@ fun AttachmentPill(name: String, icon: String, modifier: Modifier = Modifier, on
 }
 
 /**
- * A prompt's attachments, wrapping and packed to the right (Cards.swift TurnAttachments): image thumbnails, video
- * tiles, file and selection pills. A video shows its first frame and plays in the phone's player; another file on the
- * computer opens its download page
+ * A prompt's attachments, wrapping inside the bubble (Cards.swift TurnAttachments): quotes lead as one read-only
+ * annotations chip, followed by image thumbnails, video tiles, file, pasted text and selection pills. A video shows
+ * its first frame and plays in the phone's player; another file on the computer opens its download page
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TurnAttachments(attachments: List<Attachment>) {
   val media = LocalMedia.current
   val context = LocalContext.current
+  val inBubble = LocalInMessageBubble.current
   var playing by remember { mutableStateOf<Pair<java.io.File, String>?>(null) }
   val opener = rememberFileOpener()
+  val quotes = remember(attachments) { attachments.filterIsInstance<Attachment.Quote>() }
+  val spacing = if (inBubble) Metrics.s2 else Metrics.gap
   FlowRow(
-    horizontalArrangement = Arrangement.spacedBy(Metrics.gap, Alignment.End),
-    verticalArrangement = Arrangement.spacedBy(Metrics.gap),
+    horizontalArrangement = Arrangement.spacedBy(spacing, if (inBubble) Alignment.Start else Alignment.End),
+    verticalArrangement = Arrangement.spacedBy(spacing),
   ) {
+    if (quotes.isNotEmpty()) SentQuoteChip(quotes)
     for (item in attachments) {
       when (item) {
         // Inline pixels when the app staged the photo itself, else the engine's blob
@@ -560,8 +571,7 @@ fun TurnAttachments(attachments: List<Attachment>) {
           "${item.name} ${if (item.startLine == item.endLine) "L${item.startLine}" else "L${item.startLine}-${item.endLine}"}",
           "textSelect", onOpen = opener(item.uri, item.startLine),
         )
-        is Attachment.Quote -> AttachmentPill(item.text.take(QUOTE_PILL), "messageSquareText")
-        is Attachment.Unknown -> {}
+        is Attachment.Quote, is Attachment.Unknown -> {}
       }
     }
   }
@@ -609,9 +619,6 @@ fun rememberFileOpener(leave: (() -> Unit)? = null): (uri: String, line: Int?) -
 
 /** Motion.quick: a picture fading in over its placeholder */
 internal const val QUICK_MS = 180
-
-/** A quoted text's pill keeps this many characters */
-private const val QUOTE_PILL = 24
 
 /** The engine-read local images of the text being drawn (MediaViews.swift MarkdownImage, `TextBlock.images`) */
 val LocalMarkdownImages = compositionLocalOf<List<ImageRef>?> { null }
