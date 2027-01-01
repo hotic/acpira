@@ -2,6 +2,7 @@ import {
   AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, SessionSummary, SessionView, Turn, viewWithTurns
 } from '../wire/Wire';
 import { WebviewMsg } from '../wire/EngineClient';
+import { lockNotice, needsTakeOver, resolveRunLocation, sharedDevice, watchDraft } from '../logic/RunLocation';
 import { ProjectFile } from './ProjectFile';
 import { hasLiveBranchRoot, stripForkPrefix } from './SessionLogic';
 import { t } from './L10n';
@@ -58,6 +59,7 @@ export interface ChatHost {
 /** A fork also moves the chat page to the session it makes */
 export interface ChatActionsHost extends ChatHost {
   readonly engineFeatures: string[];
+  readonly agents: AgentInfo[];
   readonly summaries: SessionSummary[];
   toast: string | undefined;
   heldView(id: string): SessionView | undefined;
@@ -75,15 +77,20 @@ export class ChatActions {
     this.host = host;
   }
 
-  permission(blockId: string, optionId: string): void {
+  private actionable(): SessionView | undefined {
     const view = this.host.view;
+    return needsTakeOver(view) ? undefined : view;
+  }
+
+  permission(blockId: string, optionId: string): void {
+    const view = this.actionable();
     if (view !== undefined) {
       this.host.post({ type: 'permission', sessionId: view.id, blockId: blockId, optionId: optionId });
     }
   }
 
   stop(): void {
-    const view = this.host.view;
+    const view = this.actionable();
     if (view !== undefined) {
       this.host.post({ type: 'stop', sessionId: view.id });
     }
@@ -91,7 +98,7 @@ export class ChatActions {
 
   /** A saved plan's Build: the approval option it answers (if any) and the execution model picked on the card */
   buildPlan(planId: string, optionId: string, configId: string, value: string): void {
-    const view = this.host.view;
+    const view = this.actionable();
     if (view === undefined) {
       return;
     }
@@ -107,7 +114,7 @@ export class ChatActions {
 
   /** Retry: the failed turn goes, its prompt runs again (`retryTurn`) */
   retry(): void {
-    const view = this.host.view;
+    const view = this.actionable();
     if (view === undefined) {
       return;
     }
@@ -132,7 +139,7 @@ export class ChatActions {
 
   /** /compact (the ring's card, a context that no longer fits) */
   compact(): void {
-    const view = this.host.view;
+    const view = this.actionable();
     if (view === undefined) {
       return;
     }
@@ -154,7 +161,7 @@ export class ChatActions {
 
   /** A question answered or skipped: it closes, and its card leaves the dock */
   answer(blockId: string, answers: Record<string, QuestionAnswer>, skipped: boolean): void {
-    const view = this.host.view;
+    const view = this.actionable();
     if (view === undefined) {
       return;
     }
@@ -188,7 +195,7 @@ export class ChatActions {
 
   /** A goal control (Goal.tsx): pause / resume / clear */
   goal(action: string): void {
-    const view = this.host.view;
+    const view = this.actionable();
     if (view === undefined) {
       return;
     }
@@ -227,18 +234,51 @@ export class ChatActions {
     return view !== undefined && lastForkableTurn(view) !== undefined;
   }
 
+  /** A shared copy uses the header's destination. A native session lock stays on its own engine. */
+  takeOver(): void {
+    const view = this.host.view;
+    if (view === undefined || !(watchDraft(view)?.canTakeOver || (lockNotice(view) && view.canTakeOver))) return;
+    const device = sharedDevice(view);
+    if (device !== undefined && resolveRunLocation(view.cwd, view.remoteAuth !== undefined, view.agent,
+      this.host.agents, undefined, device)?.canTakeOverLocal) {
+      this.takeOverLocal(view.id);
+      return;
+    }
+    if (this.host.live) this.host.post({ type: 'takeOverSession', sessionId: view.id });
+    else this.host.showDemo(this.readyDemo(view, view.turns));
+  }
+
+  /** Retry opening the locked session without ending the other engine's agent. */
+  restart(): void {
+    const view = this.host.view;
+    if (view === undefined || view.status !== 'error' || !lockNotice(view)) return;
+    if (this.host.live) this.host.post({ type: 'retry', sessionId: view.id });
+    else this.host.showDemo(this.readyDemo(view, view.turns));
+  }
+
   /** Move an SSH host-run session onto the directly connected computer with the same id */
   takeOverLocal(id: string): void {
+    const view = this.host.heldView(id);
+    if (view?.runDevice?.state === 'disconnected') return;
     if (this.host.live) {
       this.host.post({ type: 'takeOverSession', sessionId: id, local: true });
       return;
     }
-    const view = this.host.heldView(id);
-    if (view !== undefined) {
-      const next = viewWithTurns(view, view.turns);
-      next.remoteAuth = undefined;
-      this.host.showDemo(next);
-    }
+    if (view === undefined) return;
+    const next = this.readyDemo(view, view.turns);
+    next.remoteAuth = undefined;
+    this.host.showDemo(next);
+  }
+
+  private readyDemo(view: SessionView, turns: Turn[]): SessionView {
+    const next = viewWithTurns(view, turns);
+    next.status = 'ready';
+    next.runDevice = undefined;
+    next.standbyCopy = undefined;
+    next.canTakeOver = undefined;
+    next.error = undefined;
+    next.errorNote = undefined;
+    return next;
   }
 
   /** Fork `id` from its last forkable reply (used by session list long-press and chat header menus). */
@@ -301,7 +341,7 @@ export class ChatActions {
   }
 
   private finishDemoFork(view: SessionView, at: number, agent?: string, branch?: boolean, excerpt?: string): void {
-    const fork = viewWithTurns(view, view.turns.slice(0, at + 1));
+    const fork = this.readyDemo(view, view.turns.slice(0, at + 1));
     const source = this.host.summaries.find((s: SessionSummary) => s.id === view.id);
     const liveRoot = hasLiveBranchRoot(source, this.host.summaries);
     const branchOf = branch === true ? ((liveRoot ? source?.branchOf : undefined) ?? view.id) : undefined;

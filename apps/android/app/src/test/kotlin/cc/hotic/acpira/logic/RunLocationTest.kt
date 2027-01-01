@@ -1,6 +1,11 @@
 package cc.hotic.acpira.logic
 
 import cc.hotic.acpira.model.AgentInfo
+import cc.hotic.acpira.model.RemoteAuth
+import cc.hotic.acpira.model.RunDevice
+import cc.hotic.acpira.model.SessionStatus
+import cc.hotic.acpira.model.SessionView
+import cc.hotic.acpira.model.ViewNote
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -60,6 +65,25 @@ class RunLocationTest {
     assertEquals("session.takeOverOn", loc.takeOverLabel())
     assertEquals("macMini", loc.viaIcon)
     assertTrue(loc.canTakeOverLocal)
+  }
+
+  @Test fun sharedTakeoverUsesTheConnectedComputersAgentAndLeavesHostLocksAlone() {
+    val local = AgentInfo(id = "antigravity", name = "Antigravity", sshLocal = true)
+    val host = local.copy(sshLocal = false)
+    val copy = SessionView(
+      "s1", agent = local.id, cwd = "ssh://build-box/srv/app", remoteAuth = RemoteAuth(host),
+      status = SessionStatus.ready, standbyCopy = true, runDevice = RunDevice("MacBook", "snapshot"),
+    )
+    assertTrue(assertNotNull(watchDraft(copy)).canTakeOver)
+    assertTrue(copy.shouldTakeOverLocally(listOf(local)))
+    assertFalse(copy.shouldTakeOverLocally(listOf(host)))
+    assertFalse(copy.copy(remoteAuth = null).shouldTakeOverLocally(listOf(local)))
+    val live = copy.copy(status = SessionStatus.readonly, standbyCopy = null, runDevice = RunDevice("MacBook", "live"), canTakeOver = true)
+    assertTrue(live.shouldTakeOverLocally(listOf(local)))
+    assertFalse(live.copy(runDevice = RunDevice("MacBook", "disconnected")).shouldTakeOverLocally(listOf(local)))
+    val legacy = live.copy(runDevice = null, errorNote = ViewNote("host.sessionCopy"))
+    assertTrue(legacy.shouldTakeOverLocally(listOf(local)))
+    assertFalse(live.copy(status = SessionStatus.error, runDevice = null).shouldTakeOverLocally(listOf(local)))
   }
 
   @Test fun localPhoneModeHandlesDirectAndSsh() {

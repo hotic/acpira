@@ -123,7 +123,8 @@ impl SessionManager {
         (None, Some(e)) => mark(e.clone(), e.state),
         (None, None) if copies.get(&s.id).is_some_and(|e| e.cwd == s.cwd && e.agent == s.agent) => {
           let e = &copies[&s.id];
-          mark(SessionSummary { question: e.question, live: e.live.clone(), completed_at: e.completed_at, wake_at: e.wake_at, ..s }, e.state)
+          // The owner's rename can precede the next batched upload of the transcript.
+          mark(SessionSummary { title: e.title.clone(), question: e.question, live: e.live.clone(), completed_at: e.completed_at, wake_at: e.wake_at, ..s }, e.state)
         }
         (None, None) => {
           let failed = stalled.contains(&s.id).then_some(SummaryState::Error);

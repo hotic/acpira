@@ -590,6 +590,7 @@ final class AppModel {
 
   /// Take the session over from the Acpira instance that holds it, or ask the engine with its copy open to hand it over
   func takeOver(_ id: String) {
+    if views[id]?.shouldTakeOverLocally(agents: agents) == true { return takeOverLocal(id) }
     if post(.takeOverSession(sessionId: id)) { return }
     settleStatus(id)
   }

@@ -32,5 +32,5 @@ jobs:
         run: pnpm check
       - name: Typecheck
         run: pnpm typecheck
-      - name: UI boot & crash resilience
-        run: pnpm exec vitest run packages/ui/test/appBoot.test.ts packages/ui/test/errorResilience.test.ts
+      - name: UI boot, crash resilience & rename rollback
+        run: pnpm exec vitest run packages/ui/test/appBoot.test.ts packages/ui/test/errorResilience.test.ts packages/ui/test/sessionRename.test.ts

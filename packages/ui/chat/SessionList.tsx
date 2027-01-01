@@ -77,7 +77,7 @@ export interface SessionListProps {
   onListNative?: (agent: AgentId) => void;
   onImportNative?: (agent: AgentId, s: NativeSessionInfo) => void;
   onSelect: (id: string, location?: SessionHit['location']) => void;
-  onRename: (id: string, title: string) => void;
+  onRename: (id: string, title: string, done?: (saved: boolean) => void) => void;
   onSuggestTitle?: (id: string) => Promise<string | undefined>;
   onDelete: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
@@ -616,8 +616,9 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   rowActions.current = {
     // A search-only row (a host session outside the list) gets no push: opening it reads it here too
     select: s => { onSelect(s.id, snippets?.get(s.id)?.location); if (s.state === 'unread' || s.unread) patchSearch(s.id, { state: s.state === 'unread' ? undefined : s.state, unread: false }); },
-    edit: s => setEditing(s.id),
-    rename: (s, title) => { setEditing(undefined); if (title.trim() && title.trim() !== s.title) { onRename(s.id, title); patchSearch(s.id, { title }); } },
+    edit: s => setEditing(s?.id),
+    // Search-only rows have no list push. Keep their saved title until the owner confirms.
+    rename: (s, title, rollback) => onRename(s.id, title, saved => saved ? patchSearch(s.id, { title }) : rollback()),
     suggestTitle: onSuggestTitle ? s => onSuggestTitle(s.id) : undefined,
     delete: s => { setEditing(undefined); onDelete(s.id); patchSearch(s.id); },
     pin: s => { onPin(s.id, !s.pinned); patchSearch(s.id, { pinned: !s.pinned }); },

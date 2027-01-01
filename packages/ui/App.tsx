@@ -132,6 +132,14 @@ const deleteSession = (id: string) => new Promise<boolean>(resolve => {
   post({ type: 'deleteSession', id, requestId });
 });
 
+// A lost reply must not leave a speculative title covering the host's list indefinitely.
+const renameRequests = requestTable<Extract<HostMsg, { type: 'renameSessionResult' }> | undefined>(20_000, undefined);
+const renameSession: ShellHandlers['renameSession'] = async (id, title, done) => {
+  const result = await renameRequests.ask(seq => post({ type: 'renameSession', id, title, seq }));
+  if (result?.error) pushShellToast({ type: 'toast', level: 'error', text: result.error });
+  done?.(!!result && !result.error);
+};
+
 // Model-generated title suggestion for an inline rename
 const suggestTitleWaits = new Map<string, { resolve: (title: string) => void; reject: (error: Error) => void }>();
 const suggestSessionTitle = (id: string) => new Promise<string>((resolve, reject) => {
@@ -469,6 +477,7 @@ export function App() {
           if (m.error) wait?.reject(new Error(m.error)); else wait?.resolve();
           break;
         }
+        case 'renameSessionResult': renameRequests.settle(m.seq, m); break;
         case 'deleteSessionResult': {
           const settle = deleteWaits.get(m.requestId);
           deleteWaits.delete(m.requestId);
@@ -842,7 +851,7 @@ export function App() {
       beginSwap();
       post({ type: 'newSession', ...(agent ? { agent } : {}), ...(category ? { category } : {}), ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}) });
     },
-    renameSession: (id, title) => post({ type: 'renameSession', id, title }),
+    renameSession,
     suggestSessionTitle,
     deleteSession,
     restoreSession: id => post({ type: 'restoreSession', id }),

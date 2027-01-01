@@ -2,7 +2,7 @@ import { GLASS_BAR, systemGlass } from '../design/Glass';
 import { MenuMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
 import { t } from '../store/L10n';
-import { connectedComputer, resolveRunLocation, RunLocation } from '../logic/RunLocation';
+import { connectedComputer, resolveRunLocation, RunLocation, sharedDevice } from '../logic/RunLocation';
 import { FileLink } from '../logic/FileLinks';
 import { AgentInfo, SessionSummary } from '../wire/Wire';
 import { ChatEntries, SessionMenu } from './SessionMenu';
@@ -142,7 +142,7 @@ export struct ChatBar {
     const cwd = view?.cwd ?? summary?.cwd ?? '';
     const agent = view?.agent ?? summary?.agent ?? '';
     const remoteRun = view !== undefined ? view.remoteAuth !== undefined : summary?.remoteRun === true;
-    return resolveRunLocation(cwd, remoteRun, agent, this.model.agents, connectedComputer(this.model));
+    return resolveRunLocation(cwd, remoteRun, agent, this.model.agents, connectedComputer(this.model), sharedDevice(view));
   }
 
   @Builder
@@ -256,6 +256,7 @@ export struct ChatBar {
                 Lucide({ name: this.location.icon, tint: this.locationMenu ? $r('app.color.fg1') : $r('app.color.fg3'), extent: Metrics.icon })
               }
               .id('chat.runLocation')
+              .accessibilityText(this.location.summary())
               .width(Metrics.chatRow)
               .height(Metrics.chatRow)
               .borderRadius(Metrics.chatRow / 2)

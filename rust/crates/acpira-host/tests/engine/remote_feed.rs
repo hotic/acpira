@@ -2,9 +2,11 @@
 //! a change on the second client must have crossed the reverse subscription and the forward peer view.
 #![cfg(unix)]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use acpira_host::remote::connections::Connections;
 use acpira_host::remote::host_store::{HostMirror, this_machine};
 use acpira_shared::remote::ConnectionOp;
 use serde_json::json;
@@ -12,6 +14,9 @@ use serde_json::json;
 use crate::remote_connections::Lab;
 use crate::remote_peer::{StopEngines, wait};
 use crate::session_manager::{Mgr, Opts};
+use crate::support::FakeAgent;
+
+mod control;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn local_run_follows_the_owner_across_two_ssh_clients() {
@@ -23,10 +28,19 @@ async fn watch_card_takes_over_on_the_connected_computer() {
   exercise_live_feed(true).await;
 }
 
-async fn exercise_live_feed(take_over_here: bool) {
-  let fake = crate::fake_or_skip!();
-  let lab = Lab::new();
-  let _stop = StopEngines::for_lab(&lab);
+struct LiveFeed {
+  owner: Mgr,
+  other: Mgr,
+  source: Arc<Connections>,
+  observer: Arc<Connections>,
+  _mirror: Arc<HostMirror>,
+  alias: String,
+  folder: String,
+  id: String,
+  path: PathBuf,
+}
+
+async fn live_feed(lab: &Lab, fake: &FakeAgent) -> LiveFeed {
   let work = lab.path().join("hostfs/work");
   std::fs::create_dir_all(&work).unwrap();
   let host = lab.host_home().join(".acpira");
@@ -67,12 +81,31 @@ async fn exercise_live_feed(take_over_here: bool) {
   assert_eq!(view["runDevice"]["name"], "Studio");
   assert_eq!(view["cwd"], folder);
   assert_eq!(view["status"], "readonly");
+  LiveFeed { owner, other, source, observer, _mirror: mirror, alias, folder, id, path }
+}
+
+async fn exercise_live_feed(take_over_here: bool) {
+  let fake = crate::fake_or_skip!();
+  let lab = Lab::new();
+  let _stop = StopEngines::for_lab(&lab);
+  let LiveFeed { owner, other, source, observer, _mirror, alias, folder, id, path } = live_feed(&lab, &fake).await;
   let turn = owner.spawn_handle(json!({ "type": "send", "sessionId": id, "text": "slow" }));
   wait(&other, "live text while running", 6_000, || other.active().is_some_and(|v| v["running"] == true && v["turns"].to_string().contains("1 2 3"))).await;
   other.handle(json!({ "type": "stop", "sessionId": id })).await;
   wait(&other, "a read-only stop cannot stop the owner", 4_000, || other.active().is_some_and(|v| v["turns"].to_string().contains("6 7 8"))).await;
   source.op(ConnectionOp::SetSessionControl { alias: alias.clone(), on: true }).await.unwrap();
   wait(&other, "opt-in control", 4_000, || other.active().is_some_and(|v| v["runDevice"]["state"] == "control" && v["status"] == "ready")).await;
+  // A rename crosses both links while the turn continues. The host's disk copy won't refresh during this test.
+  let before_renames = other.toasts(); // The earlier read-only stop was refused.
+  let rename_result = |seq: u64| other.events.lock().unwrap().iter()
+    .find(|e| e["type"] == "renameSessionResult" && e["seq"] == seq).cloned();
+  other.handle(json!({ "type": "renameSession", "id": id, "title": "Live rename", "seq": 1 })).await;
+  wait(&owner, "rename on the running owner", 3_000, || owner.active().is_some_and(|v| v["title"] == "Live rename")).await;
+  assert_eq!(rename_result(1), Some(json!({ "type": "renameSessionResult", "seq": 1 })));
+  assert_eq!(owner.store.load(&id).await.unwrap().title, "Live rename");
+  assert_eq!(owner.active().unwrap()["running"], true);
+  wait(&other, "renamed row", 3_000, || other.sessions().iter().any(|s| s["id"] == id && s["title"] == "Live rename")).await;
+  assert!(!std::fs::read_to_string(&path).unwrap().contains("Live rename"));
   other.handle(json!({ "type": "stop", "sessionId": id })).await;
   tokio::time::timeout(Duration::from_secs(3), turn).await.unwrap().unwrap();
   wait(&other, "end of the stopped turn", 4_000, || other.active().is_some_and(|v| v["running"] == false)).await;
@@ -80,12 +113,26 @@ async fn exercise_live_feed(take_over_here: bool) {
   wait(&owner, "send stayed on the owner", 5_000, || owner.active().is_some_and(|v| v["turns"].to_string().contains("from observer") && v["running"] == false)).await;
   assert!(other.m.live_session(&id).is_none());
   assert!(!std::fs::read_to_string(&path).unwrap().contains("from observer"));
+  // Phones deselect before showing the list and do not request a per-rename result.
+  other.handle(json!({ "type": "deselectSession", "id": id })).await;
+  other.handle(json!({ "type": "renameSession", "id": id, "title": "From list" })).await;
+  wait(&other, "rename without a selected view", 4_000, || other.sessions().iter().any(|s| s["id"] == id && s["title"] == "From list")).await;
+  assert!(other.active_id().is_none());
+  assert_eq!(owner.store.load(&id).await.unwrap().title, "From list");
+  other.handle(json!({ "type": "selectSession", "id": id })).await;
+  wait(&other, "reopened controlled view", 5_000, || other.active().is_some_and(|v| v["runDevice"]["state"] == "control")).await;
   source.op(ConnectionOp::Disconnect { alias: alias.clone() }).await.unwrap();
   wait(&other, "frozen latest view", 8_000, || other.active().is_some_and(|v| v["runDevice"]["state"] == "disconnected" && v["turns"].to_string().contains("from observer"))).await;
+  other.handle(json!({ "type": "renameSession", "id": id, "title": "Disconnected", "seq": 3 })).await;
+  assert!(rename_result(3).is_some_and(|r| r["error"].as_str().is_some_and(|e| e.contains("Studio"))));
   source.op(ConnectionOp::Connect { alias: alias.clone(), accept_new_machine: false }).await.unwrap();
   wait(&other, "resubscription", 20_000, || other.active().is_some_and(|v| v["runDevice"]["state"] == "control")).await;
   source.op(ConnectionOp::SetSessionControl { alias: alias.clone(), on: false }).await.unwrap();
   wait(&other, "revoked while watching", 4_000, || other.active().is_some_and(|v| v["runDevice"]["state"] == "live" && v["status"] == "readonly")).await;
+  other.handle(json!({ "type": "renameSession", "id": id, "title": "Denied", "seq": 2 })).await;
+  assert!(rename_result(2).is_some_and(|r| r["error"].as_str().is_some_and(|e| e.contains("Studio"))));
+  assert_eq!(owner.store.load(&id).await.unwrap().title, "From list");
+  assert_eq!(other.toasts(), before_renames, "the result must not also raise a host toast");
   if take_over_here {
     // The phone watch card omits `local`. Taking over a live feed targets its paired engine even if new
     // sessions default to the host. Reopen and send: a transient ready frame is not proof of ownership.

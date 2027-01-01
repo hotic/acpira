@@ -53,7 +53,7 @@ fun watchDraft(session: SessionView): WatchDraft? {
   val device = session.runDevice
   val idleCopy = session.status == SessionStatus.ready && session.standbyCopy == true && device?.state == "snapshot"
   val note = session.errorNote
-  if (!idleCopy && (session.status != SessionStatus.readonly || (device == null && session.standbyCopy != true && note?.key != "host.sessionCopy"))) return null
+  if (!idleCopy && (session.status != SessionStatus.readonly || !session.isSharedCopy)) return null
   val state = device?.state ?: "snapshot"
   val name = (device?.name ?: note?.params?.get("machine")).orEmpty().ifBlank { t("host.sessionCopyAnother") }
   return WatchDraft(state, name, state != "disconnected" && (session.canTakeOver ?: idleCopy))

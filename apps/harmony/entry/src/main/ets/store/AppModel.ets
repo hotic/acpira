@@ -6,6 +6,7 @@ import {
 import { Branches } from './Branches';
 import { ChatImages } from './ChatImages';
 import { sampleUsageView } from '../logic/UsageStats';
+import { needsTakeOver } from '../logic/RunLocation';
 import { EngineClient, EngineTransport, replayable, ResyncWaiters, WebviewMsg } from '../wire/EngineClient';
 import { EarlierRequests, SessionViews } from '../wire/SessionViews';
 import { demoAccounts, demoAgents, demoNow, demoSessions, demoView } from './Demo';
@@ -375,7 +376,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   send(text: string, attachments: Attachment[] = []): void {
     const body = text.trim();
     const view = this.view;
-    if ((body.length === 0 && attachments.length === 0) || view === undefined) return;
+    if ((body.length === 0 && attachments.length === 0) || view === undefined || needsTakeOver(view)) return;
     if (this.live) {
       this.post(this.composer.outgoing.send(view, body, attachments, this.composer.steering()));
       return;

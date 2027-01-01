@@ -2,6 +2,7 @@ import { Attachment, earlierTurns, QueuedPrompt, SessionView, Turn, turnWithBloc
 import { Block } from '../wire/Blocks';
 import { WebviewMsg } from '../wire/EngineClient';
 import { draftsOf, liveTail } from '../logic/Composing';
+import { needsTakeOver } from '../logic/RunLocation';
 import { t } from './L10n';
 
 // apps/ios Logic/Outgoing.swift and HeldPrompt.swift. Only the thread sees these copies: the engine's view stays the
@@ -70,7 +71,9 @@ const emptyReply: Turn = { role: 'agent', blocks: [] };
 
 function heldHead(view: SessionView): QueuedPrompt | undefined {
   const head = view.queued?.[0];
-  return !view.running && head?.sending !== true && (view.status === 'starting' || view.status === 'ready') ? head : undefined;
+  // A saved queue is not a prompt starting on this computer.
+  if (head === undefined || needsTakeOver(view)) return undefined;
+  return !view.running && head.sending !== true && (view.status === 'starting' || view.status === 'ready') ? head : undefined;
 }
 
 // The engine echoes the prompt while attachments and hooks run. A prompt behind /compact already has settings.

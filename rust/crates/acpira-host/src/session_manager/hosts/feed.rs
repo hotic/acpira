@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 
 use super::{HostRun, SessionManager, Shown, Viewer, events};
 use crate::acp::session::AcpSession;
-use crate::i18n::t;
+use crate::i18n::{t, tp};
 use crate::store::record::SessionRecord;
 
 pub(super) type Reply = Result<Vec<QueuedPrompt>, String>;
@@ -269,6 +269,40 @@ impl SessionManager {
     let result = rx.await;
     self.hosts.feeds.lock().pending.remove(&(wire, seq));
     Some(result.map_err(|_| anyhow!(t("history.unavailable"))).and_then(|r| r.map(|_| ()).map_err(|e| anyhow!(e))))
+  }
+
+  /// A list rename targets its own id, even from a phone that deselects the chat when opening the list.
+  /// Match the saved owner before sending. Never take its lease or retry locally after a lost reply.
+  pub(in crate::session_manager) async fn rename_on_feed(&self, id: &str, title: &str) -> Option<Result<()>> {
+    let (owner, cwd, agent) = if let Some(copy) = self.mirror_of(id) {
+      (copy.copy_owner.clone()?, copy.cwd.clone(), copy.agent.clone())
+    } else {
+      let stamp = self.deps.store.copy_header(id).await?;
+      (stamp.copy_of?, stamp.cwd, stamp.agent)
+    };
+    let unavailable = || {
+      let name = if owner.name.trim().is_empty() { t("host.sessionCopyAnother") } else { owner.name.clone() };
+      anyhow!(tp("host.renameOnOwner", &[("machine", &name)]))
+    };
+    let (wire, seq, rx) = {
+      let mut feeds = self.hosts.feeds.lock();
+      let Some(wire) = feeds.owner(&owner.machine, id, &cwd, &agent) else {
+        // As in copy_running_note, a stale flag from this machine is not a remote lock.
+        let running_elsewhere = owner.running && owner.machine != crate::remote::host_store::this_machine().0;
+        return (running_elsewhere || feeds.watching.contains_key(id)).then(|| Err(unavailable()));
+      };
+      if !feeds.peers[&wire].control { return Some(Err(unavailable())); }
+      let msg = json!({ "type": "renameSession", "id": id, "title": title });
+      let (seq, rx) = feeds.request(wire, id, 0, Some(msg))?;
+      (wire, seq, rx)
+    };
+    let result = tokio::time::timeout(super::QUERY_WAIT, rx).await;
+    self.hosts.feeds.lock().pending.remove(&(wire, seq));
+    Some(match result {
+      Ok(Ok(Ok(_))) => Ok(()),
+      Ok(Ok(Err(e))) => Err(anyhow!(e)),
+      _ => Err(unavailable()),
+    })
   }
 
   /// Report `(turn_count, is_running, is_connected)` for an active unwindowed `sessionFeed` subscription (`watching`),

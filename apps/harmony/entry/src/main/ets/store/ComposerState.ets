@@ -7,6 +7,7 @@ import {
   base64, canEditPrompts, captureTurnSettings, controlsForTurn, editTurnConfig, editTurnRequest, isModelControl, openTurnControls, pendingPlanReview, TurnEdit
 } from '../logic/Composing';
 import { ComposerControls } from '../logic/ModelCatalog';
+import { needsTakeOver } from '../logic/RunLocation';
 import { MentionPersona, personasOf } from '../logic/SlashCommands';
 import { ChatHost } from './ChatActions';
 import { ComposerDraft, FileSearch, Goo } from './Composing';
@@ -281,7 +282,7 @@ export class ComposerState {
    */
   send(text: string, staged: Attachment[]): void {
     const view = this.host.view;
-    if (view === undefined) {
+    if (view === undefined || needsTakeOver(view)) {
       return;
     }
     const draft = this.draftFor(view.id);
@@ -308,7 +309,7 @@ export class ComposerState {
 
   setMode(mode: string): void {
     const view = this.host.view;
-    if (view === undefined) {
+    if (view === undefined || needsTakeOver(view)) {
       return;
     }
     const edit = this.draftFor(view.id).edit;
@@ -334,7 +335,7 @@ export class ComposerState {
 
   setConfig(id: string, value: string): void {
     const view = this.host.view;
-    if (view === undefined) {
+    if (view === undefined || needsTakeOver(view)) {
       return;
     }
     const edit = this.draftFor(view.id).edit;
@@ -377,6 +378,7 @@ export class ComposerState {
 
   /** Only a real, unclaimed row can be acted on. A menu may still be open when the engine starts sending it. */
   private queued(item: string): QueuedPrompt | undefined {
+    if (needsTakeOver(this.host.view)) return undefined;
     return this.host.view?.queued?.find((q: QueuedPrompt) => q.id === item && q.sending !== true);
   }
 

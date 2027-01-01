@@ -222,6 +222,7 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     export * as SyntaxMod from ${JSON.stringify(join(etsRoot, 'logic/Syntax.ets'))};
     export * as SessionListMod from ${JSON.stringify(join(etsRoot, 'pages/SessionList.ets'))};
     export * as SessionLogicMod from ${JSON.stringify(join(etsRoot, 'store/SessionLogic.ets'))};
+    export * as RunLocationMod from ${JSON.stringify(join(etsRoot, 'logic/RunLocation.ets'))};
   `);
 
       const tmpOut = join(work, 'bundle.mjs');

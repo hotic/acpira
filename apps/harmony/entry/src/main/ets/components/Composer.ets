@@ -2,6 +2,7 @@ import { Attachment, FileHit, SessionControls, SessionOption, SlashCommand, Usag
 import { Cmp, Metrics, Type } from '../design/Tokens';
 import { draftBytes, MESSAGE_BYTES, PastedText } from '../logic/Composing';
 import { pastedSessionFiles } from '../logic/SessionLinks';
+import { WatchDraft } from '../logic/RunLocation';
 import { ComposerControls } from '../logic/ModelCatalog';
 import { ModelChoices } from '../logic/ModelChoices';
 import { modeIcon, modeName } from '../logic/Modes';
@@ -10,7 +11,7 @@ import { AttachSource, ComposerDraft, FileSearch, Goo } from '../store/Composing
 import { attachmentsTooBig, pickFiles, pickPhotos, takePhoto } from '../store/AttachPickers';
 import { t } from '../store/L10n';
 import { AgentMark, Lucide } from './Glyphs';
-import { ContextRing, FastGlyph, SendButton } from './composer/ComposerBits';
+import { CardButton, ContextRing, FastGlyph, SendButton } from './composer/ComposerBits';
 import { PhotoAttachmentPicker, PhotoPickerSession } from './composer/PhotoAttachmentPicker';
 import { StagedStrip } from './composer/Staged';
 import { CommandList, MentionList } from './composer/Suggestions';
@@ -33,6 +34,9 @@ export struct Composer {
   @Local cardWidth: number = 0;
   /** A hint of the screen's own; empty for the chat's (new / follow-up while idle, queue while a turn runs) */
   @Param placeholder: string = '';
+  @Param watch: WatchDraft | undefined = undefined;
+  @Param locked: boolean = false;
+  @Event onTakeOver: () => void = () => {};
   @Param running: boolean = false;
   @Param agentId: string = '';
   @Param controls: SessionControls | undefined = undefined;
@@ -75,7 +79,24 @@ export struct Composer {
 
   aboutToAppear(): void {
     this.card = this.popup === 'focus' || this.popup === 'edit';
-    this.fullEditor = this.popup === 'expand';
+    this.fullEditor = !this.watching && this.popup === 'expand';
+    this.closePickers();
+  }
+
+  @Computed
+  get watching(): boolean {
+    return this.watch !== undefined;
+  }
+
+  @Monitor('watching', 'locked')
+  closePickers(): void {
+    if (!this.watching && !this.locked) return;
+    this.goo.close();
+    this.goo.source = undefined;
+    this.fullEditor = false;
+    this.photos = undefined;
+    clearTimeout(this.mentionTimer);
+    this.files?.close();
   }
 
   private d(): ComposerDraft {
@@ -87,11 +108,12 @@ export struct Composer {
   }
 
   private expanded(): boolean {
-    return this.card || this.filled();
+    return this.watching || this.card || this.filled();
   }
 
   /** The hint as drawn: its first sentence, cut before the `@` tip, on one line */
   private hint(): string {
+    if (this.watch !== undefined) return t(this.watch.canTakeOver ? 'composer.placeholder.takeOver' : 'composer.placeholder.draft');
     const hint = this.placeholder.length > 0 ? this.placeholder :
       this.running ? t('composer.placeholder.queue') : t('composer.placeholder');
     return (hint.split('@')[0] ?? hint).trim();
@@ -169,6 +191,7 @@ export struct Composer {
   }
 
   private send(): void {
+    if (this.watching || this.locked) return;
     const d = this.d();
     if (this.running && !this.filled()) {
       this.onStop();
@@ -199,11 +222,11 @@ export struct Composer {
   }
 
   private slashSpan(): SigilSpan | undefined {
-    return this.collapsed() ? SlashCommands.commandAt(this.d().text, this.caret()) : undefined;
+    return !this.watching && this.collapsed() ? SlashCommands.commandAt(this.d().text, this.caret()) : undefined;
   }
 
   private mentionSpan(): SigilSpan | undefined {
-    if (!this.collapsed() || (this.files === undefined && this.personas.length === 0)) {
+    if (this.watching || !this.collapsed() || (this.files === undefined && this.personas.length === 0)) {
       return undefined;
     }
     return SlashCommands.mentionAt(this.d().text, this.caret());
@@ -242,7 +265,7 @@ export struct Composer {
 
   /** The input hint of the command the text names, while the list is not showing it */
   private commandHint(): string | undefined {
-    return this.slashHits().length === 0 && this.modeHits().length === 0 ? SlashCommands.hint(this.commands, this.d().text) :
+    return !this.watching && this.slashHits().length === 0 && this.modeHits().length === 0 ? SlashCommands.hint(this.commands, this.d().text) :
       undefined;
   }
 
@@ -362,6 +385,7 @@ export struct Composer {
               })
           }
           this.field()
+          this.watchToolbar()
         }
         .width('100%')
         // While a picker is out the card's text and strip recede with the page
@@ -374,36 +398,36 @@ export struct Composer {
             .position({ left: this.leadingControls() + Metrics.s1, top: Metrics.s1 })
             .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
         }
-        // The chips' row at the start, inset from the card's corner as send is from its own
-        Row() {
-          this.attachChip()
-          if (this.showsModel()) {
-            this.modelChip()
+        if (!this.watching) {
+          Row() {
+            this.attachChip()
+            if (this.showsModel()) {
+              this.modelChip()
+            }
+            if (this.pill() !== undefined) {
+              this.modePill()
+            }
           }
-          if (this.pill() !== undefined) {
-            this.modePill()
+          .margin({ left: this.expanded() ? Metrics.s1 : 0, bottom: this.expanded() ? Metrics.s1 : 0 })
+          .onAreaChange((_: Area, now: Area) => {
+            this.goo.attachLeft = now.globalPosition.x as number;
+            this.goo.modelLeft = (now.globalPosition.x as number) + Cmp.bar;
+            this.goo.modelChip = this.showsModel();
+            this.goo.chipTop = now.globalPosition.y as number;
+          })
+          Row() {
+            if (this.usage !== undefined && this.usage.size > 0) {
+              ContextRing({
+                usage: this.usage, canCompact: this.commands.some((c: SlashCommand) => c.name === 'compact'),
+                compactAt: this.compactAt, running: this.running, startOpen: this.popup === 'context',
+                onCompact: () => this.onCompact()
+              })
+            }
+            SendButton({ running: this.running, filled: this.filled(), action: () => this.send() })
           }
+          .position({ right: this.expanded() ? Metrics.s1 : 0, bottom: this.expanded() ? Metrics.s1 : 0 })
+          .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
         }
-        .margin({ left: this.expanded() ? Metrics.s1 : 0, bottom: this.expanded() ? Metrics.s1 : 0 })
-        .onAreaChange((_: Area, now: Area) => {
-          this.goo.attachLeft = now.globalPosition.x as number;
-          this.goo.modelLeft = (now.globalPosition.x as number) + Cmp.bar;
-          this.goo.modelChip = this.showsModel();
-          this.goo.chipTop = now.globalPosition.y as number;
-        })
-        // Ring and send at the end
-        Row() {
-          if (this.usage !== undefined && this.usage.size > 0) {
-            ContextRing({
-              usage: this.usage, canCompact: this.commands.some((c: SlashCommand) => c.name === 'compact'),
-              compactAt: this.compactAt, running: this.running, startOpen: this.popup === 'context',
-              onCompact: () => this.onCompact()
-            })
-          }
-          SendButton({ running: this.running, filled: this.filled(), action: () => this.send() })
-        }
-        .position({ right: this.expanded() ? Metrics.s1 : 0, bottom: this.expanded() ? Metrics.s1 : 0 })
-        .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
         // The expand corner at the card's top trailing side, on the first line under the strip
         if (this.offersExpand()) {
           Stack() {
@@ -452,6 +476,41 @@ export struct Composer {
   }
 
   @Builder
+  watchToolbar() {
+    // Keep the draft field mounted across live, snapshot and disconnected updates.
+    if (this.watch !== undefined) {
+      Row({ space: Metrics.s2 }) {
+        Lucide({ name: this.watch.state === 'disconnected' ? 'unplug' : 'eye', tint: $r('app.color.cmp_fg2'), extent: Metrics.icon })
+        Column() {
+          Text(t(`session.follow.${this.watch.state}`))
+            .fontSize(Type.text3)
+            .minFontSize(Type.text4)
+            .maxFontSize(Type.text3)
+            .fontColor($r('app.color.cmp_fg2'))
+            .maxLines(this.watch.state === 'disconnected' ? 2 : 1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.watch.machine)
+            .fontSize(Type.text4)
+            .fontColor($r('app.color.fg3'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        if (this.watch.canTakeOver) {
+          CardButton({ label: t('notice.takeOver'), primary: true, onTap: () => this.onTakeOver() })
+            .id('composer.takeOver')
+        }
+      }
+      .id('composer.watch')
+      .width('100%')
+      .constraintSize({ minHeight: Cmp.bar })
+      .padding({ left: Cmp.s3 + Metrics.s1 * 2, right: Metrics.s2 })
+      .margin({ bottom: Metrics.s1 })
+    }
+  }
+
+  @Builder
   photoPicker() {
     if (this.photos !== undefined) {
       PhotoAttachmentPicker({
@@ -466,7 +525,7 @@ export struct Composer {
   }
 
   private inlineBar(): boolean {
-    return this.expanded() && this.pageHeight > 0 && this.pageHeight < Cmp.bar * 5 && this.cardWidth >= Cmp.bar * 10;
+    return !this.watching && this.expanded() && this.pageHeight > 0 && this.pageHeight < Cmp.bar * 5 && this.cardWidth >= Cmp.bar * 10;
   }
 
   private lineCap(): number {
@@ -486,7 +545,7 @@ export struct Composer {
   }
 
   private offersExpand(): boolean {
-    return this.expanded() && this.d().text.length > 0 &&
+    return !this.watching && this.expanded() && this.d().text.length > 0 &&
       this.fieldHeight >= Cmp.fieldLine * Math.min(Cmp.expandLines, this.lineCap()) - Metrics.hairline;
   }
 
@@ -579,7 +638,7 @@ export struct Composer {
     .alignItems(HorizontalAlign.Start)
     .padding({
       left: this.padStart(), right: this.padEnd(), top: this.fieldTop(),
-      bottom: this.inlineBar() ? Metrics.s1 : this.expanded() ? Metrics.s1 + Cmp.bar + Metrics.s1 : (Cmp.bar - Cmp.fieldLine) / 2
+      bottom: this.watching || this.inlineBar() ? Metrics.s1 : this.expanded() ? Metrics.s1 + Cmp.bar + Metrics.s1 : (Cmp.bar - Cmp.fieldLine) / 2
     })
     .width('100%')
   }

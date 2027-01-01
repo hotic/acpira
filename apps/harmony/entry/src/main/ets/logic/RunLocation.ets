@@ -1,4 +1,4 @@
-import { AgentInfo } from '../wire/Wire';
+import { AgentInfo, RunDevice, SessionView } from '../wire/Wire';
 import { PairedComputer } from '../remote/Stores';
 import { remoteAlias } from '../store/SessionLogic';
 import { t } from '../store/L10n';
@@ -15,6 +15,42 @@ export function canRunHere(agent: AgentInfo): boolean {
   return agent.sshLocal !== undefined ? agent.sshLocal : SSH_LOCAL_FALLBACK.includes(agent.id);
 }
 
+/** Older engines may identify a saved copy only by its standby flag or read-only notice. */
+export function sharedDevice(view: SessionView | undefined): RunDevice | undefined {
+  if (view === undefined || view.runDevice !== undefined) return view?.runDevice;
+  if (view.standbyCopy !== true && !(view.status === 'readonly' && view.errorNote?.key === 'host.sessionCopy')) return undefined;
+  return { name: view.errorNote?.params?.['machine'] ?? '', state: 'snapshot' };
+}
+
+export interface WatchDraft {
+  state: string;
+  machine: string;
+  canTakeOver: boolean;
+}
+
+/** A ready standby can promote on send, but a disk refresh between live frames does not grant control. */
+export function watchDraft(view: SessionView | undefined): WatchDraft | undefined {
+  if (view === undefined) return undefined;
+  const idle = view.status === 'ready' && view.standbyCopy === true && view.runDevice?.state === 'snapshot';
+  if (!idle && view.status !== 'readonly') return undefined;
+  const device = sharedDevice(view);
+  if (device === undefined) return undefined;
+  return {
+    state: device.state, machine: device.name.trim() || t('host.sessionCopyAnother'),
+    canTakeOver: device.state !== 'disconnected' && (view.canTakeOver ?? idle)
+  };
+}
+
+/** A native lock or an ordinary mirror has its own notice, separate from the watch toolbar. */
+export function lockNotice(view: SessionView | undefined): boolean {
+  if (view?.status === 'readonly') return sharedDevice(view) === undefined;
+  return view?.status === 'error' && view.canTakeOver === true && view.runDevice?.state !== 'disconnected';
+}
+
+export function needsTakeOver(view: SessionView | undefined): boolean {
+  return view?.status === 'readonly' || watchDraft(view) !== undefined || lockNotice(view);
+}
+
 /** A paired computer's glyph from its `hw.model` (apps/android ui/Pairing.kt computerIcon) */
 export function computerGlyph(model: string | undefined): string {
   if (model === undefined) return 'monitor';
@@ -29,7 +65,8 @@ export function computerGlyph(model: string | undefined): string {
 export enum RunLocationKind {
   Direct,
   SshLocal,
-  SshRemote
+  SshRemote,
+  Shared
 }
 
 export class RunLocation {
@@ -40,6 +77,7 @@ export class RunLocation {
   readonly via: string | undefined;
   readonly viaIcon: string;
   readonly canTakeOverLocal: boolean;
+  readonly state: string;
 
   constructor(
     kind: RunLocationKind,
@@ -48,7 +86,8 @@ export class RunLocation {
     icon: string,
     via: string | undefined,
     viaIcon: string,
-    canTakeOverLocal: boolean
+    canTakeOverLocal: boolean,
+    state: string = ''
   ) {
     this.kind = kind;
     this.host = host;
@@ -57,6 +96,7 @@ export class RunLocation {
     this.via = via;
     this.viaIcon = viaIcon;
     this.canTakeOverLocal = canTakeOverLocal;
+    this.state = state;
   }
 
   engine(): string {
@@ -64,6 +104,11 @@ export class RunLocation {
   }
 
   summary(): string {
+    if (this.kind === RunLocationKind.Shared) {
+      const source = this.host.length > 0 && (this.state === 'live' || this.state === 'control') ?
+        t('session.runLocation.machineLocalHint', new Map<string, string>([['machine', this.engine()], ['host', this.host]])) : this.engine();
+      return source + t('common.metaSep') + t(`session.follow.${this.state}`);
+    }
     if (this.kind === RunLocationKind.Direct) {
       return t('session.runLocation.remoteHint', new Map<string, string>([['host', this.engine()]]));
     }
@@ -78,7 +123,7 @@ export class RunLocation {
   }
 
   viaLine(): string | undefined {
-    if (this.kind !== RunLocationKind.SshRemote || this.via === undefined) {
+    if (this.via === undefined) {
       return undefined;
     }
     return t('session.runLocation.via', new Map<string, string>([['machine', this.via]]));
@@ -114,14 +159,20 @@ export function resolveRunLocation(
   remoteRun: boolean,
   agent: string,
   agents: AgentInfo[],
-  computer: PairedComputer | undefined
+  computer: PairedComputer | undefined,
+  device?: RunDevice
 ): RunLocation | undefined {
   const host = remoteAlias(cwd);
   const name = computer !== undefined && computer.name.length > 0 ? computer.name : undefined;
   const machineIcon = name !== undefined ? computerGlyph(computer?.model) : 'laptop';
+  const canTakeOver = remoteRun && host !== undefined && device?.state !== 'disconnected' &&
+    agents.some((a: AgentInfo): boolean => a.id === agent && canRunHere(a));
+  if (device !== undefined) {
+    return new RunLocation(RunLocationKind.Shared, host ?? '', device.name.trim() || t('host.sessionCopyAnother'),
+      'laptop', name, machineIcon, canTakeOver, device.state);
+  }
   if (host !== undefined) {
     if (remoteRun) {
-      const canTakeOver = agents.some((a: AgentInfo): boolean => a.id === agent && canRunHere(a));
       return new RunLocation(RunLocationKind.SshRemote, host, host, 'server', name, machineIcon, canTakeOver);
     }
     return new RunLocation(RunLocationKind.SshLocal, host, name, machineIcon, undefined, machineIcon, false);

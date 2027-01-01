@@ -9,6 +9,7 @@ import cc.hotic.acpira.logic.editTurnRequest
 import cc.hotic.acpira.logic.openTurnControls
 import cc.hotic.acpira.logic.pendingPlanReview
 import cc.hotic.acpira.logic.reviseOption
+import cc.hotic.acpira.logic.shouldTakeOverLocally
 import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.AsyncTaskInfo
 import cc.hotic.acpira.model.Attachment
@@ -257,6 +258,7 @@ fun AppModel.login(id: String, method: String) {
 
 /** Take the session over from the Acpira instance that holds it */
 fun AppModel.takeOver(id: String) {
+  if (views[id]?.shouldTakeOverLocally(agents) == true) return takeOverLocal(id)
   if (!post(WebviewMsg.TakeOverSession(id))) settleStatus(id)
 }
 

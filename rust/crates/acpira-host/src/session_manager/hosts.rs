@@ -39,6 +39,7 @@ mod side_chat;
 mod takeover;
 
 pub const FEED_FEATURE: &str = "sessionFeed";
+pub const RENAME_RESULT_FEATURE: &str = "renameSessionResult";
 pub const FIND_FEATURE: &str = "findInSessions";
 
 pub(crate) use self::takeover::HandOverOutcome;

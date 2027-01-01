@@ -21,11 +21,23 @@ const RULE_TESTS = [
   'test/file-size.test.ts',
   'test/source-units.test.ts',
   'test/react-hooks.test.ts',
+  'test/sessionControl.test.ts',
 ];
 const UI_BOOT_TESTS = [
   'packages/ui/test/appBoot.test.ts',
   'packages/ui/test/errorResilience.test.ts',
 ];
+// Code that routes an action on a session another device runs. Unit tests see one side only, so these files also run the
+// two-client engine suite; `--full` adds the state exploration (`pnpm check:session-control`).
+const SESSION_CONTROL_PATHS = [
+  /^rust\/crates\/acpira-host\/src\/session_manager\/(hosts|dispatch|records|viewers)\b/,
+  /^rust\/crates\/acpira-host\/src\/remote\/(connections|host_store|peer)\b/,
+  /^rust\/crates\/acpira-host\/tests\/engine\/remote_(feed|connections|peer)\b/,
+  /^rust\/crates\/acpira-shared\/src\/(protocol|remote)\.rs$/,
+  /^packages\/shared\/protocol\.ts$/,
+  /^packages\/ui\/(App|chat\/Session(List|Rows))\.tsx$/,
+];
+const SESSION_CONTROL_TESTS = ['test/sessionControl.test.ts', 'packages/ui/test/sessionRename.test.ts'];
 const RULE_TRIGGER_PATHS = new Set(['AGENTS.md', 'CHANGELOG.md', ...RULE_TESTS]);
 
 function parseArgs(args) {
@@ -154,6 +166,14 @@ function selectLanes(files) {
     lanes.push({ name: 'ts', steps });
   }
 
+  const sessionControl = files.some(f => SESSION_CONTROL_PATHS.some(p => p.test(f)));
+  if (sessionControl) {
+    lanes.push({
+      name: 'session-control',
+      steps: [{ label: 'session control contract', cmd: 'pnpm', args: ['exec', 'vitest', 'run', ...SESSION_CONTROL_TESTS], cwd: ROOT }],
+    });
+  }
+
   const rustCrates = new Set();
   for (const f of files) {
     const m = /^rust\/crates\/([^/]+)\//.exec(f);
@@ -169,6 +189,10 @@ function selectLanes(files) {
     const rustSteps = [
       { label: `cargo test (${list})`, ...wrap('cargo', ['test', ...pkgFlags, '--lib']), cwd: rustCwd },
     ];
+    if (sessionControl) {
+      const args = ['test', '-p', 'acpira-host', '--test', 'engine', '--', 'remote_feed::', ...(fast ? [] : ['--include-ignored'])];
+      rustSteps.push({ label: 'two-client sessions', ...wrap('cargo', args), cwd: rustCwd });
+    }
     if (!fast) {
       rustSteps.push({ label: `cargo clippy (${list})`, ...wrap('cargo', ['clippy', ...pkgFlags, '--', '-D', 'warnings']), cwd: rustCwd });
     }

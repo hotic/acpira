@@ -535,6 +535,17 @@ impl SessionManager {
     if matches!(m, W::DetachBranch { .. }) && !run.has_feature(super::DETACH_BRANCH_FEATURE) {
       return Some(Err(anyhow!(crate::i18n::tp("host.forkBranchUnsupported", &[("host", &run.alias)]))));
     }
+    if let W::RenameSession { id, title, seq: Some(seq) } = m && run.has_feature(super::RENAME_RESULT_FEATURE) {
+      // A list action can outlive the selected view. Remap the page-local sequence on the shared link.
+      let wire_seq = run.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+      let msg = json!({ "type": "renameSession", "id": id, "title": title, "seq": wire_seq });
+      let Some(reply) = run.request_list(format!("rename-{wire_seq}"), msg).await else {
+        return Some(Err(anyhow!(crate::i18n::tp("host.remoteUnreachable", &[("host", &run.alias)]))));
+      };
+      let error = reply["error"].as_str().map(str::to_owned);
+      v.emit(HostMsg::RenameSessionResult { seq: *seq, error });
+      return Some(Ok(()));
+    }
     let msg = match m {
       W::DetachBranch { id, select: Some(true) } => serde_json::to_value(W::DetachBranch { id: id.clone(), select: None }).ok()?,
       _ => serde_json::to_value(m).ok()?,

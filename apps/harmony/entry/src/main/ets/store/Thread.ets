@@ -1,6 +1,7 @@
 import { ConfigControl, earlierTurns, SessionControls, SessionOption, SessionView, SlashCommand, Turn, TurnSettings } from '../wire/Wire';
 import { asView, SubagentHarness, SubagentSummary } from '../wire/Blocks';
 import { isContextLengthError, liveTail, shortStop } from '../logic/Composing';
+import { needsTakeOver } from '../logic/RunLocation';
 import { accessibility } from '@kit.AccessibilityKit';
 
 // What the chat's rows read from the view beyond their own turn (apps/ios Chat/ThreadItems.swift passes it per item).
@@ -79,6 +80,8 @@ function sameCommands(names: string[], commands: SlashCommand[]): boolean {
 
 @ObservedV2
 export class ThreadContext {
+  /** Kept queue and reply rows must also follow ownership changes without a new turn. */
+  @Trace readOnly: boolean = false;
   /** The view's subagents: every node, for counts and provenance */
   @Trace subagents: SubagentSummary[] = NO_SUBAGENTS;
   /** The session's controls (the plan card's execution model and the sidekick). */
@@ -140,7 +143,8 @@ export class ThreadContext {
     this.title = view?.title ?? '';
     const last: number = view !== undefined ? earlierTurns(view) + view.turns.length - 1 : -1;
     this.live = view !== undefined && liveTail(view.turns, view.running) ? last : -1;
-    this.retry = view !== undefined && retryable(view) ? last : -1;
+    this.readOnly = needsTakeOver(view);
+    this.retry = !this.readOnly && view !== undefined && retryable(view) ? last : -1;
     this.newest = last;
     this.partialTurn = view?.earlier !== undefined && view.earlier.blocks > 0 ? view.earlier.turns : -1;
     const now: number = Date.now();
