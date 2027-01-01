@@ -77,8 +77,8 @@ export function General({ settings, agents, on, onTour, voice, onVoice }: { sett
           <Field label={t('voice.start')} desc={t(needsPack ? 'settings.voice.needsPack' : 'settings.voice.inputDesc')}>
             <Switch checked={voiceOn} onChange={v => { if (needsPack) onVoice?.(true); else on.setSetting('voiceInput', v); }} label={t('voice.start')} />
           </Field>
-          <Field label={t('settings.voice.setup')} desc={t('settings.voice.desc')} disabled={!voiceOn}>
-            <Button disabled={!voiceOn} aria-haspopup="dialog" onClick={() => onVoice?.(true)}>{t('settings.providers.manage')}</Button>
+          <Field label={t('settings.voice.setup')} desc={t('settings.voice.desc')}>
+            <Button aria-haspopup="dialog" onClick={() => onVoice?.(true)}>{t('settings.providers.manage')}</Button>
           </Field>
         </>}
         <Field label={t('settings.shareEditorSelection')} desc={t('settings.shareEditorSelection.desc')}>
@@ -138,7 +138,7 @@ export function General({ settings, agents, on, onTour, voice, onVoice }: { sett
         </Field>
       </Section>
       {onTour && <TourSection onStart={onTour} />}
-      {voice && (voiceOn || needsPack) && <VoiceDialog on={on} onClose={() => onVoice?.(false)} />}
+      {voice && canDictate() && <VoiceDialog on={on} onClose={() => onVoice?.(false)} />}
     </>
   );
 }
