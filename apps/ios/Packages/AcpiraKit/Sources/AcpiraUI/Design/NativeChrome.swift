@@ -541,7 +541,7 @@ struct NativeAccountSheet: View {
               .buttonStyle(.plain)
               .swipeActions {
                 if a.removable != false {
-                  Button(role: .destructive) { onRemove(a.id) } label: { Label(t("common.delete"), systemImage: "trash") }
+                  Button(role: .destructive) { onRemove(a.id) } label: { Label(t("common.delete"), systemImage: "trash") }.tint(.red)
                 }
               }
             }

@@ -148,6 +148,7 @@ struct EditProjectSheet: View {
         Button(role: .destructive) { remove(folder) } label: {
           Label(t("common.remove"), systemImage: "trash")
         }
+        .tint(.red)
       }
     }
   }
