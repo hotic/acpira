@@ -1,15 +1,15 @@
 // Markdown → block AST, ported from apps/ios AcpiraMarkdown/AcpiraMarkdown.swift (apps/android logic/Markdown.kt): the
 // subset the webview's streamdown pipeline renders for agent prose. GFM blocks (headings, paragraphs, nested lists with
-// task items, quotes, fenced code, tables, rules), `$$` display math and the inline set (code, strong, emphasis, strike,
+// task items, quotes, fenced code, tables, rules), display math and the inline set (code, strong, emphasis, strike,
 // links, images, autolinks, breaks). Safe against half-streamed syntax: an unclosed fence runs to the end, an unclosed
 // delimiter stays literal text (`repairStream` closes the common ones first, as streamdown's remend does). Single-dollar
-// math stays off, like the webview ("$5 and $10"). Task items are GFM's (streamdown draws them; the iOS parser reads
+// math stays off ("$5 and $10"). Task items are GFM's (streamdown draws them; the iOS parser reads
 // them as plain text).
 
 import { OversizedPlain, PlainTail, StaticSlice, staticMarkdownSlices, STATIC_SLICE_THRESHOLD } from './OversizedMarkdown';
 import {
   beforeLineBreak, closesFence, continuesTable, Fence, FenceEnd, fenceOf, fencePageEnd, FenceSource, fenceText,
-  headingRe, indentWidth, isBlankLine, ListMarker, listMarkerOf, ruleRe, sameList, startsMarkdownBlock, startsTable,
+  headingRe, indentWidth, isBlankLine, ListMarker, listMarkerOf, mathCloser, ruleRe, sameList, startsMarkdownBlock, startsTable,
   TableHead, trimSpaces
 } from './MarkdownLines';
 import { inline, MdInline, parseInline } from './MarkdownInline';
@@ -401,9 +401,10 @@ class BlockParser {
         out.push(this.fencedCode(f));
         continue;
       }
-      if (trimSpaces(line).startsWith('$$')) {
+      const close: string | undefined = mathCloser(line);
+      if (close !== undefined) {
         this.starts.push(start);
-        out.push(this.math());
+        out.push(this.math(close));
         continue;
       }
       const h = line.match(headingRe);
@@ -465,12 +466,12 @@ class BlockParser {
     return codeBlock(f, body.join('\n'));
   }
 
-  private math(): MdBlock {
+  private math(close: string): MdBlock {
     const lines = this.lines;
+    const start: number = this.i;
     let first = trimSpaces(lines[this.i]).slice(2);
     const b = block('math');
-    // `$$ x $$` on one line
-    if (first.endsWith('$$') && first.length >= 2) {
+    if (first.endsWith(close)) {
       first = first.slice(0, -2);
       this.i++;
       b.text = trimSpaces(first);
@@ -480,16 +481,22 @@ class BlockParser {
     this.i++;
     while (this.i < lines.length) {
       const tl = trimSpaces(lines[this.i]);
-      if (tl.endsWith('$$')) {
+      if (close === '\\]' && (tl.length === 0 || tl.startsWith('\\[') || fenceOf(lines[this.i]) !== undefined)) break;
+      if (tl.endsWith(close)) {
         const rest = tl.slice(0, -2);
         if (rest.length > 0) {
           body.push(rest);
         }
         this.i++;
-        break;
+        b.text = body.join('\n').trim();
+        return b;
       }
       body.push(lines[this.i]);
       this.i++;
+    }
+    if (close === '\\]') {
+      this.i = start;
+      return this.paragraph();
     }
     b.text = body.join('\n').trim();
     return b;

@@ -254,12 +254,12 @@ struct StaticReplySlice: Equatable, Sendable {
     let (mayFence, mayTable, mayMath) = contiguous.withUTF8 { bytes in
       func has(_ byte: Int32) -> Bool { memchr(bytes.baseAddress!, byte, bytes.count) != nil }
       let fence = has(96) || has(126), table = has(124)
-      return (fence, table, (fence || table) && has(36))
+      return (fence, table, (fence || table) && (has(36) || has(92)))
     }
     guard mayFence || mayTable else { return [] }
     var lines = FenceLines(source[...]), spans: [Span] = []
     var fence: (fence: MarkdownFence, start: String.Index, body: String.Index)?
-    var math: String.Index?
+    var math: (start: String.Index, close: String)?
     var header: Substring?
     var table: (start: String.Index, body: String.Index)?
     while let line = lines.line(includePartial: true) {
@@ -272,12 +272,15 @@ struct StaticReplySlice: Equatable, Sendable {
         }
         continue
       }
-      if let mathStart = math {
-        if line.text.trimmingCharacters(in: .whitespaces).hasSuffix("$$") {
-          spans.append(Span(range: mathStart..<line.end, kind: .math))
+      if let active = math {
+        let trimmed = line.text.trimmingCharacters(in: .whitespaces)
+        if active.close == "\\]" && (trimmed.isEmpty || trimmed.hasPrefix("\\[") || MarkdownFence(line.text) != nil) {
           math = nil
-        }
-        continue
+        } else if trimmed.hasSuffix(active.close) {
+          spans.append(Span(range: active.start..<line.end, kind: .math))
+          math = nil
+          continue
+        } else { continue }
       }
       if let block = table {
         if Markdown.continuesTable(row: line.text) { continue }
@@ -287,9 +290,9 @@ struct StaticReplySlice: Equatable, Sendable {
       if mayFence, let opener = MarkdownFence(line.text) {
         fence = (opener, start, line.end)
         header = nil
-      } else if mayMath, line.text.drop(while: \.isWhitespace).hasPrefix("$$") {
+      } else if mayMath, let close = Markdown.mathCloser(line.text) {
         let rest = line.text.trimmingCharacters(in: .whitespaces).dropFirst(2)
-        if !rest.hasSuffix("$$") { math = start }
+        if !rest.hasSuffix(close) { math = (start, close) }
         else { spans.append(Span(range: start..<line.end, kind: .math)) }
         header = nil
       } else if mayTable, let pending = header, Markdown.startsTable(header: pending, delimiter: line.text) {
@@ -301,7 +304,7 @@ struct StaticReplySlice: Equatable, Sendable {
     }
     let end = source.endIndex
     if let block = fence { spans.append(Span(range: block.start..<end, kind: .fence(block.fence, body: block.body..<end))) }
-    if let math { spans.append(Span(range: math..<end, kind: .math)) }
+    if let math { spans.append(Span(range: math.start..<end, kind: .math)) }
     if let table { spans.append(Span(range: table.start..<end, kind: .table(bodyStart: table.body))) }
     return spans
   }

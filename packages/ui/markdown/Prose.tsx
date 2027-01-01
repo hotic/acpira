@@ -2,7 +2,7 @@ import { cloneElement, createContext, isValidElement, memo, useContext, useEffec
 import { flushSync } from 'react-dom';
 import { Block, Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks, type BlockProps, type Components, type ExtraProps } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
-import { createProseMathPlugin, hasSingleDollarMath } from './singleDollarMath';
+import { createProseMathPlugin, hasSingleDollarMath, withDisplayMath } from './singleDollarMath';
 import type { ImageRef, TextBlock } from '@acpira/shared/transcript';
 import { STREAM_DURATION_MS, STREAM_MOTION, restoredStreamText, useSmoothText, useStreamMotion, type StreamMotion } from './streamMotion';
 import { applyGlyphRuns, createGlyphRuns, seedGlyphRuns, type GlyphRunState } from './glyphRuns';
@@ -38,7 +38,8 @@ const PLUGINS_NO_MATH = { cjk, mermaid: mermaidDiagram };
 const LINK_SAFETY = { enabled: false };
 const { raw: rehypeRaw, sanitize: rehypeSanitize, harden: rehypeHarden } = defaultRehypePlugins;
 if (!rehypeRaw || !rehypeSanitize || !rehypeHarden) throw new Error('streamdown default rehype plugins missing');
-const TASK_SANITIZE = withTaskNotes(rehypeSanitize);
+const PROSE_SANITIZE = withDisplayMath(rehypeSanitize);
+const TASK_SANITIZE = withTaskNotes(PROSE_SANITIZE);
 // Rewrite file:// before sanitize/harden; urlTransform runs too late and harden would paint ` [blocked]`.
 const REHYPE = [rehypeRaw, rewriteFileHrefs, rewriteTaskNotes, TASK_SANITIZE, rehypeHarden, rewriteAlerts, wrapListItemRuns];
 // Plain Markdown without `<` or `|` has no raw HTML, task notifications or GFM tables (rehypeRaw's HTML parser only
@@ -48,6 +49,7 @@ const REHYPE_NO_RAW = [rewriteFileHrefs, TASK_SANITIZE, rehypeHarden, rewriteAle
 const FENCED_OR_RAW_MATH = /(?:`{3,}|~{3,})[ \t]*math\b|language-math\b/i;
 const needsMath = (content: string) =>
   content.includes('$$') || hasSingleDollarMath(content)
+  || (content.includes('\\(') && content.includes('\\)')) || (content.includes('\\[') && content.includes('\\]'))
   || ((content.includes('```') || content.includes('~~~') || content.includes('language-math')) && FENCED_OR_RAW_MATH.test(content));
 const REPLY_CLASS = 'acp-prose flex min-w-0 flex-col gap-gap text-1 text-fg-1';
 const THOUGHT_CLASS = 'acp-prose acp-thought flex min-w-0 flex-col gap-gap text-2 text-fg-2';
@@ -174,8 +176,8 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
 // A transcript can supply its fractional scroll correction and engine-specific landing watch without a Markdown → chat import.
 export const StaticProseScrollContext = createContext<((scroller: HTMLElement) => (() => void) | undefined) | undefined>(undefined);
 
-const DOCUMENT_REHYPE = [rehypeRaw, rewriteDocumentHrefs, rehypeSanitize, rehypeHarden, rewriteAlerts, wrapListItemRuns];
-const DOCUMENT_NO_RAW = [rewriteDocumentHrefs, rehypeSanitize, rehypeHarden, rewriteAlerts, wrapListItemRuns];
+const DOCUMENT_REHYPE = [rehypeRaw, rewriteDocumentHrefs, PROSE_SANITIZE, rehypeHarden, rewriteAlerts, wrapListItemRuns];
+const DOCUMENT_NO_RAW = [rewriteDocumentHrefs, PROSE_SANITIZE, rehypeHarden, rewriteAlerts, wrapListItemRuns];
 
 // File previews share the static Markdown pipeline without entering the transcript's streaming / attachment lifecycle.
 export function DocumentProse({ text }: { text: string }) {
@@ -387,6 +389,27 @@ interface LiveBlocksState { count: number; resume: boolean; runs: boolean; parse
 
 const runsFit = (motion: StreamMotion) => motion.animation.animation === 'acpGlyph' && !motion.animation.stagger;
 
+// Marked can split a display at a line like "+ I" before the math tokenizer sees it.
+// Join only the affected blocks. Keep their original text and offsets for the streaming prefix.
+function splitLiveMarkdown(markdown: string) {
+  const parts = parseMarkdownIntoBlocks(markdown);
+  if (parts.length < 2 || !markdown.includes('\\[') || !markdown.includes('\\]')) return parts;
+  const joined: string[] = [];
+  let start = 0;
+  let open = false;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    const close = part.lastIndexOf('\\]');
+    if (close >= 0) open = false;
+    if (part.lastIndexOf('\\[') > close) open = true;
+    if (!open) {
+      joined.push(start === i ? part : parts.slice(start, i + 1).join(''));
+      start = i + 1;
+    }
+  }
+  return open ? joined.concat(parts.slice(start)) : joined;
+}
+
 // Per Prose instance: streamdown memoizes its block split on this function's identity, and the blocks render
 // right after the split in the same pass, so they read the current count from it
 export function createLiveBlocks(resume: boolean): LiveBlocksState {
@@ -420,7 +443,7 @@ export function createLiveBlocks(resume: boolean): LiveBlocksState {
       const rest = markdown.slice(offset);
       // A single line starting with a letter is one paragraph. Marked also tokenizes
       // all its inline formatting, work the Markdown renderer will do again.
-      const tail = !rest.includes('\n') && /^\p{L}/u.test(rest) ? [rest] : parseMarkdownIntoBlocks(rest);
+      const tail = !rest.includes('\n') && /^\p{L}/u.test(rest) ? [rest] : splitLiveMarkdown(rest);
       const blocks = !prefix.length ? tail : prefix.concat(tail);
       // Restart only at a top-level token after a blank line, with two tokens still live.
       // An unclosed fence, HTML element or math span stays inside one Streamdown block.

@@ -67,6 +67,14 @@ struct MarkdownTests {
     #expect(Markdown.parse("$$\nx^2\n$$") == [.math("x^2")])
   }
 
+  @Test func texDisplayDelimiters() {
+    let tex = #"\operatorname{softmax}\left(\frac{QK^\top}{\sqrt{d_k}}\right)V"#
+    #expect(Markdown.parse("前言\n\\[\n\(tex)\n\\]\n结尾") == [.paragraph([.text("前言")]), .math(tex), .paragraph([.text("结尾")])])
+    #expect(Markdown.parse("\\[x_t\\]") == [.math("x_t")])
+    #expect(Markdown.parse("```\n\\[x_t\\]\n```") == [.code(lang: nil, text: "\\[x_t\\]")])
+    #expect(Markdown.parse("\\[\n\n结尾").last == .paragraph([.text("结尾")]))
+  }
+
   @Test func nestedList() {
     let doc = Markdown.parse("- a\n  - b\n- c")
     #expect(doc == [.list(ordered: false, start: 1, items: [
@@ -81,6 +89,7 @@ struct MarkdownTests {
   /// line does not end, an unclosed fence)
   @Test func streamMatchesWholeParse() {
     let docs = [
+      "开头\n\\[\n\\frac{a}{b}\n\\]\n结尾\n\n\\[x^2\\]",
       "## 标题\n\n段落一，`code` 和 **粗体**。\n第二行\n| a | b |\n|---|---|\n| 1 | 2 |\n\n结尾段落",
       "- 一\n- 二\n\n- 三，空行后仍是同一个列表\n  续行\n\n1. 新列表\n2. 第二项\n\n---\n\n> 引用\n惰性续行\n\n收尾",
       "前言\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\n$$\nx^2\n$$\n\n- a\n  - b\n- c\n\n| x |\n|:-:|\n| y |",

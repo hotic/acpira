@@ -62,7 +62,7 @@ function parseFence(text: string, parse: Parse, file: unknown) {
 // raw HTML and math: these can affect other rows or add mutable data to the syntax tree.
 const ITEM = /^(?:[-+*]|\d{1,9}[.)]) (?:\*\*)?[\p{L}\p{N}`\[]/u;
 function rowCount(text: string, table: boolean) {
-  if (/[\r<$]|\[\^|\]:/.test(text)) return 0;
+  if (/[\r<$]|\[\^|\]:|\\[([]/.test(text)) return 0;
   const lines = text.split('\n');
   if (!lines.at(-1)) lines.pop();
   if (table) return lines.every(line => line.startsWith('|')) ? lines.length - 1 : 0;
