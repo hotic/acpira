@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, useRef } from 'react';
+import { act, createElement, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VoiceMsg, VoicePack } from '@acpira/shared/protocol';
@@ -52,6 +52,38 @@ beforeEach(async () => {
 afterEach(() => act(() => root.unmount()));
 
 describe('dictation into a prompt field', () => {
+  it('never commits newly typed words as plain text before the animated range catches up', () => {
+    const commits: string[][] = [];
+    function ControlledField() {
+      const field = useRef<HTMLTextAreaElement>(null);
+      const [value, write] = useState('前后');
+      const take = useDictation({ field, words: () => [], write, onNotice: vi.fn() });
+      dictation = take.dictation;
+      useLayoutEffect(() => {
+        const { at, text } = take.spoken ?? { at: 1, text: '' };
+        commits.push([value.slice(0, at), text, value.slice(at + text.length)]);
+      }, [value, take.spoken]);
+      return createElement('textarea', { ref: field, value, onChange: e => write(e.currentTarget.value) });
+    }
+    act(() => root.render(createElement(ControlledField)));
+    el = document.querySelector('textarea')!;
+    el.setSelectionRange(1, 1);
+    // Native typing bypasses React's value tracker and dispatches input before execCommand returns.
+    document.execCommand = (_command, _ui, text) => {
+      const value = el.value.slice(0, el.selectionStart) + text + el.value.slice(el.selectionEnd);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    };
+    listen();
+    hear('修这个');
+    hear('修这个什么');
+    hear('修这个吗');
+    expect(el.value).toBe('前修这个吗后');
+    expect(commits.map(([, text]) => text)).toContain('修这个什么');
+    for (const [before, , after] of commits) expect([before, after]).toEqual(['前', '后']);
+  });
+
   it('types what is said at the caret, each result over the one before', () => {
     el.value = 'Please now';
     el.setSelectionRange(6, 6);

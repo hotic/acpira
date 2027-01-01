@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import type { VoiceEngine } from '@acpira/shared/settings';
 import type { VoiceFailure } from '@acpira/shared/protocol';
 import type { MsgKey } from '@acpira/shared/i18n/core';
@@ -80,12 +81,12 @@ export function useDictation({ field, resetKey, words, write, onNotice }: {
   useEffect(() => () => { waiting.current = undefined; setAsking(false); drop(); }, [drop, resetKey, on]);
 
   // Replaces the words of this dictation in the field; false when they are no longer there
-  const type = useCallback((to: string): boolean => {
+  const type = useCallback((next: Spoken): boolean => {
     const el = field.current;
     const cur = own.current;
     if (!el || !cur || el.disabled || !stillThere(el.value, cur.spoken)) return false;
     const { at, text: from } = cur.spoken;
-    const { keep, text } = changedTail(from, to);
+    const { keep, text } = changedTail(from, next.text);
     if (keep < from.length || text) {
       const value = el.value.slice(0, at + keep) + text + el.value.slice(at + from.length);
       // Typed input keeps the field's undo, but only reaches a focused field that is not read-only
@@ -99,7 +100,7 @@ export function useDictation({ field, resetKey, words, write, onNotice }: {
       el.readOnly = locked;
       if (!typed) latest.current.write(value);
     }
-    cur.spoken = { at, text: to };
+    cur.spoken = next;
     return true;
   }, [field]);
 
@@ -120,8 +121,14 @@ export function useDictation({ field, resetKey, words, write, onNotice }: {
           break;
         case 'text': {
           const now = field.current;
-          if (!now || !type(leadIn(now.value.slice(0, before.at), m.text))) { drop(); return; }
-          setSpoken(own.current.spoken);
+          if (!now) { drop(); return; }
+          const next = { at: before.at, text: leadIn(now.value.slice(0, before.at), m.text) };
+          // execCommand can commit the controlled field inside its input event. Queue the mirror's range at
+          // the same priority first, or the new tail paints as plain text for a frame before it rises.
+          flushSync(() => {
+            setSpoken(next);
+            if (!type(next)) drop();
+          });
           break;
         }
         case 'done': { const { then } = own.current; settle(); then?.(); break; }
@@ -185,7 +192,7 @@ export function useDictation({ field, resetKey, words, write, onNotice }: {
     const cur = own.current;
     if (!cur) return;
     cur.listening.cancel();
-    type(cur.before.text);
+    type(cur.before);
     settle();
   }, [settle, type]);
 
