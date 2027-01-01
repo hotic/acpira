@@ -21,7 +21,7 @@ import { LazyDataSource } from '../store/LazyDataSource';
 import { ThreadContext } from '../store/Thread';
 import { heldStage } from '../store/Outgoing';
 import { AcpRow, RowSpec } from '../components/Rows';
-import { processLook } from '../store/Prefs';
+import { processLook, voicePrefs } from '../store/Prefs';
 import { CodexSplit } from '../logic/Folding';
 import { Composer } from '../components/Composer';
 import { AlertCard, EditingBar, PlanDock, QuestionCard, QueueBubble, TakeOverCard } from '../components/Dock';
@@ -506,6 +506,12 @@ export struct ChatPage {
             files: this.model.composer.files,
             goo: this.model.composer.goo,
             popup: this.popup,
+            voiceInput: voicePrefs.enabled,
+            voiceWords: this.model.settings.voiceWords ?? [],
+            voiceScope: this.model.view.id,
+            motion: voicePrefs.effectiveMotion(this.model.motion),
+            away: this.model.away,
+            onToast: (message: string) => this.model.showToast(message),
             onSend: (text: string, staged: Attachment[]) => {
               this.atEnd = true;
               this.model.composer.send(text, staged);

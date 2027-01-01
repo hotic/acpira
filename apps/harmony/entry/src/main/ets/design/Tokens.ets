@@ -580,3 +580,44 @@ export class UsageMetrics {
   static readonly segPadX: number = 10;
   static readonly segH: number = 26;
 }
+
+/** Voice input in the composer's bar (apps/ios AcpiraDesign VoiceTokens.swift) */
+export class VoiceMetrics {
+  /** Idle waveform glyph: five vertical bars inside the barIcon box */
+  static readonly glyphBar: number = 2;
+  static readonly glyphGap: number = 2.5;
+  static readonly glyphH: number = 17;
+  /** Live waveform inside the recorder bar: bar width, spacing pitch, height, horizontal scroll speed (vp/s) */
+  static readonly bar: number = 2.5;
+  static readonly pitch: number = 5;
+  static readonly waveH: number = 24;
+  static readonly speed: number = 46;
+  static readonly growStretch: number = 18;
+  static readonly fadeStretch: number = 36;
+  /** Quiet vs loud bar opacity in the live waveform */
+  static readonly quietAlpha: number = 0.26;
+  static readonly loudAlpha: number = 0.92;
+  static readonly silenceFloor: number = 0.02;
+  /** How long one loudness sample represents (s) and Canvas refresh interval (ms) */
+  static readonly sampleWindowS: number = 0.08;
+  static readonly waveFrameMs: number = 33;
+  static readonly timerTickMs: number = 250;
+  /** Floating voice bubble: max visible lines and padding matching Bubble.ets */
+  static readonly maxLines: number = 7;
+  static readonly padX: number = Metrics.s3 + WebMetrics.s0_5;
+  static readonly padY: number = WebMetrics.s2_5;
+  /** Monotonic, zero-overshoot motion timings (ms) and initial rise travel (vp) */
+  static readonly openMs: number = 260;
+  static readonly growMs: number = 260;
+  static readonly homeMs: number = 240;
+  static readonly wordMs: number = 240;
+  static readonly turnMs: number = 180;
+  static readonly insertDelayMs: number = 110;
+  static readonly slotMs: number = 200;
+  static readonly turnInMs: number = 160;
+  static readonly turnOutMs: number = 90;
+  static readonly wordRiseY: number = 10;
+  static readonly wordRiseScale: number = 0.92;
+  static readonly dropOffsetY: number = 6;
+  static readonly dropScale: number = 0.96;
+}

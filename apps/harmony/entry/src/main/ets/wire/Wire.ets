@@ -615,6 +615,8 @@ export interface SettingsView {
   subagents?: SubagentPersona[];
   unavailableSubagents?: string[];
   subagentGroups?: SubagentGroup[];
+  /** Custom vocabulary terms sent by the paired computer for voice dictation */
+  voiceWords?: string[];
 }
 
 /** subagents.ts SubagentPersona: only what the `@` list shows */

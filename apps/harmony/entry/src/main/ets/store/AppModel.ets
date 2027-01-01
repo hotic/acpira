@@ -81,7 +81,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
    */
   private replay: WebviewMsg[] = [];
   /** The app is in the background: the chat on screen is not watched (no unread mark would show for it) */
-  private away: boolean = false;
+  @Trace away: boolean = false;
   private demoSeq: number = 0;
   /** The fixtures' "now" while the demo shows: their timestamps are written relative to it */
   private demoClock: number | undefined = undefined;
@@ -875,7 +875,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       defaultAgent: s.defaultAgent, agentOrder: s.agentOrder, disabledAgents: s.disabledAgents, autoCompact: s.autoCompact,
       compactAtTokens: s.compactAtTokens, accountSwitch: s.accountSwitch, steerQueued: s.steerQueued,
       planAutoApprove: s.planAutoApprove, hiddenOptions: s.hiddenOptions, subagents: s.subagents,
-      subagentGroups: s.subagentGroups, unavailableSubagents: s.unavailableSubagents, sideHandoffMode: s.sideHandoffMode
+      subagentGroups: s.subagentGroups, unavailableSubagents: s.unavailableSubagents, sideHandoffMode: s.sideHandoffMode, voiceWords: s.voiceWords
     };
     change(next);
     return next;

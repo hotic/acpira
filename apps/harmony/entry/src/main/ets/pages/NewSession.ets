@@ -3,6 +3,7 @@ import { AgentInfo, SessionSummary } from '../wire/Wire';
 import { GLASS_BARE } from '../design/Glass';
 import { ListMetrics, Metrics, RingMetrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
+import { voicePrefs } from '../store/Prefs';
 import { t } from '../store/L10n';
 import { folderSubtitle, folderSubtitleWithHost, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
 import { AgentMark, Lucide } from '../components/Glyphs';
@@ -236,6 +237,12 @@ export struct NewSession {
             commands: this.model.composer.commandsFor(this.agent(), this.cwd()),
             personas: this.model.composer.personas(this.cwd()),
             goo: this.model.composer.newGoo,
+            voiceInput: voicePrefs.enabled,
+            voiceWords: this.model.settings.voiceWords ?? [],
+            voiceScope: '__new__',
+            motion: voicePrefs.effectiveMotion(this.model.motion),
+            away: this.model.away,
+            onToast: (message: string) => this.model.showToast(message),
             onSend: (text: string, staged: Attachment[]) => {
               this.model.composer.prepareStart(this.agent(), staged, this.cwd());
               this.onStart(this.agent(), this.cwd(), text);

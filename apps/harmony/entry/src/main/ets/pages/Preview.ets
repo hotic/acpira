@@ -53,6 +53,11 @@ struct Preview {
       this.watchScenes = ['live', 'snapshot', 'disconnected', 'control', 'mirror', 'lock'].map((state: string) => watchScene(state));
       return;
     }
+    if (PREVIEW_FIXTURE === 'voice') {
+      this.top = modelOn('showcase');
+      this.bottom = modelOn('running');
+      return;
+    }
     this.top = modelOn(PREVIEW_FIXTURE.length > 0 ? PREVIEW_FIXTURE : 'showcase');
     this.bottom = modelOn('running');
   }
@@ -67,6 +72,8 @@ struct Preview {
         }
         .layoutWeight(1)
         .width('100%')
+      } else if (PREVIEW_FIXTURE === 'voice') {
+        ChatPage({ model: this.top, showBack: true, popup: 'voice.hold' }).layoutWeight(1)
       } else if (PREVIEW_FIXTURE.length > 0) {
         // One fixture at full height (`PREVIEW_FIXTURE=name scripts/build.sh`)
         ChatPage({ model: this.top, showBack: true }).layoutWeight(1)

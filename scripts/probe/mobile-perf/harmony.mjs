@@ -115,6 +115,7 @@ export const photoAccessHelper = {};
 export const componentSnapshot = {};
 export const promptAction = {};
 export const media = {};
+export const audio = {};
 export const avSession = {};
 export const window = {};
 export const display = {};
@@ -203,6 +204,11 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     export * as Wire from ${JSON.stringify(join(etsRoot, 'wire/Wire.ets'))};
     export * as EngineClientMod from ${JSON.stringify(join(etsRoot, 'wire/EngineClient.ets'))};
     export * as AppModelMod from ${JSON.stringify(join(etsRoot, 'store/AppModel.ets'))};
+    export * as PrefsMod from ${JSON.stringify(join(etsRoot, 'store/Prefs.ets'))};
+    ${existsSync(join(etsRoot, 'store/VoiceDraft.ets')) ? `
+    export * as VoiceLogic from ${JSON.stringify(join(etsRoot, 'logic/VoiceLogic.ets'))};
+    export * as VoiceDraftMod from ${JSON.stringify(join(etsRoot, 'store/VoiceDraft.ets'))};
+    export * as DictationMod from ${JSON.stringify(join(etsRoot, 'store/Dictation.ets'))};` : ''}
     export { pickPhotos, pickFiles } from ${JSON.stringify(join(etsRoot, 'store/AttachPickers.ets'))};
     export { photoAccessHelper } from '@kit.MediaLibraryKit';
     export { fileIo, picker } from '@kit.CoreFileKit';

@@ -1,10 +1,12 @@
 import { bundleManager, common } from '@kit.AbilityKit';
+import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { AccountInfo, AccountQuota, AgentInfo, LocalAccountInfo } from '../wire/Wire';
 import { FormMetrics, ListMetrics, Metrics, TEXT_SIZES, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
-import { LOCALES, t } from '../store/L10n';
-import { imageRendering, PrefKey, prefs, processLook } from '../store/Prefs';
+import { activeVoiceLanguage, dictationLanguages, voiceAvailable } from '../store/Dictation';
+import { currentLocale, LOCALES, t } from '../store/L10n';
+import { imageRendering, PrefKey, prefs, processLook, voicePrefs } from '../store/Prefs';
 import { STEP_KINDS } from '../logic/Folding';
 import { AgentMark, Lucide } from '../components/Glyphs';
 import { QuotaBars } from '../components/QuotaBars';
@@ -43,6 +45,15 @@ function choice(value: string, name: string): Choice {
   c.value = value;
   c.name = name;
   return c;
+}
+
+function voiceLanguageName(id: string): string {
+  try {
+    const label = i18n.System.getDisplayLanguage(id, currentLocale(), true);
+    return label.length > 0 ? label : id;
+  } catch (e) {
+    return id;
+  }
 }
 
 /** 0 first (each session's own model window), then the presets, the current value kept in its place */
@@ -359,6 +370,22 @@ export struct SettingsPage {
           choices: [choice('auto', t('mobile.language.system'))].concat(LOCALES.map((l: string) => choice(l, t(`settings.language.${l}`)))),
           onPick: (v: string) => this.model.pickLanguage(v)
         })
+        if (voiceAvailable()) {
+          rowRule(false)
+          SwitchRow({
+            label: t('voice.start'), on: voicePrefs.enabled, tag: 'settings.voiceInput',
+            onChange: (on: boolean) => voicePrefs.setEnabled(on)
+          })
+          if (voicePrefs.enabled && dictationLanguages().length > 1) {
+            rowRule(false)
+            PickRow({
+              label: t('settings.voice.language'), value: voicePrefs.language.length > 0 ? voicePrefs.language : activeVoiceLanguage(),
+              tag: 'settings.voiceLanguage',
+              choices: dictationLanguages().map((id: string) => choice(id, voiceLanguageName(id))),
+              onPick: (v: string) => voicePrefs.setLanguage(v)
+            })
+          }
+        }
         rowRule(false)
         PickRow({
           label: t('mobile.textSize'), value: this.model.textSize, tag: 'settings.textSize',
