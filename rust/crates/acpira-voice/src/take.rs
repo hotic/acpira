@@ -12,6 +12,10 @@ use crate::resample::Resampler;
 use crate::script;
 use crate::transcript::Transcript;
 
+/// How much each piece of a word of `TakeOpts::words` adds to its odds. At 2.0 names turn up that nobody said, and at
+/// tinyasr's own 1.3 Chinese words are missed more often (docs/dev/voice.md)
+const WORDS_SCORE: f32 = 1.6;
+
 /// A pack read into memory; one serves any number of takes
 pub struct Voice {
   pack: &'static str,
@@ -102,7 +106,7 @@ fn listen(models: &Models, opts: TakeOpts, rx: &Receiver<Msg>, on: &impl Fn(Hear
   let clock: Box<dyn Fn() -> f64> = Box::new(move || began.elapsed().as_secs_f64());
   let mut session = Session::new(models, &opts.lang, Options { clock: Some(clock), low_cpu: opts.low_cpu, ..Options::default() })?;
   let words: Vec<&str> = opts.words.iter().map(String::as_str).collect();
-  session.set_context_phrases(&words, 0.0);
+  session.set_context_phrases(&words, WORDS_SCORE);
   let mut resampler = Resampler::new(opts.rate);
   let mut transcript = Transcript::default();
   let mut shown = String::new();

@@ -23,8 +23,10 @@ Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpi
 - One copy per machine in `<ACPIRA_HOME>/models/asr/`, shared by every shell. A download resumes from its partial file.
 - The user picks a pack, one at a time; `voiceLanguage` keeps the language that means. A pack of several (`en-ru-uk`, `fr-de`, `en-es-it-pt`) has to be told which is spoken: under another's name it writes nonsense or nothing. `zh`, `ja` and `ko` also hear English, whole sentences included (`also` in `packs.rs`); the others hear nothing outside their own.
 - `zh` writes Simplified in one take and Traditional in the next. `script: 'hans'` on `start` turns it all into Simplified (`script.rs`); a Traditional interface gets what the model wrote, since the way back is ambiguous.
-- `rust/patches/tinyasr` is the author's crate at the pinned commit, unchanged: the published 0.1.0 has no context words. It is optimized in dev builds too, being unusable otherwise.
+- `rust/patches/tinyasr` is the author's crate at the pinned commit, changed in `context.rs` only (its `Cargo.toml` says how): the published 0.1.0 has no context words. It is optimized in dev builds too, being unusable otherwise.
 - Context words raise a term's odds only: a long list costs time on every partial result and starts to put words where none were said, hence the caps (100 of the user's own, the rest from the workspace and agent names).
+- The `zh` model writes the word mark `▁` at the start of a sentence and where Chinese meets Latin text, nowhere else: a Chinese context word encoded with it alone never matches inside a sentence.
+- Context words are weighed per piece (`WORDS_SCORE`), a Latin name having up to one per letter, so it is the long names that turn up unsaid when the weight rises. Judge a change on sentences that hold a word sounding like a dictionary word (绘画 / 会话) too: swapping same-sounding words after recognition fixed more terms, and turned 搞不定 into 搞补丁.
 
 ## System recognizer
 

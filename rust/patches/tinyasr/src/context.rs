@@ -1,5 +1,8 @@
 //! Shallow-fusion context biasing for RNN-T / TDT beam search.
 //!
+//! Changed from upstream for Acpira (Cargo.toml names what): phrases in scripts written without spaces, and the limits
+//! on explicit phrases.
+//!
 //! Given raw context text (chat title, description/bio, video caption) or explicit phrases:
 //! 1. Filters out common words the model already knows as a single SentencePiece BPE token (zero stopword lists,
 //!    works across all 75 languages using the loaded model's own vocabulary).
@@ -18,6 +21,9 @@ pub const DEFAULT_CONTEXT_SCORE: f32 = 1.3;
 
 /// Maximum number of extracted phrases kept in a context graph.
 const MAX_PHRASES: usize = 32;
+
+/// Pieces of the longest phrase taken: a name the vocabulary only has letters for is one piece per letter.
+const MAX_PHRASE_PIECES: usize = 24;
 
 #[derive(Clone, Debug)]
 struct Node {
@@ -48,12 +54,13 @@ impl ContextGraph {
     }
 
     /// Build a context graph from explicit phrases using `pieces` and `allowed_ids`.
-    /// Returns `None` if none of the phrases encode into >= 2 valid tokens.
+    /// Returns `None` if none of the phrases encode into >= 2 valid tokens. Takes every phrase: how many is the caller's
+    /// choice.
     pub fn from_phrases(pieces: &[String], allowed_ids: &[u32], phrases: &[&str], score: f32) -> Option<Self> {
         let score = if score > 0.0 && score.is_finite() { score } else { DEFAULT_CONTEXT_SCORE };
         let bpe = BpeEncoder::new(pieces, allowed_ids);
         let mut seqs: Vec<Vec<u32>> = Vec::new();
-        for &raw in phrases.iter().take(MAX_PHRASES * 2) {
+        for &raw in phrases {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 continue;
@@ -70,8 +77,11 @@ impl ContextGraph {
                 variants.push(titled);
             }
             for v in variants {
-                if let Some(ids) = bpe.encode_phrase(&v) {
-                    if ids.len() >= 2 && ids.len() <= 12 && !seqs.contains(&ids) {
+                // Chinese has the mark `▁` at the start of a sentence and next to Latin text only, so a phrase that
+                // starts with it is heard both with the mark and, in the middle of a sentence, without
+                let bare = v.chars().next().is_some_and(unspaced);
+                for ids in [bpe.encode_phrase(&v, true), if bare { bpe.encode_phrase(&v, false) } else { None }].into_iter().flatten() {
+                    if ids.len() >= 2 && ids.len() <= MAX_PHRASE_PIECES && !seqs.contains(&ids) {
                         seqs.push(ids);
                     }
                 }
@@ -247,14 +257,21 @@ impl<'a> BpeEncoder<'a> {
         BpeEncoder { pieces, allowed, vocab_size: pieces.len().max(1) }
     }
 
-    /// Encode a single word (prepends SentencePiece `▁`) using DP to find the minimum-piece,
-    /// highest-frequency segmentation. Returns `None` if any byte cannot be covered.
+    /// Encode a single word (prepends SentencePiece `▁`).
     fn encode_word(&self, word: &str) -> Option<Vec<u32>> {
+        self.encode_piece_text(word, true)
+    }
+
+    /// Encode a word, with the word-start mark `▁` or without, using DP to find the minimum-piece, highest-frequency
+    /// segmentation. Returns `None` if any byte cannot be covered.
+    fn encode_piece_text(&self, word: &str, mark: bool) -> Option<Vec<u32>> {
         if word.is_empty() {
             return None;
         }
         let mut s = String::with_capacity(word.len() + 3);
-        s.push('▁');
+        if mark {
+            s.push('▁');
+        }
         s.push_str(word);
         let n = s.len();
         // dp[i] = (piece_count, piece_id_sum, prev_byte_pos, piece_id)
@@ -302,11 +319,12 @@ impl<'a> BpeEncoder<'a> {
         Some(out)
     }
 
-    /// Encode a single word or multi-word phrase (space-separated).
-    fn encode_phrase(&self, phrase: &str) -> Option<Vec<u32>> {
+    /// Encode a single word or multi-word phrase (space-separated, and cut where Chinese or Japanese meets another
+    /// script: the model writes a space there). `mark`: whether the phrase starts with `▁`; its later words always do.
+    fn encode_phrase(&self, phrase: &str, mark: bool) -> Option<Vec<u32>> {
         let mut out = Vec::new();
-        for w in phrase.split_whitespace() {
-            let ids = self.encode_word(w)?;
+        for w in phrase.split_whitespace().flat_map(script_runs) {
+            let ids = self.encode_piece_text(w, mark || !out.is_empty())?;
             out.extend_from_slice(&ids);
         }
         if out.is_empty() { None } else { Some(out) }
@@ -408,6 +426,27 @@ pub fn extract_phrases(pieces: &[String], allowed_ids: &[u32], sources: &[(&str,
     best.sort_by(|a, b| b.2.total_cmp(&a.2));
     best.truncate(max_phrases);
     best.into_iter().map(|(_, display, _)| display).collect()
+}
+
+/// A letter of a script written without spaces between words: Chinese and Japanese, not Korean.
+fn unspaced(c: char) -> bool {
+    c >= '\u{2E80}' && c.is_alphabetic() && !matches!(c, '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}')
+}
+
+/// A word cut where unspaced letters meet others: "Tauri打包" -> "Tauri", "打包".
+fn script_runs(word: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut from, mut prev) = (0, None);
+    for (i, c) in word.char_indices() {
+        let u = unspaced(c);
+        if prev.is_some_and(|p| p != u) {
+            out.push(&word[from..i]);
+            from = i;
+        }
+        prev = Some(u);
+    }
+    out.push(&word[from..]);
+    out
 }
 
 fn clean_token(raw: &str) -> &str {
@@ -578,6 +617,52 @@ mod tests {
             let _ = cg.delta(u16::MAX, u32::MAX);
             let _ = cg.finalize(u16::MAX);
         }
+    }
+
+    /// The total bonus of a run of pieces.
+    fn bonus(cg: &ContextGraph, pieces: &[String], run: &[&str]) -> f32 {
+        let (mut state, mut sum) = (0, 0.0);
+        for p in run {
+            let id = pieces.iter().position(|x| x == p).expect("a piece of the vocabulary");
+            let (next, d) = cg.step(state, id as u32);
+            state = next;
+            sum += d;
+        }
+        sum + cg.finalize(state)
+    }
+
+    #[test]
+    fn chinese_phrases_match_inside_a_sentence() {
+        let pieces: Vec<String> = ["<blk>", "▁", "把", "侧", "栏", "▁T", "a", "ur", "i", "打", "包", "서", "<eou>", "▁서", "버"].into_iter().map(String::from).collect();
+        let allowed: Vec<u32> = (1..pieces.len() as u32).collect();
+        let graph = |phrase: &str| ContextGraph::from_phrases(&pieces, &allowed, &[phrase], 1.0).expect("a phrase of the vocabulary");
+
+        let cg = graph("侧栏");
+        assert_eq!(bonus(&cg, &pieces, &["▁", "把", "侧", "栏"]), 2.0);
+        assert_eq!(bonus(&cg, &pieces, &["▁", "侧", "栏"]), 3.0);
+        assert_eq!(bonus(&cg, &pieces, &["把", "侧", "把"]), 0.0);
+
+        // The model writes a space between the scripts, however the phrase was typed
+        for typed in ["Tauri打包", "Tauri 打包"] {
+            assert_eq!(bonus(&graph(typed), &pieces, &["▁T", "a", "ur", "i", "▁", "打", "包"]), 7.0, "{typed}");
+        }
+        for typed in ["侧栏Tauri", "侧栏 Tauri"] {
+            assert_eq!(bonus(&graph(typed), &pieces, &["把", "侧", "栏", "▁T", "a", "ur", "i"]), 6.0, "{typed}");
+        }
+
+        // Korean has spaces: a phrase is no part of a longer word
+        assert_eq!(bonus(&graph("서버"), &pieces, &["서", "버"]), 0.0);
+    }
+
+    #[test]
+    fn every_phrase_counts() {
+        let pieces: Vec<String> = core::iter::once(String::from("<blk>")).chain((0..200u32).filter_map(|i| char::from_u32(0x4E00 + i)).map(String::from)).collect();
+        let allowed: Vec<u32> = (1..pieces.len() as u32).collect();
+        let phrases: Vec<String> = pieces[1..].chunks(2).map(|c| c.concat()).collect();
+        let refs: Vec<&str> = phrases.iter().map(String::as_str).collect();
+        let cg = ContextGraph::from_phrases(&pieces, &allowed, &refs, 1.0).expect("phrases of the vocabulary");
+        assert_eq!(phrases.len(), 100);
+        assert_eq!(bonus(&cg, &pieces, &[pieces[199].as_str(), pieces[200].as_str()]), 2.0);
     }
 
     #[test]
