@@ -299,7 +299,7 @@ struct Composer: View {
     let fieldStart = expanded ? Metrics.s3 + Metrics.s1 * 2 : lead + restPill + Metrics.s1
     let room = chipTop - Metrics.s2
     let recording = voice.on
-    let spoken = VoiceFlow.layout(voice.said, room: VoiceBubble.room(barWidth))
+    let spoken = VoiceFlow.layout(voice.words, room: VoiceBubble.room(barWidth))
     let bubble = VoiceBubble(bar: barWidth, size: spoken.size)
     return VStack(alignment: .leading, spacing: Metrics.s1_5) {
       suggestions

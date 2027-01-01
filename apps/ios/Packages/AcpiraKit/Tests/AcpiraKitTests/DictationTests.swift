@@ -45,7 +45,7 @@ import Testing
 
   @Test func sendTakesTheLastWordsWithIt() {
     let draft = take([.listening, .text("Run the")])
-    draft.finish(.send)
+    draft.finish(.send, silent: true)
     #expect(draft.phase == .ending && draft.taken == nil)
     draft.hear(.text("Run the tests"))
     draft.hear(.ended)
@@ -56,7 +56,7 @@ import Testing
   @Test func aSentBubbleFliesOnlyToItsOwnCard() {
     let draft = take([.listening, .text("Go on")])
     draft.flies = true; draft.motion = true
-    draft.finish(.send)
+    draft.finish(.send, silent: true)
     draft.hear(.ended)
     #expect(draft.taken?.text == "Go on" && draft.phase == .sending && !draft.on)
     draft.land()
@@ -88,9 +88,38 @@ import Testing
     let text = "帮我看一下登录页，然后把那个加载动画改成骨架屏。"
     #expect(VoiceFlow.words(text).joined() == text)
     #expect(VoiceFlow.words(text).allSatisfy { !"，。".contains($0.first!) })
-    let all = VoiceFlow.layout(text, room: 120, lines: 99), last = VoiceFlow.layout(text, room: 120, lines: 2)
+    let words = take([.listening, .text(text)]).words
+    let all = VoiceFlow.layout(words, room: 120, lines: 99), last = VoiceFlow.layout(words, room: 120, lines: 2)
+    #expect(all.words.map(\.id) == last.words.map(\.id))
     #expect(all.words.map(\.text) == last.words.map(\.text))
     #expect(last.size.height < all.size.height && last.size.width == all.size.width)
     #expect(last.words.first!.frame.minY < 0 && last.words.last!.frame.maxY <= last.size.height)
+  }
+
+  @Test func insertingAndRemovingWordsDoesNotReplayTheSuffix() {
+    let draft = take([.listening, .text("这个设置页面很好")])
+    let original = draft.words.map(\.id)
+    draft.hear(.text("这个设置页面不是很好"))
+    let inserted = draft.words.filter { !original.contains($0.id) }
+    #expect(inserted.map(\.text).joined() == "不是")
+    #expect(inserted.allSatisfy { !$0.rises })
+    #expect(draft.words.filter { original.contains($0.id) }.map(\.id) == original)
+    draft.hear(.text("这个设置页面很好"))
+    #expect(draft.words.map(\.id) == original)
+  }
+
+  @Test func onlyTheNewTailRisesAfterCorrections() {
+    let draft = take([.listening, .text("check the bag and run tests")])
+    let original = draft.words.map(\.id)
+    draft.hear(.text("check the bug, and run all tests again"))
+    #expect(draft.words.filter { original.contains($0.id) }.map(\.id) == original)
+    #expect(draft.words.filter { !original.contains($0.id) && $0.rises }.map(\.text) == ["again"])
+    #expect(draft.words.map(\.text).joined() == draft.said)
+    let ids = draft.words.map(\.id)
+    draft.hear(.text(draft.said))
+    #expect(draft.words.map(\.id) == ids)
+    draft.finish(.edit, silent: true)
+    draft.hear(.ended)
+    #expect(draft.words.isEmpty)
   }
 }

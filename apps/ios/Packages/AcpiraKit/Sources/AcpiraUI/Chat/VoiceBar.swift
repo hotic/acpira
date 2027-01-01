@@ -190,7 +190,9 @@ struct VoiceGlass: View {
           .animation(motion ? Motion.voiceGrow : nil, value: bubble.size)
           .transition(.identity)
         if draft.on, motion {
-          ForEach(words) { WordDrop(word: $0, bubble: bubble).transition(.identity) }
+          ForEach(words) { word in
+            if word.rises { WordDrop(word: word, bubble: bubble).transition(.identity) }
+          }
         }
       }
     }
@@ -297,19 +299,21 @@ private struct RisingWord: View {
 
   var body: some View {
     let rest = bubble.rest
-    let there = up && !home
+    let there = (up || !motion) && !home
+    let inPlace = there || (!word.rises && !home)
+    let entrance = word.rises ? Motion.voiceWord : Motion.voiceInsert
     Text(web: word.text, paragraph: false).textStyle(WebType.text1)
       .foregroundStyle(Palette.fgStrong)
       .fixedSize()
-      // Heard differently, it turns into the other word where it stands
-      .contentTransition(motion ? .opacity : .identity)
+      // A whole-word opacity transition also dims the unchanged letters when a word grows or gains a comma.
+      .contentTransition(motion ? .interpolate : .identity)
       .animation(motion ? Motion.voiceTurn : nil, value: word.text)
-      .scaleEffect(there ? 1 : 0.35)
-      .blur(radius: there ? 0 : Metrics.s1)
+      .scaleEffect(inPlace ? 1 : 0.35)
+      .blur(radius: inPlace ? 0 : Metrics.s1)
       // A word whose line has risen out of the bubble's top
       .opacity(there && word.frame.minY >= VoiceFlow.padY ? 1 : 0)
-      .position(x: rest.minX + word.frame.midX, y: there ? rest.minY + word.frame.midY : Metrics.barCtl / 2)
-      .animation(motion ? home ? Motion.voiceHome : Motion.voiceWord : nil, value: there)
+      .position(x: rest.minX + word.frame.midX, y: inPlace ? rest.minY + word.frame.midY : Metrics.barCtl / 2)
+      .animation(motion ? home ? Motion.voiceHome : entrance : nil, value: there)
       // The words already up keep their place on the bubble as a new line lifts it
       .animation(motion ? Motion.voiceGrow : nil, value: rest.minY + word.frame.minY)
       // and glide along the line as one before them gets longer or shorter

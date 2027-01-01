@@ -16,7 +16,10 @@ import SwiftUI
   }
 
   private(set) var phase = Phase.off
-  private(set) var said = ""
+  private(set) var said = "" {
+    didSet { if said != oldValue { words = VoiceFlow.follow(words, text: said) } }
+  }
+  private(set) var words: [VoiceWord] = []
   /// The bubble's way out of the bar, 0…1
   private(set) var out: CGFloat = 0
   /// The sent bubble's way into the thread, 0…1
@@ -58,7 +61,8 @@ import SwiftUI
     self.end = end
     ended = .now
     phase = .ending
-    if silent { settle() } else { dictation.stop() }
+    // A scripted take supplies its own last words and .ended, just as it supplied .listening.
+    if !silent { dictation.stop() }
   }
 
   func drop() {
@@ -143,9 +147,10 @@ import SwiftUI
 }
 
 struct VoiceWord: Identifiable, Equatable {
-  let id: Int
+  let id = UUID()
   var text: String
-  var frame: CGRect
+  let rises: Bool
+  var frame = CGRect.zero
 }
 
 /// The words' places in the bubble, set as the thread sets a prompt
@@ -169,18 +174,48 @@ enum VoiceFlow {
     return out
   }
 
+  /// Match once per recognition result. Inserting a word must not give the suffix new SwiftUI identities
+  /// (and hence another flight from the bar). Punctuation can change without changing the word.
+  static func follow(_ previous: [VoiceWord], text: String) -> [VoiceWord] {
+    let next = words(text)
+    let marks = CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines)
+    func key(_ word: String) -> String { word.trimmingCharacters(in: marks) }
+    let changes = next.map(key).difference(from: previous.map { key($0.text) })
+    var removed = IndexSet(), inserted = IndexSet()
+    for change in changes {
+      switch change {
+      case .remove(let i, _, _): removed.insert(i)
+      case .insert(let j, _, _): inserted.insert(j)
+      }
+    }
+    var i = 0
+    return next.enumerated().map { j, text in
+      // Pair replacements in each gap for an in-place crossfade. Only additions past the old tail rise.
+      if !inserted.contains(j) {
+        while removed.contains(i) { i += 1 }
+      } else if !removed.contains(i) {
+        return VoiceWord(text: text, rises: i == previous.count)
+      }
+      var word = previous[i]
+      i += 1
+      word.text = text
+      return word
+    }
+  }
+
   /// Past `lines` the bubble keeps its last ones: earlier words stand above it, at a negative `y`
-  static func layout(_ text: String, room: CGFloat, lines: Int = Metrics.voiceLines) -> (words: [VoiceWord], size: CGSize) {
-    guard !text.isEmpty else { return ([], .zero) }
+  static func layout(_ words: [VoiceWord], room: CGFloat, lines: Int = Metrics.voiceLines) -> (words: [VoiceWord], size: CGSize) {
+    guard !words.isEmpty else { return ([], .zero) }
     let line = WebType.text1.lineHeight
     let inner = room - padX * 2
     var x: CGFloat = 0, row = 0, widest: CGFloat = 0
-    var out: [VoiceWord] = []
-    for (i, word) in words(text).enumerated() {
+    var out = words
+    for i in out.indices {
+      let word = out[i].text
       let w = width(word)
       let ink = width(word.trimmingCharacters(in: .whitespaces))
       if x > 0, x + ink > inner { x = 0; row += 1 }
-      out.append(VoiceWord(id: i, text: word, frame: CGRect(x: padX + x, y: padY + CGFloat(row) * line, width: w, height: line)))
+      out[i].frame = CGRect(x: padX + x, y: padY + CGFloat(row) * line, width: w, height: line)
       widest = max(widest, x + ink)
       x += w
     }
@@ -224,5 +259,6 @@ enum VoiceDemo {
     try? await Task.sleep(for: .milliseconds(600))
     meter.cancel()
     draft.finish(end, silent: true)
+    draft.hear(.ended)
   }
 }

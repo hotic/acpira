@@ -36,7 +36,7 @@ public extension Metrics {
 public extension Motion {
   /// The bar turning into the recorder and the bubble leaving it, the bubble growing with its words, and all of it home
   static let voiceOpen = Animation.spring(response: 0.55, dampingFraction: 0.72)
-  static let voiceGrow = Animation.spring(response: 0.42, dampingFraction: 0.82)
+  static let voiceGrow = Animation.smooth(duration: 0.36)
   static let voiceHome = Animation.smooth(duration: 0.34)
   static let voiceHomeTime: Double = 0.36
   /// The sent bubble's flight into the thread, and when it has settled there
@@ -44,9 +44,11 @@ public extension Motion {
   static let voiceFlyTime: Double = 0.62
   /// A word's drop out of the bar, and the word on it
   static let voiceRise = Animation.smooth(duration: 0.6)
-  static let voiceWord = Animation.spring(response: 0.5, dampingFraction: 0.7)
+  static let voiceWord = Animation.smooth(duration: 0.46)
   /// A word heard differently, turning into the other
   static let voiceTurn = Animation.easeOut(duration: 0.2)
+  /// A correction inserted in the middle waits for the old words to make room.
+  static let voiceInsert = voiceTurn.delay(0.14)
   /// The slot at the bar's end trading the waveform for send
   static let voiceSlot = Animation.spring(response: 0.34, dampingFraction: 0.68)
   /// Two things in one place: the one leaving is gone before the other shows
