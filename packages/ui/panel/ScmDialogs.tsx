@@ -55,3 +55,40 @@ export function DivergedDialog({ repo, onClose, onAskAgent }: {
     </Dialog.Root>
   );
 }
+
+export interface DirtyTreeBlocked {
+  repo: ScmRepo;
+  op: 'pull' | 'checkout';
+  target?: string;
+}
+
+// Shown when git refuses a pull or branch switch because uncommitted or untracked local files would be overwritten:
+// hands the reconciliation cleanly to the current Agent.
+export function DirtyTreeDialog({ blocked, onClose, onAskAgent }: {
+  blocked: DirtyTreeBlocked;
+  onClose: () => void;
+  onAskAgent: () => void;
+}) {
+  const { repo, op, target } = blocked;
+  const branch = repo.branch ?? repo.head ?? 'HEAD';
+  const upstream = repo.upstream ?? 'upstream';
+  const description = op === 'checkout'
+    ? t('scm.dirtyTreeCheckoutBody', { target: target ?? 'branch' })
+    : t('scm.dirtyTreePullBody', { branch, upstream });
+  return (
+    <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }} modal>
+      <Dialog.Portal>
+        <Dialog.Popup onScrimClick={onClose} className="absolute inset-0 z-40 flex items-center justify-center bg-scrim p-pad">
+          <div className={CARD}>
+            <Dialog.Title className="m-0 text-2 font-medium text-fg-1">{t('scm.dirtyTreeTitle')}</Dialog.Title>
+            <Dialog.Description className="m-0 text-2 text-fg-2">{description}</Dialog.Description>
+            <div className="flex justify-end gap-gap-half">
+              <Button onClick={onClose}>{t('common.cancel')}</Button>
+              <Button variant="primary" onClick={onAskAgent}>{t('scm.askAgent')}</Button>
+            </div>
+          </div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

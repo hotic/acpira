@@ -129,10 +129,16 @@ export function orderRefs(refs: readonly string[] | undefined, repo: ScmRepo): s
 }
 
 const DIVERGED_RE = /not possible to fast-forward|diverg(?:ing|ent) branches|non-fast-forward|fetch first|tip of your current branch is behind|remote contains work that you do/i;
+const DIRTY_TREE_RE = /would be overwritten by (?:merge|checkout|switch)|please (?:commit your changes or stash them|move or remove them) before you (?:merge|switch branches)|would lose untracked files|cannot pull with rebase: you have unstaged changes|your index contains uncommitted changes/i;
 
 // Recognize git pull --ff-only and git push rejections caused by local/remote branch divergence.
 export function isDivergedError(error: string): boolean {
   return DIVERGED_RE.test(error);
+}
+
+// Recognize git pull/merge and git switch/checkout rejections caused by uncommitted or untracked local files.
+export function isDirtyTreeError(error: string): boolean {
+  return DIRTY_TREE_RE.test(error);
 }
 
 export function isRepoDiverged(repo: ScmRepo | undefined): boolean {
