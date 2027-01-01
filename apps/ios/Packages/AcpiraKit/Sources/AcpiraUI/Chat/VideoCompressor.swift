@@ -8,9 +8,9 @@ import Foundation
 nonisolated enum VideoCompressor {
   enum Failure: Error { case tooBig, unreadable }
 
-  /// The largest copy that goes. The engine takes up to 50 MiB (`MAX_FILE_BYTES`), but the paired relay uploads slowly,
-  /// so the budget stays where chat apps put theirs (WeChat about 25 MB, WhatsApp 16 MB); longer videos step down the ladder
-  static let maxBytes = 35 << 20
+  /// The largest copy that goes: what one message on the paired link holds as base64 (`AttachmentFile.messageBytes`),
+  /// within the engine's own limit (`MAX_FILE_BYTES`). Longer videos step down the ladder
+  static let maxBytes = 50_000_000
 
   /// Long side and its full bitrate, best first; a step is taken while the budget affords its bitrate
   private static let ladder: [(side: CGFloat, bitrate: Double)] = [(1280, 2_500_000), (960, 1_500_000), (640, 800_000)]

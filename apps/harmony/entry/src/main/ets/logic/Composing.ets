@@ -4,6 +4,7 @@ import {
   Turn, TurnError, TurnSettings, Usage
 } from '../wire/Wire';
 import { t } from '../store/L10n';
+import { needsTakeOver } from './RunLocation';
 
 // The composer's and the dock's pure logic: pasted text (apps/ios Chat/PastedText.swift, shared/pastedText.ts), the
 // context ring (Logic/UsageBreakdown.swift), the drafts a send hands the engine (AppModel.drafts), rewriting a sent
@@ -58,7 +59,7 @@ export function base64(bytes: Uint8Array): string {
 }
 
 /** AttachmentFile.messageBytes: one message on the paired link holds at most this much base64 */
-export const MESSAGE_BYTES: number = 60 * 1024 * 1024;
+export const MESSAGE_BYTES: number = 66_800_000;
 
 /** The base64 a draft carries, to keep one message under MESSAGE_BYTES */
 export function draftBytes(text: string, staged: Attachment[]): number {
@@ -225,7 +226,7 @@ export function editTurnConfig(editor: SessionControls, id: string, value: strin
 
 /** Prompts can be rewritten while the session is idle and usable, with nothing queued */
 export function canEditPrompts(view: SessionView): boolean {
-  return !view.running && (view.status === 'ready' || view.status === 'starting') && (view.queued ?? []).length === 0;
+  return !view.running && (view.status === 'ready' || view.status === 'starting') && !needsTakeOver(view) && (view.queued ?? []).length === 0;
 }
 
 function sameAttachment(a: Attachment, b: Attachment): boolean {

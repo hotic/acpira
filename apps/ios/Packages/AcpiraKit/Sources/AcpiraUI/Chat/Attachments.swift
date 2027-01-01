@@ -77,7 +77,7 @@ struct AttachPickers: ViewModifier {
       staged.wrappedValue.removeAll { if case .file(uri, _) = $0 { true } else { false } }
     }, failed: { failure in
       switch failure {
-      case .tooBig: toast(t("mobile.video.tooBig", ["mb": VideoCompressor.maxBytes >> 20]), .fileVideo)
+      case .tooBig: toast(t("mobile.video.tooBig", ["mb": VideoCompressor.maxBytes / 1_000_000]), .fileVideo)
       case .unreadable: toast(t("mobile.video.failed"), .fileVideo)
       }
     })
@@ -119,9 +119,10 @@ enum AttachSource: Equatable { case photos, camera, files }
 /// A picked file is readable only while the picker's grant lasts, so it is copied into the app's temporary folder at
 /// once; the send reads the copy and hands its bytes to the engine (AppModel.drafts)
 enum AttachmentFile {
-  /// The base64 a message may carry: the paired link's frame limit (`MAX_FRAME`, 64 MiB) less room for the envelope
-  nonisolated static let messageBytes = 60 << 20
-  static var tooBig: String { t("attach.tooBigFile", ["name": t("export.label.attachments"), "mb": (messageBytes / 4 * 3) >> 20]) }
+  /// The base64 a message may carry: the paired link's frame limit (`MAX_FRAME`, 64 MiB) less 300 KB for the envelope.
+  /// One full-size video (`VideoCompressor.maxBytes`) fits with some 130 KB of prompt
+  nonisolated static let messageBytes = 66_800_000
+  static var tooBig: String { t("attach.tooBigFile", ["name": t("export.label.attachments"), "mb": messageBytes / 4 * 3 / 1_000_000]) }
   nonisolated static var folder: URL { FileManager.default.temporaryDirectory.appendingPathComponent("attachments", isDirectory: true) }
 
   /// A picked file's copy, as opposed to a path on the computer

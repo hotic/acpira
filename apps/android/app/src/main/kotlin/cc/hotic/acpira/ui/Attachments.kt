@@ -183,7 +183,7 @@ internal fun AttachPickers(goo: Goo, onStaged: (List<Staged>) -> Unit, staged: L
   }
 }
 
-internal fun attachmentsTooBig() = t("attach.tooBigFile", "name" to t("export.label.attachments"), "mb" to ((MESSAGE_BYTES / 4 * 3) shr 20))
+internal fun attachmentsTooBig() = t("attach.tooBigFile", "name" to t("export.label.attachments"), "mb" to (MESSAGE_BYTES / 4 * 3 / 1_000_000))
 
 internal fun fitsMessage(staged: List<Staged>, text: String = ""): Boolean =
   staged.sumOf { draftBytes(it.draft) } + text.toByteArray().size <= MESSAGE_BYTES
@@ -387,4 +387,4 @@ private fun StagedText(s: Staged, onDismiss: () -> Unit) {
 
 private const val JPEG_QUALITY = 80
 /** AttachmentFile.messageBytes: one message on the paired link holds at most this much base64 */
-private const val MESSAGE_BYTES = 60 * (1 shl 20)
+private const val MESSAGE_BYTES = 66_800_000
