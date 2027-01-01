@@ -13,7 +13,7 @@ Rules for motion, status signals, rails, sticky prompts, bottom follow, scrollba
 - The metal ring's halo and catch-light (`effects/MetalRing.tsx`) composite pre-rendered 2D canvas sprites through a cached ring alpha mask instead of SVG `<feGaussianBlur>` / `<mask>` filters (which bloated Skia Graphite / Dawn GPU memory and forced per-frame filter repaints), and `metalPaint.ts` / `orbEngine.ts` pace draws with `setTimeout` → single `rAF` rather than waking `rAF` on every display vsync.
 - Not bugs: row entrances over 300 ms, streamed text trailing by about half a second, the JS-eased rail (retargeting a CSS transition every frame stalls the main thread).
 - A fade on something other content paints over runs on colour, not opacity: an opacity transition layerizes it and everything overlapping, dropping frames a rAF-only probe never sees.
-- A custom property a state flag sets on a big scroller is a non-inherited `@property`; an inherited one restyles the whole subtree at each flip.
+- A custom property a state flag sets on a big scroller is a non-inherited `@property`; an inherited one restyles its subtree at each flip. Never pass a changing `inherits: false` prop via `: inherit` to children or `::before`/`::after` (WKWebView freezes `height`/`max-width`).
 
 ## Status and streaming
 

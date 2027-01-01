@@ -946,7 +946,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               floatingSideIds={side.floatingIds}
             />
             </div>
-            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div data-sheet-body={desktop || undefined} className="relative flex min-h-0 flex-1 flex-col">
               {desktop && p.noProject && <NoProject onOpen={on.pickFolder ? addProject : undefined} onChat={p.chats ? newChat : undefined} />}
               {/* The thread's toast stack is hidden with the thread: the start page shows the shell's own (an unknown session link) */}
               {desktop && p.noProject && <ShellToasts open={on.revealPath} />}
