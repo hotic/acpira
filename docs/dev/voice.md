@@ -1,6 +1,6 @@
 # Voice input
 
-Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpira-voice`), or on macOS desktop and iOS the system's recognizer. Audio never leaves the machine with the offline model.
+Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpira-voice`), or the system recognizer on macOS desktop and mobile. Audio stays on the machine with TinyASR.
 
 ## Shape
 
@@ -34,12 +34,15 @@ Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpi
 - `SFSpeechRecognizer` restarts its transcription after a pause: `acpira_desktop::speech::Transcript` keeps the sentences before it.
 - Errors 1110 (nothing heard), 216 and 301 (stopped) are ends, not failures; `kLSRErrorDomain` 201 is Dictation switched off in System Settings.
 
-## iOS
+## Mobile
 
-- The system recognizer only (`AcpiraUI/Chat/Dictation.swift`); `VoiceDraft.swift` is the take, `VoiceBar.swift` the recorder and its bubble. The phone listens itself and sends text, so the paired computer needs no microphone, and of the voice settings only `voiceWords` reaches it: its on/off switch is its own (`Prefs.voiceInput`), the computer's being about that computer's microphone.
+- The phone listens itself and sends text, so the paired computer needs no microphone. Of the computer's voice settings only `voiceWords` applies. Each phone keeps its own switch and language.
 - A take that ends unasked (a call, the background, the recognizer's minute) goes to the field, never out as a message.
-- `-popup voice`, `voice.edit` and `voice.hold` play a scripted take in the simulator.
-- Open: the offline model on phones needs a binding in `acpira-mobile`. Android and HarmonyOS have no voice input yet.
+- A partial result can insert words before an unchanged suffix. Indexing by position makes the suffix replay its entrance from the bar. Keep matches across results and line wraps. Fading a whole word when the recognizer adds punctuation also dims the letters that stayed.
+- iOS (`AcpiraUI/Chat/Dictation.swift`) and Android (`store/AndroidDictation.kt`) take results from the system recognizer. Android's installed service decides whether it can stream partial results. A service can still deliver its final correction after the user taps send.
+- HarmonyOS (`store/Dictation.ets`) loads [Core Speech Kit](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/hms-ai-speechrecognizer/) at runtime. The public OpenHarmony SDK and Previewer lack it. Audio capture callbacks can split the recognizer's 40 ms PCM frames.
+- `-popup voice`, `voice.edit` and `voice.hold` play a scripted take in the iOS simulator (`popup=…` on Android). On HarmonyOS, build with `PREVIEW_FIXTURE=voice` for a static take in `pages/Preview`.
+- Open: running TinyASR on phones needs a binding in `acpira-mobile`.
 
 ## Trying it
 
