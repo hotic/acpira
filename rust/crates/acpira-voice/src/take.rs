@@ -9,6 +9,7 @@ use tinyasr::{Models, Options, Session};
 
 use crate::packs::{Pack, Store, VAD};
 use crate::resample::Resampler;
+use crate::script;
 use crate::transcript::Transcript;
 
 /// A pack read into memory; one serves any number of takes
@@ -37,6 +38,8 @@ pub struct TakeOpts {
   pub rate: u32,
   /// One of the pack's languages
   pub lang: String,
+  /// Chinese comes out in Simplified characters, whichever script the recognizer wrote
+  pub simplified: bool,
   /// Names and terms to lean towards
   pub words: Vec<String>,
   /// Spend less on a phone
@@ -103,8 +106,8 @@ fn listen(models: &Models, opts: TakeOpts, rx: &Receiver<Msg>, on: &impl Fn(Hear
   let mut resampler = Resampler::new(opts.rate);
   let mut transcript = Transcript::default();
   let mut shown = String::new();
-  let mut say = |t: &Transcript| {
-    let text = t.text();
+  let mut say = |text: String| {
+    let text = if opts.simplified { script::simplified(&text) } else { text };
     if text != shown {
       on(Heard::Text(text.clone()));
       shown = text;
@@ -130,11 +133,11 @@ fn listen(models: &Models, opts: TakeOpts, rx: &Receiver<Msg>, on: &impl Fn(Hear
       };
     }
     if transcript.apply(session.push(&resampler.push(&audio))) {
-      say(&transcript);
+      say(transcript.so_far());
     }
     if stop {
       transcript.apply(session.finish());
-      say(&transcript);
+      say(transcript.text());
       return Ok(true);
     }
   }

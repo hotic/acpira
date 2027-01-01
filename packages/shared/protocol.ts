@@ -393,7 +393,8 @@ export type VoiceMsg = { type: 'voice' } & (
 // `stop` hears the rest out and answers `done` after the last `text`; `cancel` answers nothing
 export type VoiceOp = { type: 'voice' } & (
   | { op: 'info' }
-  | { op: 'start'; id: number; engine: VoiceEngine; lang: string; device?: string; words: string[] }
+  // script: the offline model's one Chinese pack writes either script; `hans` asks for Simplified
+  | { op: 'start'; id: number; engine: VoiceEngine; lang: string; script?: 'hans'; device?: string; words: string[] }
   | { op: 'stop' | 'cancel'; id: number }
   | { op: 'download' | 'cancelDownload' | 'remove'; pack: string }
 );
@@ -462,6 +463,7 @@ export type HostMsg =
   | { type: 'focusComposer'; session?: string }
   | { type: 'showSession'; id: string; detach?: boolean; turn?: number; to?: number; text?: string; end?: string }
   | { type: 'editTurnResult'; requestId: string; error?: string }
+  | { type: 'renameSessionResult'; seq: number; error?: string }
   // Completion belongs to this delete request; only the engine holding its undo may offer Restore.
   | { type: 'deleteSessionResult'; requestId: string; undo: boolean; error?: string }
   // Model-generated title suggestion for an inline rename
@@ -743,7 +745,8 @@ export type WebviewMsg =
   // `chat` (project shells): the engine makes the session a fresh folder under InitState.chats, `cwd` ignored
   // Draft choices ride with creation so the first view and the first turn share the same picks.
   | { type: 'newSession'; agent?: AgentId; category?: string; cwd?: string; chat?: boolean; settings?: TurnSettings }
-  | { type: 'renameSession'; id: string; title: string }
+  // Supply seq to settle an optimistic title, including a rename refused by the owner.
+  | { type: 'renameSession'; id: string; title: string; seq?: number }
   | { type: 'suggestSessionTitle'; requestId: string; id: string }
   | { type: 'deleteSession'; id: string; requestId?: string }
   | { type: 'restoreSession'; id: string }

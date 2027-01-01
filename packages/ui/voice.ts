@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { VoiceDevice, VoiceFailure, VoiceMsg, VoiceOp, VoicePack } from '@acpira/shared/protocol';
 import { DEFAULT_SETTINGS, VOICE_LANGUAGE_AUTO, type SettingsView, type VoiceEngine } from '@acpira/shared/settings';
+import { resolveLocale } from '@acpira/shared/i18n/core';
 import { vscodeApi } from './vscodeApi';
 
 // Speech to text. The shell listens and recognizes (docs/dev/voice.md); this page holds what it reported and hands the
@@ -68,6 +69,12 @@ export function voiceLanguage(v: VoiceState, engine = voiceEngine(v)): string {
   return known ? code(want) : 'en';
 }
 
+// Chinese is written as the interface is; with an interface in another language, as the user's system has it
+function simplifiedChinese(v: VoiceState): boolean {
+  const own = code(v.prefs.locale) === 'zh' ? v.prefs.locale : navigator.languages?.find(l => code(l) === 'zh');
+  return resolveLocale('auto', own) !== 'zh-TW';
+}
+
 // Whether the shell told what this engine can take
 export const voiceKnown = (v: VoiceState, engine = voiceEngine(v)) => (engine === 'system' ? v.system : v.packs) !== undefined;
 
@@ -85,7 +92,7 @@ export function listen(take: { engine: VoiceEngine; lang: string; words: string[
   const id = ++seq;
   sink = { id, on };
   const { voiceDevice } = state.prefs;
-  postVoice({ type: 'voice', op: 'start', id, ...take, ...(voiceDevice && { device: voiceDevice }) });
+  postVoice({ type: 'voice', op: 'start', id, ...take, ...(take.engine === 'local' && take.lang === 'zh' && simplifiedChinese(state) && { script: 'hans' as const }), ...(voiceDevice && { device: voiceDevice }) });
   return {
     stop: () => { if (sink?.id === id) postVoice({ type: 'voice', op: 'stop', id }); },
     cancel: () => {

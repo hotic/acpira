@@ -55,6 +55,8 @@ enum Op {
   Start {
     id: u64,
     lang: String,
+    /// `hans`: Simplified characters. Absent from an older page, which shows what the recognizer wrote
+    script: Option<String>,
     device: Option<String>,
     #[serde(default)]
     words: Vec<String>,
@@ -201,7 +203,10 @@ impl Worker {
         let devices = if self.opts.wav.is_some() { vec![] } else { capture::devices() };
         to_view(&line.view, json!({ "state": "info", "packs": self.packs(), "devices": devices }));
       }
-      Some(Op::Start { id, lang, device, words }) => self.start(line.view, id, lang, device, words),
+      Some(Op::Start { id, lang, script, device, words }) => {
+        let simplified = lang == "zh" && script.as_deref() == Some("hans");
+        self.start(line.view, id, lang, simplified, device, words);
+      }
       Some(Op::Stop { id }) => {
         if let Some(a) = self.active.as_ref().filter(|a| a.view == line.view && a.id == id) {
           a.control.stop();
@@ -231,7 +236,7 @@ impl Worker {
     }
   }
 
-  fn start(&mut self, view: String, id: u64, lang: String, device: Option<String>, mut words: Vec<String>) {
+  fn start(&mut self, view: String, id: u64, lang: String, simplified: bool, device: Option<String>, mut words: Vec<String>) {
     if let Some(before) = self.active.take() {
       before.control.cancel();
       // Its page still shows it listening
@@ -247,6 +252,7 @@ impl Worker {
     let req = Request {
       device: device.filter(|d| !d.is_empty()),
       lang,
+      simplified,
       words,
       pack,
       store: self.store.clone(),

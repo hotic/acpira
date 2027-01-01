@@ -36,6 +36,16 @@ impl Transcript {
     changed
   }
 
+  /// The text while more is being said. The mark that ends a guess comes and goes with every pause, so it waits until
+  /// the words before it are final
+  pub fn so_far(&self) -> String {
+    let mut text = self.text();
+    if !self.open.is_empty() || !self.tail.is_empty() {
+      text.truncate(text.trim_end_matches(['。', '，', '、', '？', '！', '；', '：', '.', ',', '?', '!', ';', ':']).len());
+    }
+    text
+  }
+
   pub fn text(&self) -> String {
     let mut out = String::new();
     for w in self.done.iter().chain(&self.open).chain(&self.tail) {
@@ -65,5 +75,15 @@ mod tests {
     assert!(t.apply(vec![Event::Partial { open: vec![], tail: vec![word("Code", false)] }]));
     assert_eq!(t.text(), "用 Claude Code");
     assert!(!t.apply(vec![Event::Eou { at: 1.0, p: 0.5 }]));
+  }
+
+  #[test]
+  fn the_mark_ending_a_guess_waits() {
+    let mut t = Transcript::default();
+    t.apply(vec![Event::Commit(vec![word("好。", true)]), Event::Partial { open: vec![], tail: vec![word("测试，", true), word("喂。", true)] }]);
+    assert_eq!(t.so_far(), "好。测试，喂");
+    assert_eq!(t.text(), "好。测试，喂。");
+    t.apply(vec![Event::Commit(vec![word("测试，喂。", true)])]);
+    assert_eq!(t.so_far(), "好。测试，喂。");
   }
 }

@@ -40,6 +40,7 @@ SOFTWARE.
 | Used for | Project | License |
 |---|---|---|
 | `rust/patches/tinyasr/` and the downloaded language packs | [TinyASR](https://github.com/dkaraush/tinyasr) by dkaraush | Apache License 2.0 (`rust/patches/tinyasr/LICENSE`) |
+| `rust/crates/acpira-voice/data/hant-hans.txt` (Traditional to Simplified characters), from its `TSCharacters` and `TSPhrases` tables | [OpenCC](https://github.com/BYVoid/OpenCC) 1.1.9 by Carbo Kuo | Apache License 2.0 (same text) |
 | The downloaded voice activity model | [Silero VAD](https://github.com/snakers4/silero-vad) by the Silero Team | MIT |
 
 The language packs were trained primarily on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (ESPnet, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).

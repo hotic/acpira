@@ -71,6 +71,19 @@ describe('dictation into a prompt field', () => {
     expect(dictation.state).toBe('idle');
   });
 
+  it('asks for Simplified Chinese unless the interface is Traditional', () => {
+    const script = (locale: 'zh-CN' | 'zh-TW' | 'en') => {
+      act(() => setVoicePrefs({ ...DEFAULT_SETTINGS, locale, voiceLanguage: 'zh' }));
+      listen();
+      return started().at(-1)!.script;
+    };
+    expect(script('zh-CN')).toBe('hans');
+    expect(script('zh-TW')).toBeUndefined();
+    vi.stubGlobal('navigator', { languages: ['en-US', 'zh-Hant-TW'] });
+    expect(script('en')).toBeUndefined();
+    vi.unstubAllGlobals();
+  });
+
   it('gives the field back what it held when cancelled', () => {
     el.value = 'Fix the old bug';
     el.setSelectionRange(8, 11);

@@ -8,6 +8,7 @@
 
 pub mod packs;
 pub mod resample;
+mod script;
 pub mod take;
 mod transcript;
 
