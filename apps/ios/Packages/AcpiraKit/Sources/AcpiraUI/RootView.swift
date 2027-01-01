@@ -139,9 +139,11 @@ public struct RootView: View {
   @Environment(\.scenePhase) private var phase
 
   /// pairingService: the real paired-remote service when the app target links one (AcpiraRemote); `-pairing preview`
-  /// still selects the preview fake, and `-engine` keeps the development engine
-  public init(options: LaunchOptions = .current(), pairingService: (any PairingService)? = nil) {
+  /// still selects the preview fake, and `-engine` keeps the development engine. offlineVoice: the recognizer of the same
+  /// library, for voice input
+  public init(options: LaunchOptions = .current(), pairingService: (any PairingService)? = nil, offlineVoice: (any OfflineVoice)? = nil) {
     self.options = options
+    if let offlineVoice { OfflineModels.shared.use(offlineVoice) }
     // `-locale` pins a screenshot's language; otherwise the stored choice, then the device's
     L10n.setLocale(options.locale ?? Prefs.resolve(UserDefaults.standard.string(forKey: Prefs.locale) ?? "auto"))
     Tokens.setTextSize(TextSize.resolve(options.textSize ?? UserDefaults.standard.string(forKey: Prefs.textSize)))

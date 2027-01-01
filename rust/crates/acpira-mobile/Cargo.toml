@@ -16,6 +16,7 @@ crate-type = ["staticlib", "lib"]
 # Without fast-apple-datapath: it reaches Apple's private APIs, which an App Store build must not
 acpira-net = { path = "../acpira-net", default-features = false }
 acpira-shared.workspace = true
+acpira-voice = { path = "../acpira-voice" }
 anyhow.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true

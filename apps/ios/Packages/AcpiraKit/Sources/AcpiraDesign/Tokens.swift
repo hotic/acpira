@@ -488,6 +488,8 @@ public enum Metrics {
   /// A bare agent mark leading a session row, and the state dot of the engine's status row
   public static let rowMark: CGFloat = 18
   public static let rowDot: CGFloat = 8
+  /// A voice pack's download in its settings row
+  public static let packBar: CGFloat = 96
   /// The agent marks of the sessions an "N more" row still hides (Tailwind size-3 on the desktop, scaled as `icon`)
   public static let moreMark: CGFloat = 14
   /// The widest a dragged list row's card gets before its title truncates

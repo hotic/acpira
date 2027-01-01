@@ -43,7 +43,7 @@ stale() {
   for t in "${targets[@]}"; do
     grep -q "<string>$(slice_id "$t")</string>" "$out/AcpiraNetFFI.xcframework/Info.plist" || return 0
   done
-  [ -n "$(find "$rust/crates/acpira-mobile" "$rust/crates/acpira-net" \
+  [ -n "$(find "$rust/crates/acpira-mobile" "$rust/crates/acpira-net" "$rust/crates/acpira-voice" \
     "$rust/crates/acpira-shared/Cargo.toml" "$rust/crates/acpira-shared/src/devices.rs" "$rust/crates/acpira-shared/src/sidecar.rs" \
     "$rust/patches" "$rust/Cargo.toml" "$rust/Cargo.lock" "$0" -newer "$out/stamp" -type f \
     -not -path '*/target/*' -print -quit)" ]
@@ -73,22 +73,25 @@ sync_file() {
   fi
 }
 
-# The library builds in a copy of its three crates. Prune the engine lock to that workspace without updating its
+# The library builds in a copy of its four crates. Prune the engine lock to that workspace without updating its
 # dependencies: netdev 0.48.1 confines `in6_ifreq` to macOS, so iOS can use the engine's libc too.
 ws="$work/ws"
 mkdir -p "$ws/crates" "$work/tmp"
 sync_file "$rust/build_source_units.rs" "$ws/build_source_units.rs"
 sync_file "$rust/check_source_units.rs" "$ws/check_source_units.rs"
-for c in acpira-shared acpira-net acpira-mobile; do
+for c in acpira-shared acpira-net acpira-voice acpira-mobile; do
   rsync -a --delete --exclude target "$rust/crates/$c/" "$ws/crates/$c/"
 done
 # The [patch.crates-io] sources rust/Cargo.toml names, at the same relative path
 rsync -a --delete --exclude target "$rust/patches/" "$ws/patches/"
-sed -E 's|^members = \[.*\]$|members = ["crates/acpira-shared", "crates/acpira-net", "crates/acpira-mobile"]|' "$rust/Cargo.toml" > "$work/tmp/Cargo.toml"
+sed -E 's|^members = \[.*\]$|members = ["crates/acpira-shared", "crates/acpira-net", "crates/acpira-voice", "crates/acpira-mobile"]|' "$rust/Cargo.toml" > "$work/tmp/Cargo.toml"
 sync_file "$work/tmp/Cargo.toml" "$ws/Cargo.toml"
 # acpira-mobile's tests reach the gateway and the engine, which the copy leaves out
 awk '/^\[/ { skip = ($0 == "[dev-dependencies]") } !skip' "$rust/crates/acpira-mobile/Cargo.toml" > "$work/tmp/mobile.Cargo.toml"
 sync_file "$work/tmp/mobile.Cargo.toml" "$ws/crates/acpira-mobile/Cargo.toml"
+# acpira-voice's desktop worker likewise reaches a crate the copy leaves out; the feature stays, empty, for its `cfg`s
+sed -E -e 's|^worker = \[.*\]$|worker = []|' -e '/^acpira-desktop = /d' "$rust/crates/acpira-voice/Cargo.toml" > "$work/tmp/voice.Cargo.toml"
+sync_file "$work/tmp/voice.Cargo.toml" "$ws/crates/acpira-voice/Cargo.toml"
 if [ ! -f "$ws/Cargo.lock" ] || [ ! -f "$work/source-Cargo.lock" ] || ! cmp -s "$rust/Cargo.lock" "$work/source-Cargo.lock"; then
   cp "$rust/Cargo.lock" "$ws/Cargo.lock"
   (cd "$ws" && { cargo update --quiet --offline --workspace 2>/dev/null || cargo update --quiet --workspace; })

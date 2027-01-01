@@ -73,7 +73,7 @@ struct Composer: View {
   @State private var holdingPlate = false
   /// A message being spoken (VoiceBar.swift), and the bar's width for its bubble
   @State private var voice = VoiceDraft()
-  @AppStorage(Prefs.voiceInput) private var voiceInput = true
+  @AppStorage(Prefs.voiceInput) private var voiceSwitch = true
   @State private var barWidth: CGFloat = 0
   @Environment(\.voiceWords) private var voiceWords
   @Environment(\.scenePhase) private var scene
@@ -172,6 +172,7 @@ struct Composer: View {
   private var trailingControls: CGFloat {
     Metrics.barCtl * (voiceBesideStop ? 2 : 1) + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm)
   }
+  private var voiceInput: Bool { voiceSwitch && OfflineModels.shared.usable }
   /// A run holds the end slot with its stop, so the waveform stands before it
   private var voiceBesideStop: Bool { voiceInput && session.running && !filled }
 

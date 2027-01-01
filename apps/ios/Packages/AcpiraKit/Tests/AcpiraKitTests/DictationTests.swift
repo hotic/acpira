@@ -1,5 +1,7 @@
 import AcpiraDesign
+import AcpiraSync
 import CoreGraphics
+import Foundation
 import Testing
 @testable import AcpiraUI
 
@@ -121,5 +123,75 @@ import Testing
     draft.finish(.edit, silent: true)
     draft.hear(.ended)
     #expect(draft.words.isEmpty)
+  }
+}
+
+/// Which recognizer and which pack a take uses
+@MainActor @Suite(.serialized) struct OfflineModelsTests {
+  private final class Shelf: OfflineVoice, @unchecked Sendable {
+    var here: Set<String>
+    init(_ here: Set<String>) { self.here = here }
+    func packs() -> [VoicePack] {
+      [("zh", ["zh"], ["en"]), ("en-ru-uk", ["en", "ru", "uk"], []), ("fr-de", ["fr", "de"], [])].map {
+        VoicePack(id: $0.0, langs: $0.1, also: $0.2, bytes: 39_000_000, installed: here.contains($0.0))
+      }
+    }
+    func download(_ pack: String, progress: @escaping @Sendable (Double) -> Void) async throws {
+      if pack == "fr-de" { throw CancellationError() }
+      here.insert(pack)
+    }
+    func remove(_ pack: String) throws { here.remove(pack) }
+    func listen(_ options: OfflineTakeOptions) throws -> any OfflineTake { throw CancellationError() }
+  }
+
+  private func models(_ here: Set<String> = [], system: [String] = ["zh-CN"]) -> OfflineModels {
+    let name = "acpira-offline-models-tests"
+    UserDefaults().removePersistentDomain(forName: name)
+    let made = OfflineModels(defaults: UserDefaults(suiteName: name)!, system: system)
+    made.use(Shelf(here))
+    return made
+  }
+
+  @Test func theSystemHearsUntilAPackIsThere() async throws {
+    let m = models()
+    #expect(m.picked == .local && m.engine == .system && m.usable)
+    m.language = "zh"
+    #expect(m.needed?.id == "zh")
+    m.download("zh")
+    while m.progress["zh"] != nil { await Task.yield() }
+    #expect(m.engine == .local && m.spoken?.lang == "zh")
+    m.picked = .system
+    #expect(m.engine == .system)
+    m.remove("zh")
+    #expect(m.spoken == nil)
+  }
+
+  @Test func withoutASystemRecognizerAPackComesFirst() {
+    #expect(!models(system: []).usable)
+    let m = models(["zh"], system: [])
+    m.picked = .system
+    #expect(m.usable && m.engine == .local)
+  }
+
+  @Test func anotherPackServesForAMissingOne() {
+    let m = models(["fr-de"])
+    m.language = "ja"
+    #expect(m.spoken?.pack.id == "fr-de" && m.spoken?.lang == "fr")
+    m.language = "de"
+    #expect(m.spoken?.lang == "de")
+  }
+
+  @Test func aFailedDownloadSaysSo() async {
+    let m = models()
+    m.download("fr-de")
+    while m.progress["fr-de"] != nil { await Task.yield() }
+    #expect(m.failed == ["fr-de"] && m.engine == .system)
+  }
+
+  @Test func chineseIsWrittenAsTheAppIs() {
+    #expect(OfflineModels.simplified(locale: "zh-CN", preferred: ["zh-Hant-TW"]))
+    #expect(!OfflineModels.simplified(locale: "zh-TW", preferred: []))
+    #expect(!OfflineModels.simplified(locale: "en", preferred: ["en-US", "zh-Hant-HK"]))
+    #expect(OfflineModels.simplified(locale: "en", preferred: ["en-US"]))
   }
 }
