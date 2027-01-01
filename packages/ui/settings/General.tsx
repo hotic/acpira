@@ -71,6 +71,9 @@ export function General({ settings, agents, on, onTour, voice, onVoice }: { sett
       </Section>
 
       <Section title={t('settings.group.input')}>
+        {/* Opens its dialog from anywhere on the row, as Storage's cleanups and the subagents do */}
+        {canDictate() && <ItemRow title={<span data-search-anchor>{t('voice.start')}</span>} desc={t('settings.voice.desc')} onEdit={() => onVoice?.(true)} editLabel={t('voice.start')}
+          trailing={<Meta>{languageName(voiceLanguage(spoken))}</Meta>} />}
         <Field label={t('settings.shareEditorSelection')} desc={t('settings.shareEditorSelection.desc')}>
           <Switch checked={settings.shareEditorSelection} onChange={v => on.setSetting('shareEditorSelection', v)} label={t('settings.shareEditorSelection')} />
         </Field>
@@ -80,9 +83,6 @@ export function General({ settings, agents, on, onTour, voice, onVoice }: { sett
         <Field label={t('settings.sideHandoffMode')} desc={t('settings.sideHandoffMode.desc')}>
           <Select<SideHandoffMode> options={sideHandoffModes} value={settings.sideHandoffMode} onChange={v => on.setSetting('sideHandoffMode', v)} label={t('settings.sideHandoffMode')} />
         </Field>
-        {/* Opens its dialog from anywhere on the row, as Storage's cleanups and the subagents do */}
-        {canDictate() && <ItemRow title={<span data-search-anchor>{t('voice.start')}</span>} desc={t('settings.voice.desc')} onEdit={() => onVoice?.(true)} editLabel={t('voice.start')}
-          trailing={<Meta>{languageName(voiceLanguage(spoken))}</Meta>} />}
       </Section>
 
       <Section title={t('settings.compaction.title')}>
