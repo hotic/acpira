@@ -359,6 +359,9 @@ impl AcpSession {
     if !apply_update(&mut c.state, &u) {
       return;
     }
+    if kind == "available_commands_update" {
+      c.command_skill_paths = super::inline_skills::extract_command_skill_paths(&u);
+    }
     // Only the root reply can anchor a fork. A subsequent tool or unaddressed reply invalidates an earlier message.
     if matches!(self.vendor, Vendor::Claude | Vendor::Codex | Vendor::Antigravity)
       && matches!(kind.as_str(), "agent_message_chunk" | "tool_call" | "agent_thought_chunk")

@@ -476,6 +476,7 @@ mod tests {
     let handlers: HandlerBox = Arc::new(parking_lot::RwLock::new(Arc::new(SessionHandlers {
       session: Arc::downgrade(&session),
       gen_id: session.core.lock().proc_gen,
+      quota_account: None,
     })));
     let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();

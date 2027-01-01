@@ -151,7 +151,11 @@ impl AcpSession {
     let auto = origin == Origin::Compact;
     let compact_first = match self.claim(&text, &drafts, origin, staged.as_ref(), plan_id.as_deref()) {
       Gate::Queue => {
-        self.enqueue(text, drafts, staged.map(|s| s.prepared)).await;
+        let (id, prepared) = match staged {
+          Some(s) => (s.id, Some(s.prepared)),
+          None => (None, None),
+        };
+        self.enqueue_with_id(id, text, drafts, prepared).await;
         return;
       }
       Gate::Drop => {
@@ -203,10 +207,15 @@ impl AcpSession {
         () = &mut stopped => None,
         s = async {
           self.sync_host_sidekick_sources().await;
+          let skill_source = if staged.as_ref().and_then(|s| s.id.as_deref()).is_some_and(|id| id.starts_with("side:")) {
+            super::hooks::SkillSource::Synthetic
+          } else {
+            super::hooks::SkillSource::User
+          };
           let staging = self.stage_turn(&text, &drafts, staged, origin).await;
           // The workspace hooks: `beforePrompt` may block the prompt or add context behind it, the snapshot is taken
           // before anything reaches the agent, and a first prompt carries the context files in front
-          let context = self.hooks_before_turn(origin, &text, &staging.prepared.attachments).await;
+          let context = self.hooks_before_turn(origin, skill_source, &text, &staging.prepared.attachments).await;
           // Read before the turn clock or wire starts, while cancellation can still drop the staged prompt. A pre-send
           // compaction can change the counters, so a baseline taken before it would not belong to this turn.
           let goes = matches!(&context, Ok(c) if !c.plugins.dropped && c.plugins.redirect.is_none());
@@ -270,7 +279,8 @@ impl AcpSession {
     if let Some(title) = self.core.lock().state.title.clone().filter(|t| title_before.as_ref() != Some(t)) {
       self.plugin_title(title, "prompt", Some(text.clone()));
     }
-    let blocks = std::mem::take(&mut accepted.prepared.blocks);
+    let mut blocks = std::mem::take(&mut accepted.prepared.blocks);
+    super::inline_skills::ensure_leading_command_last_text(&mut blocks, wire_text.as_deref().unwrap_or(&text));
     // From here on Claude Code has a transcript for this native session to resume
     {
       let mut c = self.core.lock();

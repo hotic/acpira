@@ -27,17 +27,20 @@ pub(crate) struct SteerReply {
 impl AcpSession {
   /// Write under the same lock as the steer block: a second steer, a stream chunk or a cancel
   /// cannot overtake it. Droid does not echo live user messages or acknowledge admission over ACP.
-  pub(crate) fn send_droid_steer(&self, c: &mut Core, id: &str, proc: Arc<AgentProcess>) {
-    let (Some(tx), Some(sid)) = (c.peer.droid_steers.clone(), c.acp_session_id.as_deref()) else { return };
+  /// `expanded_blocks` is computed outside the `core` lock because `run_prefix` polls synchronously.
+  pub(crate) fn send_droid_steer(&self, c: &mut Core, id: &str, proc: Arc<AgentProcess>, expanded_blocks: Option<Vec<Value>>) {
+    let (Some(tx), Some(sid)) = (c.peer.droid_steers.clone(), c.acp_session_id.clone()) else { return };
     let Some(i) = c.queue.entries.iter().position(|q| q.id == id) else { return };
     let entry = c.queue.entries.remove(i);
-    let mut params = self.prompt_params(Some(sid), entry.prepared.blocks.clone());
-    if self.vendor == Vendor::Fx {
-      params["_meta"]["fx"]["steer"] = true.into();
-    }
+    let blocks = expanded_blocks.unwrap_or_else(|| entry.prepared.blocks.clone());
     let attachments = (!entry.prepared.attachments.is_empty()).then(|| entry.prepared.attachments.clone());
     push_steer(&mut c.state, SteerBlock { id: entry.id.clone(), text: entry.text.clone(), attachments });
+    let me = self.arc();
     crate::util::run_prefix(async move {
+      let mut params = me.prompt_params(Some(&sid), blocks);
+      if me.vendor == Vendor::Fx {
+        params["_meta"]["fx"]["steer"] = true.into();
+      }
       let result = proc.request("session/prompt", params).await;
       let _ = tx.send(SteerReply { entry, result });
     });

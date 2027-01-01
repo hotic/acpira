@@ -124,7 +124,11 @@ impl AcpSession {
       Err(e) if is_auth(&anyhow::Error::new(e.clone())) => return Err(e.into()),
       Err(e) => self.log(&format!("session/fork failed ({}); using the retained transcript", e.code)),
     }
-    self.core.lock().state.commands.clear();
+    {
+      let mut c = self.core.lock();
+      c.state.commands.clear();
+      c.command_skill_paths.clear();
+    }
     Ok(None)
   }
 }

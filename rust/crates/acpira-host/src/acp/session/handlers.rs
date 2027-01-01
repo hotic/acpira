@@ -15,16 +15,25 @@ use crate::acp::transport::cancel::Cancel;
 use crate::acp::transport::process::ClientHandlers;
 use crate::acp::transport::rpc::{BoxFuture, RpcError};
 use crate::acp::vendors::dispatch::{self, CustomNotification, CustomRequest};
-use crate::acp::vendors::{Vendor, claude_retry, claude_workflow_log, grok};
+use crate::acp::vendors::{Vendor, claude_auth, claude_retry, claude_workflow_log, grok};
 use crate::i18n::{t, tp};
 
 /// The client handlers of one process generation: a replaced process's late callbacks are ignored
 pub(crate) struct SessionHandlers {
   pub session: Weak<AcpSession>,
   pub gen_id: u64,
+  /// Saved id and login at spawn. A rebind can change the session's selection before the old process exits.
+  pub quota_account: Option<(String, String)>,
 }
 
 impl SessionHandlers {
+  pub(crate) fn for_process(s: &AcpSession, gen_id: u64, account: Option<&str>, env: Option<&StrMap>) -> Self {
+    let quota_account = account
+      .filter(|_| s.vendor == Vendor::Claude && !claude_auth::overrides_login(env))
+      .and_then(|id| Some((id.to_owned(), s.deps.accounts.as_ref()?.label(id.to_owned())?)));
+    Self { session: s.me.clone(), gen_id, quota_account }
+  }
+
   fn live(&self) -> Option<Arc<AcpSession>> {
     let s = self.session.upgrade()?;
     let current = s.core.lock().proc_gen;
@@ -56,6 +65,19 @@ impl SessionHandlers {
     if let Some(closing) = closing {
       tokio::spawn(closing);
     }
+  }
+
+  fn on_quota(&self, params: Value) {
+    let Some((id, label)) = &self.quota_account else { return };
+    let Some(s) = self.session.upgrade() else { return };
+    let Some(hooks) = &s.deps.accounts else { return };
+    {
+      let c = s.core.lock();
+      if c.proc_gen != self.gen_id || c.account_id.as_ref() != Some(id) || c.credential_stale {
+        return;
+      }
+    }
+    hooks.quota_update(id, label, &params);
   }
 
   fn on_api_retry(&self, params: Value) {
@@ -179,6 +201,7 @@ impl ClientHandlers for SessionHandlers {
       Some(CustomNotification::Update(update)) => self.on_update(update),
       Some(CustomNotification::AuthRetry(params)) => self.on_auth_retry(params),
       Some(CustomNotification::ApiRetry(params)) => self.on_api_retry(params),
+      Some(CustomNotification::Quota(params)) => self.on_quota(params),
       None => {}
     }
   }

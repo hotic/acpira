@@ -640,6 +640,7 @@ impl AcpSession {
           c.goal_clearing = false;
         }
         c.state.commands = vec![];
+        c.command_skill_paths.clear();
         c.compaction.at = None;
         c.access = access;
         c.perms.auto_approve = (self.synthetic_modes().is_some() && edit.settings.mode_id.as_deref() == Some("yolo")) || self.access_host_full(&c);

@@ -140,9 +140,10 @@ pub(super) fn setup(server: &Server, session: &Session, params: &Value, mcp: &[c
   let cost = crate::catalog::complete(&mut model, &server.catalog.get());
   // Raw mode offers nothing: no tools, skills or MCP servers (so no `/skill` expansion either)
   let skills = if raw { vec![] } else { skills::scan(&places) };
+  let has_model_skills = skills.iter().any(|s| !s.disable_model_invocation);
   let mcp = if raw { &[] } else { mcp };
   // Chunk compaction brings its history tools; the set is fixed for the turn, MCP tools aside (`Setup::retool`)
-  let tools: &'static [&'static str] = match (raw, config.chunked(), skills.is_empty()) {
+  let tools: &'static [&'static str] = match (raw, config.chunked(), !has_model_skills) {
     (true, _, _) => &[],
     (false, false, true) => modes::TOOLS,
     (false, false, false) => modes::TOOLS_WITH_SKILL,
@@ -150,7 +151,7 @@ pub(super) fn setup(server: &Server, session: &Session, params: &Value, mcp: &[c
     (false, true, false) => modes::TOOLS_CHUNKED_WITH_SKILL,
   };
   let mut specs = tools::specs(tools);
-  if !skills.is_empty() {
+  if has_model_skills {
     specs.push(tools::skill::spec(&skills));
   }
   specs.extend(mcp.iter().map(crate::mcp::Tool::spec));

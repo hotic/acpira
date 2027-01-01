@@ -30,6 +30,7 @@ mod decision_hooks;
 pub mod hooks;
 pub mod host_sidekick;
 pub mod images;
+pub mod inline_skills;
 pub mod late_reply;
 pub mod lifecycle;
 pub mod plan_build;
@@ -50,7 +51,8 @@ pub mod usage;
 pub mod view;
 pub mod workflow_logs;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use anyhow::Result;
@@ -351,6 +353,8 @@ pub(crate) struct Core {
   /// A stand-in CLI's skills on its SSH host, read with the last session request (`local_run::skills`): menu entries
   /// and prompt expansions the CLI itself cannot offer
   pub host_skills: Vec<acpira_agent::skills::Skill>,
+  /// `SKILL.md` paths advertised alongside slash commands (`_meta.jetbrains.air.skillPath` / `_meta.skillPath`)
+  pub command_skill_paths: BTreeMap<String, PathBuf>,
   /// The settled turn asks for a fresh connection before anything else is sent (a server just joined `mcp_skip`)
   pub reconnect_after_turn: bool,
   /// A Retry is sending its prompt: the agent turn that prompt opens becomes `retried_turn`
@@ -666,6 +670,7 @@ impl AcpSession {
           unprompted: false,
           mcp_skip: vec![],
           host_skills: vec![],
+          command_skill_paths: BTreeMap::new(),
           reconnect_after_turn: false,
           retry_pending: false,
           retried_turn: None,
@@ -1138,7 +1143,7 @@ pub(crate) mod test_support {
 
   pub(crate) fn attach_duplex(s: &Arc<AcpSession>, init: Value) -> (Arc<AgentProcess>, tokio::io::DuplexStream) {
     let gen_id = s.core.lock().proc_gen;
-    let handlers: Arc<dyn ClientHandlers> = Arc::new(SessionHandlers { session: s.me.clone(), gen_id });
+    let handlers: Arc<dyn ClientHandlers> = Arc::new(SessionHandlers::for_process(s, gen_id, s.account_id().as_deref(), None));
     let (proc, peer) = AgentProcess::from_duplex(init, handlers);
     s.core.lock().proc = Some(proc.clone());
     (proc, peer)

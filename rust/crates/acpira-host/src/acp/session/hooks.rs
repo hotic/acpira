@@ -35,6 +35,14 @@ use crate::i18n::{t, tp};
 use crate::platform::file_url::{path_to_file_url, posix_path_to_file_url};
 use crate::util::{now_ms, random_uuid};
 
+/// Whether a prompt's raw text came directly from the user (eligible for explicit `/skill` expansion)
+/// or from synthetic content (e.g. an accepted side-chat reply) that must never invoke manual skills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkillSource {
+  User,
+  Synthetic,
+}
+
 #[derive(Default)]
 pub(crate) struct HookState {
   pub(super) routed: super::decision_hooks::Routing,
@@ -395,10 +403,15 @@ impl AcpSession {
     }
   }
 
-  /// A staged turn is about to be accepted: load the hooks, ask `beforePrompt` about a user's prompt, snapshot the
-  /// watched trees, and return what the prompt carries besides its own blocks. Err(reason): `beforePrompt` blocked the
-  /// prompt, and nothing of the hooks' state moved
-  pub(crate) async fn hooks_before_turn(&self, origin: Origin, text: &str, attachments: &[Attachment]) -> Result<TurnContext, String> {
+  /// Whether the prompt's raw text came directly from the user (eligible for explicit `/skill` expansion)
+  /// or from synthetic content such as an accepted side-chat reply.
+  pub(crate) async fn hooks_before_turn(
+    &self,
+    origin: Origin,
+    skill_source: SkillSource,
+    text: &str,
+    attachments: &[Attachment],
+  ) -> Result<TurnContext, String> {
     if origin == Origin::Compact {
       return Ok(TurnContext::default());
     }
@@ -471,15 +484,50 @@ impl AcpSession {
       tail.clear();
       routed = Default::default();
     }
+    let explicit_skills = matches!(origin, Origin::User | Origin::Goal)
+      && skill_source == SkillSource::User
+      && !plugins.dropped
+      && plugins.redirect.is_none()
+      && !super::compaction::is_compact_command(plugins.text.as_deref().unwrap_or(text));
+    let mut expanded_skills = vec![];
     // A stand-in CLI's skills on its host, which it cannot load itself: their instructions ride behind the prompt, and
     // a leading `/name` goes out as a request (the bubble keeps what the user wrote). A plugin's rewrite comes first
-    if matches!(origin, Origin::User | Origin::Goal)
+    if explicit_skills
       && plugins.text.is_none()
       && let Some(x) = self.expand_host_skills(text)
     {
       self.log("remote: host skills expanded into the prompt");
-      tail.push(x.block);
-      plugins.text = x.text;
+      if let Some(block) = x.block {
+        tail.push(block);
+      }
+      if let Some(rewritten) = x.text {
+        plugins.text = Some(rewritten);
+      }
+      expanded_skills = x.names;
+    }
+    // Non-leading `/skill` mentions for external CLIs (e.g. mid-sentence or behind `/swarm`), matching Cursor's
+    // `<manually_attached_skills>` inlining so hidden (`disable-model-invocation: true`) and compositional skills work.
+    // Always scan the user's raw text (never plugin-rewritten text) and apply to the current wire text.
+    if explicit_skills {
+      let wire = plugins.text.as_deref().unwrap_or(text);
+      if let Some(x) = self.expand_inline_skills(text, wire, &expanded_skills) {
+        self.log(&format!("skills: inlined {}", x.names.join(", ")));
+        if let Some(block) = x.block {
+          tail.push(block);
+        }
+        if let Some(rewritten) = x.text {
+          plugins.text = Some(rewritten);
+        }
+      }
+    }
+    // A leading slash command must remain the last text block (Claude Code inspects only the final text block for
+    // leading commands), so fold any remaining text tail blocks (e.g. decision context on `Origin::Goal`) into it.
+    let final_is_command = command_name(plugins.text.as_deref().unwrap_or(text)).is_some();
+    if !plugins.dropped && plugins.redirect.is_none() && final_is_command && !tail.is_empty() {
+      let wire = plugins.text.as_deref().unwrap_or(text);
+      if let Some(folded) = super::inline_skills::fold_text_tail_into_command(wire, &mut tail) {
+        plugins.text = Some(folded);
+      }
     }
     let (first, fresh) = {
       let mut c = self.core.lock();
@@ -507,7 +555,7 @@ impl AcpSession {
     // The host's sidekick, picked, changed or dropped since the agent last heard (`host_sidekick.rs`). A slash command
     // must stay the prompt's only text, so the note waits for the next prompt
     let sidekick: Vec<Value> = match origin {
-      Origin::User | Origin::Goal if !rewritten_command && command_name(text).is_none() => self.host_sidekick_note().map(|note| json!({ "type": "text", "text": note })).into_iter().collect(),
+      Origin::User | Origin::Goal if !final_is_command => self.host_sidekick_note().map(|note| json!({ "type": "text", "text": note })).into_iter().collect(),
       _ => vec![],
     };
     let Some(cfg) = cfg else { return Ok(TurnContext { lead: sidekick, tail, plugins, routed }) };
