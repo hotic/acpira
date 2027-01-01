@@ -2499,6 +2499,7 @@ export const zhCN = {
   'settings.voice.words.add': '添加词语',
   'settings.group.run': '运行',
   'settings.group.ui': '界面',
+  'settings.voice.pack': '当前语音包',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': '设备',
   'devices.buttonPairing': '设备（正在配对）',

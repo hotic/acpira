@@ -2457,6 +2457,7 @@ export const ru = {
   'settings.voice.words.add': 'Добавить слово',
   'settings.group.run': 'Работа',
   'settings.group.ui': 'Интерфейс',
+  'settings.voice.pack': 'Используемый пакет',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': 'Устройства',
   'devices.buttonPairing': 'Устройства (идёт связывание)',

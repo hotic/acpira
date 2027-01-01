@@ -2492,6 +2492,7 @@ export const en = {
   'settings.voice.words.add': 'Add a word',
   'settings.group.run': 'Running',
   'settings.group.ui': 'Interface',
+  'settings.voice.pack': 'Pack in use',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': 'Devices',
   'devices.buttonPairing': 'Devices (pairing)',

@@ -2457,6 +2457,7 @@
   "settings.voice.words.add": "添加词语",
   "settings.group.run": "运行",
   "settings.group.ui": "界面",
+  "settings.voice.pack": "当前语音包",
   "devices.title": "设备",
   "devices.buttonPairing": "设备（正在配对）",
   "devices.buttonOnline": "设备（{n} 台在线）",

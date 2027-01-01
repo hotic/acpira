@@ -62,7 +62,7 @@ export const voiceEngine = (v: VoiceState): VoiceEngine => (v.prefs.voiceEngine 
 const code = (lang: string) => lang.split('-')[0]!;
 
 // A pack's language that fits the user best: the one in use, the interface's, or its first
-export function packLanguage(v: VoiceState, pack: VoicePack): string {
+function packLanguage(v: VoiceState, pack: VoicePack): string {
   return [code(v.prefs.voiceLanguage), code(v.prefs.locale)].find(l => pack.langs.includes(l)) ?? pack.langs[0]!;
 }
 

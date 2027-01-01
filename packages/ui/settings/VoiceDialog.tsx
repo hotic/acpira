@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { RadioGroup } from '@base-ui/react/radio-group';
 import { Download, Mic, Plus, Trash2, X } from 'lucide-react';
 import { MAX_VOICE_WORDS, MAX_VOICE_WORD_CHARS, VOICE_LANGUAGE_AUTO, voiceWords, type VoiceEngine } from '@acpira/shared/settings';
 import { t } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
-import { askVoiceInfo, hasSystemSpeech, packFor, packLanguage, postVoice, useVoice, voiceEngine, voiceLanguage, type VoicePack } from '../voice';
+import { askVoiceInfo, hasSystemSpeech, packFor, postVoice, useVoice, voiceEngine, voiceLanguage, type VoicePack } from '../voice';
 import { languageName, packSize, PackProgress } from '../chat/VoiceBar';
-import { DialogBody, Field, ItemRow, Note, PickMark, Section, SectionAction, Select, SettingsDialog, Switch } from '../chrome/controls';
+import { DialogBody, Field, ItemRow, Note, Section, SectionAction, Select, SettingsDialog, Switch } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
 
 const SEPARATORS = /[,，、;；\n]/;
@@ -41,6 +40,12 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
   ];
   // A tag picked with the other engine reads as its language here
   const language = languages.find(l => l.value === picked) ?? languages.find(l => l.value.split('-')[0] === picked.split('-')[0]);
+  // Offline it is a pack on disk that is chosen (the one to download first while there is none). One shared by several
+  // languages cannot tell them apart, so each of them is a choice
+  const lang = voiceLanguage(voice, 'local');
+  const needed = packFor(voice, lang);
+  const choices = (voice.packs ?? []).filter(p => p.installed || p.id === needed?.id)
+    .flatMap(p => (p.langs.length > 1 ? p.langs.map(l => ({ value: l, label: languageName(l) })) : [{ value: p.langs[0]!, label: packName(p) }]));
   return (
     <SettingsDialog icon={<Mic />} title={t('voice.start')} pinTop onClose={onClose}><DialogBody>
       <Section>
@@ -52,14 +57,18 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
         <Field label={t('settings.voice.device')}>
           <Select options={devices} value={voiceDevice} onChange={v => on.setSetting('voiceDevice', v)} label={t('settings.voice.device')} />
         </Field>
-        {engine === 'system' && (
+        {engine === 'system' ? (
           <Field label={t('settings.voice.language')}>
             <Select options={languages} value={language?.value ?? VOICE_LANGUAGE_AUTO} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.language')} />
+          </Field>
+        ) : needed && (
+          <Field label={t('settings.voice.pack')}>
+            <Select options={choices} value={lang} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.pack')} />
           </Field>
         )}
       </Section>
 
-      {engine === 'local' && <Packs on={on} />}
+      {engine === 'local' && <Packs packs={voice.packs} needed={needed} />}
 
       <Dictionary words={voice.prefs.voiceWords} auto={voice.prefs.voiceAutoWords} on={on} />
     </DialogBody></SettingsDialog>
@@ -68,39 +77,29 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
 
 const packName = (pack: VoicePack) => [...pack.langs, ...(pack.also ?? [])].map(languageName).join(t('common.listSep'));
 
-// The packs on this machine, one of them in use, and while there is none the one to start with; the others wait in the menu
-function Packs({ on }: { on: SettingsHandlers }) {
-  const voice = useVoice();
-  const { packs } = voice;
-  const lang = voiceLanguage(voice, 'local');
-  const used = packFor(voice, lang);
-  const here = (p: VoicePack) => p.installed || p.progress !== undefined || !!p.error || p.id === used?.id;
+// The packs on this machine, and the one the dictation still needs; the others wait in the menu
+function Packs({ packs, needed }: { packs: VoicePack[] | undefined; needed: VoicePack | undefined }) {
+  const here = (p: VoicePack) => p.installed || p.progress !== undefined || !!p.error || p.id === needed?.id;
   const more = packs?.filter(p => !here(p)) ?? [];
-  const use = (p: VoicePack) => { if (p.installed && p.id !== used?.id) on.setSetting('voiceLanguage', packLanguage(voice, p)); };
   return (
-    <RadioGroup value={used?.installed ? used.id : null} onValueChange={id => { const p = packs?.find(x => x.id === id); if (p) use(p); }} aria-label={t('settings.voice.packs')} className="contents">
-      <Section title={t('settings.voice.packs')} stableHead action={more.length > 0 && <DropdownMenu.Root>
-        <DropdownMenu.Trigger render={<SectionAction icon={<Plus />} className="data-[popup-open]:bg-hover data-[popup-open]:text-fg-1">{t('settings.voice.packs.add')}</SectionAction>} />
-        <DropdownMenu.Portal><DropdownMenu.Positioner align="end" width="md"><DropdownMenu.Popup>
-          {more.map(p => (
-            <DropdownMenu.Item key={p.id} onClick={() => postVoice({ type: 'voice', op: 'download', pack: p.id })}>
-              <span className="min-w-0 flex-1 truncate">{packName(p)}</span>
-              <span className="shrink-0 text-3 text-fg-3 tabular-nums">{packSize(p.bytes)}</span>
-            </DropdownMenu.Item>
-          ))}
-        </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
-      </DropdownMenu.Root>}>
-        {packs ? packs.filter(here).map(p => (
-          <PackRow key={p.id} pack={p} lang={p.installed && p.id === used?.id ? lang : undefined} onUse={() => use(p)} onLang={l => on.setSetting('voiceLanguage', l)} />
-        )) : <Note shimmer>{t('settings.loading')}</Note>}
-      </Section>
-    </RadioGroup>
+    <Section title={t('settings.voice.packs')} stableHead action={more.length > 0 && <DropdownMenu.Root>
+      <DropdownMenu.Trigger render={<SectionAction icon={<Plus />} className="data-[popup-open]:bg-hover data-[popup-open]:text-fg-1">{t('settings.voice.packs.add')}</SectionAction>} />
+      <DropdownMenu.Portal><DropdownMenu.Positioner align="end" width="md"><DropdownMenu.Popup>
+        {more.map(p => (
+          <DropdownMenu.Item key={p.id} onClick={() => postVoice({ type: 'voice', op: 'download', pack: p.id })}>
+            <span className="min-w-0 flex-1 truncate">{packName(p)}</span>
+            <span className="shrink-0 text-3 text-fg-3 tabular-nums">{packSize(p.bytes)}</span>
+          </DropdownMenu.Item>
+        ))}
+      </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
+    </DropdownMenu.Root>}>
+      {packs ? packs.filter(here).map(p => <PackRow key={p.id} pack={p} />) : <Note shimmer>{t('settings.loading')}</Note>}
+    </Section>
   );
 }
 
-// One line: whether it is in use, its languages, the size (or how far the download is), then the one thing to do about it,
-// all in columns. `lang`: the language spoken, on the pack in use; several share a pack and it cannot tell them apart
-function PackRow({ pack, lang, onUse, onLang }: { pack: VoicePack; lang?: string; onUse: () => void; onLang: (lang: string) => void }) {
+// One line: the languages, then the size (or how far the download is), then the one thing to do about it, all in columns
+function PackRow({ pack }: { pack: VoicePack }) {
   const name = packName(pack);
   const post = (op: 'download' | 'cancelDownload' | 'remove') => postVoice({ type: 'voice', op, pack: pack.id });
   const [op, icon, label] = pack.progress !== undefined ? ['cancelDownload', <X strokeWidth={1.75} />, t('voice.pack.cancel')] as const
@@ -108,12 +107,8 @@ function PackRow({ pack, lang, onUse, onLang }: { pack: VoicePack; lang?: string
     : ['download', <Download strokeWidth={1.75} />, t(pack.error ? 'common.retry' : 'voice.pack.download')] as const;
   return (
     <ItemRow
-      lead={<PickMark value={pack.id} label={name} disabled={!pack.installed} />}
       title={name}
-      onPick={pack.installed ? onUse : undefined}
       trailing={<>
-        {lang && pack.langs.length > 1 && <Select options={pack.langs.map(l => ({ value: l, label: languageName(l) }))} value={lang} onChange={onLang}
-          label={t('settings.voice.language')} className="h-ctl-sm w-auto px-2" />}
         {pack.progress !== undefined ? <PackProgress value={pack.progress} label={name} className="w-(--update-bar-w)" />
           : <span className="truncate text-3 text-fg-3 tabular-nums" title={pack.error}>{pack.error ? t('voice.pack.failed') : packSize(pack.bytes)}</span>}
         <IconButton size="sm" className="-mr-ctl-sm-bleed" title={label} aria-label={label} onClick={() => post(op)}>{icon}</IconButton>

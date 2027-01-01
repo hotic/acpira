@@ -2437,6 +2437,7 @@
   "settings.voice.words.add": "Добавить слово",
   "settings.group.run": "Работа",
   "settings.group.ui": "Интерфейс",
+  "settings.voice.pack": "Используемый пакет",
   "devices.title": "Устройства",
   "devices.buttonPairing": "Устройства (идёт связывание)",
   "devices.buttonOnline": "Устройства ({n} в сети)",

@@ -2387,6 +2387,7 @@ export const de = {
   'settings.group.run': 'Ausführung',
   'settings.group.ui': 'Oberfläche',
   'settings.nav.plugins': 'Plugins',
+  'settings.voice.pack': 'Aktives Sprachpaket',
   'settings.voice.packs.add': 'Sprachpaket hinzufügen',
   'settings.plugins.interface': 'Oberfläche',
   'settings.plugins.files': 'Dateibaum',

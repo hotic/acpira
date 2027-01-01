@@ -2421,6 +2421,7 @@ export const ja = {
   'settings.voice.words.add': '単語を追加',
   'settings.group.run': '実行',
   'settings.group.ui': 'インターフェース',
+  'settings.voice.pack': '使用する音声パック',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': 'デバイス',
   'devices.buttonPairing': 'デバイス（ペアリング中）',

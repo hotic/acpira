@@ -2418,6 +2418,7 @@ export const es = {
   'settings.voice.words.add': 'Añadir una palabra',
   'settings.group.run': 'Ejecución',
   'settings.group.ui': 'Interfaz',
+  'settings.voice.pack': 'Paquete en uso',
   'settings.agentTab.prompts': 'Prompts',
   'settings.agentTab.skills': 'Skills',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)

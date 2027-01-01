@@ -2399,6 +2399,7 @@
   "settings.voice.words.add": "Añadir una palabra",
   "settings.group.run": "Ejecución",
   "settings.group.ui": "Interfaz",
+  "settings.voice.pack": "Paquete en uso",
   "settings.agentTab.prompts": "Prompts",
   "settings.agentTab.skills": "Skills",
   "devices.title": "Dispositivos",

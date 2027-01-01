@@ -2457,6 +2457,7 @@
   "settings.voice.words.add": "Add a word",
   "settings.group.run": "Running",
   "settings.group.ui": "Interface",
+  "settings.voice.pack": "Pack in use",
   "devices.title": "Devices",
   "devices.buttonPairing": "Devices (pairing)",
   "devices.buttonOnline": "Devices ({n} online)",

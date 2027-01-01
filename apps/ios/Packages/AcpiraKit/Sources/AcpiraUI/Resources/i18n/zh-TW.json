@@ -2407,6 +2407,7 @@
   "settings.voice.words.add": "新增詞語",
   "settings.group.run": "執行",
   "settings.group.ui": "介面",
+  "settings.voice.pack": "目前語音包",
   "devices.title": "裝置",
   "devices.buttonPairing": "裝置（正在配對）",
   "devices.buttonOnline": "裝置（{n} 台在線）",

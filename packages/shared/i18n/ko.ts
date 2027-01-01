@@ -2416,6 +2416,7 @@ export const ko = {
   'settings.voice.words.add': '단어 추가',
   'settings.group.run': '실행',
   'settings.group.ui': '인터페이스',
+  'settings.voice.pack': '사용 중인 음성 팩',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': '기기',
   'devices.buttonPairing': '기기(페어링 중)',

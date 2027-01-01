@@ -2449,6 +2449,7 @@ export const zhTW = {
   'settings.voice.words.add': '新增詞語',
   'settings.group.run': '執行',
   'settings.group.ui': '介面',
+  'settings.voice.pack': '目前語音包',
   // Remote access: the desktop foot card, the pairing core and Settings → Connections (packages/ui/remote, settings/RemoteAccess.tsx)
   'devices.title': '裝置',
   'devices.buttonPairing': '裝置（正在配對）',

@@ -2391,6 +2391,7 @@ export const fr = {
   'settings.voice.words.add': 'Ajouter un mot',
   'settings.group.run': 'Exécution',
   'settings.nav.plugins': 'Plugins',
+  'settings.voice.pack': 'Pack utilisé',
   'settings.plugins.interface': 'Interface',
   'settings.plugins.files': 'Arborescence de fichiers',
   'settings.plugins.filesDesc': 'Arborescence du projet, aperçu du code et revue des modifications',

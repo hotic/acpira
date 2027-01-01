@@ -68,7 +68,7 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
 
 // What the voice input dialog on General holds
 const voiceHolds = (): MsgKey[] => (canDictate()
-  ? [...(hasSystemSpeech() ? ['settings.voice.engine' as const] : []), 'settings.voice.device', 'settings.voice.language', 'settings.voice.packs', 'settings.voice.words', 'settings.voice.words.auto'] : []);
+  ? [...(hasSystemSpeech() ? ['settings.voice.engine' as const] : []), 'settings.voice.device', 'settings.voice.pack', 'settings.voice.packs', 'settings.voice.words', 'settings.voice.words.auto'] : []);
 
 export const pageName = (page: SearchPage) => t(`settings.nav.${page}`);
 
