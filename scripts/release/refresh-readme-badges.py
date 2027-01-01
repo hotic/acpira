@@ -1,5 +1,6 @@
 """Refresh checked-in Shields SVGs (badge-maker CLI) and Marketplace PNGs (librsvg)."""
 
+import argparse
 import json
 import re
 import subprocess
@@ -53,12 +54,24 @@ def badge(name, label, value, color):
 
 
 def main():
+    parser = argparse.ArgumentParser(description='Refresh README version badges.')
+    parser.add_argument(
+        '--allow-partial',
+        action='store_true',
+        help='Update badges even when GitHub Release, VS Code and JetBrains versions differ.',
+    )
+    args = parser.parse_args()
+
     # Validate all sources before replacing any checked-in badge.
     release = version(fetch('https://api.github.com/repos/hotic/acpira/releases/latest')['tag_name'])
     updates = fetch('https://plugins.jetbrains.com/api/plugins/34192/updates?size=100')
     stable = next(u for u in updates if u['approve'] and u['listed'] and not u['channel'])
     plugin = version(stable['version'])
     vscode = vscode_version()
+    # Wait until every channel shows the same release so each release produces one badge commit.
+    if not args.allow_partial and len({release, vscode, plugin}) != 1:
+        print(f'Waiting for aligned versions (release={release}, vscode={vscode}, jetbrains={plugin}); skipping.')
+        return
     badge('release', 'Release', release, '#2F81F7')
     badge('vscode', 'VS Code', vscode, '#6F42C1')
     badge('jetbrains', 'JetBrains', plugin, '#FE315D')
