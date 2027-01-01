@@ -40,6 +40,14 @@
 
   /* The words float up into their place in the draft. Opacity and a short way only: both run on the compositor, and from further
      down the field's own edge would cut the word in half */
-  .voice-word { display: inline-block; white-space: pre-wrap; animation: voice-word .42s cubic-bezier(.25, .6, .3, 1) both; }
+  .voice-word { position: relative; display: inline-block; white-space: pre-wrap; }
+  .voice-word[data-how=rise] { animation: voice-word .42s cubic-bezier(.25, .6, .3, 1) both; }
+  /* A word heard differently turns into the other in its place */
+  .voice-now, .voice-mark { animation: voice-in .2s ease-out; }
+  /* One put in between waits for the words after it to glide out of its place */
+  .voice-word[data-how=fade] { animation: voice-in .2s ease-out .14s backwards; }
+  .voice-was { position: absolute; top: 0; left: 0; white-space: pre; opacity: 0; animation: voice-out .2s ease-in; }
 }
 @keyframes voice-word { from { opacity: 0; transform: translateY(10px); } }
+@keyframes voice-in { from { opacity: 0; } }
+@keyframes voice-out { from { opacity: 1; } }

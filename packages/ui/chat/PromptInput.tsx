@@ -1,8 +1,9 @@
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
 import { useMergedRefs } from '../ui/mergeRefs';
 import { cn } from '../ui/cn';
 import { markRoom, type CommandMark } from './slashCommands';
-import { wordPieces, type Spoken } from './voiceText';
+import { still } from '../ui/Fold';
+import { followWords, splitMark, wordPieces, type Live, type Spoken } from './voiceText';
 
 // The pill's horizontal overhang comes from `.prompt-mark` (--mark-room, see markRoom)
 export const COMMAND_MARK = 'prompt-mark rounded-sm py-0.5 bg-command/15 text-command [box-decoration-break:clone]';
@@ -27,28 +28,43 @@ export function commandSegments(value: string, marks: readonly CommandMark[]): R
 // Words that settled long ago need no element of their own
 const LIVE_WORDS = 80;
 
-// Words that arrive together come up one after another, all of them under way before the next result (~330 ms)
-const WORD_STEP_MS = 45;
-const WORDS_WITHIN_MS = 200;
+const GLIDE = { duration: 260, easing: 'cubic-bezier(.4, 0, .3, 1)', composite: 'add' } as const;
 
-// Its delay is the one it came with: a later render must not restart the word
-function SpokenWord({ text, delay }: { text: string; delay: number }) {
-  const [own] = useState(delay);
-  return <span className="voice-word" style={own ? { animationDelay: `${own}ms` } : undefined}>{text}</span>;
-}
+// One word of a dictation (voice.css), the mark after it coming and going by itself
+const SpokenWord = memo(function SpokenWord({ word }: { word: Live }) {
+  const [text, mark] = splitMark(word.text);
+  return <span className="voice-word" data-how={word.how} style={word.delay ? { animationDelay: `${word.delay}ms` } : undefined}>
+    {word.was && <span key={`was:${text}`} className="voice-was">{word.was}</span>}
+    <span key={text} className={word.was && 'voice-now'}>{text}</span>{mark && <span key={mark} className="voice-mark">{mark}</span>}
+  </span>;
+});
 
-// The draft while it is dictated into: each word comes up into its place once (voice.css), the rest stands as it was
+// The draft while it is dictated into. The recognizer goes back on its words, so only what really changed shows it: new
+// words rise, one heard differently turns into the other where it stands, and the rest holds still or glides along the line
 function SpokenText({ value, spoken, marks }: { value: string; spoken: Spoken; marks: readonly CommandMark[] }) {
-  const words = wordPieces(spoken.text);
+  const shown = useRef<Live[]>([]);
+  const words = useMemo(() => followWords(shown.current, wordPieces(spoken.text)), [spoken.text]);
   const settled = Math.max(0, words.length - LIVE_WORDS);
   const end = spoken.at + spoken.text.length;
-  const shown = useRef(0);
-  useLayoutEffect(() => { shown.current = words.length; }, [words.length]);
-  const step = Math.min(WORD_STEP_MS, WORDS_WITHIN_MS / Math.max(1, words.length - shown.current));
+  const line = useRef<HTMLSpanElement>(null);
+  const places = useRef(new Map<number, { x: number; y: number }>());
+  useLayoutEffect(() => {
+    shown.current = words;
+    const el = line.current;
+    if (!el) return;
+    const next = new Map<number, { x: number; y: number }>();
+    const spans = [...el.children] as HTMLElement[];
+    words.slice(settled).forEach((w, i) => next.set(w.id, { x: spans[i]!.offsetLeft, y: spans[i]!.offsetTop }));
+    if (!still(el)) words.slice(settled).forEach((w, i) => {
+      const from = places.current.get(w.id), to = next.get(w.id)!;
+      if (from && from.y === to.y && Math.abs(from.x - to.x) > .5) spans[i]!.animate([{ transform: `translateX(${from.x - to.x}px)` }, { transform: 'translateX(0)' }], GLIDE);
+    });
+    places.current = next;
+  }, [words, settled]);
   return <>
     {commandSegments(value.slice(0, spoken.at), marks.filter(m => m.start + m.name.length < spoken.at))}
-    {words.slice(0, settled).join('')}
-    {words.slice(settled).map((w, i) => <SpokenWord key={settled + i} text={w} delay={Math.round(Math.max(0, settled + i - shown.current) * step)} />)}
+    {words.slice(0, settled).map(w => w.text).join('')}
+    <span ref={line}>{words.slice(settled).map(w => <SpokenWord key={w.id} word={w} />)}</span>
     {value.slice(end)}
   </>;
 }
