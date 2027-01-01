@@ -50,6 +50,7 @@ impl PluginAccount {
       last_used_at,
       quota: self.quota.clone(),
       quota_issue: None,
+      quota_retry_at: None,
       key_auth: None,
       plugin: Some(self.source.clone()),
       badge: self.badge.clone(),

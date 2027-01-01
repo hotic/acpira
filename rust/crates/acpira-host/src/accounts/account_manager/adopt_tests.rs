@@ -222,10 +222,9 @@ async fn manual_quota_provider_skips_automatic_reads_and_adopts_cache() {
 }
 
 #[tokio::test]
-async fn manual_quota_pause_ends_by_itself_and_fallback_reads_only_when_allowed() {
+async fn manual_quota_pause_ends_by_itself_and_switches_only_consult_cache() {
   struct Manual {
     agent: &'static str,
-    on_fallback: bool,
     reads: Arc<AtomicUsize>,
   }
   impl AccountProvider for Manual {
@@ -235,9 +234,6 @@ async fn manual_quota_pause_ends_by_itself_and_fallback_reads_only_when_allowed(
     fn manual_quota(&self) -> bool {
       true
     }
-    fn quota_on_fallback(&self) -> bool {
-      self.on_fallback
-    }
     fn import_local(&self) -> BoxFuture<Option<AccountDraft>> {
       Box::pin(async { None })
     }
@@ -246,7 +242,7 @@ async fn manual_quota_pause_ends_by_itself_and_fallback_reads_only_when_allowed(
     }
     fn quota(&self, _cred: AccountCredential) -> Option<BoxFuture<Result<QuotaRead>>> {
       self.reads.fetch_add(1, Ordering::SeqCst);
-      Some(Box::pin(async { Err(anyhow!("offline")) }))
+      Some(Box::pin(async { Err(crate::http::HttpStatus { status: 429, retry_after: None }.into()) }))
     }
   }
 
@@ -263,8 +259,8 @@ async fn manual_quota_pause_ends_by_itself_and_fallback_reads_only_when_allowed(
   let m = AccountManager::new(
     store,
     vec![
-      Arc::new(Manual { agent: "claude", on_fallback: true, reads: claude.clone() }),
-      Arc::new(Manual { agent: "antigravity", on_fallback: false, reads: agy.clone() }),
+      Arc::new(Manual { agent: "claude", reads: claude.clone() }),
+      Arc::new(Manual { agent: "antigravity", reads: agy.clone() }),
     ],
     log,
     Arc::new(|_, _, _, _| {}),
@@ -287,9 +283,112 @@ async fn manual_quota_pause_ends_by_itself_and_fallback_reads_only_when_allowed(
   assert_eq!(m.get(&a.id).unwrap().quota_issue, None);
   assert_eq!((pushes.load(Ordering::SeqCst), claude.load(Ordering::SeqCst)), (1, 0));
 
-  // Running out reads both Claude accounts, but still never runs Antigravity's command
-  m.fallback("claude", Some(&a.id)).await;
-  assert!(claude.load(Ordering::SeqCst) >= 2);
+  // Exhaustion and replacement after removal must not turn into a batch of manual requests.
+  assert_eq!(m.fallback("claude", Some(&a.id)).await.unwrap().label, "b@example.com");
+  m.fallback("claude", None).await;
+  assert_eq!(claude.load(Ordering::SeqCst), 0);
   m.fallback("antigravity", Some(&other.id)).await;
   assert_eq!(agy.load(Ordering::SeqCst), 0);
+  m.refresh_quotas_manual(Some("claude")).await;
+  assert_eq!(claude.load(Ordering::SeqCst), 2);
+  let refused = m.get(&a.id).unwrap();
+  assert_eq!(refused.quota_issue, Some(AccountQuotaIssue::RateLimited));
+  assert!(refused.quota_retry_at.is_some());
+  m.refresh_quotas_manual(Some("claude")).await;
+  assert_eq!(claude.load(Ordering::SeqCst), 2);
+
+  // A menu left open across the deadline gets a new list, without a retry.
+  let wake = Arc::new(tokio::sync::Notify::new());
+  let notify = wake.clone();
+  let id = a.id.clone();
+  m.subscribe(Arc::new(move |accounts| {
+    if accounts.iter().any(|a| a.id == id && a.quota_issue.is_none() && a.quota_retry_at.is_none()) {
+      notify.notify_one();
+    }
+  }));
+  let short = limited(now_ms() + 50);
+  m.quota_failures.lock().insert(a.id.clone(), short);
+  m.wake_after_pause(&a.id, short);
+  tokio::time::timeout(Duration::from_secs(2), wake.notified()).await.unwrap();
+  assert_eq!(claude.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn claude_quota_push_updates_only_its_process_login_and_preserves_shared_cooldown() {
+  use crate::acp::session::{
+    AcpSession,
+    handlers::SessionHandlers,
+    test_support::{attach_duplex, make_session},
+  };
+  use crate::acp::transport::process::ClientHandlers;
+  use serde_json::json;
+  use tokio::io::AsyncWriteExt;
+
+  let (dir, base) = make_session(json!({
+    "id":"fixture", "agent":"claude", "cwd":"/", "turns":[], "updatedAt":"2026-01-01T00:00:00Z"
+  }));
+  let log: LogFn = Arc::new(|_| {});
+  let vault = Arc::new(FileVault::new(dir.path().join("secrets.json"), log.clone()));
+  let store = Arc::new(AccountStore::new(dir.path().join("accounts.json"), vault, log.clone()));
+  store.load().await.unwrap();
+  let draft = |label: &str| AccountDraft { label: label.into(), detail: None, secret: "fixture".into(), meta: None };
+  let a = store.add("claude", draft("a@example.com")).await.unwrap();
+  let b = store.add("claude", draft("b@example.com")).await.unwrap();
+  let manager = || AccountManager::new(store.clone(), vec![], log.clone(), Arc::new(|_, _, _, _| {}), Arc::new(|_, _| {}));
+  let m = manager();
+  let mut deps = base.deps.clone();
+  deps.accounts = Some(Arc::new(AccountHooks(m.clone())));
+  let s = AcpSession::fresh("claude", "/", deps, Some(a.id.clone()));
+  let (_proc, mut peer) = attach_duplex(&s, json!({"agentCapabilities":{"quota":{}}}));
+  let pause = QuotaFailure { issue: AccountQuotaIssue::RateLimited, at_ms: now_ms() - 500, until_ms: now_ms() + 60_000, rate_limits: 1 };
+  m.quota_failures.lock().insert(a.id.clone(), pause);
+  let snapshot = |pct: f64| {
+    json!({"pools":[
+      {"poolId":"plan","meters":[{"meterId":"five_hour","usedPercent":pct},{"meterId":"seven_day","usedPercent":21}]},
+      {"poolId":"seven_day_fable","label":"Fable weekly","meters":[{"meterId":"seven_day","usedPercent":25}]},
+      {"poolId":"extra_usage","meters":[{"meterId":"monthly_cap","usedPercent":90}]}
+    ]})
+  };
+  for pct in [17.0, 16.7] {
+    let frame = json!({"jsonrpc":"2.0","method":"quota/status_update","params":snapshot(pct)});
+    peer.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+  }
+  let other = manager();
+  tokio::time::timeout(Duration::from_secs(3), async {
+    loop {
+      if let Some(entry) = other.quota_cache.get(&a.id).await
+        && entry.quota.as_ref().is_some_and(|q| (q.windows[0].remaining.0 - 0.833).abs() < 1e-6)
+      {
+        other.adopt_quota(&a.id, &entry);
+        break;
+      }
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+  })
+  .await
+  .unwrap();
+  for view in [&m, &other] {
+    let info = view.get(&a.id).unwrap();
+    assert_eq!(info.quota_issue, None);
+    assert_eq!(info.quota_retry_at, Some(iso_of_ms(pause.until_ms)));
+    let windows = info.quota.unwrap().windows;
+    assert_eq!(windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["5h", "weekly", "weeklyFable"]);
+    assert_eq!(windows[1].remaining.0, 0.79);
+    assert!(view.get(&b.id).unwrap().quota.is_none());
+  }
+
+  let method = "quota/status_update";
+  let gen_id = s.core.lock().proc_gen;
+  let handler = SessionHandlers::for_process(&s, gen_id, Some(&a.id), None);
+  let old = m.get(&a.id).unwrap().quota;
+  handler.on_custom_notification(method, json!({"pools":[{"poolId":"plan","meters":[{"meterId":"five_hour","status":"available"}]}]}));
+  let gateway = [("ANTHROPIC_BASE_URL".into(), "https://example.com".into())].into();
+  SessionHandlers::for_process(&s, gen_id, Some(&a.id), Some(&gateway)).on_custom_notification(method, snapshot(50.0));
+  s.core.lock().account_id = Some(b.id.clone());
+  handler.on_custom_notification(method, snapshot(55.0));
+  s.core.lock().account_id = Some(a.id.clone());
+  s.core.lock().proc_gen += 1;
+  handler.on_custom_notification(method, snapshot(60.0));
+  assert_eq!(m.get(&a.id).unwrap().quota, old);
+  assert!(m.get(&b.id).unwrap().quota.is_none());
 }

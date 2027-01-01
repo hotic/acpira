@@ -12,10 +12,14 @@ pub enum CustomNotification {
   Update(Value),
   AuthRetry(Value),
   ApiRetry(Value),
+  Quota(Value),
 }
 
 /// Decode a non-standard ACP notification synchronously in reader order.
 pub fn decode_notification(method: &str, params: Value) -> Option<CustomNotification> {
+  if method == "quota/status_update" {
+    return Some(CustomNotification::Quota(params));
+  }
   if method == claude_workflow::SDK_MESSAGE {
     if let Some(update) = claude_workflow::workflow_update(&params) {
       return Some(CustomNotification::Update(update));

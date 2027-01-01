@@ -158,12 +158,8 @@ impl AccountProvider for ClaudeAccountProvider {
   }
 
   /// api/oauth/usage answers 429 after a handful of calls per token and stays there under steady polling, so it is read
-  /// only on an explicit user refresh and when an account runs out
+  /// only on an explicit user refresh. Live sessions already send quota/status_update.
   fn manual_quota(&self) -> bool {
-    true
-  }
-
-  fn quota_on_fallback(&self) -> bool {
     true
   }
 
@@ -189,7 +185,8 @@ impl AccountProvider for ClaudeAccountProvider {
         crate::http::get_json(PROFILE_URL.into(), profile_headers, Duration::from_secs(10))
       );
       // The plan is decoration: a failed profile read keeps the detail, the usage answer decides the read
-      Ok(QuotaRead { quota: parse_claude_usage(&usage?), plan: profile.ok().as_ref().and_then(parse_claude_profile) })
+      let quota = parse_claude_usage(&usage?).ok_or_else(|| anyhow!("Claude returned no quota windows"))?;
+      Ok(QuotaRead { quota: Some(quota), plan: profile.ok().as_ref().and_then(parse_claude_profile) })
     }))
   }
 
@@ -241,7 +238,7 @@ fn ms_of_offset_iso(s: &str) -> Option<i64> {
     return ms_of_iso(s);
   }
   let (base, offset) = s.split_at_checked(s.len().checked_sub(6)?)?;
-  let (sign, hm) = offset.split_at(1);
+  let (sign, hm) = offset.split_at_checked(1)?;
   let sign = match sign {
     "+" => 1,
     "-" => -1,
@@ -250,6 +247,43 @@ fn ms_of_offset_iso(s: &str) -> Option<i64> {
   let (h, m) = hm.split_once(':')?;
   let minutes = h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?;
   Some(ms_of_iso(&format!("{base}Z"))? - sign * minutes * 60_000)
+}
+
+/// claude-agent-acp 0.120.1: a connection snapshot, sometimes only a status without a percentage.
+/// Extra spend and the separate overage allowance do not measure the subscription's remaining share.
+pub(super) fn pushed_quota(params: &Value) -> Option<AccountQuota> {
+  let mut windows = Vec::<QuotaWindow>::new();
+  let now = now_ms();
+  for pool in params.get("pools")?.as_array()? {
+    let Some(pool_id) = pool.get("poolId").and_then(Value::as_str) else { continue };
+    for meter in pool.get("meters").and_then(Value::as_array).into_iter().flatten() {
+      let id = match (pool_id, meter.get("meterId").and_then(Value::as_str)) {
+        ("plan", Some("five_hour")) => "5h".to_owned(),
+        ("plan", Some("seven_day")) => "weekly".to_owned(),
+        (model, Some("seven_day")) if model.starts_with("seven_day_") => {
+          let Some(name) = pool.get("label").and_then(Value::as_str).and_then(|s| s.strip_suffix(" weekly")) else { continue };
+          if name.is_empty() {
+            continue;
+          }
+          format!("weekly{name}")
+        }
+        _ => continue,
+      };
+      let Some(used) = meter.get("usedPercent").and_then(Value::as_f64).filter(|n| (0.0..=100.0).contains(n)) else { continue };
+      let reset = match meter.get("resetsAt") {
+        Some(value) if !value.is_null() => {
+          let Some(at) = value.as_str().and_then(ms_of_offset_iso).filter(|at| *at > now) else { continue };
+          Some(iso_of_ms(at))
+        }
+        _ => None,
+      };
+      if windows.iter().any(|w| w.id == id) {
+        continue;
+      }
+      windows.push(QuotaWindow { id, remaining: Num(1.0 - used / 100.0), resets_at: reset });
+    }
+  }
+  (!windows.is_empty()).then(|| AccountQuota { windows, on_demand_balance_usd: None, fetched_at: iso_of_ms(now) })
 }
 
 /// oauth/usage → windows: `five_hour`, `seven_day` and the model-specific weekly ones, each `{ utilization: 0..100,
@@ -288,6 +322,22 @@ pub fn parse_claude_usage(v: &Value) -> Option<AccountQuota> {
 mod tests {
   use super::*;
   use serde_json::json;
+
+  #[test]
+  fn pushed_windows_need_a_percentage_and_must_not_have_reset() {
+    let at = iso_of_ms(now_ms() + 60_000);
+    let q = pushed_quota(&json!({"pools":[{"poolId":"plan","meters":[
+      {"meterId":"five_hour","usedPercent":99,"resetsAt":"2020-01-01T00:00:00Z"},
+      {"meterId":"five_hour","usedPercent":75,"resetsAt":"invalid"},
+      {"meterId":"five_hour","usedPercent":105},
+      {"meterId":"five_hour","status":"available"},
+      {"meterId":"seven_day","usedPercent":21,"resetsAt":at}
+    ]}]}))
+    .unwrap();
+    assert_eq!(q.windows.len(), 1);
+    assert_eq!(q.windows[0].id, "weekly");
+    assert_eq!(q.windows[0].resets_at, Some(at));
+  }
 
   #[test]
   fn usage_windows_and_keychain_names() {

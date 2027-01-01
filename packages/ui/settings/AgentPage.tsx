@@ -183,11 +183,7 @@ export function AgentSettings({ agent, accounts, install, installingAgent, accou
 
 function AccountsTab({ agent, accounts, action, on }: { agent: AgentInfo; accounts: AccountInfo[]; action?: AccountAction; on: SettingsHandlers }) {
   const saved = accounts.filter(a => !a.plugin);
-  const timestamps = agent.localAccount
-    ? [agent.localAccount.quota?.fetchedAt]
-    : saved.map(a => a.quota?.fetchedAt);
-  const rateLimited = !agent.localAccount && saved.length > 0 && saved.every(a => a.quotaIssue === 'rate_limited');
-  const { refreshing, disabled: refreshDisabled, refresh } = useQuotaRefresh(agent, timestamps, rateLimited, on.refreshQuota);
+  const { refreshing, disabled: refreshDisabled, refresh, hint } = useQuotaRefresh(agent, saved, on.refreshQuota);
   const canRefresh = saved.length > 0 && !agent.credentialsLocked && !!on.refreshQuota;
   const canRefreshLocal = !!agent.localAccount && !localLoginNeeded(agent.localAccount) && agent.localAccount.status !== 'loading' && !!on.refreshQuota;
   return <>
@@ -207,7 +203,7 @@ function AccountsTab({ agent, accounts, action, on }: { agent: AgentInfo; accoun
           {canRefresh && (
             <SectionAction
               className="mr-0"
-              icon={<span className={cn('inline-flex', refreshing && 'animate-spin live-spin')}><RefreshCw /></span>}
+              icon={<span title={hint} className={cn('inline-flex', hint && 'pointer-events-auto', refreshing && 'animate-spin live-spin')}><RefreshCw /></span>}
               disabled={refreshDisabled}
               onClick={refresh}
             >{t('common.refresh')}</SectionAction>

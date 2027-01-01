@@ -14,26 +14,31 @@ func hasAccountMenu(_ agent: AgentInfo) -> Bool { agent.accounts == true || agen
 struct QuotaRefresh: Equatable {
   let cooldown: TimeInterval
   let rateLimited: Bool
-  private let fetched: [Date?]
+  private let deadlines: [Date?]
 
   init?(agent: AgentInfo, accounts: [AccountInfo]) {
-    cooldown = agent.quotaCooldown ?? 15
+    let interval = agent.quotaCooldown ?? 15
+    cooldown = interval
     if let local = agent.localAccount {
       guard !["loading", "login_required", "expired"].contains(local.status) else { return nil }
-      fetched = [local.quota.flatMap { QuotaTime.parse($0.fetchedAt) }]
+      deadlines = [local.quota.flatMap { QuotaTime.parse($0.fetchedAt) }?.addingTimeInterval(interval)]
       rateLimited = false
     } else {
       let saved = accounts.filter { $0.plugin == nil }
       guard agent.credentialsLocked != true, !saved.isEmpty else { return nil }
-      fetched = saved.map { $0.quota.flatMap { QuotaTime.parse($0.fetchedAt) } }
-      rateLimited = saved.allSatisfy { $0.quotaIssue == .rate_limited }
+      deadlines = saved.map { account in
+        let fresh = account.quota.flatMap { QuotaTime.parse($0.fetchedAt) }?.addingTimeInterval(interval)
+        let retry = account.quotaRetryAt.flatMap(QuotaTime.parse)
+        return [fresh, retry].compactMap { $0 }.max()
+      }
+      rateLimited = saved.allSatisfy { $0.quotaIssue == .rate_limited || $0.quotaRetryAt != nil }
     }
   }
 
   /// A missing answer permits a refresh even if every other account was just read.
   var dataUntil: Date? {
-    let dates = fetched.compactMap { $0 }
-    return dates.count == fetched.count ? dates.min()?.addingTimeInterval(cooldown) : nil
+    let dates = deadlines.compactMap { $0 }
+    return dates.count == deadlines.count ? dates.min() : nil
   }
 }
 
@@ -174,7 +179,7 @@ private struct QuotaBar: View {
   var wide = false
 
   var body: some View {
-    let pct = min(100, max(0, Int((window.remaining * 100).rounded())))
+    let pct = QuotaTime.percentage(window, now: now)
     let label = QuotaTime.windowLabel(window.id)
     let reset = QuotaTime.resetText(window, now: now, bare: bare, wide: wide)
     VStack(alignment: .leading, spacing: Metrics.s1) {
@@ -191,7 +196,7 @@ private struct QuotaBar: View {
           .truncationMode(.tail)
           .layoutPriority(-1)
         Spacer(minLength: 0)
-        Text(verbatim: "\(pct)%").fixedSize()
+        Text(verbatim: pct.map { "\($0)%" } ?? QuotaTime.noReset).fixedSize()
       }
       Capsule()
         .fill(Palette.popActive)
@@ -200,7 +205,7 @@ private struct QuotaBar: View {
           GeometryReader { proxy in
             Capsule()
               .fill(stale ? Palette.quotaStale : window.remaining <= 0.1 ? Palette.quotaDanger : window.remaining <= 0.3 ? Palette.quotaWarn : Palette.quotaOk)
-              .frame(width: proxy.size.width * CGFloat(pct) / 100)
+              .frame(width: proxy.size.width * CGFloat(pct ?? 0) / 100)
           }
         }
         .clipShape(Capsule())
@@ -276,8 +281,15 @@ enum QuotaTime {
     return ahead ? until(resets!, now: now, compact: true) : resetLabel(window, now: now)
   }
 
+  static func percentage(_ window: QuotaWindow, now: Date) -> Int? {
+    if let resets = window.resetsAt.flatMap(parse), resets <= now { return nil }
+    return min(100, max(0, Int((window.remaining * 100).rounded())))
+  }
+
   static func accessibilityLabel(_ window: QuotaWindow, now: Date) -> String {
-    let pct = min(100, max(0, Int((window.remaining * 100).rounded())))
+    guard let pct = percentage(window, now: now) else {
+      return "\(windowLabel(window.id))\(t("common.metaSep"))\(t("quota.resetPending"))"
+    }
     return "\(t("quota.aria", ["window": windowLabel(window.id), "pct": pct]))\(t("common.metaSep"))\(resetLabel(window, now: now))"
   }
 }

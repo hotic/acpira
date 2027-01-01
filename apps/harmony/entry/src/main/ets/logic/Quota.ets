@@ -14,7 +14,11 @@ export function quotaWindowLabel(id: string): string {
   return text === key ? id : text;
 }
 
-export function quotaPercent(w: QuotaWindow): number {
+export function quotaPercent(w: QuotaWindow, now: number): number | undefined {
+  const at = resetAt(w);
+  if (at !== undefined && at <= now) {
+    return undefined;
+  }
   return Math.min(100, Math.max(0, Math.round(w.remaining * 100)));
 }
 

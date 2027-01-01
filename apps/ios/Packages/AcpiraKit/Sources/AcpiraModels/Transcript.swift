@@ -170,6 +170,7 @@ public struct AccountInfo: Codable, Hashable, Sendable, Identifiable {
   public var quota: AccountQuota?
   /// Absent while `quota` is set
   public var quotaIssue: AccountQuotaIssue?
+  public var quotaRetryAt: String?
   /// The name of the plugin that lists this account; it lives while that plugin runs
   public var plugin: String?
   /// The plugin's tag beside the label, shown in place of a plan

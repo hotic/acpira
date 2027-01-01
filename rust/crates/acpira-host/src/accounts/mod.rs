@@ -45,6 +45,8 @@ pub trait SessionAccountHooks: Send + Sync {
   fn label(&self, _account: String) -> Option<String> {
     None
   }
+  /// A connection-scoped snapshot from the process started for this login.
+  fn quota_update(&self, _account: &str, _label: &str, _params: &serde_json::Value) {}
   /// The account's quota, read again unless a recent read stands; None = nothing known
   fn quota(&self, _account: String) -> BoxFuture<Option<acpira_shared::transcript::AccountQuota>> {
     Box::pin(async { None })

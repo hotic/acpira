@@ -27,6 +27,13 @@ pub const ACCOUNT_SCRUB_ENV: [&str; 7] = [
   "ANTHROPIC_DEFAULT_SONNET_MODEL",
 ];
 
+/// Explicit launch variables can route a saved login's process to a different provider.
+pub fn overrides_login(env: Option<&StrMap>) -> bool {
+  ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]
+    .iter()
+    .any(|key| env.and_then(|e| e.get(*key)).is_some_and(|v| !v.is_empty()))
+}
+
 /// A first 401 can be the CLI refreshing OAuth. A second rejected attempt is a failed credential, not useful progress.
 /// claude-agent-acp suppresses its normal retry notice for these frames, leaving the host's Working row otherwise empty.
 pub fn repeated_auth_retry(params: &Value) -> bool {

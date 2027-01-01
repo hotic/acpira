@@ -21,7 +21,7 @@ use crate::acp::transport::rpc::BoxFuture;
 use super::SessionAccountHooks;
 use crate::i18n::{t, tp};
 use crate::store::transcript_store::LogFn;
-use crate::util::{ms_of_iso, now_iso, now_ms};
+use crate::util::{iso_of_ms, ms_of_iso, now_iso, now_ms};
 
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const UNLOCK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -234,18 +234,13 @@ impl AccountManager {
       (self.log)(&format!("account fallback ({strategy:?}) within plugin {plugin}: {cur} → {id}"));
       return list.into_iter().find(|a| a.id == id);
     }
-    // Rare enough to read even a manual-only provider that allows it; its floor and a 429 pause still hold
-    let manual = self.providers.get(agent).is_some_and(|p| p.manual_quota() && p.quota_on_fallback());
+    // A switch is not a click. Manual providers only adopt the cache (including live Claude snapshots).
     if let Some(cur) = current {
-      self.refresh_quota_inner(cur, true, manual).await;
+      self.refresh_quota(cur, true).await;
       let q = self.quotas.lock().get(cur).cloned();
       self.parked.lock().insert(cur.to_owned(), parked_until(q.as_ref(), now_ms()));
     }
-    if manual {
-      self.refresh_quotas_manual(Some(agent)).await;
-    } else {
-      self.refresh_quotas(Some(agent), false).await;
-    }
+    self.refresh_quotas(Some(agent), false).await;
     let mut list = self.store.list(Some(agent)).into_iter().map(|a| self.with_quota(a)).collect::<Vec<_>>();
     // Quota exhaustion may overflow a saved login onto accounts a plugin lists for the same agent. The reverse stays
     // inside the plugin above: picking a leased or otherwise separate account must not silently spend the user's own login.
@@ -463,15 +458,24 @@ impl AccountManager {
       self.emit();
     }
   }
+}
 
+impl AccountManager {
   fn with_quota(&self, mut a: AccountInfo) -> AccountInfo {
     if let Some(q) = self.quotas.lock().get(&a.id) {
       a.quota = Some(q.clone());
     }
-    // The last known bars stay through a failed re-read; the issue beside them marks them stale, or explains why
-    // there are none
+    // Claude's HTTP cooldown says nothing about the allowance sent by a live connection.
     let failure = self.quota_failures.lock().get(&a.id).copied();
-    a.quota_issue = failure.filter(|f| !self.pause_lapsed(&a.agent, f)).map(|f| f.issue);
+    if let Some(f) = failure.filter(|f| !self.pause_lapsed(&a.agent, f)) {
+      if a.agent == "claude" && f.issue == AccountQuotaIssue::RateLimited {
+        a.quota_retry_at = Some(iso_of_ms(f.until_ms));
+        if a.quota.is_some() {
+          return a;
+        }
+      }
+      a.quota_issue = Some(f.issue);
+    }
     a
   }
 
@@ -485,20 +489,20 @@ impl AccountManager {
   async fn forget_quota(&self, id: &str) {
     self.quotas.lock().remove(id);
     self.quota_failures.lock().remove(id);
-    if let Err(e) = self.quota_cache.set(id, None).await {
+    if let Err(e) = self.quota_cache.set(id, |_| None).await {
       (self.log)(&format!("quota cache: {e}"));
     }
   }
 
   /// Take what another host learned if it is newer than what this one knows; true when anything changed
-  fn adopt_quota(&self, id: &str, entry: QuotaEntry) -> bool {
+  fn adopt_quota(&self, id: &str, entry: &QuotaEntry) -> bool {
     let mut quotas = self.quotas.lock();
     let mut failures = self.quota_failures.lock();
     let mut changed = false;
-    if let Some(q) = entry.quota
+    if let Some(q) = &entry.quota
       && quotas.get(id).is_none_or(|have| ms_of_iso(&q.fetched_at) > ms_of_iso(&have.fetched_at))
     {
-      quotas.insert(id.to_owned(), q);
+      quotas.insert(id.to_owned(), q.clone());
       changed = true;
     }
     if let Some(f) = entry.failure
@@ -507,9 +511,10 @@ impl AccountManager {
       failures.insert(id.to_owned(), f);
       changed = true;
     }
-    // A successful read after the failure ends it
+    // A live snapshot can be newer than a 429 in the very same entry. Only a successful vendor read ends that pause.
     if let (Some(q), Some(f)) = (quotas.get(id), failures.get(id))
       && ms_of_iso(&q.fetched_at).unwrap_or(0) > f.at_ms
+      && (f.issue != AccountQuotaIssue::RateLimited || entry.failure.is_none() && now_ms() >= f.until_ms)
     {
       failures.remove(id);
       changed = true;
@@ -518,11 +523,47 @@ impl AccountManager {
   }
 
   async fn share_quota(&self, id: &str) {
-    let entry = QuotaEntry { quota: self.quotas.lock().get(id).cloned(), failure: self.quota_failures.lock().get(id).copied() };
-    let entry = (entry.quota.is_some() || entry.failure.is_some()).then_some(entry);
-    if let Err(e) = self.quota_cache.set(id, entry).await {
+    let current = |disk: Option<&QuotaEntry>| {
+      let mut quota = self.quotas.lock().get(id).cloned();
+      let mut failure = self.quota_failures.lock().get(id).copied();
+      if quota.is_none() && failure.is_none() {
+        return None;
+      }
+      // A different window can have received a push or a 429 while this one waited for the file lock.
+      if let Some(q) = disk.and_then(|e| e.quota.as_ref())
+        && quota.as_ref().is_none_or(|have| ms_of_iso(&q.fetched_at) > ms_of_iso(&have.fetched_at))
+      {
+        quota = Some(q.clone());
+      }
+      if let Some(f) = disk.and_then(|e| e.failure)
+        && f.issue == AccountQuotaIssue::RateLimited
+        && f.until_ms > now_ms()
+        && failure.is_none_or(|have| have.at_ms < f.at_ms)
+      {
+        failure = Some(f);
+      }
+      Some(QuotaEntry { quota, failure })
+    };
+    if let Err(e) = self.quota_cache.set(id, current).await {
       (self.log)(&format!("quota cache: {e}"));
     }
+  }
+
+  // A menu can stay open through the entire pause. Wake it once, without issuing another request.
+  fn wake_after_pause(self: &Arc<Self>, id: &str, failure: QuotaFailure) {
+    if failure.issue != AccountQuotaIssue::RateLimited || failure.until_ms <= now_ms() {
+      return;
+    }
+    let (weak, id) = (Arc::downgrade(self), id.to_owned());
+    tokio::spawn(async move {
+      tokio::time::sleep(Duration::from_millis((failure.until_ms - now_ms()).max(0) as u64)).await;
+      if let Some(m) = weak.upgrade() {
+        let same = m.quota_failures.lock().get(&id) == Some(&failure);
+        if same {
+          m.emit();
+        }
+      }
+    });
   }
 
   /// Refresh one account's quota; concurrent callers share the in-flight request. A recent answer — this host's or one
@@ -564,8 +605,13 @@ impl AccountManager {
     }
     // Another window may have read the same account (or been refused) moments ago
     if let Some(entry) = self.quota_cache.get(id).await
-      && self.adopt_quota(id, entry)
+      && self.adopt_quota(id, &entry)
     {
+      if p.manual_quota()
+        && let Some(f) = entry.failure
+      {
+        self.wake_after_pause(id, f);
+      }
       self.emit();
     }
     // Manual-only providers (e.g. `agy -p /usage`) still adopt cached reads above, but never hit the CLI automatically
@@ -592,8 +638,9 @@ impl AccountManager {
     } else {
       floor.max(QUOTA_MAX_AGE_MS)
     };
-    if let Some(have) = self.quotas.lock().get(id)
-      && now_ms() - ms_of_iso(&have.fetched_at).unwrap_or(0) < fresh_for
+    let previous = self.quotas.lock().get(id).map(|q| q.fetched_at.clone());
+    if let Some(at) = previous.as_deref().and_then(ms_of_iso)
+      && now_ms() - at < fresh_for
     {
       return;
     }
@@ -603,14 +650,23 @@ impl AccountManager {
       Ok(Some(fut.await?))
     }
     .await;
+    if !self.store.get(id).is_some_and(|current| current.label == a.label) {
+      return;
+    }
     match result {
       Ok(None) => return,
       Ok(Some(read)) => {
         self.quota_failures.lock().remove(id);
-        match read.quota {
-          Some(q) => self.quotas.lock().insert(id.to_owned(), q),
-          None => self.quotas.lock().remove(id),
-        };
+        {
+          // The profile request can finish after a newer quota push has already arrived.
+          let mut quotas = self.quotas.lock();
+          if quotas.get(id).map(|q| &q.fetched_at) == previous.as_ref() {
+            match read.quota {
+              Some(q) => quotas.insert(id.to_owned(), q),
+              None => quotas.remove(id),
+            };
+          }
+        }
         // The vendor names the plan the login is on now: an upgrade shows without logging in again
         if let Some(plan) = read.plan
           && self.store.get(id).is_some_and(|cur| cur.detail.as_deref() != Some(plan.as_str()))
@@ -632,7 +688,10 @@ impl AccountManager {
           (failure, prev.map(|p| p.issue) != Some(failure.issue))
         };
         (self.log)(&format!("quota {}: {e}; next read in {}s", a.label, (failure.until_ms - now) / 1000));
-        if changed {
+        if p.manual_quota() {
+          self.wake_after_pause(id, failure);
+        }
+        if changed || p.manual_quota() {
           self.emit();
         }
       }
@@ -656,7 +715,9 @@ impl AccountManager {
       let _ = t.await;
     }
   }
+}
 
+impl AccountManager {
   pub fn subscribe(&self, f: AccountsListener) -> u64 {
     let id = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     self.listeners.lock().push((id, f));
@@ -1128,6 +1189,29 @@ impl SessionAccountHooks for AccountHooks {
 
   fn label(&self, account: String) -> Option<String> {
     self.0.get(&account).map(|a| a.label)
+  }
+
+  fn quota_update(&self, account: &str, label: &str, params: &serde_json::Value) {
+    let m = &self.0;
+    // Plugin logins have their own quota source. An imported login can also change identity under the same id.
+    if !m.store.get(account).is_some_and(|a| a.agent == "claude" && a.label == label) {
+      return;
+    }
+    let Some(q) = super::claude::pushed_quota(params) else { return };
+    // Apply on the reader in wire order. Only persistence leaves the reader task.
+    {
+      let mut quotas = m.quotas.lock();
+      let mut failures = m.quota_failures.lock();
+      if failures.get(account).is_some_and(|f| f.issue != AccountQuotaIssue::RateLimited) {
+        failures.remove(account);
+      } else if quotas.get(account).is_some_and(|old| old.windows == q.windows) {
+        return;
+      }
+      quotas.insert(account.to_owned(), q);
+    }
+    m.emit();
+    let (m, id) = (m.clone(), account.to_owned());
+    tokio::spawn(async move { m.share_quota(&id).await });
   }
 
   fn quota(&self, account: String) -> BoxFuture<Option<AccountQuota>> {

@@ -57,7 +57,7 @@ export interface QuotaWindow {
   resetsAt?: string;
 }
 
-// Usage allowance of an account, fetched from the vendor by the account provider; in memory only, refreshed after turns and on demand
+// Usage allowance from the provider or its live agent connection
 export interface AccountQuota {
   windows: QuotaWindow[];
   // Optional vendor-reported on-demand balance in USD; absence means unavailable, not zero.
@@ -82,8 +82,10 @@ export interface AccountInfo {
   addedAt: string;
   lastUsedAt?: string;
   quota?: AccountQuota;
-  // Why there are no bars: the last quota read failed and the next one waits (a 429 pauses reads for minutes). Absent while quota is set
+  // A failed read can accompany the last known figures
   quotaIssue?: AccountQuotaIssue;
+  // ISO deadline for manual reads. Live updates may arrive during the pause
+  quotaRetryAt?: string;
   // The credential is a pasted API key: no sign-in renews it, so an expired one reads as a rejected key to paste again
   keyAuth?: boolean;
   // The name of the plugin that lists this account (`accounts/set`): it lives while that plugin runs, never stored
