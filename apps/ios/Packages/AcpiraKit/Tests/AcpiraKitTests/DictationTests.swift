@@ -1,7 +1,9 @@
+import AcpiraDesign
+import CoreGraphics
 import Testing
 @testable import AcpiraUI
 
-/// The text of a dictation and its languages, as acpira-desktop dictation.rs pieces them together
+/// The text of a dictation and its languages, as acpira-desktop speech.rs pieces them together
 @Suite struct DictationTests {
   private func said(_ results: [(String, end: Bool, last: Bool)]) -> String {
     var text = DictationText()
@@ -30,5 +32,51 @@ import Testing
     #expect(DictationText.languages(preferred: ["zh-Hant-HK", "zh-Hant-TW", "fr-CA", "en-SG"], supported: supported) == ["zh-HK", "zh-TW", "fr-CA", "en-US"])
     #expect(DictationText.tag("en-US", among: ["en-US", "zh-CN"]) == "EN")
     #expect(DictationText.tag("zh-TW", among: ["zh-CN", "zh-TW"]) == "ZH-TW")
+  }
+}
+
+/// What a take hands the composer, driven by the events a recognizer sends
+@MainActor @Suite struct VoiceDraftTests {
+  private func take(_ events: [Dictation.Event]) -> VoiceDraft {
+    let draft = VoiceDraft()
+    draft.motion = false
+    draft.start(words: [], silent: true)
+    for event in events { draft.hear(event) }
+    return draft
+  }
+
+  @Test func sendTakesTheLastWordsWithIt() {
+    let draft = take([.listening, .text("Run the")])
+    draft.finish(.send)
+    #expect(draft.phase == .ending && draft.taken == nil)
+    draft.hear(.text("Run the tests"))
+    draft.hear(.ended)
+    #expect(draft.taken?.text == "Run the tests" && draft.taken?.end == .send)
+    #expect(draft.phase == .off)
+  }
+
+  @Test func anEndNobodyAskedForKeepsTheWordsAsADraft() {
+    #expect(take([.listening, .text("Run the tests"), .ended]).taken?.end == .edit)
+    let failed = take([.listening, .text("Run the tests"), .failed(.unavailable)])
+    #expect(failed.taken?.end == .edit && failed.failure == .unavailable)
+  }
+
+  @Test func silenceAndADropLeaveNothing() {
+    #expect(take([.listening, .ended]).taken == nil)
+    let dropped = take([.listening, .text("Never mind")])
+    dropped.drop()
+    dropped.hear(.text("Never mind that"))
+    dropped.hear(.ended)
+    #expect(dropped.taken == nil && !dropped.on)
+  }
+
+  @Test func theBubbleKeepsItsLastLines() {
+    let text = "帮我看一下登录页，然后把那个加载动画改成骨架屏。"
+    #expect(VoiceFlow.words(text).joined() == text)
+    #expect(VoiceFlow.words(text).allSatisfy { !"，。".contains($0.first!) })
+    let all = VoiceFlow.layout(text, room: 120, lines: 99), last = VoiceFlow.layout(text, room: 120, lines: 2)
+    #expect(all.words.map(\.text) == last.words.map(\.text))
+    #expect(last.size.height < all.size.height && last.size.width == all.size.width)
+    #expect(last.words.first!.frame.minY < 0 && last.words.last!.frame.maxY <= last.size.height)
   }
 }

@@ -53,6 +53,7 @@ See `test/repo-rules.test.ts`, `test/docs-rules.test.ts`, `test/architecture-lay
 | Edits/retries, model identity, plans, permissions, controls, queue, hooks, scope, prefs, compaction, questions, to-dos | `docs/dev/protocol-gotchas.md` |
 | Built-in agent (`acpira-agent`): providers, ACP, MCP, Plan, goals, compaction | `docs/dev/builtin-agent.md` |
 | Plugins (manifest, runtime, hooks); computer use | `docs/dev/plugins.md`, `computer-use.md` |
+| Voice input | `docs/dev/voice.md` |
 | SSH remote workspaces; local run | `docs/dev/remote.md`, `local-run.md` |
 | Eval benches | `docs/dev/evals.md` |
 | CLI-specific behaviour | `docs/dev/agent-quirks.md` (`agent-quirks-<cli>.md`) |

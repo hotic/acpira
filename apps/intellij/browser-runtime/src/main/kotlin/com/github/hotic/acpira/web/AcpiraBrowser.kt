@@ -14,6 +14,7 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.platform.ide.productMode.IdeProductMode
 import kotlinx.coroutines.Job
 import com.intellij.ui.jcef.JBCefBrowser
 import com.intellij.ui.jcef.JBCefBrowserBase
@@ -83,11 +84,13 @@ class AcpiraBrowser(
         """.trimIndent()
         val nonce = ByteArray(16).also { SecureRandom().nextBytes(it) }.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
         val locale = DynamicBundle.getLocale().toLanguageTag()
-        AcpiraScheme.register(token, ViewPage(host, bridge, nonce, ThemeVars.current(), locale, connection))
+        // Voice input records in the backend process: in split mode that is not the machine the user talks at
+        val voice = IdeProductMode.isMonolith
+        AcpiraScheme.register(token, ViewPage(host, bridge, nonce, ThemeVars.current(), locale, connection, voice))
         // A LaF or editor scheme change repaints the live page and re-registers it so a later reload renders the new theme too
         val onTheme = {
             val theme = ThemeVars.current()
-            AcpiraScheme.register(token, ViewPage(host, bridge, nonce, theme, locale, connection))
+            AcpiraScheme.register(token, ViewPage(host, bridge, nonce, theme, locale, connection, voice))
             if (pageLoaded) browser.cefBrowser.executeJavaScript(PageTemplate.themeUpdateJs(theme), browser.cefBrowser.url, 0)
         }
         val bus = ApplicationManager.getApplication().messageBus.connect(this)

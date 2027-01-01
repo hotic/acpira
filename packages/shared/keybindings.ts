@@ -19,6 +19,7 @@ export type ShortcutId =
   | 'focusComposer'
   | 'cycleMode'
   | 'openModelPicker'
+  | 'dictate'
   | 'sendMessage'
   | 'invertSteerSend'
   | 'submitQuestion'
@@ -65,6 +66,7 @@ export const SHORTCUT_DEFS: readonly ShortcutDef[] = [
   { id: 'focusComposer', group: 'chat', defaultKey: 'Ctrl+L' },
   { id: 'cycleMode', group: 'chat', defaultKey: 'Shift+Tab' },
   { id: 'openModelPicker', group: 'chat', defaultKey: 'CmdOrCtrl+Shift+M' },
+  { id: 'dictate', group: 'chat', defaultKey: 'CmdOrCtrl+Shift+Space' },
   { id: 'sendMessage', group: 'chat', defaultKey: 'Enter', allowBareEnter: true, scope: 'composer' },
   { id: 'invertSteerSend', group: 'chat', defaultKey: 'CmdOrCtrl+Enter', scope: 'composer' },
   { id: 'submitQuestion', group: 'chat', defaultKey: 'CmdOrCtrl+Enter', scope: 'question' },

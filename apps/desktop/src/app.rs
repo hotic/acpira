@@ -15,6 +15,7 @@ use acpira_desktop::page::APP_ORIGIN;
 use acpira_desktop::settings::SettingsStore;
 use acpira_desktop::shared_settings::SharedSettingsFile;
 use acpira_desktop::update::{Phase, Updater};
+use acpira_desktop::voice::VoiceWorker;
 use acpira_desktop::window_state::{Placement, WindowEntry, WindowStateStore, WindowsState};
 use acpira_shared::i18n::{Language, Locale, resolve_locale, translate};
 use parking_lot::Mutex;
@@ -31,6 +32,7 @@ mod links;
 mod platform;
 mod preview;
 mod updates;
+mod voice;
 mod windows;
 pub use windows::{HandoffReady, SideRect};
 
@@ -205,6 +207,8 @@ pub struct App {
   /// window the engine counted as a viewer at that end may have moved on by the time the notification lands
   pub(crate) left: Mutex<HashMap<String, std::time::Instant>>,
   updater: OnceLock<Arc<Updater>>,
+  /// The listening process, once a page was spoken into (app/voice.rs)
+  voice: OnceLock<Arc<VoiceWorker>>,
   /// The updater's phase as the menu and the toast last saw it
   update_phase: Mutex<Phase>,
   /// The menu bar as the page draws it where there is no global one (Windows; menu.rs install), sent to each page on
@@ -290,6 +294,7 @@ impl App {
       attention: Mutex::new(HashMap::new()),
       left: Mutex::new(HashMap::new()),
       updater: OnceLock::new(),
+      voice: OnceLock::new(),
       update_phase: Mutex::new(Phase::Idle),
       page_menu: Mutex::new(None),
       page_ended: Mutex::new(HashMap::new()),

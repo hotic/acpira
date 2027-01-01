@@ -97,6 +97,16 @@ export const SESSION_SCOPES: SessionScope[] = ['workspace', 'all'];
 export type SessionListPosition = 'hidden' | 'left' | 'right';
 export const SESSION_LIST_POSITIONS: SessionListPosition[] = ['hidden', 'left', 'right'];
 
+// What turns speech into text (acpira.voiceEngine): the offline model of a downloaded language pack, or the system's own
+// recognizer where the shell has one (macOS desktop app, iOS)
+export type VoiceEngine = 'local' | 'system';
+export const VOICE_ENGINES: VoiceEngine[] = ['local', 'system'];
+// `voiceLanguage`: the interface's language, or a language code (`zh`, or a full tag with the system's recognizer)
+export const VOICE_LANGUAGE_AUTO = 'auto';
+// The voice dictionary: names and terms the recognizer is told about
+export const MAX_VOICE_WORDS = 100;
+export const MAX_VOICE_WORD_CHARS = 60;
+
 // Whether a session belongs to the workspace shown: its cwd is that folder (sessions opened without a folder carry the home directory)
 export function inWorkspace(session: { cwd: string }, workspace: string): boolean {
   return session.cwd === workspace;
@@ -168,13 +178,20 @@ export interface SettingsView {
   panelFiles: boolean;
   panelTerminal: boolean;
   panelBrowser: boolean;
+  // Voice input: the recognizer (VOICE_ENGINES), the microphone's id ('' is the system's default one), the spoken language
+  // (VOICE_LANGUAGE_AUTO or a code), the user's own words, and whether names from the workspace join them
+  voiceEngine: VoiceEngine;
+  voiceDevice: string;
+  voiceLanguage: string;
+  voiceWords: string[];
+  voiceAutoWords: boolean;
   // User-customized keyboard shortcuts (missing: default, "": unbound)
   keybindings: KeybindingMap;
 }
 
 // Keys the webview may write back; the host maps them onto acpira.<key> at user scope
-export type SettingKey = 'language' | 'defaultAgent' | 'agentOrder' | 'disabledAgents' | 'sessionScope' | 'sessionListPosition' | 'autoTitle' | 'autoCompact' | 'compactAtTokens' | 'hiddenOptions' | 'accountSwitch' | 'theme' | 'uiFontSize' | 'codeFontSize' | 'diffMarkers' | 'imageRendering' | 'fontSmoothing' | 'shareEditorSelection' | 'steerQueued' | 'sideHandoffMode' | 'notifySound' | 'notifySystem' | 'planAutoApprove' | 'antigravityForkCache' | 'sshLocalAgents' | 'subagents' | 'agentCpuCap' | 'agentPriority' | 'proxy' | 'secretsStore' | 'openFilesWith' | 'desktopLayout' | 'panelScope' | 'panelFiles' | 'panelTerminal' | 'panelBrowser' | 'keybindings';
-export const SETTING_KEYS: SettingKey[] = ['language', 'defaultAgent', 'agentOrder', 'disabledAgents', 'sessionScope', 'sessionListPosition', 'autoTitle', 'autoCompact', 'compactAtTokens', 'hiddenOptions', 'accountSwitch', 'theme', 'uiFontSize', 'codeFontSize', 'diffMarkers', 'imageRendering', 'fontSmoothing', 'shareEditorSelection', 'steerQueued', 'sideHandoffMode', 'notifySound', 'notifySystem', 'planAutoApprove', 'antigravityForkCache', 'sshLocalAgents', 'subagents', 'agentCpuCap', 'agentPriority', 'proxy', 'secretsStore', 'openFilesWith', 'desktopLayout', 'panelScope', 'panelFiles', 'panelTerminal', 'panelBrowser', 'keybindings'];
+export type SettingKey = 'language' | 'defaultAgent' | 'agentOrder' | 'disabledAgents' | 'sessionScope' | 'sessionListPosition' | 'autoTitle' | 'autoCompact' | 'compactAtTokens' | 'hiddenOptions' | 'accountSwitch' | 'theme' | 'uiFontSize' | 'codeFontSize' | 'diffMarkers' | 'imageRendering' | 'fontSmoothing' | 'shareEditorSelection' | 'steerQueued' | 'sideHandoffMode' | 'notifySound' | 'notifySystem' | 'planAutoApprove' | 'antigravityForkCache' | 'sshLocalAgents' | 'subagents' | 'agentCpuCap' | 'agentPriority' | 'proxy' | 'secretsStore' | 'openFilesWith' | 'desktopLayout' | 'panelScope' | 'panelFiles' | 'panelTerminal' | 'panelBrowser' | 'voiceEngine' | 'voiceDevice' | 'voiceLanguage' | 'voiceWords' | 'voiceAutoWords' | 'keybindings';
+export const SETTING_KEYS: SettingKey[] = ['language', 'defaultAgent', 'agentOrder', 'disabledAgents', 'sessionScope', 'sessionListPosition', 'autoTitle', 'autoCompact', 'compactAtTokens', 'hiddenOptions', 'accountSwitch', 'theme', 'uiFontSize', 'codeFontSize', 'diffMarkers', 'imageRendering', 'fontSmoothing', 'shareEditorSelection', 'steerQueued', 'sideHandoffMode', 'notifySound', 'notifySystem', 'planAutoApprove', 'antigravityForkCache', 'sshLocalAgents', 'subagents', 'agentCpuCap', 'agentPriority', 'proxy', 'secretsStore', 'openFilesWith', 'desktopLayout', 'panelScope', 'panelFiles', 'panelTerminal', 'panelBrowser', 'voiceEngine', 'voiceDevice', 'voiceLanguage', 'voiceWords', 'voiceAutoWords', 'keybindings'];
 
 // The settings each shell keeps in its own store, since they follow the window's shape: the session list's side and scope
 // (the desktop app always lists every project on the left) and sharing the editor selection (IDE shells only). Every
@@ -238,6 +255,11 @@ export const DEFAULT_SETTINGS: SettingsView = {
   panelFiles: true,
   panelTerminal: true,
   panelBrowser: true,
+  voiceEngine: 'local',
+  voiceDevice: '',
+  voiceLanguage: VOICE_LANGUAGE_AUTO,
+  voiceWords: [],
+  voiceAutoWords: true,
   keybindings: {},
 };
 
@@ -260,6 +282,7 @@ export function sanitizeSetting<K extends SettingKey>(key: K, value: unknown): S
     case 'panelFiles':
     case 'panelTerminal':
     case 'panelBrowser':
+    case 'voiceAutoWords':
       return (typeof value === 'boolean' ? value : fallback) as SettingsView[K];
     case 'compactAtTokens': {
       const n = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : fallback as number;
@@ -318,9 +341,26 @@ export function sanitizeSetting<K extends SettingKey>(key: K, value: unknown): S
       if (lower === 'off' || lower === 'none' || lower === 'direct') return 'off' as SettingsView[K];
       return (proxyUrl(raw) ?? DEFAULT_PROXY) as SettingsView[K];
     }
+    case 'voiceEngine':
+      return (oneOf(value, VOICE_ENGINES) ?? fallback) as SettingsView[K];
+    case 'voiceDevice':
+      return (typeof value === 'string' ? value : fallback) as SettingsView[K];
+    case 'voiceLanguage':
+      return (typeof value === 'string' && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(value) ? value : fallback) as SettingsView[K];
+    case 'voiceWords':
+      return voiceWords(value) as SettingsView[K];
     case 'keybindings':
       return sanitizeKeybindings(value) as SettingsView[K];
   }
+}
+
+// One entry per word whatever its case, spaces collapsed, each and all of them within their caps
+export function voiceWords(v: unknown): string[] {
+  const seen = new Set<string>();
+  return idList(v).map(w => w.replace(/\s+/g, ' ')).filter(w => {
+    const key = w.toLowerCase();
+    return [...w].length <= MAX_VOICE_WORD_CHARS && !seen.has(key) && !!seen.add(key);
+  }).slice(0, MAX_VOICE_WORDS);
 }
 
 // Trimmed, non-empty, first occurrence wins; anything that is not an array reads as empty

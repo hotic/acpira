@@ -398,6 +398,7 @@ struct GooChip<Glyph: View>: View {
   @ViewBuilder var glyph: () -> Glyph
   @Environment(\.motionEnabled) private var motion
   @Environment(\.gooBare) private var onPlate
+  @Environment(\.gooHidden) private var hidden
 
   // Before Liquid Glass the chip's material cannot merge into the bar. Keep both the glyph and its picker seed bare.
   private var bare: Bool {
@@ -413,6 +414,8 @@ struct GooChip<Glyph: View>: View {
       if isOpen { back() } else { set(id) }
     } label: {
       glyph()
+        // Inside the glass: its container ignores an opacity laid over it
+        .modifier(TakeTurns(shown: !hidden))
         .frame(width: Metrics.barCtl, height: Metrics.barCtl)
         .contentShape(Circle())
     }
@@ -647,4 +650,6 @@ extension EnvironmentValues {
   @Entry var hiddenModels: [String: [String]] = [:]
   /// The chips sit bare on the composer's plate: no glass circle of their own, and their beans grow out of nothing
   @Entry var gooBare = false
+  /// The recorder stands in the chips' place (VoiceBar.swift)
+  @Entry var gooHidden = false
 }

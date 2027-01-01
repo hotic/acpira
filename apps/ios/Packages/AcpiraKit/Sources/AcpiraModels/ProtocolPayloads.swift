@@ -625,7 +625,7 @@ public struct SubagentGroup: Codable, Hashable, Sendable, Identifiable {
 /// The settings the engine pushes (settings.ts SettingsView), as the subset the phone reads; a key missing from the
 /// push reads as DEFAULT_SETTINGS has it. Not mirrored: the desktop / IDE-only keys (sessionScope, sessionListPosition,
 /// font sizes and smoothing, diffMarkers, imageRendering, shareEditorSelection, agentCpuCap, agentPriority, proxy, openFilesWith, desktopLayout,
-/// panel*, sshLocalAgents, antigravityForkCache, keybindings)
+/// panel*, sshLocalAgents, antigravityForkCache, keybindings), and voice input's but its words (the phone listens itself)
 public struct SettingsView: Codable, Hashable, Sendable {
   /// `auto` or a Locale
   public var language: String
@@ -654,6 +654,8 @@ public struct SettingsView: Codable, Hashable, Sendable {
   public var subagents: [SubagentPersona]
   public var unavailableSubagents: [String]
   public var subagentGroups: [SubagentGroup]
+  /// Names voice input should expect
+  public var voiceWords: [String]
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -675,6 +677,7 @@ public struct SettingsView: Codable, Hashable, Sendable {
     subagents = try c.decode(.subagents, or: [])
     unavailableSubagents = try c.decode(.unavailableSubagents, or: [])
     subagentGroups = try c.decode(.subagentGroups, or: [])
+    voiceWords = try c.decode(.voiceWords, or: [])
   }
 }
 

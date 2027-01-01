@@ -139,6 +139,7 @@ struct ContractTests {
     try checkStruct(state.settings, try need(TS.interface(Self.source("settings.ts"), "SettingsView")), leftOut: [
       "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection",
       "agentCpuCap", "agentPriority", "proxy", "secretsStore", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "antigravityForkCache", "keybindings",
+      "voiceEngine", "voiceDevice", "voiceLanguage", "voiceAutoWords",
     ])
     let subagents = try Self.source("subagents.ts")
     try checkStruct(try need(state.settings.subagents.first), try need(TS.interface(subagents, "SubagentPersona")))

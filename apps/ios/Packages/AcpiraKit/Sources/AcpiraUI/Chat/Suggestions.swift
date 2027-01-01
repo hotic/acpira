@@ -215,6 +215,8 @@ struct SummonMark: View {
 extension EnvironmentValues {
   /// The personas the composer offers for `@` summons (settings → Subagents); none on screens without a session
   @Entry var mentionPersonas: [MentionPersona] = []
+  /// The names the user taught voice input (settings.voiceWords)
+  @Entry var voiceWords: [String] = []
   /// The auto-compact threshold the context ring marks
   @Entry var compactAt: Int? = nil
 }

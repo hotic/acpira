@@ -2,42 +2,51 @@
 import { act, createElement, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { VoiceMsg, VoicePack } from '@acpira/shared/protocol';
+import { DEFAULT_SETTINGS } from '@acpira/shared/settings';
 
 const sent: Record<string, unknown>[] = [];
 vi.mock('../vscodeApi', () => ({ vscodeApi: () => ({ postMessage: (m: Record<string, unknown>) => { sent.push(m); } }) }));
-vi.mock('../desktop', async original => ({ ...await original<typeof import('../desktop')>(), macWebKit: () => true }));
 
-const { receiveDictation } = await import('../desktop');
+const { receiveVoice, setVoicePrefs } = await import('../voice');
 const { useDictation } = await import('../chat/dictation');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const pack = (id: string, langs: string[], installed: boolean): VoicePack => ({ id, langs, bytes: 39_000_000, installed });
 let root: Root;
 let el: HTMLTextAreaElement;
-let dictation: ReturnType<typeof useDictation>;
+let dictation: ReturnType<typeof useDictation>['dictation'];
 const notices: string[] = [];
 
 function Field({ session }: { session: string }) {
   const field = useRef<HTMLTextAreaElement>(null);
-  dictation = useDictation({ field, resetKey: session, write: v => { field.current!.value = v; }, onNotice: n => { notices.push(n); } });
+  ({ dictation } = useDictation({ field, resetKey: session, words: () => ['Acpira'], write: v => { field.current!.value = v; }, onNotice: n => { notices.push(n); } }));
   return createElement('textarea', { ref: field });
 }
 const render = (session: string) => act(() => root.render(createElement(Field, { session })));
-const startId = () => sent.filter(m => m.op === 'start').at(-1)!.id as number;
-const hear = (text: string, id = startId()) => act(() => receiveDictation({ type: 'dictation', state: 'text', id, text }));
+type Said = VoiceMsg extends infer M ? M extends VoiceMsg ? Omit<M, 'type'> : never : never;
+const shell = (m: Said) => act(() => receiveVoice({ type: 'voice', ...m } as VoiceMsg));
+const started = () => sent.filter(m => m.op === 'start');
+const startId = () => started().at(-1)!.id as number;
+const hear = (text: string, id = startId()) => shell({ state: 'text', id, text });
+const packs = (zh: boolean, en: boolean) => shell({ state: 'info', packs: [pack('zh', ['zh'], zh), pack('en-ru-uk', ['en', 'ru', 'uk'], en)], devices: [] });
 const listen = () => {
-  act(() => dictation.toggle());
-  act(() => receiveDictation({ type: 'dictation', state: 'listening', id: startId(), lang: 'en-US' }));
+  act(() => dictation.begin());
+  shell({ state: 'listening', id: startId() });
 };
 
 beforeEach(async () => {
-  sent.length = 0;
   notices.length = 0;
+  window.__acpira = { host: 'sidebar', voice: {} };
   // Without native typing the hook writes the whole text itself
   document.execCommand = () => false;
   document.body.innerHTML = '<div></div>';
   root = createRoot(document.body.firstElementChild!);
+  act(() => setVoicePrefs({ ...DEFAULT_SETTINGS, locale: 'en' }));
   await render('a');
+  packs(true, true);
+  sent.length = 0;
   el = document.querySelector('textarea')!;
 });
 afterEach(() => act(() => root.unmount()));
@@ -47,24 +56,41 @@ describe('dictation into a prompt field', () => {
     el.value = 'Please now';
     el.setSelectionRange(6, 6);
     listen();
+    expect(started()).toEqual([{ type: 'voice', op: 'start', id: startId(), engine: 'local', lang: 'en', words: ['Acpira'] }]);
     hear('fix');
     hear('fix the bug');
     expect(el.value).toBe('Please fix the bug now');
-    act(() => dictation.toggle());
-    expect(sent.at(-1)).toEqual({ type: 'dictation', op: 'stop' });
+    const then = vi.fn();
+    act(() => dictation.stop(then));
+    expect(sent.at(-1)).toEqual({ type: 'voice', op: 'stop', id: startId() });
     hear('Fix the bug.');
-    act(() => receiveDictation({ type: 'dictation', state: 'done', id: startId() }));
+    expect(then).not.toHaveBeenCalled();
+    shell({ state: 'done', id: startId() });
     expect(el.value).toBe('Please Fix the bug. now');
+    expect(then).toHaveBeenCalledOnce();
     expect(dictation.state).toBe('idle');
   });
 
-  it('ends once the text was sent or edited, and types nothing more', () => {
+  it('gives the field back what it held when cancelled', () => {
+    el.value = 'Fix the old bug';
+    el.setSelectionRange(8, 11);
+    listen();
+    hear('new');
+    expect(el.value).toBe('Fix the new bug');
+    act(() => dictation.cancel());
+    expect(el.value).toBe('Fix the old bug');
+    expect(sent.at(-1)).toEqual({ type: 'voice', op: 'cancel', id: startId() });
+    hear('newer');
+    expect(el.value).toBe('Fix the old bug');
+  });
+
+  it('ends once the text was sent or changed, and types nothing more', () => {
     listen();
     hear('fix the bug');
     el.value = '';
     hear('fix the bug and');
     expect(el.value).toBe('');
-    expect(sent.at(-1)).toEqual({ type: 'dictation', op: 'cancel' });
+    expect(sent.at(-1)).toMatchObject({ op: 'cancel' });
     expect(dictation.state).toBe('idle');
   });
 
@@ -72,26 +98,44 @@ describe('dictation into a prompt field', () => {
     listen();
     const id = startId();
     await render('b');
-    expect(sent.at(-1)).toEqual({ type: 'dictation', op: 'cancel' });
+    expect(sent.at(-1)).toMatchObject({ op: 'cancel', id });
     hear('meant for the first', id);
     expect(el.value).toBe('');
   });
 
   it('goes on in the next language after what was said', () => {
-    act(() => receiveDictation({ type: 'dictation', state: 'languages', languages: ['en-US', 'zh-CN'] }));
     listen();
     hear('Hello');
-    el.setSelectionRange(5, 5);
     act(() => dictation.nextLanguage());
-    expect(sent.slice(-2)).toMatchObject([{ op: 'cancel' }, { op: 'start', lang: 'zh-CN' }]);
-    hear('你好');
-    expect(el.value).toBe('Hello你好');
+    expect(sent.slice(-3)).toMatchObject([{ type: 'setSetting', key: 'voiceLanguage', value: 'ru' }, { op: 'cancel' }, { op: 'start', lang: 'ru' }]);
+    hear('привет');
+    expect(el.value).toBe('Hello привет');
   });
 
-  it('says why it could not listen', () => {
-    act(() => dictation.toggle());
-    act(() => receiveDictation({ type: 'dictation', state: 'failed', id: startId(), reason: 'microphone' }));
-    expect(notices).toHaveLength(1);
+  it('asks for the pack first, and records once its download is there', () => {
+    packs(false, false);
+    act(() => dictation.begin());
+    expect(started()).toHaveLength(0);
+    expect(dictation.asking).toBe(true);
+    packs(false, true);
+    expect(started()).toHaveLength(1);
+    expect(dictation.asking).toBe(false);
+  });
+
+  it('starts nothing for a download that ends after its popover was closed', () => {
+    packs(false, false);
+    act(() => dictation.begin());
+    act(() => dictation.setAsking(false));
+    packs(true, true);
+    expect(started()).toHaveLength(0);
+  });
+
+  it('says why it could not listen, and that the listening process ended', () => {
+    act(() => dictation.begin());
+    shell({ state: 'failed', id: startId(), reason: 'microphone' });
+    listen();
+    shell({ state: 'gone' });
+    expect(notices).toHaveLength(2);
     expect(dictation.state).toBe('idle');
   });
 });

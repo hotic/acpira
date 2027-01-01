@@ -930,10 +930,16 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name || inputs.ref }}
           persist-credentials: false
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            scripts/release
+            rust/crates/acpira-voice/src
       - name: Copy the release to R2
         if: steps.r2.outputs.ready == 'true'
         run: node scripts/release/mirror-r2.mjs sync "$RELEASE_TAG"
+      # Copies nothing once this version's set is there. A release older than voice input has no such script
+      - name: Copy the voice packs to R2
+        if: steps.r2.outputs.ready == 'true' && hashFiles('scripts/release/voice-models.mjs') != ''
+        run: node scripts/release/voice-models.mjs mirror
       - name: Prune R2
         if: steps.r2.outputs.ready == 'true'
         run: node scripts/release/mirror-r2.mjs prune 10

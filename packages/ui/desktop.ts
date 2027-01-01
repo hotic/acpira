@@ -68,12 +68,6 @@ export function setUpdateState(state: UpdateState) {
 const subscribeUpdate = (l: () => void) => { updateListeners.add(l); return () => { updateListeners.delete(l); }; };
 export const useUpdateState = () => useSyncExternalStore(subscribeUpdate, () => updateState);
 
-// Dictation's messages (HostMsg dictation) go to the prompt field that listens (chat/dictation.ts)
-export type DictationMsg = Extract<HostMsg, { type: 'dictation' }>;
-let dictationSink: ((m: DictationMsg) => void) | undefined;
-export const onDictation = (run: (m: DictationMsg) => void) => { dictationSink = run; };
-export const receiveDictation = (m: DictationMsg) => dictationSink?.(m);
-
 // The updater's actions go to the shell, which keeps them (like pickFolder); the engine never sees them
 export function postUpdate(m: Extract<WebviewMsg, { type: 'updateCheck' | 'updateInstall' | 'updateAuto' }>) {
   vscodeApi().postMessage(m);

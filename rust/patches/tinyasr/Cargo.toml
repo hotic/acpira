@@ -1,0 +1,24 @@
+# tinyasr at dkaraush/tinyasr c2e03f26442ab2e4b9e14c3919a85eede2f86d84, `src/` unchanged. Vendored because the release on
+# crates.io (0.1.0) has no context biasing (src/context.rs) and the git repository carries 1.3 GB of models, which every
+# checkout of a git dependency would fetch. To update: copy `src/` and `LICENSE` of a newer commit, then move the packs'
+# revision and digests along with it (crates/acpira-voice/src/packs.rs)
+[package]
+name = "tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Lightweight speech recognition with quantized INT4 models"
+repository = "https://github.com/dkaraush/tinyasr"
+publish = false
+
+[lib]
+doctest = false
+
+[features]
+default = ["std"]
+std = []
+c-api = []
+
+# One field upstream never reads
+[lints.rust]
+dead_code = "allow"

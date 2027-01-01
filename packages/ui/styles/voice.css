@@ -1,0 +1,22 @@
+/* Voice input (chat/VoiceBar.tsx). The recorder stands in for the toolbar's controls: they leave at once, it comes in after
+   them, and the row keeps its height and its send button */
+.voice-row { position: relative; }
+.voice-row > :not(.voice-face, :last-child) { transition: opacity .14s ease .1s, visibility 0s .1s; }
+.voice-row[data-recording] > :not(.voice-face, :last-child) { opacity: 0; visibility: hidden; transition: opacity .09s ease, visibility 0s .09s; }
+.voice-face {
+  position: absolute; inset-block: 0; left: 0; right: calc(var(--composer-end) + var(--send-size)); display: flex; align-items: center; gap: 4px;
+  padding: 4px 4px var(--spacing-corner-b) 8px; opacity: 0; visibility: hidden; transition: opacity .09s ease, visibility 0s .09s;
+}
+.voice-row[data-recording] > .voice-face { opacity: 1; visibility: visible; transition: opacity .18s ease .08s; }
+.voice-wave { flex: 1; min-width: 0; height: 20px; transform-origin: 100% 50%; transform: scaleX(.15); transition: transform .12s ease; }
+.voice-row[data-recording] .voice-wave { transform: none; transition: transform .5s cubic-bezier(.2, 1.15, .35, 1); }
+.voice-x svg { transform: rotate(-90deg) scale(.5); transition: transform .12s ease; }
+.voice-row[data-recording] .voice-x svg { transform: none; transition: transform .42s cubic-bezier(.3, 1.5, .5, 1) .05s; }
+
+/* The words come up out of the wave into their place in the draft */
+.voice-word { display: inline-block; white-space: pre-wrap; animation: voice-word .46s cubic-bezier(.22, 1.25, .36, 1) both; }
+@keyframes voice-word {
+  from { opacity: 0; filter: blur(5px); transform: translateY(30px) scale(.6); }
+  55% { filter: blur(0); }
+  to { opacity: 1; filter: blur(0); transform: none; }
+}

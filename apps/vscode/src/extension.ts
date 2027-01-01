@@ -14,6 +14,7 @@ import { setHostLocale, t } from './i18n';
 import { SidecarClient } from '@acpira/engine-client/SidecarClient';
 import { binaryIdentity } from '@acpira/engine-client/engine';
 import { landedEngine, sidecarCommands } from '@acpira/engine-client/sidecarLocator';
+import { VoiceWorker } from '@acpira/engine-client/voice';
 import { safeModeOn, setSafeMode } from '@acpira/engine-client/safeMode';
 import { acpiraHome, displayHome, migrateOnce } from './store/dataDir';
 import { EDITOR_VIEW_TYPE, fileColumn, VscodePlatform } from './vscodePlatform';
@@ -118,6 +119,14 @@ export async function activate(context: vscode.ExtensionContext) {
     log.info(`first run: created ${home}`);
     sidecar.start();
   })().catch((e: unknown) => { creating = undefined; throw e; });
+  // Voice input records where this code runs: in a remote or a browser window that is not the machine the user talks at
+  const voice = vscode.env.remoteName || vscode.env.uiKind === vscode.UIKind.Web ? undefined : new VoiceWorker({
+    binary: () => (sidecarCommands({ root: resources.fsPath, env: process.env })[0] ?? landedEngine(home))?.command,
+    args: ['--home', home],
+    deliver: (view, msg) => { for (const b of bridges) if (view === undefined || view === b.viewId) b.onVoice(msg); },
+    log: line => log.info(line),
+  });
+  if (voice) context.subscriptions.push(voice);
   // Settings' interface tour, one tab at a time
   let tour: vscode.WebviewPanel | undefined;
   const openTour = () => {
@@ -129,7 +138,7 @@ export async function activate(context: vscode.ExtensionContext) {
     const b = new WebviewBridge(webview, host, {
       client: sidecar, extensionUri: resources, sessionsDir, onSession, visible, log: line => log.info(line),
       locale: () => platform.locale(), setting: key => platform.setting(key), sessionLinkBase,
-      firstRun: () => consented ? undefined : displayHome(home), createHome, openTour,
+      firstRun: () => consented ? undefined : displayHome(home), createHome, openTour, voice,
       onPageReady: ready => {
         ready.postShell({ type: 'editorSelection', selection: liveSelection });
         if (lastCopy) ready.postShell({ type: 'editorCopy', selection: lastCopy });

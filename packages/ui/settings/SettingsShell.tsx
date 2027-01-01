@@ -19,7 +19,9 @@ import { agentUpdates, appUpdatePending } from '../ui/UpdateDot';
 import { LocaleContext, t } from '../i18n';
 import { COLUMN_HIDDEN_KEY, DesktopContext, desktopOS, pageCaption, postUpdate, useUpdateState, useWindowLights } from '../desktop';
 import { hitShortcut } from '../keybindings';
+import { canDictate } from '../voice';
 import { ShortcutsPage } from './ShortcutsPage';
+import { VoicePage } from './VoicePage';
 import { AboutPage } from './AboutPage';
 import { webviewState } from '../vscodeApi';
 import { ShellToasts, TitleRow } from '../shell/DesktopFrame';
@@ -157,7 +159,7 @@ export function SettingsShell(p: SettingsShellProps) {
   // An agent's dialog sits on the Models page: the page behind keeps its title and action
   const title = page.kind === 'agent' || page.kind === 'models' ? t('settings.nav.models') : page.kind === 'plugins' ? t('settings.nav.plugins') : page.kind === 'appearance' ? t('settings.appearance.title')
     : page.kind === 'shortcuts' ? t('settings.shortcuts.title') : page.kind === 'shared' ? t('settings.shared.title') : page.kind === 'subagents' ? t('settings.nav.subagents')
-    : page.kind === 'usage' ? t('settings.nav.usage') : page.kind === 'storage' ? t('storage.title') : page.kind === 'connections' ? t('settings.nav.connections')
+    : page.kind === 'voice' ? t('settings.nav.voice') : page.kind === 'usage' ? t('settings.nav.usage') : page.kind === 'storage' ? t('storage.title') : page.kind === 'connections' ? t('settings.nav.connections')
     : page.kind === 'about' ? t('settings.nav.about') : t('settings.general.title');
   const busy = !!agent && !!p.refreshing?.has(agent.id);
   // Header refresh clicks on the Storage tab: the only thing that replays its bar's fill
@@ -268,7 +270,7 @@ export function SettingsShell(p: SettingsShellProps) {
   const [opening] = useState(() => desktop && webviewState(COLUMN_HIDDEN_KEY) === true);
   const trail = usePageTrail(page, p.onPage, p.onBack);
   // The rail's search over the pages this shell shows (About lives in the desktop rail only)
-  const searchPages: SearchPage[] = ['general', 'appearance', 'shortcuts', 'models', 'subagents', 'plugins', 'shared',
+  const searchPages: SearchPage[] = ['general', 'appearance', 'shortcuts', ...(canDictate() ? ['voice' as const] : []), 'models', 'subagents', 'plugins', 'shared',
     ...(remote || access ? ['connections' as const] : []), 'usage', 'storage', ...(desktop ? ['about' as const] : [])];
   const index = useMemo(() => searchIndex(p.agents, searchPages, desktop), [p.agents, searchPages.join(), desktop, p.locale]);
   const search = useRef<HTMLInputElement>(null);
@@ -359,6 +361,7 @@ export function SettingsShell(p: SettingsShellProps) {
                   {page.kind === 'general' && <General settings={p.settings} agents={p.agents} on={p.on} onTour={desktop ? undefined : p.onTour} />}
                   {page.kind === 'appearance' && <AppearancePage settings={p.settings} appearance={p.appearance} on={p.on} />}
                   {page.kind === 'shortcuts' && <ShortcutsPage settings={p.settings} on={p.on} />}
+                  {page.kind === 'voice' && <VoicePage settings={p.settings} on={p.on} />}
                   {(page.kind === 'models' || page.kind === 'agent') && <ModelsPage agents={p.agents} inventories={p.inventories}
                     onReorder={ids => p.on.setSetting('agentOrder', [...ids, ...p.settings.agentOrder.filter(unlisted)])}
                     onDisabled={ids => p.on.setSetting('disabledAgents', [...ids, ...p.settings.disabledAgents.filter(unlisted)])}

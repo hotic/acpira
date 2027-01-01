@@ -29,7 +29,8 @@
       </array>
     </dict>
   </array>
-  <!-- Dictation in the prompt field (src/mac/dictation.rs) -->
+  <!-- Voice input. The listening engine is this app's child, so the system asks on the app's behalf; the second one is the
+       system recognizer's (src/mac/speech.rs) -->
   <key>NSMicrophoneUsageDescription</key>
   <string>Turn what you say into text in the message box.</string>
   <key>NSSpeechRecognitionUsageDescription</key>

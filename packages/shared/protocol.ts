@@ -5,7 +5,7 @@ import type { AccountAction, AccountActionVia, AccountInfo, AddAccountVia, Agent
 import type { SessionView } from './transcript';
 export type { AddAccountVia, AccountActionVia, AccountAction, AgentInstallProgress } from './transcriptCore';
 import type { Appearance, AxisKey } from './appearance';
-import type { HiddenMap, SettingKey, SettingsView } from './settings';
+import type { HiddenMap, SettingKey, SettingsView, VoiceEngine } from './settings';
 import type { Locale } from './i18n';
 import type { AgentInventory } from './inventory';
 import type { SharedAction, SharedView } from './sharedConfig';
@@ -367,8 +367,36 @@ export function isSafeExternalUrl(url: string): boolean {
   }
 }
 
-// Why dictation could not listen: a missing permission, Siri and Dictation switched off, or anything else
-export type DictationFailure = 'microphone' | 'speech' | 'off' | 'unavailable';
+// Voice input. The first three failures are the microphone's (kept from the app, none connected, no recording command on
+// Linux), `model` is a language whose pack is not downloaded, `speech` and `off` are the system recognizer's (permission
+// refused, Dictation switched off)
+export type VoiceFailure = 'microphone' | 'noDevice' | 'noRecorder' | 'model' | 'unavailable' | 'speech' | 'off';
+// A pack is downloaded once and covers every language in `langs`. `bytes` is what its download still transfers, the
+// published size once installed; `progress` (0..1) while it downloads
+export interface VoicePack { id: string; langs: string[]; bytes: number; installed: boolean; progress?: number; error?: string }
+export interface VoiceDevice { id: string; name: string; default?: boolean }
+// `id` is the page's number for one dictation. `text` always carries everything said so far, since a recognizer goes back
+// on its words. `packs`, `system` and `gone` reach every page: the packs changed, the languages the system's recognizer
+// takes, the listening process ended (whatever was running with it)
+export type VoiceMsg = { type: 'voice' } & (
+  | { state: 'info'; packs: VoicePack[]; devices: VoiceDevice[] }
+  | { state: 'packs'; packs: VoicePack[] }
+  | { state: 'system'; langs: string[] }
+  | { state: 'listening'; id: number }
+  // One loudness (0..1) per 50 ms
+  | { state: 'level'; id: number; levels: number[] }
+  | { state: 'text'; id: number; text: string }
+  | { state: 'done'; id: number }
+  | { state: 'failed'; id: number; reason: VoiceFailure; detail?: string | null }
+  | { state: 'gone' }
+);
+// `stop` hears the rest out and answers `done` after the last `text`; `cancel` answers nothing
+export type VoiceOp = { type: 'voice' } & (
+  | { op: 'info' }
+  | { op: 'start'; id: number; engine: VoiceEngine; lang: string; device?: string; words: string[] }
+  | { op: 'stop' | 'cancel'; id: number }
+  | { op: 'download' | 'cancelDownload' | 'remove'; pack: string }
+);
 
 export type HostMsg =
   // requestId is scoped to one viewer. SSH peers negotiate sideChat and translate ids on their shared view.
@@ -399,13 +427,8 @@ export type HostMsg =
   // updater's item), and whether the window is maximized (the restore glyph). Never sent by the sidecar
   | { type: 'desktopMenu'; menus: DesktopMenu[] }
   | { type: 'windowState'; maximized: boolean; pinned?: boolean }
-  // Desktop shell only, macOS: speech to text (WebviewMsg dictation). The user's languages, the system's first one leading;
-  // for the dictation `id`: the microphone is on, everything said so far, the end, why it could not listen
-  | { type: 'dictation'; state: 'languages'; languages: string[] }
-  | { type: 'dictation'; state: 'listening'; id: number; lang: string }
-  | { type: 'dictation'; state: 'text'; id: number; text: string }
-  | { type: 'dictation'; state: 'done'; id: number }
-  | { type: 'dictation'; state: 'failed'; id: number; reason: DictationFailure }
+  // The shell's listening process, or its system recognizer (docs/dev/voice.md). Never sent by the sidecar
+  | VoiceMsg
   // Desktop shell only: re-dock a popped-out standalone side chat into its parent window's floating stage
   | { type: 'openSideChat'; sessionId: string; parentId: string; token?: string; x?: number; y?: number; width?: number; height?: number; hostW?: number; hostH?: number }
   // Desktop shell only: Option C pop-out / dock-back handoff phases (prepare -> reveal? -> commit | cancel)
@@ -630,10 +653,8 @@ export type WebviewMsg =
   | { type: 'growSideChat'; height: number }
   // Desktop shell only, macOS: the traffic lights' left edge in CSS px, the leading line of what the page has under them
   | { type: 'windowLights'; x: number }
-  // Desktop shell only, macOS: speech to text for a prompt field, answered with HostMsg dictation. `stop` turns the
-  // microphone off and lets the last words arrive, `cancel` ends it at once
-  | { type: 'dictation'; op: 'languages' | 'stop' | 'cancel' }
-  | { type: 'dictation'; op: 'start'; id: number; lang?: string }
+  // Shells that can hear the microphone (`window.__acpira.voice`): kept by the shell, the engine never sees them
+  | VoiceOp
   // Desktop shell only: the tool panel's browser tabs. A tab opens (on `url`, or empty), its page's messages go up, it
   // closes; the new-tab page asks for the address bar's history (answered with panelHistory)
   // folder: the session folder when it is on an SSH host, whose dev servers the tab shows

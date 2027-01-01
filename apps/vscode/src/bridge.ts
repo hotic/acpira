@@ -3,10 +3,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { appearanceFromSettings } from '@acpira/shared/appearance';
-import type { BrowserHostMsg, BrowserLook, BrowserMsg, BrowserPage, ContextItem, HostMsg, WebviewHost, WebviewMsg } from '@acpira/shared/protocol';
+import type { BrowserHostMsg, BrowserLook, BrowserMsg, BrowserPage, ContextItem, HostMsg, VoiceMsg, WebviewHost, WebviewMsg } from '@acpira/shared/protocol';
 import type { SessionView } from '@acpira/shared/transcript';
 import { normalizePreviewUrl, type PageContextOp } from '@acpira/shared/picker';
 import type { SidecarClient, SidecarState, ShellView } from '@acpira/engine-client/SidecarClient';
+import type { VoiceWorker } from '@acpira/engine-client/voice';
 import { PostQueue } from './outbox';
 import { copyImageFile, imageClipboardSupported } from './imageClipboard';
 import { t } from './i18n';
@@ -37,6 +38,8 @@ export interface WebviewBridgeOpts {
   createHome?: () => Promise<void>;
   // Settings' interface tour, played in a tab of its own (openTour)
   openTour?: () => void;
+  // Voice input, where this extension runs on the machine with the microphone
+  voice?: VoiceWorker;
   log?: (line: string) => void;
 }
 
@@ -91,11 +94,15 @@ export class WebviewBridge implements vscode.Disposable, ShellView {
         return;
       }
       if (m.type === 'openTour') { opts.openTour?.(); return; }
+      if (m.type === 'voice') { opts.voice?.send(this.viewId, m); return; }
       if (m.type === 'detectAgents' || m.type === 'tourDone') return;
       opts.client.send(this.viewId, m);
     }));
     this.detach = opts.client.attach(this);
   }
+
+  // The listening process answers the page directly: the engine has no part in it
+  onVoice(m: VoiceMsg) { this.outbox.push(m); }
 
   send(m: WebviewMsg) { this.opts.client.send(this.viewId, m); }
 
@@ -142,7 +149,7 @@ export class WebviewBridge implements vscode.Disposable, ShellView {
   // The page posts `ready` once, at load; a sidecar that came back after it initialized needs the page to start over
   onState(state: SidecarState) {
     if (state !== 'ready') return;
-    if (this.initialized) { this.pageReady = false; this.outbox.clear(); this.webview.html = this.html(); }
+    if (this.initialized) { this.pageReady = false; this.outbox.clear(); this.opts.voice?.pageGone(this.viewId); this.webview.html = this.html(); }
     this.initialized = true;
   }
 
@@ -157,6 +164,7 @@ export class WebviewBridge implements vscode.Disposable, ShellView {
       ...(this.opts.openTour ? { opensTour: true } : {}),
       ...(imageClipboardSupported(vscode.env.remoteName !== undefined) ? { imageCopy: true } : {}),
       imageSave: true,
+      ...(this.opts.voice ? { voice: {} } : {}),
     });
   }
 
@@ -198,6 +206,7 @@ export class WebviewBridge implements vscode.Disposable, ShellView {
   dispose() {
     for (const done of [...this.probes.values()]) done(undefined);
     for (const d of this.disposables) d.dispose();
+    this.opts.voice?.pageGone(this.viewId);
     this.detach();
   }
 }

@@ -1,0 +1,130 @@
+import { useSyncExternalStore } from 'react';
+import type { VoiceDevice, VoiceFailure, VoiceMsg, VoiceOp, VoicePack } from '@acpira/shared/protocol';
+import { DEFAULT_SETTINGS, VOICE_LANGUAGE_AUTO, type SettingsView, type VoiceEngine } from '@acpira/shared/settings';
+import { vscodeApi } from './vscodeApi';
+
+// Speech to text. The shell listens and recognizes (docs/dev/voice.md); this page holds what it reported and hands the
+// words of the one dictation there can be to whoever started it. Kept outside React: every composer and the settings
+// page read it, and a pack's download goes on while neither is shown
+
+const shell = () => (typeof window === 'undefined' ? undefined : window.__acpira?.voice);
+// Whether the shell can hear a microphone at all: not in a remote IDE window, whose extension runs on the other machine
+export const canDictate = () => shell() !== undefined;
+// The system's own recognizer, offered beside the offline model (macOS desktop app)
+export const hasSystemSpeech = () => !!shell()?.system;
+
+type Prefs = Pick<SettingsView, 'voiceEngine' | 'voiceDevice' | 'voiceLanguage' | 'voiceWords' | 'voiceAutoWords' | 'locale'>;
+
+export interface VoiceState {
+  // Unknown until the shell answered `info`
+  packs?: VoicePack[];
+  devices: VoiceDevice[];
+  // What the system's recognizer takes, the user's own languages first. Unknown like the packs
+  system?: string[];
+  prefs: Prefs;
+  // Names of the agents switched on, for the recognizer's word list
+  agents: string[];
+}
+
+// An engine older than this page sends none of them
+const pickPrefs = (s: Partial<Prefs>): Prefs => ({
+  voiceEngine: s.voiceEngine ?? DEFAULT_SETTINGS.voiceEngine,
+  voiceDevice: s.voiceDevice ?? DEFAULT_SETTINGS.voiceDevice,
+  voiceLanguage: s.voiceLanguage ?? DEFAULT_SETTINGS.voiceLanguage,
+  voiceWords: s.voiceWords ?? DEFAULT_SETTINGS.voiceWords,
+  voiceAutoWords: s.voiceAutoWords ?? DEFAULT_SETTINGS.voiceAutoWords,
+  locale: s.locale ?? DEFAULT_SETTINGS.locale,
+});
+
+let state: VoiceState = { devices: [], prefs: pickPrefs(DEFAULT_SETTINGS), agents: [] };
+const listeners = new Set<() => void>();
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+const update = (next: Partial<VoiceState>) => { state = { ...state, ...next }; for (const l of listeners) l(); };
+
+export const voiceState = () => state;
+export const useVoice = () => useSyncExternalStore(subscribe, voiceState);
+
+export function setVoicePrefs(settings: Partial<Prefs>) {
+  const prefs = pickPrefs(settings);
+  if (JSON.stringify(prefs) !== JSON.stringify(state.prefs)) update({ prefs });
+}
+
+export function setVoiceAgents(agents: string[]) {
+  if (agents.join('\n') !== state.agents.join('\n')) update({ agents });
+}
+
+export const postVoice = (op: VoiceOp) => vscodeApi().postMessage(op);
+export const askVoiceInfo = () => postVoice({ type: 'voice', op: 'info' });
+
+export const voiceEngine = (v: VoiceState): VoiceEngine => (v.prefs.voiceEngine === 'system' && hasSystemSpeech() ? 'system' : 'local');
+
+const code = (lang: string) => lang.split('-')[0]!;
+
+// The languages that can be spoken right now: those of the packs on disk, or the system's
+export function voiceLanguages(v: VoiceState, engine = voiceEngine(v)): string[] {
+  return engine === 'system' ? v.system ?? [] : (v.packs ?? []).filter(p => p.installed).flatMap(p => p.langs);
+}
+
+// The language a dictation takes: the picked one, or the interface's. The offline engine knows codes, the system full tags
+export function voiceLanguage(v: VoiceState, engine = voiceEngine(v)): string {
+  const want = v.prefs.voiceLanguage === VOICE_LANGUAGE_AUTO ? v.prefs.locale : v.prefs.voiceLanguage;
+  if (engine === 'system') return v.system?.find(l => l === want) ?? v.system?.find(l => code(l) === code(want)) ?? v.system?.[0] ?? want;
+  const known = v.packs?.some(p => p.langs.includes(code(want))) ?? true;
+  return known ? code(want) : 'en';
+}
+
+// Whether the shell told what this engine can take
+export const voiceKnown = (v: VoiceState, engine = voiceEngine(v)) => (engine === 'system' ? v.system : v.packs) !== undefined;
+
+export const packFor = (v: VoiceState, lang: string) => v.packs?.find(p => p.langs.includes(lang));
+
+// One microphone, so one dictation in the page: a new one takes the words away from the one before
+type Heard = Extract<VoiceMsg, { id: number }>;
+let seq = 0;
+let sink: { id: number; on: (m: Heard) => void } | undefined;
+
+export interface Listening { stop: () => void; cancel: () => void }
+
+export function listen(take: { engine: VoiceEngine; lang: string; words: string[] }, on: (m: Heard) => void): Listening {
+  sink?.on({ type: 'voice', state: 'done', id: sink.id });
+  const id = ++seq;
+  sink = { id, on };
+  const { voiceDevice } = state.prefs;
+  postVoice({ type: 'voice', op: 'start', id, ...take, ...(voiceDevice && { device: voiceDevice }) });
+  return {
+    stop: () => { if (sink?.id === id) postVoice({ type: 'voice', op: 'stop', id }); },
+    cancel: () => {
+      if (sink?.id !== id) return;
+      sink = undefined;
+      postVoice({ type: 'voice', op: 'cancel', id });
+    },
+  };
+}
+
+export function receiveVoice(m: VoiceMsg) {
+  switch (m.state) {
+    case 'info': update({ packs: m.packs, devices: m.devices }); break;
+    case 'packs': update({ packs: m.packs }); break;
+    case 'system': update({ system: m.langs }); break;
+    // Whatever ran in the listening process ended with it; the next message starts another one
+    case 'gone': {
+      if (state.packs?.some(p => p.progress !== undefined)) update({ packs: state.packs.map(({ progress: _progress, ...p }) => p) });
+      if (sink) deliver({ type: 'voice', state: 'failed', id: sink.id, reason: 'unavailable' });
+      for (const l of goneListeners) l();
+      break;
+    }
+    default: deliver(m);
+  }
+}
+
+function deliver(m: Heard) {
+  if (sink?.id !== m.id) return;
+  const { on } = sink;
+  if (m.state === 'done' || m.state === 'failed') sink = undefined;
+  on(m);
+}
+
+const goneListeners = new Set<() => void>();
+export const onVoiceGone = (l: () => void) => { goneListeners.add(l); return () => { goneListeners.delete(l); }; };
+
+export type { VoiceFailure, VoicePack };

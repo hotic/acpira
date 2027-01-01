@@ -161,6 +161,7 @@ struct ChatScreen: View {
     .environment(\.inspectSubagent, SubagentInspect(session: id, model: model))
     .modifier(MediaLayer(session: id, loader: model.media))
     .environment(\.mentionPersonas, personas)
+    .environment(\.voiceWords, model.settings?.voiceWords ?? [])
     .task(id: ControlsPrefetch(agents: personaAgents, cwd: session.cwd, wire: ObjectIdentifier(model))) {
       model.prefetchControls(personaAgents, cwd: session.cwd)
     }

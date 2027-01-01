@@ -1,83 +1,89 @@
-import AcpiraDesign
-import SwiftUI
+import Foundation
 #if os(iOS)
 import AVFAudio
 import Speech
 #endif
 
-// Speech to text in the composer: the microphone into the system's speech recognizer, whose words go into the draft as
-// they come. Recognition runs on the phone wherever the language has a model there; otherwise Apple's servers do it, a
-// minute at most. Audio never reaches the paired computer, only the text of a message once it is sent.
+// Speech to text on the phone: the microphone into the system's speech recognizer. Recognition runs on the phone wherever
+// the language has a model there; otherwise Apple's servers do it, a minute at most. Audio never reaches the paired
+// computer, only the text of a message once it is sent.
 
-@Observable final class Dictation {
-  enum Phase { case idle, starting, listening, ending }
-  enum Failure { case denied, unavailable }
+final class Dictation {
+  enum Failure: Equatable {
+    case microphone, speech, noDevice, unavailable
 
-  private(set) var phase = Phase.idle
-  /// Everything said since the start
-  private(set) var text = ""
-  private(set) var failure: Failure?
-  private(set) var languages: [String] = []
-  var language: String? {
-    let saved = UserDefaults.standard.string(forKey: Self.languageKey)
-    return saved.flatMap { languages.contains($0) ? $0 : nil } ?? languages.first
+    var text: String {
+      switch self {
+      case .microphone: t("voice.failed.microphone")
+      case .speech: t("mobile.voice.failed.speech")
+      case .noDevice: t("voice.failed.noDevice")
+      case .unavailable: t("voice.failed.unavailable")
+      }
+    }
   }
-  var on: Bool { phase != .idle }
+
+  enum Event {
+    case listening
+    /// The loudness now, 0…1
+    case level(CGFloat)
+    /// Everything said since the start: a recognizer goes back on its words
+    case text(String)
+    /// The last event of a run that was not cancelled
+    case ended
+    case failed(Failure)
+  }
+
+  var onEvent: (Event) -> Void = { _ in }
 
   private static let languageKey = "dictation.language"
-  /// How long the last words may take after the microphone is off
-  private static let lastWords = Duration.seconds(1.5)
-
-  func toggle() {
-    switch phase {
-    case .idle: start()
-    case .listening: stop()
-    case .starting, .ending: cancel()
-    }
+  /// The user's languages the recognizer knows
+  static private(set) var languages: [String] = []
+  /// The one spoken: the last pick, else the system's first
+  static var language: String? {
+    let saved = UserDefaults.standard.string(forKey: languageKey)
+    return saved.flatMap { languages.contains($0) ? $0 : nil } ?? languages.first
   }
 
-  /// The next of the user's languages; while listening the microphone goes on in it, after what was said
-  func nextLanguage() {
+  static func nextLanguage() {
     guard let language, languages.count > 1, let at = languages.firstIndex(of: language) else { return }
-    UserDefaults.standard.set(languages[(at + 1) % languages.count], forKey: Self.languageKey)
-    if on {
-      cancel()
-      start()
-    }
+    UserDefaults.standard.set(languages[(at + 1) % languages.count], forKey: languageKey)
   }
 
   #if os(iOS)
+  /// How long the last words may take after the microphone is off
+  private static let lastWords = Duration.seconds(1.5)
+  /// What Apple asks to stay under
+  private static let maxWords = 100
+
   /// One run of the microphone; answers of an earlier run count for nothing
   private var run = 0
   private var said = DictationText()
   private var engine: AVAudioEngine?
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var task: SFSpeechRecognitionTask?
+  private var interruption: (any NSObjectProtocol)?
 
-  func start() {
+  /// `words`: names the recognizer should expect
+  func start(words: [String]) {
     cancel()
-    failure = nil
-    text = ""
     said = DictationText()
-    phase = .starting
     let mine = run
     Task {
-      let allowed = await Self.allowed()
+      let denied = await Self.denied()
       guard mine == run else { return }
-      guard allowed else { return fail(.denied) }
-      do { try listen(mine) } catch { fail(.unavailable) }
+      if let denied { return fail(denied) }
+      do { try listen(mine, words) } catch { fail(.unavailable) }
     }
   }
 
-  /// The microphone goes off at once; the last words follow
+  /// The microphone goes off at once; the last words follow, then `ended`
   func stop() {
-    guard phase == .listening else { return cancel() }
-    phase = .ending
+    guard engine != nil else { return end() }
     microphoneOff()
     let mine = run
     Task {
       try? await Task.sleep(for: Self.lastWords)
-      if mine == run { cancel() }
+      if mine == run { end() }
     }
   }
 
@@ -87,15 +93,21 @@ import Speech
     task?.cancel()
     task = nil
     request = nil
-    phase = .idle
+  }
+
+  private func end() {
+    cancel()
+    onEvent(.ended)
   }
 
   private func fail(_ why: Failure) {
     cancel()
-    failure = why
+    onEvent(.failed(why))
   }
 
   private func microphoneOff() {
+    if let interruption { NotificationCenter.default.removeObserver(interruption) }
+    interruption = nil
     guard let engine else { return }
     engine.stop()
     engine.inputNode.removeTap(onBus: 0)
@@ -105,9 +117,9 @@ import Speech
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
 
-  private func listen(_ mine: Int) throws {
-    languages = DictationText.languages(preferred: Locale.preferredLanguages, supported: SFSpeechRecognizer.supportedLocales().map(\.identifier))
-    guard let language, let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)), recognizer.isAvailable else {
+  private func listen(_ mine: Int, _ words: [String]) throws {
+    Self.languages = DictationText.languages(preferred: Locale.preferredLanguages, supported: SFSpeechRecognizer.supportedLocales().map(\.identifier))
+    guard let language = Self.language, let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)), recognizer.isAvailable else {
       return fail(.unavailable)
     }
     let session = AVAudioSession.sharedInstance()
@@ -117,19 +129,26 @@ import Speech
     request.shouldReportPartialResults = true
     request.addsPunctuation = true
     request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
+    request.contextualStrings = Array(words.prefix(Self.maxWords))
     let engine = AVAudioEngine()
     let format = engine.inputNode.outputFormat(forBus: 0)
     // Installing a tap on an input without channels (none connected) raises instead of throwing
-    guard format.channelCount > 0, format.sampleRate > 0 else { return fail(.unavailable) }
-    Self.tap(engine.inputNode, format, into: request)
+    guard format.channelCount > 0, format.sampleRate > 0 else { return fail(.noDevice) }
+    Self.tap(engine.inputNode, format, into: request) { [weak self] level in
+      if mine == self?.run { self?.onEvent(.level(level)) }
+    }
     self.engine = engine
     self.request = request
     engine.prepare()
     try engine.start()
+    // A call, an alarm, another app's recording: the words so far are kept
+    interruption = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { if mine == self?.run { self?.stop() } }
+    }
     task = Self.recognize(recognizer, request) { [weak self] result, failed in
       self?.heard(mine, result, failed: failed)
     }
-    phase = .listening
+    onEvent(.listening)
   }
 
   private struct Heard: Sendable {
@@ -142,27 +161,33 @@ import Speech
     guard mine == run else { return }
     if let result {
       said.update(result.text, utteranceEnd: result.utteranceEnd, last: result.last)
-      text = said.text
+      if !said.text.isEmpty { onEvent(.text(said.text)) }
     }
     // Silence ends as an error too, and is none
-    if failed || result?.last == true { cancel() }
+    if failed || result?.last == true { end() }
   }
 
   // Off the main actor: the permission answers, the audio tap and the results arrive on the system's own threads, where
   // a closure made on the main actor would trap
 
-  private nonisolated static func allowed() async -> Bool {
+  private nonisolated static func denied() async -> Failure? {
     let speech = await withCheckedContinuation { done in
       SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0 == .authorized) }
     }
-    guard speech else { return false }
-    return await AVAudioApplication.requestRecordPermission()
+    guard speech else { return .speech }
+    return await AVAudioApplication.requestRecordPermission() ? nil : .microphone
   }
 
-  private nonisolated static func tap(_ input: AVAudioInputNode, _ format: AVAudioFormat, into request: SFSpeechAudioBufferRecognitionRequest) {
+  private nonisolated static func tap(_ input: AVAudioInputNode, _ format: AVAudioFormat, into request: SFSpeechAudioBufferRecognitionRequest,
+                                      level: @escaping @MainActor @Sendable (CGFloat) -> Void) {
     // `append` takes buffers from any thread
     nonisolated(unsafe) let request = request
-    input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in request.append(buffer) }
+    input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
+      request.append(buffer)
+      guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+      let now = loudness(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
+      DispatchQueue.main.async { level(now) }
+    }
   }
 
   private nonisolated static func recognize(
@@ -176,45 +201,15 @@ import Speech
   }
   #else
   // `swift test` builds the package for the Mac, which has no composer to talk into
-  func start() {}
+  func start(words: [String]) {}
   func stop() {}
   func cancel() {}
   #endif
-}
 
-/// The composer's microphone, lit while it listens, and beside it then the language it hears (a tap: the next one)
-struct DictationButton: View {
-  var dictation: Dictation
-  @Environment(\.motionEnabled) private var motion
-
-  var body: some View {
-    HStack(spacing: 0) {
-      if dictation.on, dictation.languages.count > 1, let language = dictation.language {
-        Button { dictation.nextLanguage() } label: {
-          Text(verbatim: DictationText.tag(language, among: dictation.languages))
-            .textStyle(TypeScale.text3)
-            .foregroundStyle(Palette.cmpFg2)
-            .frame(minWidth: Metrics.ctlSm, minHeight: Metrics.barCtl)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressButtonStyle())
-        .accessibilityLabel(Text(web: t("composer.dictate.language")))
-        .accessibilityValue(Text(verbatim: language))
-      }
-      Button {
-        Haptics.play(dictation.on ? .stop : .send)
-        dictation.toggle()
-      } label: {
-        Icon(.mic, size: Metrics.iconCtl)
-          .foregroundStyle(dictation.on ? Palette.btn1Fg : Palette.cmpFg2)
-          .frame(width: Metrics.barCtl - Metrics.s1 * 2, height: Metrics.barCtl - Metrics.s1 * 2)
-          .background(Circle().fill(Palette.btn1Bg).opacity(dictation.on ? 1 : 0))
-          .animation(motion ? Motion.ease : nil, value: dictation.on)
-          .frame(width: Metrics.barCtl, height: Metrics.barCtl)
-          .contentShape(Circle())
-      }
-      .buttonStyle(PressButtonStyle())
-      .accessibilityLabel(Text(web: dictation.on ? t("composer.dictate.stop") : t("composer.dictate")))
-    }
+  /// 0 at a quiet room's -50 dB, 1 at a raised voice's -12 dB
+  nonisolated static func loudness(_ samples: UnsafeBufferPointer<Float>) -> CGFloat {
+    let quiet: Float = -50, loud: Float = -12
+    let power = samples.reduce(Float.zero) { $0 + $1 * $1 } / Float(max(1, samples.count))
+    return CGFloat(min(1, max(0, (10 * log10(max(power, .leastNormalMagnitude)) - quiet) / (loud - quiet))))
   }
 }

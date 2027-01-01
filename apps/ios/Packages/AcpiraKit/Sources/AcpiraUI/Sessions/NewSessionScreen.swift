@@ -153,6 +153,7 @@ struct NewSessionScreen: View {
     // `@` summons the personas before the first prompt too; file search stays off: the engine searches the shown
     // session's folder and there is no session yet
     .environment(\.mentionPersonas, personas)
+    .environment(\.voiceWords, model.settings?.voiceWords ?? [])
     // Staged photos open in a Lightbox, as in a chat (the draft has no blobs of its own: they are inline pixels)
     .modifier(MediaLayer(session: draft.id, loader: model.media))
   }

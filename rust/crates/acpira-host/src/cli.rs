@@ -28,6 +28,8 @@
 //!   acpira tool-guard AGENT                      a stand-in CLI's `PreToolUse` hook in an SSH stand-in (`agy-guard`: the
 //!                                                same for Antigravity): the payload on stdin, a deny unless the call stays
 //!                                                in the CLI's own files (`acp/local_run/stand.rs`)
+//!   acpira voice [--wav FILE] [--home DIR]       voice input for a shell: the microphone and offline speech recognition,
+//!                                                JSON lines over stdio (acpira-voice worker.rs); `--wav`: hears a file
 //!   acpira launch PROGRAM [ARGS…]                runs PROGRAM as its child, hands it the stop signals, exits as it did:
 //!                                                the macOS engine's fixed parent (machine_engine/launcher.rs)
 //!   acpira engine [--home DIR] [--no-dev-takeover]
@@ -60,6 +62,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 
 mod decision;
+mod voice;
 
 /// The first arguments `run` answers: everything but a desktop window's (none, or a session link). The desktop exe hands
 /// these to the engine and opens a window for anything else. A stand-in's hook runs the guard through this exe on
@@ -76,6 +79,7 @@ pub fn is_engine_command(first: Option<&str>) -> bool {
         | "mcp"
         | "mcp-host"
         | "computer-use"
+        | "voice"
         | "remote"
         | "agents"
         | "decide"
@@ -163,6 +167,10 @@ pub fn run(args: Vec<String>) -> i32 {
   // The computer-use driver (`computer.rs` starts it): before any runtime, since its overlay takes the main thread
   if args.first().map(String::as_str) == Some("computer-use") {
     return acpira_computer::run(args.get(1..).unwrap_or_default());
+  }
+  // A shell's listening process: plain threads, and nothing of the engine
+  if args.first().map(String::as_str) == Some("voice") {
+    return voice::run(&args);
   }
   if args.first().map(String::as_str) == Some("remote") {
     return crate::remote_helper::main(&args[1..], VERSION);

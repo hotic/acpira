@@ -304,61 +304,12 @@ impl ChatWindow {
     self.recovery.store(false, Ordering::SeqCst);
     self.transport.detach();
     self.close_tabs();
+    crate::app::app().voice_page_gone(&self.view_id);
   }
 
   pub fn load(&self) {
     self.on_load_started();
     let _ = self.window.navigate(page_url(if self.is_side { "side" } else { "editor" }));
-  }
-
-  /// The page's dictation request: its languages, start or stop. One microphone, so one dictation in the whole app
-  #[cfg(target_os = "macos")]
-  fn dictation(self: &Arc<Self>, v: &Value) {
-    use std::time::Duration;
-
-    use crate::mac::dictation::{self, Later, Update};
-    let window = self.window.clone();
-    let later: Later = Arc::new(move |delay, work| {
-      // Without a delay straight to the main thread's queue: a cancel and the start after it keep their order
-      if delay.is_zero() {
-        let _ = window.run_on_main_thread(work);
-        return;
-      }
-      let window = window.clone();
-      std::thread::spawn(move || {
-        std::thread::sleep(delay);
-        let _ = window.run_on_main_thread(work);
-      });
-    });
-    let me = Arc::downgrade(self);
-    let id = v["id"].clone();
-    let post = move |m: Value| {
-      if let Some(w) = me.upgrade() {
-        w.post_now(m);
-      }
-    };
-    match v["op"].as_str() {
-      Some("languages") => later(Duration::ZERO, Box::new(move || post(json!({ "type": "dictation", "state": "languages", "languages": dictation::user_languages() })))),
-      Some("start") => {
-        let lang = v["lang"].as_str().map(str::to_owned);
-        let sink: dictation::Sink = Arc::new(move |u| {
-          post(match u {
-            Update::Listening(lang) => json!({ "type": "dictation", "state": "listening", "id": id, "lang": lang }),
-            Update::Text(text) => json!({ "type": "dictation", "state": "text", "id": id, "text": text }),
-            Update::Done => json!({ "type": "dictation", "state": "done", "id": id }),
-            Update::Failed(reason) => json!({ "type": "dictation", "state": "failed", "id": id, "reason": reason }),
-          });
-        });
-        let run = later.clone();
-        run(Duration::ZERO, Box::new(move || dictation::start(lang, sink, later)));
-      }
-      Some("stop") => {
-        let run = later.clone();
-        run(Duration::ZERO, Box::new(move || dictation::stop(&later)));
-      }
-      // `cancel`: the words said so far stay, no more come
-      _ => later(Duration::ZERO, Box::new(dictation::abandon)),
-    }
   }
 
   /// From the page. viewFocus stays in the shell, like the VS Code bridge, and so do the folder dialog, the updater and
@@ -413,17 +364,13 @@ impl ChatWindow {
           });
         });
       }
+      "voice" => app.on_voice(self, &message),
       // macOS: where the traffic lights' left edge goes, the line of whatever the page has under them
       "windowLights" => {
         #[cfg(target_os = "macos")]
         if let Some(x) = serde_json::from_str::<Value>(message.get()).ok().and_then(|v| v["x"].as_f64()) {
           crate::mac::set_lights_x(&self.window, x);
         }
-      }
-      // macOS: speech to text for the prompt field (mac/dictation.rs), answered with `dictation`
-      "dictation" => {
-        #[cfg(target_os = "macos")]
-        self.dictation(&serde_json::from_str(message.get()).unwrap_or_default());
       }
       // Detach a side chat into its own native OS window, dock it back, detach to top-level, or jump/stage a handoff into its parent.
       // Queued off the webview callback thread so WebView2 never re-enters COM while building/closing a window.
@@ -643,6 +590,11 @@ impl ChatWindow {
     self.transport.send(m.to_string());
   }
 
+  /// `post_now` of a message that is JSON already
+  pub fn post_raw(&self, json: String) {
+    self.transport.send(json);
+  }
+
   /// Focused and on this session: the user is looking at it
   pub fn watching(&self, session_id: &str) -> bool {
     self.window.is_focused().unwrap_or(false) && self.session_id().as_deref() == Some(session_id)
@@ -672,6 +624,7 @@ impl ChatWindow {
   pub fn dispose(&self) {
     self.close_tabs();
     self.transport.detach();
+    crate::app::app().voice_page_gone(&self.view_id);
   }
 }
 
