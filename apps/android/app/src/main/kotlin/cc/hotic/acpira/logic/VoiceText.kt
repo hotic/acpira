@@ -1,5 +1,6 @@
 package cc.hotic.acpira.logic
 
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 
@@ -41,6 +42,9 @@ class DictationText {
     /** Android SpeechRecognizer onRmsChanged quiet/loud dB bounds */
     private const val RMS_QUIET_DB = -2f
     private const val RMS_LOUD_DB = 10f
+    /** The same bounds for raw samples, in dB below full scale */
+    private const val SAMPLES_QUIET_DB = -50f
+    private const val SAMPLES_LOUD_DB = -12f
 
     private val USUAL_REGIONS = mapOf(
       "en" to "en-US",
@@ -83,6 +87,14 @@ class DictationText {
     fun rmsToLevel(rmsdB: Float): Float {
       if (!rmsdB.isFinite()) return 0f
       return ((rmsdB - RMS_QUIET_DB) / (RMS_LOUD_DB - RMS_QUIET_DB)).coerceIn(0f, 1f)
+    }
+
+    /** How loud a stretch of samples is, 0..1 (apps/ios Chat/Dictation.swift `loudness`) */
+    fun loudness(samples: FloatArray): Float {
+      var sum = 0.0
+      for (s in samples) sum += s.toDouble() * s
+      val db = 10 * log10(max(sum / max(1, samples.size), Double.MIN_VALUE)).toFloat()
+      return ((db - SAMPLES_QUIET_DB) / (SAMPLES_LOUD_DB - SAMPLES_QUIET_DB)).coerceIn(0f, 1f)
     }
 
     /**

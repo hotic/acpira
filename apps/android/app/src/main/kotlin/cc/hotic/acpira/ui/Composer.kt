@@ -101,6 +101,7 @@ import cc.hotic.acpira.logic.WatchDraft
 import cc.hotic.acpira.logic.ModelChoices
 import cc.hotic.acpira.logic.ModelVisibility
 import cc.hotic.acpira.store.AndroidDictation
+import cc.hotic.acpira.store.PhoneDictation
 import cc.hotic.acpira.model.Attachment
 import cc.hotic.acpira.model.ConfigControl
 import cc.hotic.acpira.model.Draft
@@ -254,7 +255,7 @@ fun Composer(
   val lifecycleOwner = LocalLifecycleOwner.current
   val voiceSettings = LocalVoiceSettings.current
   val voiceScope = rememberCoroutineScope()
-  val voice = remember(sessionKey) { VoiceDraft(sessionKey, AndroidDictation(context)) }
+  val voice = remember(sessionKey) { VoiceDraft(sessionKey, PhoneDictation(context)) }
   SideEffect { voice.motion = motion }
   val recording = voice.on
   val voiceEnabled = voiceSettings.enabled && watch == null

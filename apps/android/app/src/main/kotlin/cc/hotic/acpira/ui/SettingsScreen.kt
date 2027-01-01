@@ -49,10 +49,7 @@ import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
-import cc.hotic.acpira.logic.DictationText
-import cc.hotic.acpira.store.AndroidDictation
 import cc.hotic.acpira.store.AppModel
-import java.util.Locale
 
 /**
  * Settings (apps/ios Settings/SettingsScreen.swift): grouped sections on the form page. The look of the app (theme,
@@ -92,10 +89,6 @@ fun SettingsScreen(model: AppModel) {
           tag = "settings.language", onPick = model::pickLanguage,
         )
         RowRule()
-        if (model.voice.available) {
-          VoiceInputRows(model)
-          RowRule()
-        }
         PickRow(
           t("mobile.textSize"), model.textSize, cc.hotic.acpira.design.TextSize.keys,
           name = { t("mobile.textSize.$it") },
@@ -112,6 +105,7 @@ fun SettingsScreen(model: AppModel) {
           Switch(checked = model.motion, onCheckedChange = model::pickMotion, colors = SwitchDefaults.colors())
         }
       }
+      VoiceSections(model)
       ProcessSection(model)
       // The engine's own settings, shared with the computer (AgentSettings.kt)
       AgentsSections(model)
@@ -147,36 +141,6 @@ fun SettingsScreen(model: AppModel) {
         }
       }
     }
-  }
-}
-
-/**
- * Voice input's local switch, and while it is on the spoken language picker (apps/ios SettingsScreen VoiceInputRows).
- * Independent of the paired computer's voice switch, which governs the computer's own microphone.
- */
-@Composable
-private fun VoiceInputRows(model: AppModel) {
-  SwitchRow(t("voice.start"), model.voice.enabled, tag = "settings.voiceInput", onChange = model.voice::pickEnabled)
-  if (model.voice.enabled) {
-    val uiLocale = remember(model.language) { Locale.forLanguageTag(L10n.locale) }
-    val options = remember(model.voice.language) {
-      val spoken = DictationText.spokenLanguages(AndroidDictation.systemPreferredLanguages(), L10n.locales)
-      (listOf("auto") + spoken + listOfNotNull(model.voice.language.takeIf { it != "auto" })).distinct()
-    }
-    RowRule()
-    PickRow(
-      t("settings.voice.language"),
-      model.voice.language,
-      options,
-      name = { id ->
-        if (id == "auto") t("settings.voice.language.auto")
-        else Locale.forLanguageTag(id).getDisplayName(uiLocale)
-          .replaceFirstChar { if (it.isLowerCase()) it.titlecase(uiLocale) else it.toString() }
-          .ifBlank { id }
-      },
-      tag = "settings.voiceLanguage",
-      onPick = model.voice::pickLanguage,
-    )
   }
 }
 

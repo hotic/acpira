@@ -226,7 +226,7 @@ private fun SourceGroup(
 
 /** A row that does one thing: its glyph (a spinner while it waits on the computer) and its label */
 @Composable
-private fun ActionRow(label: String, icon: String, tag: String, busy: Boolean = false, danger: Boolean = false, onClick: () -> Unit) {
+internal fun ActionRow(label: String, icon: String, tag: String, busy: Boolean = false, danger: Boolean = false, onClick: () -> Unit) {
   val ink = if (danger) Palette.danger else Palette.fg1
   Row(
     verticalAlignment = Alignment.CenterVertically,

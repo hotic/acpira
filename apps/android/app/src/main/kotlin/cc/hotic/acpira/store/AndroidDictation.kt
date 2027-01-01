@@ -260,7 +260,10 @@ class AndroidDictation(context: Context) : DictationEngine {
 @Stable
 class VoicePrefs(context: Context) {
   private val prefs = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
-  val available = AndroidDictation.available(context)
+  /** The offline model's packs and which recognizer is in force */
+  val offline = OfflineModels.of(context)
+  /** Something on this phone can hear */
+  val available: Boolean get() = offline.usable
   var enabled by mutableStateOf(prefs.getBoolean("voiceInput", true))
     private set
   var language by mutableStateOf(prefs.getString("voiceLanguage", null) ?: "auto")
