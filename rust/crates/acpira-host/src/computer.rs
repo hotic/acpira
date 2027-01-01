@@ -62,6 +62,23 @@ const NEVER: &[&str] = &[
   "keepass2android.keepass2android",
 ];
 
+/// How much of one result the calling CLI passes on to its model; None = all of it
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Room {
+  text: Option<usize>,
+  picture: Option<usize>,
+}
+
+impl Room {
+  /// `agy` writes a result's text, and its pictures together, to files once either passes 10,000 bytes, which costs the
+  /// model a round to read them (`docs/dev/agent-quirks-antigravity.md`). Its Claude models cannot see the format a
+  /// picture that small needs
+  pub fn antigravity(model: Option<&str>) -> Room {
+    let sees = model.is_none_or(|m| m.starts_with("gemini"));
+    Room { text: Some(9_500), picture: sees.then_some(9_900) }
+  }
+}
+
 struct Driver {
   child: Child,
   stdin: ChildStdin,
@@ -97,7 +114,7 @@ impl ComputerHost {
   }
 
   /// One tool call of an agent, as its MCP result
-  pub async fn call(self: &Arc<Self>, name: &str, arguments: Value) -> HubReply {
+  pub async fn call(self: &Arc<Self>, name: &str, arguments: Value, room: Room) -> HubReply {
     if !acpira_computer::SUPPORTED {
       return HubReply::Error("Computer use works on macOS, Windows and Android only for now.".into());
     }
@@ -113,13 +130,21 @@ impl ComputerHost {
       _ => Map::new(),
     };
     // The driver's own fields are the engine's to set
-    for key in ["op", "allow", "deny", "id", "pid"] {
+    for key in ["op", "allow", "deny", "id", "pid", "picture_bytes"] {
       request.remove(key);
     }
     request.insert("op".into(), json!(op));
     request.insert("deny".into(), json!(deny_list(&self.exe)));
+    if let Some(limit) = room.picture {
+      request.insert("picture_bytes".into(), json!(limit));
+    }
     match self.request(&Value::Object(request)).await {
-      Ok(reply) => HubReply::Tool(tool_result(&reply)),
+      Ok(mut reply) => {
+        if let (Some(limit), Some(text)) = (room.text, reply.get("text").and_then(Value::as_str)) {
+          reply["text"] = json!(shortened(text, limit));
+        }
+        HubReply::Tool(tool_result(&reply))
+      }
       Err(e) => HubReply::Error(e),
     }
   }
@@ -196,6 +221,64 @@ fn own_app(exe: &str) -> Option<&std::path::Path> {
   exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))
 }
 
+/// One outline row, or a diff's added one: its indent, and the text it shows when it is nothing but text
+fn outline_row(line: &str) -> Option<(usize, Option<&str>)> {
+  let row = line.strip_prefix("+ ").unwrap_or(line);
+  let (reference, rest) = row.trim_start().split_once(' ')?;
+  let numbered = reference.strip_prefix(|c: char| c.is_ascii_lowercase()).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+  let text = ["statictext", "text"].iter().find_map(|role| rest.strip_prefix(role)).filter(|t| t.starts_with(' ') && !t.contains(" (+"));
+  numbered.then(|| (row.len() - row.trim_start().len(), text.and_then(|t| Some(t.get(t.find('"')?..=t.rfind('"')?).unwrap_or(t)))))
+}
+
+/// An outline within `limit` bytes that still lists what can be acted on: plain text goes first, what its parent
+/// already says before anything else, then the longest. Rows are cut from the end only when that is not enough
+fn shortened(text: &str, limit: usize) -> String {
+  /// Room for the line that says what is missing
+  const NOTE: usize = 120;
+  if text.len() <= limit {
+    return text.to_owned();
+  }
+  let limit = limit.saturating_sub(NOTE);
+  let lines: Vec<&str> = text.lines().collect();
+  let rows: Vec<_> = lines.iter().map(|line| outline_row(line)).collect();
+  let mut keep = vec![true; lines.len()];
+  let mut size: usize = lines.iter().map(|line| line.len() + 1).sum();
+  let mut parents: Vec<(usize, usize)> = Vec::new();
+  let mut plain = Vec::new();
+  for (i, row) in rows.iter().enumerate() {
+    let Some((indent, shown)) = *row else { continue };
+    while parents.last().is_some_and(|(at, _)| *at >= indent) {
+      parents.pop();
+    }
+    if let Some(shown) = shown {
+      if parents.last().is_some_and(|(_, parent)| lines[*parent].contains(shown)) {
+        keep[i] = false;
+        size -= lines[i].len() + 1;
+      } else {
+        plain.push(i);
+      }
+    }
+    parents.push((indent, i));
+  }
+  plain.sort_by_key(|i| std::cmp::Reverse(lines[*i].len()));
+  let rest = (0..lines.len()).rev().filter(|i| rows[*i].is_some());
+  let mut left_out = 0;
+  for i in plain.into_iter().chain(rest) {
+    if size <= limit {
+      break;
+    }
+    if std::mem::replace(&mut keep[i], false) {
+      size -= lines[i].len() + 1;
+      left_out += 1;
+    }
+  }
+  let mut out: String = lines.iter().zip(keep).filter(|(_, keep)| *keep).flat_map(|(line, _)| [*line, "\n"]).collect();
+  if left_out > 0 {
+    out.push_str(&format!("! {left_out} rows, text first, left out of this long reply; read one part with focus\n"));
+  }
+  out
+}
+
 /// The driver's reply as an MCP tool result: its text, and the picture when it took one
 fn tool_result(reply: &Value) -> Value {
   let mut content = vec![json!({ "type": "text", "text": reply.get("text").and_then(Value::as_str).unwrap_or("") })];
@@ -216,6 +299,33 @@ mod tests {
     let seen = tool_result(&json!({ "ok": true, "text": "t", "image": { "mime": "image/jpeg", "data": "QUJD" } }));
     assert_eq!(seen["content"][1], json!({ "type": "image", "data": "QUJD", "mimeType": "image/jpeg" }));
     assert_eq!(tool_result(&json!({ "ok": false, "text": "no such window" }))["isError"], true);
+  }
+
+  #[test]
+  fn only_gemini_models_get_small_pictures() {
+    for (model, small) in [(None, true), (Some("gemini-4-neon"), true), (Some("claude-opus-5-5"), false)] {
+      assert_eq!(Room::antigravity(model).picture.is_some(), small, "{model:?}");
+    }
+  }
+
+  #[test]
+  fn a_long_outline_keeps_what_can_be_acted_on() {
+    let mut text = String::from("# Browser, window \"Board\"\ne1 window \"Board\"\n  l1 link \"Open issue\"\n    e2 statictext = \"Open issue\"\n");
+    for i in 0..40 {
+      text.push_str(&format!("  e{} statictext = \"{}\"\n", i + 3, "long comment ".repeat(4)));
+    }
+    text.push_str("  e90 statictext = \"Ready\"\n  b1 button \"Merge\"\n! the window has more than 400 rows; read one part with focus\n");
+    assert_eq!(shortened(&text, text.len()), text);
+    let short = shortened(&text, 800);
+    assert!(short.len() <= 800, "{}", short.len());
+    for kept in ["# Browser", "l1 link \"Open issue\"", "e90 statictext = \"Ready\"", "b1 button \"Merge\"", "! the window has more", "rows, text first, left out"] {
+      assert!(short.contains(kept), "{kept}: {short}");
+    }
+    assert!(!short.contains("e2 statictext"));
+    // Nothing but controls: cut from the end, the notes stay
+    let buttons: String = (0..100).map(|i| format!("  b{i} button \"Button {i}\"\n")).collect();
+    let short = shortened(&format!("# 1/1 steps, 5 ms\n> click \"x\"\n{buttons}"), 1000);
+    assert!(short.len() <= 1000 && short.starts_with("# 1/1 steps") && short.contains("> click") && short.contains("b0 ") && !short.contains("b99 "));
   }
 
   #[test]

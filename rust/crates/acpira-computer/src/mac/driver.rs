@@ -908,9 +908,9 @@ impl Platform for Mac {
     }
   }
 
-  fn picture(&mut self, window: &Window<Elem>) -> Result<Shot, String> {
+  fn picture(&mut self, window: &Window<Elem>, limit: Option<usize>) -> Result<Shot, String> {
     let id = window_id(window).ok_or("this window cannot be pictured")?;
-    capture::window(id, (window.frame.w, window.frame.h))
+    capture::window(id, (window.frame.w, window.frame.h), limit)
   }
 
   /// Test helpers: `hidden` hides or shows the whole app, as cmd+H would; `actions` lists the accessibility actions an

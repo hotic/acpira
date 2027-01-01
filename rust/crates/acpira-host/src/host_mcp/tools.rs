@@ -441,7 +441,10 @@ pub(super) fn computer_tool_defs() -> Vec<Value> {
       "name": COMPUTER_SEE,
       "title": "Picture a window",
       "description": if ON_PHONE { PHONE_SEE_DESCRIPTION } else { COMPUTER_SEE_DESCRIPTION },
-      "inputSchema": { "type": "object", "properties": { "app": app, "window": window }, "required": ["app"] },
+      "inputSchema": { "type": "object", "properties": {
+        "app": app, "window": window,
+        "full": { "type": "boolean", "description": "Take the sharp picture after a reply said its picture was reduced." }
+      }, "required": ["app"] },
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "_meta": hint("computer use desktop mac windows app window screenshot picture see look visual"),
     }),

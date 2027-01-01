@@ -83,4 +83,9 @@ async fn an_app_is_driven_once_the_switch_is_on_without_a_question() {
   assert_eq!(result["isError"], false, "{result}");
   assert_eq!(result["content"], json!([{ "type": "text", "text": "# Notes\n" }, { "type": "image", "data": "QUJD", "mimeType": "image/jpeg" }]));
   assert!(questions(&m.view_of(&id).unwrap()).is_empty());
+
+  // agy's entry asks for eager tools while the group is on, and keeps asking: a changed entry is another server to it
+  assert!(hub.antigravity_eager(&session, None, 0));
+  plugins.action(PluginAction::ToolGroup { id: "computer".into(), on: false }).await.unwrap();
+  assert!(hub.antigravity_eager(&session, None, 0));
 }

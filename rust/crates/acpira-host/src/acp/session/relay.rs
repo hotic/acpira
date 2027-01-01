@@ -155,6 +155,17 @@ pub(crate) struct RelayProc {
   pub(crate) host: HostRun,
 }
 
+impl AcpSession {
+  /// The model behind an MCP call: the session's pick, or the one a summoned thread's persona names
+  pub(crate) fn caller_model(&self, thread: Option<&str>) -> Option<String> {
+    let c = self.core.lock();
+    match thread {
+      Some(thread) => c.relays.procs.get(thread)?.applied.0.clone(),
+      None => c.state.controls.options.iter().find(|o| acpira_shared::model_shapes::is_model_control(o))?.value.clone(),
+    }
+  }
+}
+
 /// Per-session relay state (in `Core`)
 pub(crate) struct Relays {
   pub procs: HashMap<String, RelayProc>,

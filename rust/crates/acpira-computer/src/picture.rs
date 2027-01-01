@@ -7,12 +7,20 @@ pub const MAX_SIDE: f64 = 1568.0;
 /// JPEG quality, 0 to 1.
 pub const QUALITY: f64 = 0.62;
 
+/// Sizes (of the normal picture) and qualities tried for a picture under a byte limit, best first. At half size
+/// models could no longer tell digits apart and asked for the picture again
+#[cfg(any(target_os = "macos", test))]
+pub const SMALL: &[(f64, f64)] = &[(0.75, 0.15), (0.6, 0.25), (0.6, 0.15)];
+
 pub struct Shot {
-  pub jpeg: Vec<u8>,
+  pub bytes: Vec<u8>,
+  pub mime: &'static str,
   pub width: u32,
   pub height: u32,
   /// Picture pixels per window point: a point in the picture divided by this is a point in the window.
   pub scale: f64,
+  /// Made smaller or coarser than usual for the caller's byte limit.
+  pub reduced: bool,
 }
 
 /// The picture's size for a window of `points` whose surface is `pixels`, and the scale between them.
@@ -24,9 +32,26 @@ pub fn fit(points: (f64, f64), pixels: (usize, usize)) -> (u32, u32, f64) {
   ((points.0 * scale).round().max(1.0) as u32, (points.1 * scale).round().max(1.0) as u32, scale)
 }
 
+/// `size` scaled by `by`, both sides even: Gemini refuses a large AVIF with an odd one (400 "Unable to process input
+/// image"), and a refused picture stays in the conversation
+#[cfg(any(target_os = "macos", test))]
+pub fn even(size: (u32, u32), by: f64) -> (u32, u32) {
+  let side = |length: u32| ((f64::from(length) * by / 2.0).round() as u32).max(1) * 2;
+  (side(size.0), side(size.1))
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn small_pictures_have_even_sides() {
+    assert_eq!(even((1568, 900), 0.75), (1176, 676));
+    for (by, _) in SMALL {
+      let (width, height) = even((1311, 733), *by);
+      assert_eq!((width % 2, height % 2), (0, 0));
+    }
+  }
 
   #[test]
   fn pictures_fit() {

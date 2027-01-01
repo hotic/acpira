@@ -78,6 +78,9 @@ impl HostMcp {
     let mut entry = self.entry_for(agent)?;
     if let Some(hub) = &self.hub {
       entry["env"] = hub.env(session, thread, depth);
+      if session.deps.registry.protocol_id(agent) == "antigravity" && hub.antigravity_eager(session, thread, depth) {
+        acpira_shared::host_tools::load_eagerly(&mut entry);
+      }
     }
     Some(entry)
   }

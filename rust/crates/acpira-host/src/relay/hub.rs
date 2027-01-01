@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 
 use acpira_shared::sidecar::{BrowserOpened, BrowserReuse};
 
+use crate::computer::Room;
 use crate::acp::session::AcpSession;
 use crate::relay::roster::Roster;
 use crate::relay::wire::{HostFeatures, HubOp, HubReply, HubRequest};
@@ -70,6 +71,8 @@ struct Grant {
   /// The summoned thread whose CLI was given the entry (None = the session's own agent)
   caller: Option<String>,
   depth: u32,
+  /// The CLI is `agy`: whether its entry asked for eager tools, settled by its first request
+  antigravity: Option<bool>,
 }
 
 pub struct RelayHub {
@@ -132,6 +135,20 @@ impl RelayHub {
     self.plugins.read().as_ref().and_then(Weak::upgrade)
   }
 
+  fn computer_on(&self) -> bool {
+    self.plugin_host().is_some_and(|p| p.loaded().state.tool_group_on(acpira_shared::host_tools::COMPUTER_GROUP))
+  }
+
+  /// Notes that the entry `env` made goes to `agy`, and answers whether its tools load eagerly: while computer use is
+  /// on, which takes several of them in a row. Kept for the grant's life, since `agy` takes a changed entry for
+  /// another server
+  pub fn antigravity_eager(&self, session: &Arc<AcpSession>, caller: Option<&str>, depth: u32) -> bool {
+    let on = acpira_computer::SUPPORTED && self.computer.read().is_some() && self.computer_on();
+    let mut grants = self.grants.lock();
+    let held = grants.values_mut().find(|g| std::ptr::eq(g.session.as_ptr(), Arc::as_ptr(session)) && g.caller.as_deref() == caller && g.depth == depth);
+    held.is_some_and(|g| *g.antigravity.get_or_insert(on))
+  }
+
   /// The listener's address, for a test client
   pub fn addr(&self) -> &str {
     &self.addr
@@ -150,7 +167,7 @@ impl RelayHub {
         Some((token, _)) => token.clone(),
         None => {
           let token = random_uuid();
-          grants.insert(token.clone(), Grant { session: Arc::downgrade(session), caller: caller.map(str::to_owned), depth });
+          grants.insert(token.clone(), Grant { session: Arc::downgrade(session), caller: caller.map(str::to_owned), depth, antigravity: None });
           token
         }
       }
@@ -191,8 +208,8 @@ impl RelayHub {
         return;
       }
     };
-    let grant = self.grants.lock().get(&req.token).map(|g| (g.session.clone(), g.caller.clone(), g.depth));
-    let Some((session, caller, depth)) = grant else {
+    let grant = self.grants.lock().get(&req.token).map(|g| (g.session.clone(), g.caller.clone(), g.depth, g.antigravity.is_some()));
+    let Some((session, caller, depth, antigravity)) = grant else {
       (self.log)("relay: request with an unknown token refused");
       return;
     };
@@ -330,11 +347,15 @@ impl RelayHub {
       }
       HubOp::Computer { name, arguments } => {
         // Off unless the user switched the group on, whatever the caller's tool list said when it asked
-        let on = self.plugin_host().is_some_and(|p| p.loaded().state.tool_group_on(acpira_shared::host_tools::COMPUTER_GROUP));
+        let on = self.computer_on();
         let computer = self.computer.read().clone();
         let r = match (computer, session.upgrade()) {
           _ if !on => HubReply::Error("Computer use is switched off on Acpira's plugin page.".into()),
-          (Some(c), Some(_)) => c.call(&name, arguments).await,
+          (Some(c), Some(s)) => {
+            let room = if antigravity { Room::antigravity(s.caller_model(caller.as_deref()).as_deref()) } else { Room::default() };
+            drop(s);
+            c.call(&name, arguments, room).await
+          }
           (None, _) => HubReply::Error("Computer use is not available in this host.".into()),
           (_, None) => HubReply::Error("The Acpira session that started this agent is gone.".into()),
         };
