@@ -786,49 +786,111 @@ export struct QueueBubble {
   @Event onEdit: () => void = () => {};
   @Event onRemove: () => void = () => {};
 
-  build() {
-    Column({ space: Metrics.s2 }) {
-      if ((this.item.attachments ?? []).length > 0) {
-        Flex({ justifyContent: FlexAlign.End, wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Metrics.s1), cross: LengthMetrics.vp(Metrics.s1) } }) {
-          ForEach(this.item.attachments ?? [], (a: Attachment) => {
-            if (a.kind === 'text') {
-              TextAttachmentChip({ blob: a.blob, name: a.name ?? t('attach.pastedText') })
-            } else {
-              Row({ space: Metrics.s1 }) {
-                Lucide({ name: a.kind === 'image' ? 'image' : 'fileText', tint: $r('app.color.fg3'), extent: Cmp.webIcon })
-                Text(a.kind === 'quote' ? t('quote.chipOne') : a.name ?? '')
-                  .fontSize(Type.text3)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.fg2'))
-                  .maxLines(1)
-              }
-              .height(Cmp.webCtlSm)
-              .padding({ left: Metrics.s2, right: Metrics.s2 })
-              .borderRadius(Metrics.rSm)
-              .backgroundColor($r('app.color.chip'))
-            }
-          }, (a: Attachment, i: number) => `${i}`)
-        }
+  private quotes(): Attachment[] {
+    return (this.item.attachments ?? []).filter((a: Attachment) => a.kind === 'quote');
+  }
+
+  private named(): Attachment[] {
+    return (this.item.attachments ?? []).filter((a: Attachment) => a.kind !== 'quote');
+  }
+
+  private hasAttachments(): boolean {
+    return (this.item.attachments ?? []).length > 0;
+  }
+
+  private hasText(): boolean {
+    return this.item.text.trim().length > 0;
+  }
+
+  private chipCount(): number {
+    return (this.quotes().length > 0 ? 1 : 0) + this.named().length;
+  }
+
+  @Builder
+  attachmentChips() {
+    if (this.quotes().length > 0) {
+      Row({ space: Metrics.s1 }) {
+        Lucide({ name: 'messageSquareText', tint: $r('app.color.fg3'), extent: Cmp.webIcon })
+        Text(this.quotes().length === 1 ? t('quote.chipOne') :
+          t('quote.chip', new Map<string, string>([['n', `${this.quotes().length}`]])))
+          .fontSize(Type.text3)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.fg2'))
+          .maxLines(1)
       }
-      if (this.item.text.trim().length > 0) {
-        Text(this.item.text.trim())
-          .fontSize(Type.body)
-          .lineHeight(Type.bodyLine)
-          .fontColor($r('app.color.fg_strong'))
-          .maxLines(Cmp.queuedLines)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ left: Cmp.queuedPadX, right: Cmp.queuedPadX, top: Cmp.s2_5, bottom: Cmp.s2_5 })
-          .backgroundColor($r('app.color.bubble_bg'))
-          .borderRadius(Metrics.rBubble)
-      }
+      .height(Cmp.webCtlSm)
+      .padding({ left: Metrics.s2, right: Metrics.s2 })
+      .borderRadius(Metrics.rMd)
+      .backgroundColor($r('app.color.active'))
     }
-    .alignItems(HorizontalAlign.End)
-    .opacity(Cmp.queuedBubble)
-    .padding({ left: Metrics.bubbleInset })
-    .width('100%')
-    .id('queue.bubble')
-    .enabled(this.item.sending !== true)
-    .bindMenu(this.menu())
+    ForEach(this.named(), (a: Attachment) => {
+      if (a.kind === 'text') {
+        TextAttachmentChip({ blob: a.blob, name: a.name ?? t('attach.pastedText'), inBubble: true })
+      } else {
+        Row({ space: Metrics.s1 }) {
+          Lucide({ name: a.kind === 'image' ? 'image' : 'fileText', tint: $r('app.color.fg3'), extent: Cmp.webIcon })
+          Text(a.name ?? t('common.image'))
+            .fontSize(Type.text3)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.fg2'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .ellipsisMode(EllipsisMode.CENTER)
+        }
+        .height(Cmp.webCtlSm)
+        .padding({ left: Metrics.s2, right: Metrics.s2 })
+        .borderRadius(Metrics.rMd)
+        .backgroundColor($r('app.color.active'))
+      }
+    }, (a: Attachment, i: number) => `${i}:${a.kind}:${a.name ?? ''}`)
+  }
+
+  build() {
+    if (this.hasAttachments() || this.hasText()) {
+      Column() {
+        Column({ space: Metrics.s2 }) {
+          if (this.hasAttachments()) {
+            if (this.chipCount() === 1) {
+              Row() {
+                this.attachmentChips()
+              }
+              .alignItems(VerticalAlign.Center)
+            } else {
+              Flex({
+                justifyContent: FlexAlign.Start, wrap: FlexWrap.Wrap,
+                space: { main: LengthMetrics.vp(Metrics.s2), cross: LengthMetrics.vp(Metrics.s2) }
+              }) {
+                this.attachmentChips()
+              }
+            }
+          }
+          if (this.hasText()) {
+            Text(this.item.text.trim())
+              .fontSize(Type.body)
+              .lineHeight(Type.bodyLine)
+              .fontColor($r('app.color.fg_strong'))
+              .maxLines(Cmp.queuedLines)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .padding({
+          left: this.hasText() ? Cmp.queuedPadX : Metrics.s3,
+          right: this.hasText() ? Cmp.queuedPadX : Metrics.s3,
+          top: this.hasAttachments() ? Metrics.s3 : Cmp.s2_5,
+          bottom: this.hasText() ? Cmp.s2_5 : Metrics.s3
+        })
+        .backgroundColor($r('app.color.bubble_bg'))
+        .borderRadius(Metrics.rBubble)
+      }
+      .alignItems(HorizontalAlign.End)
+      .opacity(Cmp.queuedBubble)
+      .padding({ left: Metrics.bubbleInset })
+      .width('100%')
+      .id('queue.bubble')
+      .enabled(this.item.sending !== true)
+      .bindMenu(this.menu())
+    }
   }
 
   @Builder

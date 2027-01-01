@@ -11,6 +11,7 @@ import UIKit
     case subagentReturn, sessionSearch, commandReceipt, permission, flatPermission
     case searchHit, fetchHit, subagentTitle, noticeWithoutDetails, attachment, codeAndTable
     case login, loginWithCopy, longLogin, rigidColumnChild
+    case imageOnlyBubble, quoteOnlyBubble, attachmentTextBubble
   }
 
   @Test(arguments: Scenario.allCases, [320.0, 402.0, 471.0, 768.0])
@@ -65,6 +66,14 @@ import UIKit
       })
     case .attachment:
       content = AnyView(TurnAttachments(attachments: [.file(uri: "file:///tmp/\(long).txt", name: long)]))
+    case .imageOnlyBubble:
+      content = AnyView(UserMessageCard(turn: UserTurn(text: "", attachments: [.image(blob: nil, mimeType: "image/png", name: "photo.png")])))
+    case .quoteOnlyBubble:
+      content = AnyView(UserMessageCard(turn: UserTurn(text: "", attachments: [.quote(text: long, comment: "看看这里")])))
+    case .attachmentTextBubble:
+      content = AnyView(UserMessageCard(turn: UserTurn(
+        text: "请结合附件修改这个样式 \(long)",
+        attachments: [.quote(text: "selected", comment: "comment"), .file(uri: "file:///tmp/\(long).txt", name: long)])))
     case .codeAndTable:
       content = AnyView(Prose(markdown: "```\n\(long)\n```\n\n| Column |\n| --- |\n| `\(long)` |"))
     }
@@ -113,6 +122,37 @@ import UIKit
     let wide = try height(at: 356)
     let narrow = try height(at: 310)
     #expect(abs(narrow - wide - 2 * WebType.text2.lineHeight) <= 0.5)
+  }
+
+  @Test func userBubbleWrapsAttachmentOnlyPrompts() throws {
+    func measure(_ view: some View, width: CGFloat = 402) -> CGSize {
+      let host = UIHostingController(rootView: view.environment(\.motionEnabled, false))
+      host.safeAreaRegions = []
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 874))
+      window.rootViewController = host
+      window.makeKeyAndVisible()
+      defer { window.isHidden = true; window.rootViewController = nil }
+      host.view.layoutIfNeeded()
+      return host.sizeThatFits(in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height))
+    }
+
+    let imageOnly = measure(UserMessageCard(turn: UserTurn(text: "", attachments: [
+      .image(blob: nil, mimeType: "image/png", name: "shot.png"),
+    ])))
+    #expect(abs(imageOnly.height - (Metrics.thumb + Metrics.s3 * 2)) <= 0.5)
+
+    let quoteOnly = measure(UserMessageCard(turn: UserTurn(text: "", attachments: [
+      .quote(text: "quoted reply", comment: "请按这个改"),
+    ])))
+    #expect(abs(quoteOnly.height - (WebMetrics.ctlSm + Metrics.s3 * 2)) <= 0.5)
+
+    let unknownOnly = measure(UserMessageCard(turn: UserTurn(text: "", attachments: [.unknown])))
+    #expect(unknownOnly.height <= 0.5)
+
+    let queuedImage = measure(QueueBubble(
+      item: QueuedPrompt(id: "q1", text: "", attachments: [.image(blob: nil, mimeType: "image/png", name: "shot.png")]),
+      steer: false, onSend: {}, onEdit: {}, onRemove: {}))
+    #expect(abs(queuedImage.height - (Metrics.thumb + Metrics.s3 * 2)) <= 0.5)
   }
 
   private func decode<T: Decodable>(_ object: [String: Any]) throws -> T {
