@@ -64,6 +64,21 @@ pub(super) struct Prepared {
   pub(super) ran_with: Option<Value>,
 }
 
+/// Whether a tool round runs normally or only closes out bookkeeping while wrapping up a spent budget
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolPolicy {
+  Normal,
+  WrapUp,
+}
+
+/// Mutable turn state carried into one tool round
+pub(super) struct RoundState<'a> {
+  pub(super) ids: &'a mut HashMap<String, String>,
+  pub(super) corrections: &'a mut u32,
+  pub(super) repeat: &'a mut RepeatGuard,
+  pub(super) policy: ToolPolicy,
+}
+
 /// How a tool round leaves the turn
 pub(super) enum Flow {
   Continue,
@@ -79,10 +94,9 @@ pub(super) async fn run_tools(
   session: &Arc<Session>,
   setup: &Setup,
   calls: &[ToolCall],
-  ids: &mut HashMap<String, String>,
-  corrections: &mut u32,
-  repeat: &mut RepeatGuard,
+  round: RoundState<'_>,
 ) -> Flow {
+  let RoundState { ids, corrections, repeat, policy } = round;
   let (rules, tool_names) = (&setup.rules, setup.names());
   let tool_names = &tool_names[..];
   let cwd = session.cwd.clone();
@@ -114,7 +128,7 @@ pub(super) async fn run_tools(
     // A goal tool's call has no row (`hidden`), unless the stream opened one for a name it took for another tool
     let rowless = streamed.is_none() && matches!(&name, Ok(n) if goal::is_tool(n));
     let riders = match (name.as_ref().ok().copied(), &args) {
-      (Some(n), Ok(a)) if !rowless && !setup.mcp.iter().any(|t| t.name == n) => Riders::of(server, session, n, a).await,
+      (Some(n), Ok(a)) if !rowless && !setup.mcp.iter().any(|t| t.name == n) => Riders::of(server, session, setup, n, a).await,
       _ => Riders::default(),
     };
     // The list a call carries is set now, on a row above the call's own, so the transcript reads in the order things
@@ -138,9 +152,12 @@ pub(super) async fn run_tools(
       session.store.append(json!({ "type": "call", "id": call.id, "row": acp }));
       session.state.lock().rows.push((call.id.clone(), acp.clone()));
     }
+    // In wrap-up rounds only todo and goal bookkeeping may run; substantive work is refused without calling hooks
+    let blocked_by_wrap_up = policy == ToolPolicy::WrapUp && !matches!(&name, Ok(n) if *n == tools::TODO || goal::is_tool(n));
     // The plugins may change the arguments, refuse the call or answer it themselves
     let mut preset = None;
     let args = match (&name, args) {
+      _ if blocked_by_wrap_up => Err("Budget reached: new tool calls are disabled while wrapping up. Summarize your findings and remaining work from the results already gathered.".into()),
       (Ok(n), Ok(a)) if !rowless => match crate::plugin_hooks::before_call(server, session, n, a).await {
         crate::plugin_hooks::Before::Run(a) => Ok(a),
         crate::plugin_hooks::Before::Block(reason) => Err(reason),
@@ -201,7 +218,7 @@ pub(super) async fn run_tools(
           handles.push(tokio::spawn(async move { out }));
           continue;
         }
-        let ctx = ctx_for(server, session, &p.acp);
+        let ctx = ctx_for(server, session, setup, &p.acp);
         server.update(&session.id, json!({ "sessionUpdate": "tool_call_update", "toolCallId": p.acp, "status": "in_progress" }));
         // An MCP call waits on its server; the rest read files or the network on a blocking thread
         handles.push(match action {
@@ -298,7 +315,7 @@ pub(super) async fn run_tools(
     server.update(&session.id, json!({ "sessionUpdate": "tool_call_update", "toolCallId": p.acp, "status": "in_progress" }));
     // A write of what the file already holds is no change to check
     let unchanged = matches!(&action, Action::Write { files } if files.iter().all(tools::edit::Change::unchanged));
-    let out = run_action(server, session, action.clone(), ctx_for(server, session, &p.acp)).await;
+    let out = run_action(server, session, action.clone(), ctx_for(server, session, setup, &p.acp)).await;
     let (command, line) = match &p.riders.then_run {
       Some(Ok(command @ Action::Bash { command: line, .. })) => (command, line),
       _ => {
@@ -324,7 +341,7 @@ pub(super) async fn run_tools(
     let (model, is_error) = report(server, session, &p.acp, out);
     let cut = format!("then_run `{line}` was cancelled by the user before it finished.");
     session.state.lock().landed.push((p.call.id.clone(), joined(todo.as_deref(), &model, Some(&cut))));
-    let (section, stop) = ride_command(server, session, rules, command, line).await;
+    let (section, stop) = ride_command(server, session, setup, rules, command, line).await;
     session.state.lock().landed.retain(|(id, _)| *id != p.call.id);
     rejected |= stop;
     let notice = repeat.observe(&p.resolved, &arguments, is_error);
@@ -465,8 +482,10 @@ pub(super) async fn run_action(server: &Arc<Server>, session: &Arc<Session>, act
   action.run(ctx).await
 }
 
-pub(super) fn ctx_for(server: &Arc<Server>, session: &Arc<Session>, acp: &str) -> Ctx {
+pub(super) fn ctx_for(server: &Arc<Server>, session: &Arc<Session>, setup: &Setup, acp: &str) -> Ctx {
   let (srv, sid, id) = (server.clone(), session.id.clone(), acp.to_owned());
+  let names = setup.names();
+  let companions = tools::CompanionTools { read: names.contains(&tools::READ), bash: names.contains(&tools::BASH) };
   Ctx {
     cwd: session.cwd.clone(),
     outputs: server.session_dir(&session.id).join("outputs"),
@@ -477,6 +496,7 @@ pub(super) fn ctx_for(server: &Arc<Server>, session: &Arc<Session>, acp: &str) -
     history: server.session_file(&session.id),
     scratch: None,
     path: None,
+    companions,
     progress: Arc::new(move |mut u: Value| {
       u["sessionUpdate"] = "tool_call_update".into();
       u["toolCallId"] = id.clone().into();

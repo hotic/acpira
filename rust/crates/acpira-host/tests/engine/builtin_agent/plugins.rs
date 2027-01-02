@@ -325,6 +325,9 @@ async fn a_plugins_specialised_agent_runs_its_own_prompt_tools_and_guard_and_lea
   let system = reqs[0].body["messages"][0]["content"].as_str().unwrap_or_default().to_owned();
   assert!(system.starts_with("You keep the ledger and nothing else."), "{system}");
   assert!(!system.contains("AGENTS.md"), "{system}");
+  // The profile excluded all tools of Acpira's own MCP server, so its `<mcp>` instructions stay out too
+  let first_user = reqs[0].body["messages"][1]["content"].to_string();
+  assert!(!first_user.contains("<mcp>"), "{first_user}");
   let names: Vec<&str> = reqs[0].body["tools"].as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
   assert_eq!(names, ["read"]);
   // A tool outside the profile does not run when the model calls it anyway; the guard refuses its own agent's read

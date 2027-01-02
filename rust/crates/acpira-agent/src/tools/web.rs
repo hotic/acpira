@@ -347,6 +347,18 @@ fn render(url: &str, content_type: &str, bytes: &[u8], format: Format, ctx: &Ctx
   } else if is_html(content_type, bytes) || is_text(&mime) || (mime.is_empty() && std::str::from_utf8(bytes).is_ok()) {
     String::from_utf8_lossy(bytes).into_owned()
   } else {
+    let label = if mime.is_empty() { "no content type" } else { &mime };
+    let can_read_binary = (mime.starts_with("image/") || mime == "application/pdf") && ctx.companions.read;
+    let Some(how) = (if can_read_binary {
+      Some("read it with the read tool")
+    } else if ctx.companions.bash {
+      Some("inspect it with a command (file, unzip -l …)")
+    } else {
+      None
+    }) else {
+      let message = format!("{url} is not text ({label}, {} bytes), and this session has no file-reading or command tool to inspect binary downloads.", bytes.len());
+      return Output { content: vec![text_content(&message)], model: message, is_error: false, raw_output: Some(json!({ "url": url, "contentType": mime, "bytes": bytes.len() })) };
+    };
     // A binary file: keep it for other tools rather than pouring bytes into the context
     let ext = extension(&mime, url);
     let file = ctx.outputs.join(format!("{}.{ext}", ctx.call_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect::<String>()));
@@ -354,8 +366,7 @@ fn render(url: &str, content_type: &str, bytes: &[u8], format: Format, ctx: &Ctx
     return match saved {
       Ok(()) => {
         // read shows images and a PDF's text (`read.rs`); anything else is left to a command
-        let how = if mime.starts_with("image/") || mime == "application/pdf" { "read it with the read tool" } else { "inspect it with a command (file, unzip -l …)" };
-        let message = format!("{url} is not text ({}, {} bytes). Saved to {}; {how}.", if mime.is_empty() { "no content type" } else { &mime }, bytes.len(), file.display());
+        let message = format!("{url} is not text ({label}, {} bytes). Saved to {}; {how}.", bytes.len(), file.display());
         Output { content: vec![text_content(&message)], model: message, is_error: false, raw_output: Some(json!({ "url": url, "contentType": mime, "saved": file })) }
       }
       Err(e) => Output::error(format!("{url} is not text ({mime}) and could not be saved: {e}")),
@@ -798,7 +809,7 @@ mod tests {
   #[test]
   fn fetching_follows_redirects_converts_pages_and_saves_files() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = Ctx { cwd: dir.path().to_owned(), outputs: dir.path().join("outputs"), call_id: "f:1".into(), progress: std::sync::Arc::new(|_| {}), jobs: Default::default(), search: Default::default(), mcp: Default::default(), history: Default::default(), scratch: None, path: None };
+    let ctx = Ctx { cwd: dir.path().to_owned(), outputs: dir.path().join("outputs"), call_id: "f:1".into(), progress: std::sync::Arc::new(|_| {}), jobs: Default::default(), search: Default::default(), mcp: Default::default(), history: Default::default(), scratch: None, path: None, companions: Default::default() };
     let base = serve();
     let out = fetch(&format!("{base}/moved"), Format::Markdown, 10, true, &ctx);
     assert!(!out.is_error, "{}", out.model);
@@ -812,6 +823,10 @@ mod tests {
     let out = fetch(&format!("{base}/img"), Format::Markdown, 10, true, &ctx);
     assert!(!out.is_error && out.model.contains("not text (image/png, 7 bytes)") && out.model.ends_with("read it with the read tool."), "{}", out.model);
     assert_eq!(std::fs::read(dir.path().join("outputs/f_1.png")).unwrap().len(), 7);
+    let restricted = Ctx { call_id: "f:2".into(), companions: super::super::CompanionTools { read: false, bash: false }, cwd: dir.path().to_owned(), outputs: dir.path().join("outputs"), progress: std::sync::Arc::new(|_| {}), jobs: Default::default(), search: Default::default(), mcp: Default::default(), history: Default::default(), scratch: None, path: None };
+    let out = fetch(&format!("{base}/img"), Format::Markdown, 10, true, &restricted);
+    assert!(!out.is_error && out.model.contains("no file-reading or command tool") && !out.model.contains("read tool"), "{}", out.model);
+    assert!(!dir.path().join("outputs/f_2.png").exists());
     let out = fetch(&format!("{base}/nope"), Format::Markdown, 10, true, &ctx);
     assert!(out.is_error && out.model.contains("HTTP 404") && out.model.contains("No such page"), "{}", out.model);
     // Without the approval a private address is refused before any request

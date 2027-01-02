@@ -36,6 +36,9 @@ const TAIL_TURNS: usize = 2;
 /// The tail's budget: a sixth of the compaction threshold, scaled with the window instead of capping large windows at 8k
 const MIN_TAIL_TOKENS: u64 = 2_000;
 const MAX_TAIL_TOKENS: u64 = 96_000;
+/// Minimum estimated history tokens before threshold auto-compaction runs: below twice the kept tail floor, a summary
+/// plus the preserved tail cannot shrink a small-window request whose fixed system/tool prefix already crossed threshold
+pub const MIN_HISTORY_FOR_THRESHOLD: u64 = MIN_TAIL_TOKENS * 2;
 /// Room left below the window for the model's answer (OpenCode caps the reserved output at this)
 const RESERVED_OUTPUT: u64 = 32_000;
 /// A tool result in the transcript the summary is written from is cut to this
@@ -113,9 +116,11 @@ impl Policy {
   }
 }
 
-/// The window less the room reserved for the model's output
+/// The window less the room reserved for the model's output. On windows below 128k (local slots), cap the reservation
+/// at a quarter of the window so a 32k or 16k model still keeps three quarters of its room for input
 pub fn usable(context: u64, output: Option<u64>) -> u64 {
-  context.saturating_sub(output.unwrap_or(RESERVED_OUTPUT).min(RESERVED_OUTPUT))
+  let cap = RESERVED_OUTPUT.min(context / 4);
+  context.saturating_sub(output.unwrap_or(cap).min(cap))
 }
 
 /// What providers say when a request is over the window, as seen through an OpenAI-compatible
@@ -336,11 +341,27 @@ fn todo_of(c: &llm::ToolCall) -> Option<String> {
   Some(tools::todo::listing(&todos))
 }
 
+/// Whether a tool call's to-do update actually took effect in `items`: true when the result is absent (synthetic
+/// slices) or pruned, when a direct `todo` call succeeded, or when a rider call's result carries the update banner
+fn todo_accepted(call: &llm::ToolCall, all: &[&[Item]]) -> bool {
+  let Some((content, is_error)) = all.iter().flat_map(|s| s.iter()).find_map(|item| match item {
+    Item::ToolResult { call_id, content, is_error, .. } if call_id == &call.id => Some((content.as_str(), *is_error)),
+    _ => None,
+  }) else {
+    return true;
+  };
+  if content == PRUNED {
+    return true;
+  }
+  if call.name == tools::TODO { !is_error } else { content.contains(tools::todo::NOTE_PREFIX) }
+}
+
 /// The last to-do list `head` set, else the one carried before, unless `tail` sets a later one the model still sees
 fn last_todo(head: &[Item], tail: &[Item], before: Option<&str>) -> Option<String> {
+  let slices = [head, tail];
   let last = |items: &[Item]| {
     items.iter().rev().find_map(|i| match i {
-      Item::Assistant { tool_calls, .. } => tool_calls.iter().rev().find_map(todo_of),
+      Item::Assistant { tool_calls, .. } => tool_calls.iter().rev().filter(|c| todo_accepted(c, &slices)).find_map(todo_of),
       _ => None,
     })
   };
@@ -717,10 +738,12 @@ pub async fn run(server: &Server, session: &Session, call: &Call<'_>, reason: Re
     }
     None => None,
   };
+  let allows_todo = server.profile.as_ref().is_none_or(|p| p.allows(tools::TODO))
+    && call.prefix.as_ref().is_none_or(|p| p.tools.iter().any(|t| t.name == tools::TODO));
   let carry = Carry {
     messages,
     omitted,
-    todo: last_todo(head, &items[tail..], before.todo.as_deref()),
+    todo: allows_todo.then(|| last_todo(head, &items[tail..], before.todo.as_deref())).flatten(),
     files: restore_files(real, &items[tail..], &earlier, &session.cwd, RESTORE_TOTAL_TOKENS.min(call.limit / 10), &|p| match &host {
       Some(files) if !p.starts_with(&own) => files.get(p).map(|t| t.as_bytes().to_vec()),
       _ => std::fs::read(p).ok(),

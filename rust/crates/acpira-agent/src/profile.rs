@@ -75,6 +75,15 @@ impl Profile {
     })
   }
 
+  /// Whether any pattern in the profile's tool list could match a tool from `server_key` (`<server_key>_<tool>`)
+  pub fn mentions_server(&self, server_key: &str) -> bool {
+    let prefix = format!("{server_key}_");
+    self.tools.iter().any(|p| match p.strip_prefix(OWN) {
+      Some(_) => server_key == acpira_shared::host_tools::SERVER,
+      None => pattern_matches_server_prefix(p, &prefix),
+    })
+  }
+
   /// The modes its sessions offer: Agent, and Plan only when the profile lets the model leave it (`exit_plan`)
   pub fn offers_mode(&self, mode: &str) -> bool {
     // Read-only only narrows what the profile already allows, so a summoned specialised agent can consult too
@@ -84,6 +93,33 @@ impl Profile {
   pub fn variant(&self) -> String {
     format!("profile:{}", self.id)
   }
+}
+
+/// Whether a `*` / `?` wildcard pattern can match any tool name starting with `prefix` followed by at least one char
+fn pattern_matches_server_prefix(pattern: &str, prefix: &str) -> bool {
+  let pre: Vec<char> = prefix.chars().collect();
+  let target_len = pre.len() + 1;
+  let mut dp = vec![false; target_len + 1];
+  dp[0] = true;
+  for pc in pattern.chars() {
+    if pc == '*' {
+      let mut reachable = false;
+      for v in &mut dp {
+        reachable |= *v;
+        *v = reachable;
+      }
+    } else {
+      for j in (1..=target_len).rev() {
+        let char_ok = j > pre.len() || pc == '?' || pc == pre[j - 1];
+        dp[j] = dp[j - 1] && char_ok;
+      }
+      dp[0] = false;
+    }
+    if dp[target_len] {
+      return true;
+    }
+  }
+  false
 }
 
 #[cfg(test)]
@@ -106,6 +142,7 @@ mod tests {
     assert!(!p.allows("bash") && !p.allows("write") && !p.allows("other_tool"));
     // The plugin's own script tools, under the name Acpira's MCP server gives them
     assert!(p.allows("acpira_ledger_post_entry") && !p.allows("acpira_other_post") && !p.allows("acpira_ledger_void"));
+    assert!(p.mentions_server("ledger") && p.mentions_server("acpira") && !p.mentions_server("jina"));
     assert!(p.offers_mode(crate::modes::AGENT) && !p.offers_mode(crate::modes::PLAN) && !p.offers_mode(crate::modes::RAW));
   }
 

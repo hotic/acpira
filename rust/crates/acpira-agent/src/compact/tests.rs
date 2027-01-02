@@ -109,6 +109,11 @@ fn the_policy_comes_from_the_prompts_meta_and_the_window_caps_it() {
   assert_eq!(p.threshold(1_050_000, Some(128_000)), 400_000);
   assert_eq!(p.threshold(128_000, Some(16_000)), 112_000);
   assert_eq!(Policy::default().threshold(128_000, None), 96_000);
+  // Small local windows scale output reservation instead of collapsing usable room to near zero
+  assert_eq!(Policy::default().threshold(40_960, None), 30_720);
+  assert_eq!(Policy::default().threshold(32_768, None), 24_576);
+  assert_eq!(Policy::default().threshold(32_768, Some(32_768)), 24_576);
+  assert_eq!(Policy::default().threshold(16_384, None), 12_288);
   assert!(is_overflow(&LlmError::Http { status: 400, message: "This model's maximum context length is 131072 tokens".into(), retry_after: None }));
   assert!(is_overflow(&LlmError::Api("prompt is too long: 213462 tokens > 200000 maximum".into())));
   // Seen on the gateway, 2026-10-13
@@ -258,6 +263,12 @@ fn the_last_to_do_list_is_carried_unless_the_tail_has_a_later_one() {
   assert_eq!(last_todo(&[user("go")], &[], None), None);
   // Nothing newer: the list carried before goes on
   assert_eq!(last_todo(&[user("go")], &[], Some("carried")).as_deref(), Some("carried"));
+  // A rider `todos` ignored because `todo` was disabled or denied leaves no update banner in its result and is skipped
+  let ignored = [
+    set("8", "read", json!({ "path": "a.rs", "todos": list("ignored-rider") })),
+    Item::ToolResult { call_id: "8".into(), name: "read".into(), content: "1: fn a() {}".into(), is_error: false, images: vec![] },
+  ];
+  assert_eq!(last_todo(&ignored, &[], Some("carried")).as_deref(), Some("carried"));
 }
 
 #[test]

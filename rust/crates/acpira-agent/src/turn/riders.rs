@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::approval::{Answer, Rules, ask};
 use super::calls::{Prepared, ctx_for, prepare_call, report, run_action};
+use super::setup::Setup;
 use crate::acp::{Server, Session};
 use crate::llm::ToolCall;
 use crate::permission::{self, Decision, Rule};
@@ -26,9 +27,13 @@ pub(super) struct Riders {
 impl Riders {
   /// The riders of a call of this built-in tool (an MCP tool's arguments are its server's; the todo tool's list is its
   /// own argument). A then_run command is prepared where the session's commands run (`prepare_call`)
-  pub(super) async fn of(server: &Arc<Server>, session: &Arc<Session>, name: &str, args: &Value) -> Riders {
-    let todos = if name == tools::TODO { None } else { tools::todo::rider(args) };
+  pub(super) async fn of(server: &Arc<Server>, session: &Arc<Session>, setup: &Setup, name: &str, args: &Value) -> Riders {
+    let available = setup.names();
+    let todos = if name == tools::TODO || !available.contains(&tools::TODO) { None } else { tools::todo::rider(args) };
     let then_run = match tools::edit::then_run(args) {
+      Some(command) if !available.contains(&tools::BASH) => {
+        Some(Err(format!("then_run is not available in this session, so `{command}` was not run.")))
+      }
       Some(command) => Some(match name {
         tools::EDIT | tools::WRITE => prepare_call(server, session, tools::BASH, &json!({ "command": command }), false).await,
         _ => Err(format!("then_run is taken only by edit and write, so `{command}` was not run.")),
@@ -95,7 +100,7 @@ pub(super) fn ride_todo(server: &Arc<Server>, session: &Arc<Session>, rules: &Ru
 /// the rules a `bash` call would be, with its own card when they ask. The section for the call's result, and whether
 /// the user rejected the command, which ends the turn after the round as a rejected call does. `command` is the
 /// command line of `action`, a `bash` one
-pub(super) async fn ride_command(server: &Arc<Server>, session: &Arc<Session>, rules: &Rules, action: &Action, command: &str) -> (String, bool) {
+pub(super) async fn ride_command(server: &Arc<Server>, session: &Arc<Session>, setup: &Setup, rules: &Rules, action: &Action, command: &str) -> (String, bool) {
   // The plugins' `shell` hook sees the command as it sees a `bash` call's
   let (rewritten, refused) = match crate::plugin_hooks::shell_rider(server, session, action).await {
     Ok(a) => (a, None),
@@ -140,7 +145,7 @@ pub(super) async fn ride_command(server: &Arc<Server>, session: &Arc<Session>, r
     }
   }
   server.update(&session.id, json!({ "sessionUpdate": "tool_call_update", "toolCallId": acp, "status": "in_progress" }));
-  let out = run_action(server, session, action.clone(), ctx_for(server, session, &acp)).await;
+  let out = run_action(server, session, action.clone(), ctx_for(server, session, setup, &acp)).await;
   let section = format!("{header}\n{}", out.model);
   report(server, session, &acp, out);
   (section, false)

@@ -409,7 +409,7 @@ async fn a_window_edited_mid_turn_sets_the_next_calls_threshold() {
 async fn a_window_edited_between_turns_is_pushed_to_the_meter() {
   let (h, server, sid) = setup(json!([{ "id": "m1", "context": 64000, "output": 1000 }])).await;
   server.push(answer("done", 100));
-  prompt(&h, &sid, "task", true, 1_000_000).await;
+  prompt(&h, &sid, "task", true, 0).await;
   let usage = || h.updates().into_iter().filter(|u| u["sessionUpdate"] == "usage_update").collect::<Vec<_>>();
   assert_eq!(usage().last().map(|u| (u["used"].clone(), u["size"].clone())), Some((json!(110), json!(64000))));
   // No turn runs: the next check of providers.json sends the same usage against the new window, once

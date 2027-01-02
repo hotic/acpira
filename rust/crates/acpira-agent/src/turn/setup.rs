@@ -57,11 +57,28 @@ pub(super) struct Setup {
   withheld: Vec<String>,
 }
 
+/// Drop `todos` and `then_run` rider properties from remaining tool schemas when their backing tools were withheld
+fn strip_unavailable_riders(specs: &mut [ToolSpec]) {
+  let has_todo = specs.iter().any(|t| t.name == tools::TODO);
+  let has_bash = specs.iter().any(|t| t.name == tools::BASH);
+  for s in specs.iter_mut() {
+    if let Some(props) = s.parameters.get_mut("properties").and_then(Value::as_object_mut) {
+      if !has_todo {
+        props.remove("todos");
+      }
+      if !has_bash {
+        props.remove("then_run");
+      }
+    }
+  }
+}
+
 /// The plugins' `tools` hook on a fresh setup: the turn's tool list with descriptions changed or tools left out
 pub(super) async fn plugin_tools(server: &Arc<Server>, session: &Arc<Session>, s: &mut Setup) {
   if let Some(out) = crate::plugin_hooks::ask(server, session, "tools", json!({ "tools": crate::plugin_hooks::tools_json(&s.specs) })).await {
     let before: Vec<String> = s.specs.iter().map(|t| t.name.clone()).collect();
     crate::plugin_hooks::apply_tools(&mut s.specs, &out);
+    strip_unavailable_riders(&mut s.specs);
     // On top of what a specialised agent's profile left out already
     s.withheld.extend(before.into_iter().filter(|n| !s.specs.iter().any(|t| &t.name == n)));
   }
@@ -160,6 +177,7 @@ pub(super) fn setup(server: &Server, session: &Session, params: &Value, mcp: &[c
   if let Some(p) = &server.profile {
     withheld = specs.iter().filter(|t| !p.allows(&t.name)).map(|t| t.name.clone()).collect();
     specs.retain(|t| p.allows(&t.name));
+    strip_unavailable_riders(&mut specs);
   }
   let images = model.takes_images();
   // Raw mode never compacts on its own: a summary in the history is the agent's text, so only /compact writes one
