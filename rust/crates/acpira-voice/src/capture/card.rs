@@ -67,7 +67,7 @@ where
     },
     move |e| {
       // The recording goes on after these
-      if matches!(e.kind(), ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied) {
+      if keeps_going(e.kind()) {
         return;
       }
       if let Ok(mut to) = faults.lock() {
@@ -78,10 +78,37 @@ where
   )
 }
 
+/// Stream errors cpal reports without stopping capture: WASAPI emits `Xrun` on `DATA_DISCONTINUITY` packets (including
+/// the first packet on Windows when `device_position` is already non-zero), and Core Audio emits `Xrun` on overloads
+fn keeps_going(kind: ErrorKind) -> bool {
+  matches!(kind, ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied | ErrorKind::Xrun)
+}
+
 fn fault(e: cpal::Error) -> Fault {
   match e.kind() {
     ErrorKind::PermissionDenied => Fault::Denied,
     ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable => Fault::NoDevice,
     _ => Fault::Other(e.to_string()),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn nonfatal_stream_errors_keep_recording() {
+    for kind in [ErrorKind::DeviceChanged, ErrorKind::RealtimeDenied, ErrorKind::Xrun] {
+      assert!(keeps_going(kind), "{kind:?} should not stop recording");
+    }
+    for kind in [
+      ErrorKind::DeviceNotAvailable,
+      ErrorKind::HostUnavailable,
+      ErrorKind::PermissionDenied,
+      ErrorKind::StreamInvalidated,
+      ErrorKind::BackendError,
+    ] {
+      assert!(!keeps_going(kind), "{kind:?} should stop recording");
+    }
   }
 }

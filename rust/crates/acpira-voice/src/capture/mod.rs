@@ -2,7 +2,8 @@
 
 #[cfg(any(target_os = "macos", windows))]
 mod card;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(any(not(any(target_os = "macos", windows)), all(test, unix)))]
+#[cfg_attr(target_os = "macos", allow(dead_code, reason = "compiled in macOS unit tests to exercise Linux recorder fallback"))]
 mod recorder;
 pub mod permission;
 mod wav;

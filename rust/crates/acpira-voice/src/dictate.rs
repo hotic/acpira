@@ -162,10 +162,10 @@ fn run(req: Request, tx: &Sender<Signal>, rx: &Receiver<Signal>, say: &impl Fn(S
       Signal::Heard(Heard::Done) => return Some(fault.filter(|_| !spoke).map_or(Said::Done, failed)),
       Signal::Heard(Heard::Failed(e)) => return Some(Said::Failed { reason: "unavailable", detail: Some(e) }),
       Signal::Fault(_) | Signal::Stop => {
-        if let Signal::Fault(f) = signal {
-          fault = fault.or(Some(f));
-        }
         if stream.take().is_some() {
+          if let Signal::Fault(f) = signal {
+            fault = Some(f);
+          }
           take.stop();
           give_up = Instant::now() + LAST_WORDS;
         } else if Instant::now() >= give_up {

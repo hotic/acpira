@@ -15,7 +15,8 @@ Speech to text for the prompt fields: TinyASR on this machine (`rust/crates/acpi
 - Under the hardened runtime the binary that records needs `com.apple.security.device.audio-input` itself, besides the app: the engine is signed with `apps/desktop/Entitlements.plist` in every package (`sign-mac.mjs`). VS Code and IntelliJ IDEA carry the entitlement and a usage string of their own.
 - cpal names a macOS device `coreaudio:<UID>`; the setting keeps that, and `speech.rs` strips it. An `AVAudioEngine` takes a device only through its input node's `AUAudioUnit` and only before the node's format is read. All five inputs tried ran at 48 kHz: a device whose rate differs from the system default's is untried.
 - A chosen microphone that is unplugged falls back to the default.
-- Linux records through `parec`, `pw-record` or `arecord`: the engine is a static binary and cannot load ALSA. Only `pactl` names microphones, so without it the choice is the default alone.
+- Windows WASAPI can set `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY` on the first capture packet with a non-zero `device_position`, which cpal 0.18 reports as `ErrorKind::Xrun` while continuing capture; `card.rs` treats `Xrun` as non-fatal (covering Core Audio processor overloads too).
+- Linux records through `parec`, `pw-record` or `arecord`: the engine is a static binary and cannot load ALSA. Only `pactl` names microphones, so without it the choice is the default alone. PipeWire 1.6+ defaults `pw-record -` to big-endian Sun `.au` unless `--raw` is given, while PipeWire < 1.4 rejects `--raw`; `recorder.rs` tries `--raw` first and falls through whenever a command exits before writing audio.
 
 ## Packs
 
