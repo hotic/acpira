@@ -116,11 +116,17 @@ impl Policy {
   }
 }
 
-/// The window less the room reserved for the model's output. On windows below 128k (local slots), cap the reservation
-/// at a quarter of the window so a 32k or 16k model still keeps three quarters of its room for input
+/// The window less the room reserved for the model's output. When `output` is absent or exceeds half the window (such
+/// as local gateways reporting a 32k output limit on a 32k slot), scale the reservation to a quarter of the window so
+/// small models still keep three quarters of their room for input; explicit limits up to half the window are honored
+/// (still capped at `RESERVED_OUTPUT`).
 pub fn usable(context: u64, output: Option<u64>) -> u64 {
   let cap = RESERVED_OUTPUT.min(context / 4);
-  context.saturating_sub(output.unwrap_or(cap).min(cap))
+  let reserve = match output {
+    Some(out) if out <= context / 2 => out.min(RESERVED_OUTPUT),
+    _ => cap,
+  };
+  context.saturating_sub(reserve)
 }
 
 /// What providers say when a request is over the window, as seen through an OpenAI-compatible

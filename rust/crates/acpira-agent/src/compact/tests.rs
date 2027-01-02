@@ -114,6 +114,8 @@ fn the_policy_comes_from_the_prompts_meta_and_the_window_caps_it() {
   assert_eq!(Policy::default().threshold(32_768, None), 24_576);
   assert_eq!(Policy::default().threshold(32_768, Some(32_768)), 24_576);
   assert_eq!(Policy::default().threshold(16_384, None), 12_288);
+  assert_eq!(Policy::default().threshold(2_000, Some(1_000)), 1_000);
+  assert_eq!(Policy::default().threshold(200_000, Some(64_000)), 168_000);
   assert!(is_overflow(&LlmError::Http { status: 400, message: "This model's maximum context length is 131072 tokens".into(), retry_after: None }));
   assert!(is_overflow(&LlmError::Api("prompt is too long: 213462 tokens > 200000 maximum".into())));
   // Seen on the gateway, 2026-10-13
