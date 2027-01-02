@@ -5,7 +5,7 @@ members = ["crates/acpira-shared", "crates/acpira-rpc", "crates/acpira-host-base
 exclude = ["patches"]
 
 [workspace.package]
-version = "2.2.9"
+version = "2.3.0"
 edition = "2024"
 license = "MIT"
 publish = false
