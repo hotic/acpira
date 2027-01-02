@@ -45,7 +45,7 @@ Draft contract for the engine and `plugin_guide` (`plugins/guide.rs`), pending r
 - `button` is a native composer chip (`plugins/CommandButtons.tsx`), working in every host. No-draft buttons (`CommandDef::takes_draft`) send `/name` alone and preserve typed text.
 - `menu` picks persist per session (`PluginState::menus`), so menus never wait on a runtime; hooks read `menus`, stored before `menu` hears a pick.
 - `draft` + `menu` splits the chip.
-- Stale `draft` results are dropped if text changed, or parked if the composer unmounted. Steering a queued plugin `/name` sends immediately (`queue.rs`).
+- Stale `draft` results are dropped if text changed, or parked if the composer unmounted. A queued plugin `/name` is never steered in, it waits (`queue.rs`).
 
 ## Script tools
 

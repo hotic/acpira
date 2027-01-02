@@ -50,9 +50,9 @@ Observed ACP behaviour outranks the spec. See `agent-quirks.md` for CLI details 
 ## Queue
 
 - Prompts sent during a turn queue host-side (memory, send order). Send-now cancels and lets completion flush; never send a concurrent prompt from the cancel response.
-- **Steering**: `_session/steering` (advertised `_meta.steering.supported`) uses `idleBehavior: promptRequired` and ordered replies. agy and Droid / fx instead take concurrent `session/prompt`: agy hands the turn to the newest; Droid / fx settle the batch together (`batches_prompts`). fx marks `_meta.fx.steer`, takes text only (≤64 KiB), and requeues `dropped` / turn-ended -32600. A steer that cannot land waits; it never cancels the turn.
+- **Steering**: `_session/steering` (advertised `_meta.steering.supported`) uses `idleBehavior: promptRequired` and ordered replies. agy and Droid / fx instead take concurrent `session/prompt`: agy hands the turn to the newest; Droid / fx settle the batch together (`batches_prompts`). fx marks `_meta.fx.steer`, takes text only (≤64 KiB), and requeues `dropped` / turn-ended -32600. A steer that cannot land waits; it never cancels the turn, not even from the row's button.
 - No steer during a compaction (it aborted the agent's own) or while agy waits on a card (it refuses the prompt); steers park until that ends.
-- Claude autonomous cycles take a plain `session/prompt` (no cancel) only with `claude_autonomous::prompt_joins_cycle`; older adapters keep it queued.
+- Claude autonomous cycles and agy late replies take a plain `session/prompt` (no cancel, no `/compact` ahead) only with `prompt_joins_run`; else it stays queued.
 - codex-acp can answer an idle steer `startedNewTurn`: `_meta.codex.threadStatus` `idle` blocks steering; a late start marks the session detached until the next idle.
 - **Stop**: claude-agent-acp ≥ 0.86.0 drops unanswered steers on cancel, so cancel requeues them first (version-gated). A handover cancel leaves them.
 - UI siblings of a session use role-prefixed React keys (`plan:` / `queue:` / `composer:…`, `shell/Shell.tsx`): a session-only key orphans and duplicates queue rows.
