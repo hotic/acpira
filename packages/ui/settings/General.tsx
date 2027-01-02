@@ -13,7 +13,7 @@ import { canDictate } from '../voice';
 import { Field, NumberField, Section, Select, Switch } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
 import { TourSection } from './TourSection';
-import { VoiceSettings } from './VoiceSettings';
+import { VoiceDialog, VoiceRows } from './VoiceSettings';
 
 // The threshold field works in thousands of tokens
 const K = 1000;
@@ -32,8 +32,8 @@ const openerIcon = (o: FileOpener): ReactNode => (
 
 // General: the shell's own knobs. Rendering preferences live on the Appearance page; the LAB appearance axes (bar motion) stay design decisions.
 // The settings shell owns the page heading and content measure. `onTour`: getting started at the foot (VS Code, which has
-// no About page)
-export function General({ settings, agents, on, onTour }: { settings: SettingsView; agents: AgentInfo[]; on: SettingsHandlers; onTour?: () => void }) {
+// no About page). `voice`: the voice input dialog is open
+export function General({ settings, agents, on, onTour, voice, onVoice }: { settings: SettingsView; agents: AgentInfo[]; on: SettingsHandlers; onTour?: () => void; voice?: boolean; onVoice?: (open: boolean) => void }) {
   const desktop = useDesktop();
   // `auto` follows the host's language: the editor's in an IDE, the system's in the desktop app (app.getLocale)
   const languages = LANGUAGES.map(l => ({ value: l, label: t(desktop && l === 'auto' ? 'settings.language.system' : `settings.language.${l}` as const) }));
@@ -70,6 +70,7 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
       </Section>
 
       <Section title={t('settings.group.input')}>
+        {canDictate() && <VoiceRows on={on} onManage={() => onVoice?.(true)} />}
         <Field label={t('settings.shareEditorSelection')} desc={t('settings.shareEditorSelection.desc')}>
           <Switch checked={settings.shareEditorSelection} onChange={v => on.setSetting('shareEditorSelection', v)} label={t('settings.shareEditorSelection')} />
         </Field>
@@ -80,8 +81,6 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
           <Select<SideHandoffMode> options={sideHandoffModes} value={settings.sideHandoffMode} onChange={v => on.setSetting('sideHandoffMode', v)} label={t('settings.sideHandoffMode')} />
         </Field>
       </Section>
-
-      {canDictate() && <VoiceSettings on={on} />}
 
       <Section title={t('settings.compaction.title')}>
         <Field label={t('settings.autoCompact')} desc={t('settings.autoCompact.desc')}>
@@ -129,6 +128,7 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
         </Field>
       </Section>
       {onTour && <TourSection onStart={onTour} />}
+      {voice && canDictate() && <VoiceDialog on={on} onClose={() => onVoice?.(false)} />}
     </>
   );
 }

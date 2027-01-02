@@ -358,7 +358,8 @@ export function SettingsShell(p: SettingsShellProps) {
                       )}
                     </>
                   ) : <PageHeader title={title} badge={scope?.badge} sub={scope?.sub} action={action} />}
-                  {page.kind === 'general' && <General settings={p.settings} agents={p.agents} on={p.on} onTour={desktop ? undefined : p.onTour} />}
+                  {page.kind === 'general' && <General settings={p.settings} agents={p.agents} on={p.on} onTour={desktop ? undefined : p.onTour}
+                    voice={page.voice} onVoice={open => (open ? trail.go({ kind: 'general', voice: true }) : trail.replace({ kind: 'general' }))} />}
                   {page.kind === 'appearance' && <AppearancePage settings={p.settings} appearance={p.appearance} on={p.on} />}
                   {page.kind === 'shortcuts' && <ShortcutsPage settings={p.settings} on={p.on} />}
                   {(page.kind === 'models' || page.kind === 'agent') && <ModelsPage agents={p.agents} inventories={p.inventories}

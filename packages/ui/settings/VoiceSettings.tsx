@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Download, Plus, Trash2, X } from 'lucide-react';
+import { Download, Mic, RotateCw, X } from 'lucide-react';
 import { MAX_VOICE_WORDS, MAX_VOICE_WORD_CHARS, VOICE_LANGUAGE_AUTO, voiceWords, type VoiceEngine } from '@acpira/shared/settings';
 import { getLocale, t } from '../i18n';
-import { IconButton } from '../ui/Button';
-import { DropdownMenu } from '../ui/DropdownMenu';
+import { Button, IconButton } from '../ui/Button';
 import { askVoiceInfo, canRecognize, hasSystemSpeech, packFor, postVoice, useVoice, voiceEngine, voiceLanguage, type VoicePack } from '../voice';
-import { Field, ItemRow, Note, Section, SectionAction, Select, Switch } from '../chrome/controls';
+import { DialogBody, Field, Section, Select, SettingsDialog, Switch } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
 
 const languageName = (lang: string) => {
@@ -18,19 +17,12 @@ const packSize = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_000_000)
 
 const SEPARATORS = /[,，、;；\n]/;
 
-// Voice input's group on General, one card: the switch, what recognizes, from which microphone, with which pack (the system's
-// recognizer: in which language), the packs, and the user's own words. Switched off, only the switch is left; with nothing
-// to recognize speech yet, the switch waits for the first pack, offered right under it. Its shortcut is on the Shortcuts page
-export function VoiceSettings({ on }: { on: SettingsHandlers }) {
+// Voice input's rows in General's Input group: the switch, and the way to everything else. With nothing to recognize
+// speech yet, switching it on leads to the packs, and the first one there switches it on, whether or not the dialog is
+// still open. Its shortcut is on the Shortcuts page
+export function VoiceRows({ on, onManage }: { on: SettingsHandlers; onManage: () => void }) {
   const voice = useVoice();
   const needsPack = !canRecognize(voice);
-  const active = !needsPack && voice.prefs.voiceInput;
-  const open = active || needsPack;
-  const { voiceDevice, voiceLanguage: picked } = voice.prefs;
-  // The offline engine picked here before it has a pack: the packs show, and the system's recognizer serves until one is there
-  const [picking, setPicking] = useState(false);
-  const pending = voiceEngine(voice) === 'system' && voice.prefs.voiceEngine === 'local' && (picking || !!voice.packs?.some(p => p.progress !== undefined || p.error));
-  const engine = pending ? 'local' : voiceEngine(voice);
   // The first pack is what was missing. Saying so has the engine look again and tell every other window
   const have = voice.packs?.some(p => p.installed);
   const had = useRef(have);
@@ -38,13 +30,33 @@ export function VoiceSettings({ on }: { on: SettingsHandlers }) {
     if (have && had.current === false) on.setSetting('voiceInput', true);
     had.current = have;
   }, [have, on]);
+  return (
+    <>
+      <Field label={t('voice.start')} desc={t(needsPack ? 'settings.voice.needsPack' : 'settings.voice.inputDesc')}>
+        <Switch checked={!needsPack && voice.prefs.voiceInput} onChange={v => { if (needsPack) onManage(); else on.setSetting('voiceInput', v); }} label={t('voice.start')} />
+      </Field>
+      <Field label={t('settings.voice.setup')} desc={t('settings.voice.desc')}>
+        <Button aria-haspopup="dialog" onClick={onManage}>{t('settings.providers.manage')}</Button>
+      </Field>
+    </>
+  );
+}
+
+// Everything about voice input but its switch: what recognizes, from which microphone, in which language, and the user's
+// own words. Open to a switched-off voice input too
+export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: () => void }) {
+  const voice = useVoice();
+  const { voiceDevice, voiceLanguage: picked } = voice.prefs;
+  // The offline engine picked here before it has a pack: the packs show, and the system's recognizer serves until one is there
+  const [picking, setPicking] = useState(false);
+  const pending = voiceEngine(voice) === 'system' && voice.prefs.voiceEngine === 'local' && (picking || !!voice.packs?.some(p => p.progress !== undefined || p.error));
+  const engine = pending ? 'local' : voiceEngine(voice);
   // A microphone plugged in while the window was in the background shows once the window is back
   useEffect(() => {
-    if (!open) return;
     askVoiceInfo();
     window.addEventListener('focus', askVoiceInfo);
     return () => window.removeEventListener('focus', askVoiceInfo);
-  }, [open]);
+  }, []);
   const engines = [
     { value: 'local' as const, label: t('settings.voice.engine.local'), description: t('settings.voice.engine.localDesc') },
     { value: 'system' as const, label: t('settings.voice.engine.system'), description: t('settings.voice.engine.systemDesc') },
@@ -62,83 +74,64 @@ export function VoiceSettings({ on }: { on: SettingsHandlers }) {
   ];
   // A tag picked with the other engine reads as its language here
   const language = languages.find(l => l.value === picked) ?? languages.find(l => l.value.split('-')[0] === picked.split('-')[0]);
-  // Offline it is a pack on disk that is chosen. One shared by several languages cannot tell them apart, so each of them is a choice
-  const lang = voiceLanguage(voice, 'local');
-  const needed = packFor(voice, lang);
-  const choices = (voice.packs ?? []).filter(p => p.installed)
-    .flatMap(p => (p.langs.length > 1 ? p.langs.map(l => ({ value: l, label: languageName(l) })) : [{ value: p.langs[0]!, label: packName(p) }]));
+  // Offline every language of every pack is a choice, and picking one fetches its pack when that is not here yet. Meanwhile
+  // the dictation goes on with a pack that is, and a download called off leaves that one picked
+  const wanted = packFor(voice, (picked === VOICE_LANGUAGE_AUTO ? voice.prefs.locale : picked).split('-')[0]!);
+  const using = voiceLanguage(voice, 'local');
+  const coming = wanted && (wanted.progress !== undefined || !!wanted.error);
+  const lang = coming ? wanted.langs.find(l => l === picked.split('-')[0]) ?? wanted.langs[0]! : using;
+  const pack = packFor(voice, lang);
+  const choices = !voice.packs ? [{ value: lang, label: languageName(lang) }] : voice.packs.flatMap(p => p.langs.map(l => ({
+    value: l, label: p.langs.length > 1 ? languageName(l) : packName(p),
+    description: p.installed ? undefined : t('settings.voice.language.download', { size: packSize(p.bytes) }),
+  })));
+  const pick = (next: string) => {
+    on.setSetting('voiceLanguage', next);
+    const to = packFor(voice, next);
+    for (const p of voice.packs ?? []) if (p.progress !== undefined && p.id !== to?.id) postVoice({ type: 'voice', op: 'cancelDownload', pack: p.id });
+    if (to && !to.installed && to.progress === undefined) postVoice({ type: 'voice', op: 'download', pack: to.id });
+  };
   return (
-    <Section title={t('settings.group.voice')}>
-      <Field label={t('voice.start')} desc={t(needsPack ? 'settings.voice.needsPack' : 'settings.voice.inputDesc')} disabled={needsPack}>
-        <Switch checked={active} disabled={needsPack} onChange={v => on.setSetting('voiceInput', v)} label={t('voice.start')} />
-      </Field>
-      {active && hasSystemSpeech() && (
-        <Field label={t('settings.voice.engine')} desc={pending ? t('settings.voice.engine.untilPack') : undefined}>
-          <Select<VoiceEngine> options={engines} value={engine} onChange={v => { setPicking(v === 'local'); on.setSetting('voiceEngine', v); }} label={t('settings.voice.engine')} />
+    <SettingsDialog icon={<Mic />} title={t('settings.voice.setup')} pinTop onClose={onClose}><DialogBody>
+      <Section>
+        {hasSystemSpeech() && (
+          <Field label={t('settings.voice.engine')} desc={pending ? t('settings.voice.engine.untilPack') : undefined}>
+            <Select<VoiceEngine> options={engines} value={engine} onChange={v => { setPicking(v === 'local'); on.setSetting('voiceEngine', v); }} label={t('settings.voice.engine')} />
+          </Field>
+        )}
+        <Field label={t('settings.voice.device')}>
+          <Select options={devices} value={voiceDevice} onChange={v => on.setSetting('voiceDevice', v)} label={t('settings.voice.device')} />
         </Field>
-      )}
-      {active && <Field label={t('settings.voice.device')}>
-        <Select options={devices} value={voiceDevice} onChange={v => on.setSetting('voiceDevice', v)} label={t('settings.voice.device')} />
-      </Field>}
-      {active && (engine === 'system' ? (
-        <Field label={t('settings.voice.language')}>
-          <Select options={languages} value={language?.value ?? VOICE_LANGUAGE_AUTO} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.language')} />
-        </Field>
-      ) : choices.length > 0 && (
-        <Field label={t('settings.voice.pack')}>
-          <Select options={choices} value={lang} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.pack')} />
-        </Field>
-      ))}
-      {open && engine === 'local' && <Packs packs={voice.packs} needed={needed} />}
-      {active && <Dictionary words={voice.prefs.voiceWords} auto={voice.prefs.voiceAutoWords} on={on} />}
-    </Section>
+        {engine === 'system' ? (
+          <Field label={t('settings.voice.language')}>
+            <Select options={languages} value={language?.value ?? VOICE_LANGUAGE_AUTO} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.language')} />
+          </Field>
+        ) : (
+          <Field label={t('settings.voice.language')} desc={pack ? <PackState pack={pack} /> : t('settings.loading')}>
+            {pack && !pack.installed && <PackAction pack={pack} />}
+            <Select options={choices} value={lang} disabled={!voice.packs} onChange={pick} label={t('settings.voice.language')} />
+          </Field>
+        )}
+        <Dictionary words={voice.prefs.voiceWords} auto={voice.prefs.voiceAutoWords} on={on} />
+      </Section>
+    </DialogBody></SettingsDialog>
   );
 }
 
 const packName = (pack: VoicePack) => [...pack.langs, ...(pack.also ?? [])].map(languageName).join(t('common.listSep'));
 
-// The packs on this machine, and the one the dictation still needs; the others wait in the menu
-function Packs({ packs, needed }: { packs: VoicePack[] | undefined; needed: VoicePack | undefined }) {
-  const here = (p: VoicePack) => p.installed || p.progress !== undefined || !!p.error || p.id === needed?.id;
-  const more = packs?.filter(p => !here(p)) ?? [];
-  return (
-    // One child of the card, so no rule parts the packs from their name
-    <div>
-      <Field label={t('settings.voice.packs')}>
-        {more.length > 0 ? <DropdownMenu.Root>
-          <DropdownMenu.Trigger render={<SectionAction icon={<Plus />} className="data-[popup-open]:bg-hover data-[popup-open]:text-fg-1">{t('settings.voice.packs.add')}</SectionAction>} />
-          <DropdownMenu.Portal><DropdownMenu.Positioner align="end" width="md"><DropdownMenu.Popup>
-            {more.map(p => (
-              <DropdownMenu.Item key={p.id} onClick={() => postVoice({ type: 'voice', op: 'download', pack: p.id })}>
-                <span className="min-w-0 flex-1 truncate">{packName(p)}</span>
-                <span className="shrink-0 text-3 text-fg-3 tabular-nums">{packSize(p.bytes)}</span>
-              </DropdownMenu.Item>
-            ))}
-          </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
-        </DropdownMenu.Root> : undefined}
-      </Field>
-      {packs ? packs.filter(here).map(p => <PackRow key={p.id} pack={p} />) : <Note shimmer>{t('settings.loading')}</Note>}
-    </div>
-  );
+// The picked language's pack as the row's second line, always there so a download moves nothing below
+function PackState({ pack }: { pack: VoicePack }) {
+  if (pack.progress !== undefined) return <PackProgress value={pack.progress} label={packName(pack)} className="w-(--update-bar-w)" />;
+  if (pack.error) return <span title={pack.error}>{t('voice.pack.failed')}</span>;
+  return pack.installed ? t('settings.voice.language.downloaded') : t('settings.voice.language.download', { size: packSize(pack.bytes) });
 }
 
-// One line: the languages, then the size (or how far the download is), then the one thing to do about it, all in columns
-function PackRow({ pack }: { pack: VoicePack }) {
-  const name = packName(pack);
-  const post = (op: 'download' | 'cancelDownload' | 'remove') => postVoice({ type: 'voice', op, pack: pack.id });
+// The one thing to do about a pack that is not here, beside the select
+function PackAction({ pack }: { pack: VoicePack }) {
   const [op, icon, label] = pack.progress !== undefined ? ['cancelDownload', <X strokeWidth={1.75} />, t('voice.pack.cancel')] as const
-    : pack.installed ? ['remove', <Trash2 strokeWidth={1.75} />, t('common.removeNamed', { name })] as const
-    : ['download', <Download strokeWidth={1.75} />, t(pack.error ? 'common.retry' : 'voice.pack.download')] as const;
-  return (
-    <ItemRow
-      title={name}
-      trailing={<>
-        {pack.progress !== undefined ? <PackProgress value={pack.progress} label={name} className="w-(--update-bar-w)" />
-          : <span className="truncate text-3 text-fg-3 tabular-nums" title={pack.error}>{pack.error ? t('voice.pack.failed') : packSize(pack.bytes)}</span>}
-        <IconButton size="sm" className="-mr-ctl-sm-bleed" title={label} aria-label={label} onClick={() => post(op)}>{icon}</IconButton>
-      </>}
-    />
-  );
+    : ['download', pack.error ? <RotateCw strokeWidth={1.75} /> : <Download strokeWidth={1.75} />, t(pack.error ? 'common.retry' : 'voice.pack.download')] as const;
+  return <IconButton title={label} aria-label={label} onClick={() => postVoice({ type: 'voice', op, pack: pack.id })}>{icon}</IconButton>;
 }
 
 function PackProgress({ value, label, className }: { value: number; label: string; className?: string }) {

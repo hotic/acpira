@@ -6,7 +6,7 @@ import type { MsgKey } from '@acpira/shared/i18n/core';
 import type { PluginKind } from '@acpira/shared/plugins';
 import type { AgentInfo } from '@acpira/shared/transcript';
 import { t } from '../i18n';
-import { canDictate, hasSystemSpeech, voiceEngine, voiceOn, voiceState } from '../voice';
+import { canDictate, hasSystemSpeech, voiceOn } from '../voice';
 import { UsageGlyph } from '../usage/UsageGlyph';
 import type { SettingsPage } from './Nav';
 
@@ -46,7 +46,7 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
   switch (page) {
     case 'general': return ['settings.group.basic', 'settings.language', 'settings.defaultAgent',
       ...(desktop ? ['settings.openFilesWith', 'settings.autoTitle'] as const : ['settings.autoTitle', 'settings.sessionScope'] as const),
-      'settings.group.input', 'settings.shareEditorSelection', 'settings.steerQueued', 'settings.sideHandoffMode', ...voiceHolds(), 'settings.compaction.title', 'settings.autoCompact',
+      'settings.group.input', ...(canDictate() ? ['voice.start', 'settings.voice.setup'] as const : []), 'settings.shareEditorSelection', 'settings.steerQueued', 'settings.sideHandoffMode', 'settings.compaction.title', 'settings.autoCompact',
       'settings.compactAt', 'settings.group.run', 'settings.accountSwitch', 'settings.agentCpuCap', 'settings.agentPriority', 'settings.proxy', 'settings.secretsStore',
       'settings.notifications.title', 'settings.notifySound', 'settings.notifySystem'];
     case 'appearance': return ['settings.group.ui', desktop ? 'settings.desktopLayout' : 'settings.sessionListPosition', 'settings.theme', 'settings.imageRendering', 'settings.motion', 'settings.pauseMotionOnBlur',
@@ -66,11 +66,9 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
   }
 }
 
-// Voice input's rows, as far as they show
-const voiceHolds = (): MsgKey[] => (canDictate() ? ['settings.group.voice', 'voice.start',
-  ...(voiceOn() ? [...(hasSystemSpeech() ? ['settings.voice.engine' as const] : []), 'settings.voice.device' as const] : []),
-  ...(voiceEngine(voiceState()) === 'local' ? ['settings.voice.packs' as const] : []),
-  ...(voiceOn() ? ['settings.voice.words', 'settings.voice.words.auto'] as const : [])] : []);
+// What the voice input dialog on General holds
+const voiceHolds = (): MsgKey[] => (canDictate()
+  ? [...(hasSystemSpeech() ? ['settings.voice.engine' as const] : []), 'settings.voice.device', 'settings.voice.language', 'settings.voice.words', 'settings.voice.words.auto'] : []);
 
 export const pageName = (page: SearchPage) => t(`settings.nav.${page}`);
 
@@ -83,6 +81,7 @@ export function searchIndex(agents: AgentInfo[], pages: SearchPage[], desktop: b
       const label = t(key);
       out.push({ label, where, icon: ICON[page], page: { kind: page } as SettingsPage, anchor: label });
     }
+    if (page === 'general') for (const key of voiceHolds()) out.push({ label: t(key), where: t('settings.voice.setup'), icon: ICON.general, page: { kind: 'general', voice: true } });
     // Every agent opens its dialog on the Models page; every plugins filter opens on the Plugins page
     if (page === 'models') for (const a of agents) out.push({ label: a.name, where, icon: ICON.models, page: { kind: 'agent', id: a.id } });
     if (page === 'plugins') {
