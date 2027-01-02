@@ -33,7 +33,7 @@ import { PromptRecall } from './promptHistory';
 import { contextDrafts, copiedSelection, markContextSent, markSelectionSent, sameContext, sameRange, selectionDraft, selectionKey, useEditorSelection, useLiveContexts, type LiveContext } from './editorContext';
 import { PromptInput } from './PromptInput';
 import type { SqueezeLevel } from './useFitStage';
-import { imeKey } from '../ui/ime';
+import { imeKey, useImeEmptyHold } from '../ui/ime';
 import { hitShortcut } from '../keybindings';
 import { SlotPieces } from '../plugins/Pieces';
 import { useVoiceOn, voiceState } from '../voice';
@@ -255,7 +255,9 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const [reading, setReading] = useState(0);
   const [sending, setSending] = useState(false);
   // A tag still needs an objective or task. Sending a bare /goal would query the agent instead.
-  const hasContent = text.trim().length > 0 || (!command && (drafts.length > 0 || !!p.edit?.hasAttachments));
+  const hasText = text.trim().length > 0;
+  const hasContent = hasText || (!command && (drafts.length > 0 || !!p.edit?.hasAttachments));
+  const imeHold = useImeEmptyHold(hasText, p.resetKey);
   const canSend = !p.disabled && !sending && reading === 0 && hasContent;
   // A follow-up uses the same send path as Enter; pending attachment reads / sends keep it from becoming a stop action.
   const showStop = (p.stoppable ?? p.running) && !hasContent && !command && reading === 0 && !sending;
@@ -481,9 +483,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const [collapsed, setCollapsed] = useState(true);
   const [dismissed, setDismissed] = useState<number>();
   const span = collapsed ? mentionAt(text, caret) : undefined;
-  const mentionOpen = attachmentsOn && !!span && span.start !== dismissed && !p.disabled;
+  const mentioning = attachmentsOn && !!span && span.start !== dismissed && !p.disabled;
   const personas = p.personas;
-  const { hits, ready, active, setActive, move } = useMentionHits(mentionOpen ? span.query : undefined, p.onSearchFiles, personas);
+  const { hits, ready, open: hasList, active, setActive, move } = useMentionHits(mentioning ? span.query : undefined, p.onSearchFiles, personas);
+  // Arrows, Enter and Esc belong to the list only while it shows
+  const mentionOpen = mentioning && hasList;
   // `@name ` at `at` (replacing `cut` characters there): a summon is text the agent reads, not an attachment
   const summon = (name: string, at: number, cut = 0) => {
     const before = text.slice(0, at);
@@ -675,6 +679,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     if (slashDismissed !== undefined && !commandAt(el.value, el.selectionStart)) setSlashDismissed(undefined);
   };
 
+  const imeHeld = imeHold.holding && !p.disabled && rewrite !== 'busy' && reading === 0;
+
   const field = (
     <div
       ref={fieldRef}
@@ -714,13 +720,16 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         readOnly={rewrite === 'busy' || dictating}
         autoFocus={!!p.edit}
         aria-label={p.draftOnly?.placeholder ?? (p.edit ? t('history.edit') : t('composer.placeholder'))}
-        onChange={e => { setText(e.target.value); syncCaret(e.target); }}
+        onCompositionStart={imeHold.onCompositionStart}
+        onCompositionEnd={imeHold.onCompositionEnd}
+        onBlur={imeHold.onBlur}
+        onChange={e => { imeHold.onTextChange(e.target.value, e.nativeEvent); setText(e.target.value); syncCaret(e.target); }}
         onKeyUp={e => syncCaret(e.currentTarget)}
         onClick={e => syncCaret(e.currentTarget)}
         onSelect={e => syncCaret(e.currentTarget)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
-        placeholder={dictating ? t(dictation.state === 'starting' ? 'voice.starting' : 'voice.listening') : p.draftOnly ? p.draftOnly.placeholder : p.disabled ? t('composer.notReady') : command ? t(PROMPT_COMMANDS[command].placeholder)
+        placeholder={imeHeld ? '' : dictating ? t(dictation.state === 'starting' ? 'voice.starting' : 'voice.listening') : p.draftOnly ? p.draftOnly.placeholder : p.disabled ? t('composer.notReady') : command ? t(PROMPT_COMMANDS[command].placeholder)
           : p.placeholder ?? (p.revisePlan ? t('composer.placeholder.revisePlan') : p.running ? t(p.steer ? 'composer.placeholder.steer' : 'composer.placeholder.queue') : t('composer.placeholder'))}
         className={cn(
           // The text starts on the --pad line in every composer; inline editors also match UserMessage's py-gap / gap-gap
@@ -736,7 +745,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       {/* The hint sits under the text like a second, faint line: the agent's own wording for what to type after the command */}
       {hint && <div className="truncate px-composer-text pb-1 font-mono text-mono text-fg-3">{hint}</div>}
       {slashOpen && <SlashList anchor={fieldRef} hits={slash.hits} active={slash.active} onHover={slash.setActive} onPick={pickCommand} />}
-      {mentionOpen && <MentionList anchor={fieldRef} hits={hits} personas={personas} active={active} ready={ready} empty={span!.query.length > 0} onHover={setActive} onPick={pick} />}
+      {mentionOpen && <MentionList anchor={fieldRef} hits={hits} personas={personas} active={active} ready={ready} onHover={setActive} onPick={pick} />}
       {/* The row is a container: below the sm tier (a 380 sidebar leaves ~324 here) the mode chip collapses to icon + caret so the option chips keep their room —
           the same move Cursor makes in a narrow sidebar; the editor panel is wide enough for the names */}
       {/* The row keeps a --ctl vertical floor so toolbar height stays consistent across densities and custom plugin slot
@@ -751,9 +760,9 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         controlsLocked={!!p.controlsLocked}
         disabled={!!p.disabled}
         running={p.running}
-        showStop={showStop}
-        sendFilled={(canSend && rewrite !== 'busy') || sending || (awaiting && !hasContent)}
-        empty={!hasContent && !command && reading === 0 && !sendSpoken && !sending && !awaiting}
+        showStop={showStop && !imeHeld}
+        sendFilled={(canSend && rewrite !== 'busy') || sending || ((awaiting || imeHeld) && !hasContent)}
+        empty={!hasContent && !command && reading === 0 && !sendSpoken && !sending && !awaiting && !imeHeld}
         theme={p.theme}
         main={!!p.main}
         edit={!!p.edit}

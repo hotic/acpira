@@ -1,3 +1,5 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
 // True while a key belongs to an input method (IME) composition, including the Enter that commits it.
 // Chromium (VS Code, Electron) reports that Enter with `isComposing`; WebKit (the desktop app's WKWebView, Safari)
 // fires `compositionend` before its keydown, so `isComposing` is already false there and only keyCode 229 tells.
@@ -70,4 +72,101 @@ export function fixSpacedPinyinCommits(doc: Document = document): void {
       if (!doc.execCommand('insertText', false, fixed)) el.setSelectionRange(end, end);
     }, 0);
   }, true);
+}
+
+// Window after an IME clears its marked text before inserting the committed text: covers both synchronous same-tick
+// pairs and cross-IPC macOS third-party IME commits while still letting a real Esc / Backspace cancel settle quickly.
+export const IME_EMPTY_SETTLE_MS = 120;
+
+export interface ImeEmptyHold {
+  holding: boolean;
+  onCompositionStart: () => void;
+  onCompositionEnd: () => void;
+  onBlur: () => void;
+  onTextChange: (nextValue: string, nativeEvent?: Event) => void;
+}
+
+// Holds the composer's non-empty toolbar state across the transient empty `input` emitted by CJK IMEs when they replace
+// marked text with committed text, so mic <-> send transitions and MetalRing never tear down and replay on commit.
+export function useImeEmptyHold(hasText: boolean, resetKey?: string): ImeEmptyHold {
+  const [holding, setHolding] = useState(false);
+  const [lastReset, setLastReset] = useState(resetKey);
+  const composing = useRef(false);
+  const endedAt = useRef(-Infinity);
+  const hadText = useRef(hasText);
+  const holdingRef = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  if (resetKey !== lastReset) {
+    setLastReset(resetKey);
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    composing.current = false;
+    endedAt.current = -Infinity;
+    holdingRef.current = false;
+    if (holding) setHolding(false);
+  } else if (holding && hasText) {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    holdingRef.current = false;
+    setHolding(false);
+  }
+  hadText.current = hasText;
+
+  useEffect(() => () => { clearTimeout(timer.current); }, []);
+
+  const clear = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    holdingRef.current = false;
+    setHolding(false);
+  }, []);
+
+  const arm = useCallback(() => {
+    clearTimeout(timer.current);
+    holdingRef.current = true;
+    setHolding(true);
+    timer.current = setTimeout(() => {
+      timer.current = undefined;
+      holdingRef.current = false;
+      setHolding(false);
+    }, IME_EMPTY_SETTLE_MS);
+  }, []);
+
+  const onCompositionStart = useCallback(() => {
+    composing.current = true;
+  }, []);
+
+  const onCompositionEnd = useCallback(() => {
+    composing.current = false;
+    endedAt.current = performance.now();
+    // Re-arm when an empty input already landed mid-composition so a post-compositionend insert still gets the window.
+    if (holdingRef.current) arm();
+  }, [arm]);
+
+  const onBlur = useCallback(() => {
+    if (!composing.current) return;
+    composing.current = false;
+    endedAt.current = performance.now();
+    if (holdingRef.current) arm();
+  }, [arm]);
+
+  const onTextChange = useCallback((nextValue: string, nativeEvent?: Event) => {
+    const nextHasText = nextValue.trim().length > 0;
+    const prevHasText = hadText.current;
+    hadText.current = nextHasText;
+    if (nextHasText) {
+      if (holdingRef.current) clear();
+      return;
+    }
+    const input = nativeEvent as InputEvent | undefined;
+    const fromIme = composing.current
+      || !!input?.isComposing
+      || input?.inputType === 'deleteCompositionText'
+      || input?.inputType === 'insertCompositionText'
+      || performance.now() - endedAt.current < IME_EMPTY_SETTLE_MS;
+    if (fromIme && (prevHasText || holdingRef.current)) arm();
+  }, [arm, clear]);
+
+  return { holding, onCompositionStart, onCompositionEnd, onBlur, onTextChange };
 }
