@@ -677,26 +677,7 @@ export struct AgentImage {
   @Param name: string = '';
 
   build() {
-    ChatImage({ uri: this.uri, blob: this.blob, mime: this.mime, label: this.name }) {
-      Column({ space: Metrics.s2 }) {
-        Lucide({ name: 'image', tint: $r('app.color.fg3'), extent: Metrics.icon })
-        if (this.name.length > 0) {
-          Text(this.name)
-            .fontSize(WebType.text3)
-            .lineHeight(WebType.text3Line)
-            .fontColor($r('app.color.fg3'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .ellipsisMode(EllipsisMode.CENTER)
-        }
-      }
-      .justifyContent(FlexAlign.Center)
-      .padding(Metrics.pad)
-      .height(WebMetrics.agentImage)
-      .width('100%')
-      .backgroundColor($r('app.color.chip'))
-      .borderRadius(Metrics.rLg)
-    }
+    ChatImage({ uri: this.uri, blob: this.blob, mime: this.mime, label: this.name })
   }
 }
 

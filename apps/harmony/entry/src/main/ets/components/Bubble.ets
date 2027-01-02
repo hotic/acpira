@@ -157,17 +157,8 @@ export struct TurnAttachments {
       if (a.kind === 'image') {
         ChatImage({
           uri: a.uri ?? '', blob: a.blob ?? '', mime: a.mimeType ?? '', label: a.name ?? t('common.image'),
-          tile: true, tileRadius: this.radius()
-        }) {
-          Stack() {
-            Lucide({ name: 'image', tint: $r('app.color.fg3'), extent: Metrics.icon })
-          }
-          .width(WebMetrics.thumb)
-          .height(WebMetrics.thumb)
-          .backgroundColor(this.fill())
-          .borderRadius(this.radius())
-          .accessibilityText(a.name ?? t('common.image'))
-        }
+          tile: true, tileRadius: this.radius(), tileFill: this.fill()
+        })
       } else if (a.kind === 'file' && parseSessionLink(a.uri ?? '') !== undefined) {
         SessionAttachmentPill({ file: a, inBubble: this.inBubble })
       } else if (a.kind === 'text') {

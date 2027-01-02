@@ -221,6 +221,8 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     export * as ThreadMod from ${JSON.stringify(join(etsRoot, 'store/Thread.ets'))};
     export * as LazyMod from ${JSON.stringify(join(etsRoot, 'store/LazyDataSource.ets'))};
     export * as TurnViewsMod from ${JSON.stringify(join(etsRoot, 'components/TurnViews.ets'))};
+    export { LoadedPhoto, Photo } from ${JSON.stringify(join(etsRoot, 'store/ChatImages.ets'))};
+    export * as ChatImageMod from ${JSON.stringify(join(etsRoot, 'components/ChatImage.ets'))};
     export * as FoldingMod from ${JSON.stringify(join(etsRoot, 'logic/Folding.ets'))};
     export * as L10nMod from ${JSON.stringify(join(etsRoot, 'store/L10n.ets'))};
     export * as TurnStatsMod from ${JSON.stringify(join(etsRoot, 'logic/TurnStats.ets'))};

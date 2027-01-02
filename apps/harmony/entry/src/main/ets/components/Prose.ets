@@ -637,22 +637,7 @@ export struct ProseImage {
   }
 
   build() {
-    ChatImage({ uri: this.url, blob: this.photo.blob, mime: this.photo.mime, label: this.alt, limit: WebMetrics.imageMax }) {
-      Row({ space: Metrics.s2 }) {
-        Lucide({ name: 'image', tint: $r('app.color.fg3'), extent: WebMetrics.icon, weight: WebMetrics.strokeIcon })
-        Text(this.alt.length > 0 ? this.alt : this.url)
-          .fontSize(WebType.text3)
-          .lineHeight(WebType.text3Line)
-          .fontColor($r('app.color.fg2'))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .flexShrink(1)
-      }
-      .padding({ left: Metrics.gap, right: Metrics.gap })
-      .height(WebMetrics.ctl)
-      .backgroundColor($r('app.color.chip'))
-      .borderRadius(Metrics.rLg)
-    }
+    ChatImage({ uri: this.url, blob: this.photo.blob, mime: this.photo.mime, label: this.alt, inline: true })
   }
 }
 
