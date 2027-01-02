@@ -85,8 +85,25 @@ export function useShellFiles(p: FileProps, {
       : undefined,
   }), [p.controls, p.hidden, p.agent.id, p.running, p.status, p.theme, permissions, p.activeSessionId, on.buildPlan, on.openPlan, filePanelRoot]);
 
-  const [filePreview, setFilePreview] = useState<{ src: string; name?: string; mimeType?: string; path: string } | null>(null);
+  const [filePreview, setFilePreview] = useState<{
+    src?: string; name?: string; mimeType?: string; path: string;
+    pending?: Promise<string | undefined>; session: string;
+  } | null>(null);
   useEffect(() => { setFilePreview(null); }, [p.activeSessionId]);
+  // Closing a slow preview or switching sessions must not reopen it when the host replies.
+  useEffect(() => {
+    if (!filePreview?.pending || !blobUrl || filePreview.session !== p.activeSessionId) return;
+    let active = true;
+    void filePreview.pending.then(blob => {
+      if (!active) return;
+      if (blob) setFilePreview({ ...filePreview, pending: undefined, src: blobUrl(blob) });
+      else {
+        setFilePreview(null);
+        on.openFile?.(filePreview.session, filePreview.path);
+      }
+    });
+    return () => { active = false; };
+  }, [filePreview, blobUrl, p.activeSessionId, on.openFile]);
   const openInEditor = useMemo(() => p.activeSessionId && on.openFile
     ? (path: string, line?: number) => on.openFile!(p.activeSessionId!, path, line) : undefined, [p.activeSessionId, on.openFile]);
   const previewImage = useMemo(() => {
@@ -96,18 +113,10 @@ export function useShellFiles(p: FileProps, {
       const name = path.split(/[\\/]/).pop() || t('common.image');
       const mime = mimeType ?? imageMimeOf(path);
       const staged = blob ?? stagedFileBlob(path, sid);
-      if (staged) {
-        setFilePreview({ src: blobUrl(staged), name, mimeType: mime, path });
-        return;
-      }
-      if (!on.imageBlob) {
-        on.openFile?.(sid, path);
-        return;
-      }
-      void on.imageBlob(sid, path).then(staged => {
-        if (staged) setFilePreview({ src: blobUrl(staged), name, mimeType: mime, path });
-        else on.openFile?.(sid, path);
-      });
+      const preview = { session: sid, name, mimeType: mime, path };
+      if (staged) setFilePreview({ ...preview, src: blobUrl(staged) });
+      else if (on.imageBlob) setFilePreview({ ...preview, pending: on.imageBlob(sid, path).catch(() => undefined) });
+      else on.openFile?.(sid, path);
     };
   }, [p.activeSessionId, blobUrl, on.imageBlob, on.openFile]);
   const openToolFile = useMemo(() => {
