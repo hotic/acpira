@@ -631,7 +631,8 @@ export const DiffBlock = memo(function DiffBlock({ lines, source, path = '', loc
     </>;
   };
 
-  return <div ref={root} className="group/code-output code-output diff-surface" data-language={language ?? 'plain'}>
+  // Embedded review diffs (whole) sit inside a bordered rounded card, so keep only a top hairline instead of a nested frame.
+  return <div ref={root} className={cn('group/code-output diff-surface', whole ? 'relative min-w-0 overflow-clip border-t border-line bg-code' : 'code-output')} data-language={language ?? 'plain'}>
     <OutputCopy text={copyText} label={source !== undefined && (!source.omitted || fetchable) ? t('code.copySource') : t('code.copyVisible')}
       read={fetchable ? readSource : undefined} />
     {/* The thin horizontal gutter balances the top inset. Idle reviews use padding instead (panel.css). */}

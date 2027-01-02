@@ -273,11 +273,11 @@ const ReviewFile = memo(function ReviewFile({ sessionId, change, refresh, shown,
       {!!lines?.length && !recycled && <DiffBlock lines={lines} path={change.path} whole windowed initialAnchor={mountAnchorRef.current} />}
       {rest > 0 && !recycled && (
         <button type="button" onClick={() => onOpen(change.path)}
-          className="flex h-row w-full items-center border-t border-conversation-line px-gap text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1">
+          className="flex h-row w-full items-center border-t border-line px-gap text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1">
           {t('panel.reviewMore', { n: rest })}
         </button>
       )}
-      {readable && read?.error !== undefined && <div className="px-gap py-gap-half text-3 text-fg-3">{readError(read.error)}</div>}
+      {readable && read?.error !== undefined && <div className="border-t border-line px-gap py-gap-half text-3 text-fg-3">{readError(read.error)}</div>}
     </section>
   );
 });
@@ -415,11 +415,11 @@ const CommitReviewFile = memo(function CommitReviewFile({ sessionId, commit, cha
       {!!lines?.length && !recycled && <DiffBlock lines={lines} path={change.path} whole windowed initialAnchor={mountAnchorRef.current} />}
       {rest > 0 && !recycled && (
         <button type="button" onClick={onOpen}
-          className="flex h-row w-full items-center border-t border-conversation-line px-gap text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1">
+          className="flex h-row w-full items-center border-t border-line px-gap text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1">
           {t('panel.reviewMore', { n: rest })}
         </button>
       )}
-      {read?.error !== undefined && <div className="px-gap py-gap-half text-3 text-fg-3">{readError(read.error)}</div>}
+      {read?.error !== undefined && <div className="border-t border-line px-gap py-gap-half text-3 text-fg-3">{readError(read.error)}</div>}
     </section>
   );
 });
