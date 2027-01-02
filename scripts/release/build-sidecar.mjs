@@ -23,7 +23,8 @@ function run(cmd, argv, cwd = root) {
 }
 
 // Shipped builds (CI, --all, or --dist for a local package meant to be installed) use the `dist` profile (fat LTO, one
-// codegen unit: smallest binary, slowest build); other local builds keep `release` with LTO off and incremental on
+// codegen unit: smallest binary, slowest build); other local builds keep `release` with LTO off and incremental on. `"off"`,
+// not `false`: false still runs thin LTO across each crate's own codegen units, ~19 s of acpira-host on a 9950X3D2 (2027-01-02)
 const full = Boolean(process.env.CI) || args.includes('--all') || args.includes('--dist');
 const fastLocal = !full;
 const profile = full ? 'dist' : 'release';
@@ -35,7 +36,7 @@ for (const platform of platforms) {
   const macZig = triple.endsWith('-apple-darwin') && process.platform !== 'darwin';
   if (macZig && !process.env.SDKROOT) throw new Error(`${platform} builds off macOS need SDKROOT set to a macOS SDK`);
   const zig = linuxZig || macZig;
-  const fastFlags = fastLocal && !linuxZig ? ['--config', 'profile.release.lto=false', '--config', 'profile.release.incremental=true'] : [];
+  const fastFlags = fastLocal && !linuxZig ? ['--config', 'profile.release.lto="off"', '--config', 'profile.release.incremental=true'] : [];
   run('cargo', [zig ? 'zigbuild' : 'build', '--profile', profile, '--locked', '--target', triple, '--bin', 'acpira', ...fastFlags], join(root, 'rust'));
   const out = join(root, 'dist', 'sidecar', platform);
   mkdirSync(out, { recursive: true });
