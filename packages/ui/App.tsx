@@ -51,11 +51,11 @@ import { playChime } from './effects/chime';
 import { setWhooshOn } from './effects/whoosh';
 import { probeUrl } from './probeUrl';
 import { isWidgetFrame } from './chat/AgentWidget';
-import { receivePluginBackdrop, receivePluginTheme, setPluginsView, useSkin } from './plugins/skin';
+import { useSkin } from './plugins/skin';
 import { SkinBackdrop } from './plugins/SkinBackdrop';
 import { safeT, SectionBoundary } from './ui/SectionBoundary';
-import { deliverPluginCalled, deliverPluginPost, setPluginSlots } from './pluginSlots';
-import { setPluginRows } from './plugins/pluginSurfaces';
+import { setPluginSlots } from './pluginSlots';
+import { deliverPluginHostMsg } from './plugins/hostMessages';
 import type { SettingsPage } from './settings/Nav';
 import type { SharedState } from './settings/SharedPage';
 import type { StorageState } from './settings/StoragePage';
@@ -572,16 +572,10 @@ export function App() {
         case 'toast': pushShellToast(m); break;
         case 'detectedAgents': setDetected(m.agents); break;
         case 'firstRunError': setFirstRunError(m.error); break;
-        // The skin and its reveal (plugins/skin.ts); the plugins view, which in-chat plugin cards read their state from
-        case 'pluginTheme': receivePluginTheme(m); break;
-        // An action from the plugin page that failed (a dynamic check, a theme not in effect) says why
-        case 'plugins': setPluginsView(m.view); if (m.error) pushShellToast({ type: 'toast', level: 'error', text: m.error }); break;
-        case 'pluginBackdrop': receivePluginBackdrop(m); break;
-        // Plugins' interface pieces and their frames' traffic (pluginSlots.ts); the tool panel closes tabs of pieces gone
+        // Plugin skin, registry view, workspace/mention surfaces, and frame traffic (plugins/hostMessages.ts)
+        case 'pluginTheme': case 'plugins': case 'pluginBackdrop': case 'pluginRows': case 'pluginMentions': case 'pluginCalled': case 'pluginPost': deliverPluginHostMsg(m); break;
+        // Plugins' interface pieces (pluginSlots.ts); the tool panel closes tabs of pieces gone
         case 'pluginUi': setPluginSlots(m.slots); panel.syncPlugins(); break;
-        case 'pluginRows': setPluginRows(m.groups); break;
-        case 'pluginCalled': deliverPluginCalled(m); break;
-        case 'pluginPost': deliverPluginPost(m); break;
         case 'pluginComposer': writeMainComposer(m.text, m.replace, m.session, m.attachments); break;
         case 'pluginOpen': {
           if (!document.hasFocus()) break;

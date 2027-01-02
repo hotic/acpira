@@ -402,11 +402,73 @@
     .dock-card-body[data-foot] .dock-card-alt { margin-right: auto; }
   }
 
-  /* Command / summon pill: margin and padding cancel, so glyphs stay where the composer's textarea has them */
+  .prompt-input-marked::selection {
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    background: color-mix(in srgb, var(--focus) 35%, transparent);
+  }
+  /* Command / summon / inline reference pill: margin and padding cancel, so glyphs stay where the composer's textarea has them */
   .prompt-mark {
     --mark-reach: max(0px, var(--mark-room, var(--mark-overhang)));
     margin-inline: calc(-1 * var(--mark-reach));
     padding-inline: var(--mark-reach);
+  }
+  /* Transparent hit overlay above the textarea for inline reference pills; inactive while dragging a text selection */
+  .prompt-ref-layer[data-selecting] .prompt-ref-hit {
+    pointer-events: none;
+  }
+  .prompt-ref-hit {
+    pointer-events: auto;
+    cursor: grab;
+    color: transparent;
+    background: transparent;
+  }
+  .prompt-ref-hit:active {
+    cursor: grabbing;
+  }
+  /* Edge-to-edge cropped inline image preview painted directly over its invisible `@img1` token in the composer mirror */
+  .prompt-img-pill {
+    position: relative;
+    border-radius: 4px;
+    background: transparent;
+  }
+  .prompt-img-pill-thumb {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: inherit;
+  }
+  .prompt-img-pill::after {
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+  .prompt-img-pill[data-hover]::after {
+    box-shadow: inset 0 0 0 1.5px var(--reference);
+  }
+  .prompt-img-pill[data-selected]::after {
+    box-shadow: inset 0 0 0 1.5px var(--focus);
+  }
+  /* Live vertical caret rendered inside PromptInput while dragging a top-tray or inline reference over text */
+  .prompt-drop-caret {
+    pointer-events: none;
+    position: absolute;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--reference);
+  }
+  .prompt-drop-caret[data-kind="command"] {
+    background: var(--command);
+  }
+  /* Prevent WebKit native <img> dragging from overriding the tray chip's custom drag handler */
+  .tray-drag-chip img {
+    -webkit-user-drag: none;
   }
   /* Rows and sticky gutters share an opaque background during horizontal scrolling. */
   .diff-row { --diff-row-bg: var(--bg-code); }

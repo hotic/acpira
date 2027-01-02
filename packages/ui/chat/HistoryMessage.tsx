@@ -7,6 +7,7 @@ import type { ModelShapes } from '@acpira/shared/modelShapes';
 import { useAppearance } from '../appearance';
 import { Composer, type ComposerProps } from './Composer';
 import { attachmentsPillLead, EditAttachments } from './Attachments';
+import { referencedIndices } from './inlineRefs';
 import { dropDraft, parkedDraft } from './useComposerDraft';
 import { UserMessage } from './Turns';
 import { cssTimeVar } from '../ui/cssTime';
@@ -106,7 +107,7 @@ export const HistoryMessage = memo(function HistoryMessage(p: {
 
 // An unsent history edit closed by a click elsewhere keeps its picks here (its text and new attachments park in the composer's
 // draft store under the same key) and reopens with them; only Cancel / Escape or a send drops them. Webview memory only
-const EDIT_PICKS = new Map<string, { controls: ComposerProps['controls']; retained: number[] }>();
+const EDIT_PICKS = new Map<string, { controls: ComposerProps['controls']; retained: number[]; inlineRetained: number[] }>();
 
 function editKey(sessionId: string, turn: UserTurn, turnIndex: number) {
   return `edit:${sessionId}:${turn.id ?? `${turnIndex}:${turn.text}`}`;
@@ -133,7 +134,20 @@ function HistoryEditor({ turn, turnIndex, blobUrl, context: c, onSubmitting, onS
   const [picks, setControls] = useState(() => EDIT_PICKS.get(key)?.controls ?? openTurnControls(composer.controls, turn.settings, c.shapes));
   const controls = useMemo(() => refreshTurnControls(picks, composer.controls, c.shapes), [picks, composer.controls, c.shapes]);
   const [retained, setRetained] = useState(() => EDIT_PICKS.get(key)?.retained ?? (turn.attachments ?? []).map((_, i) => i));
-  useEffect(() => { EDIT_PICKS.set(key, { controls, retained }); }, [key, controls, retained]);
+  const [inlineRetained, setInlineRetained] = useState<number[]>(
+    () => EDIT_PICKS.get(key)?.inlineRetained ?? [...referencedIndices(parkedDraft(key)?.text ?? turn.text, turn.attachments ?? [])],
+  );
+  useEffect(() => { EDIT_PICKS.set(key, { controls, retained, inlineRetained }); }, [key, controls, retained, inlineRetained]);
+  const trayRetained = useMemo(() => retained.filter(i => !inlineRetained.includes(i)), [retained, inlineRetained]);
+  const retainedBridge = useMemo(() => ({
+    attachments: turn.attachments ?? [],
+    retained: inlineRetained.filter(i => retained.includes(i)),
+    onMoveToTray: (attIndex: number) => setInlineRetained(cur => cur.filter(i => i !== attIndex)),
+    onRemove: (attIndex: number) => {
+      setRetained(r => r.filter(n => n !== attIndex));
+      setInlineRetained(cur => cur.filter(i => i !== attIndex));
+    },
+  }), [turn.attachments, inlineRetained, retained]);
   const discard = () => {
     EDIT_PICKS.delete(key);
     dropDraft(key);
@@ -155,9 +169,12 @@ function HistoryEditor({ turn, turnIndex, blobUrl, context: c, onSubmitting, onS
     onSubmitting();
     setPending(true);
     try {
+      // Drop any originally-inline retained attachment whose token was edited out of the prompt
+      const stillInline = referencedIndices(text, turn.attachments ?? []);
+      const finalRetained = retained.filter(i => !inlineRetained.includes(i) || stillInline.has(i));
       await c.edit({ sessionId: c.sessionId, turnIndex, turnCount, originalText: turn.text, turnId: turn.id,
-        text, attachments, retainedAttachments: retained, settings: captureTurnSettings(controls) });
-      const keptAttachments = turn.attachments ? turn.attachments.filter((_, i) => retained.includes(i)) : undefined;
+        text, attachments, retainedAttachments: finalRetained, settings: captureTurnSettings(controls) });
+      const keptAttachments = turn.attachments ? turn.attachments.filter((_, i) => finalRetained.includes(i)) : undefined;
       onSubmitted({ ...turn, text, ...(keptAttachments ? { attachments: keptAttachments } : {}) });
       discard();
       onClose();
@@ -170,8 +187,8 @@ function HistoryEditor({ turn, turnIndex, blobUrl, context: c, onSubmitting, onS
       controls={controls} usage={undefined} draftKey={key}
       onSetMode={modeId => setControls(cur => ({ ...refreshTurnControls(cur, composer.controls, c.shapes), modeId }))}
       onSetConfig={(id, value) => setControls(cur => editTurnConfig(refreshTurnControls(cur, composer.controls, c.shapes), composer.controls, id, value, c.shapes))}
-      edit={{ text: turn.text, hasAttachments: retained.length > 0, pillLead: attachmentsPillLead(turn.attachments ?? [], retained), onCancel: () => { discard(); onClose(); }, dismissOnOutside: true,
-        attachments: <EditAttachments attachments={turn.attachments ?? []} retained={retained} blobUrl={blobUrl} disabled={pending} onRemove={i => setRetained(r => r.filter(n => n !== i))} />,
+      edit={{ text: turn.text, hasAttachments: trayRetained.length > 0, pillLead: attachmentsPillLead(turn.attachments ?? [], trayRetained), retainedInline: retainedBridge, onCancel: () => { discard(); onClose(); }, dismissOnOutside: true,
+        attachments: <EditAttachments attachments={turn.attachments ?? []} retained={trayRetained} blobUrl={blobUrl} disabled={pending} onRemove={i => setRetained(r => r.filter(n => n !== i))} />,
       }}
       onSend={send}
     />

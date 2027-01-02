@@ -615,6 +615,67 @@ async fn rows_views_open_and_composer_attachments_roundtrip_and_clear_on_stop() 
   assert!(matches!(pushed.lock().last(), Some(HostMsg::PluginRows { groups }) if groups.is_empty()));
 }
 
+const MENTIONS_PLUGIN: &str = r#"
+import { definePlugin } from '@acpira/plugin';
+export default definePlugin({
+  async activate(ctx: any) {
+    await ctx.mentions.set([
+      {
+        id: 'issues',
+        label: 'Issues',
+        description: 'Open repository issues',
+        icon: 'circle-dot',
+        aliases: ['issue'],
+        searchMethod: 'mentions.search',
+        resolveMethod: 'mentions.resolve',
+        items: [{ id: 'ISS-41', label: 'ISS-41', detail: 'Cached issue' }],
+      },
+    ]);
+  },
+  methods: {
+    'mentions.search': ({ query }: any) => ({
+      items: [{ id: 'ISS-42', label: 'ISS-42', detail: `Matched ${query}` }],
+    }),
+    'mentions.resolve': ({ id }: any) => ({
+      draft: { kind: 'text', name: id, text: `Resolved ${id}`, context: { sourceId: 'plugin:tracker:issues', sourceName: 'Issues' } },
+    }),
+  },
+});
+"#;
+
+#[tokio::test]
+async fn plugin_mentions_roundtrip_and_clear_on_disable() {
+  use acpira_shared::protocol::HostMsg;
+  let Some((root, rt)) = setup() else { return };
+  let pushed = Arc::new(parking_lot::Mutex::new(Vec::<HostMsg>::new()));
+  let pushed_sink = pushed.clone();
+  let _page_id = rt.subscribe_pages(Arc::new(move |m| pushed_sink.lock().push(m)));
+
+  let dir = root.path().join("tracker");
+  std::fs::create_dir_all(&dir).unwrap();
+  std::fs::write(dir.join("plugin.ts"), MENTIONS_PLUGIN).unwrap();
+  let json = r#"{ "schema": 1, "id": "tracker", "version": "1.0.0", "description": "d",
+    "contributes": { "runtime": { "main": "plugin.ts", "methods": ["mentions.search", "mentions.resolve"] } } }"#;
+  let (m, mut f) = manifest::parse(json.as_bytes()).unwrap();
+  manifest::check(&m, "tracker", &dir, &|p| p == "node", &mut f);
+  assert!(f.ok(), "{f:?}");
+  rt.sync(&[Arc::new(Active { id: "tracker".into(), hash: "h1".into(), dir, manifest: m })]).await;
+
+  assert_eq!(rt.plugin_mentions().len(), 1);
+  assert_eq!(rt.plugin_mentions()[0].id, "issues");
+  assert!(pushed.lock().iter().any(|m| matches!(m, HostMsg::PluginMentions { sources } if sources.len() == 1)));
+
+  let search = rt.rpc("tracker", "mentions.search", json!({ "source": "issues", "query": "drag" }), "page").await.unwrap();
+  assert_eq!(search["items"][0]["id"], "ISS-42");
+  let resolved = rt.rpc("tracker", "mentions.resolve", json!({ "source": "issues", "id": "ISS-42" }), "page").await.unwrap();
+  assert_eq!(resolved["draft"]["name"], "ISS-42");
+
+  // Disabling the plugin drops its live mention sources and broadcasts an empty list
+  rt.sync(&[]).await;
+  assert!(rt.plugin_mentions().is_empty());
+  assert!(matches!(pushed.lock().last(), Some(HostMsg::PluginMentions { sources }) if sources.is_empty()));
+}
+
 const RELAYS_PLUGIN: &str = r#"
 import { definePlugin } from '@acpira/plugin';
 export default definePlugin({

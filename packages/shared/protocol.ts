@@ -9,7 +9,7 @@ import type { HiddenMap, SettingKey, SettingsView, VoiceEngine } from './setting
 import type { Locale } from './i18n';
 import type { AgentInventory } from './inventory';
 import type { SharedAction, SharedView } from './sharedConfig';
-import type { PluginAction, PluginCardOp, PluginRowGroup, PluginSkin, PluginSlot, PluginsView } from './plugins';
+import type { PluginAction, PluginCardOp, PluginMentionSource, PluginRowGroup, PluginSkin, PluginSlot, PluginsView } from './plugins';
 import type { StorageAction, StorageDetail, StorageOutcome, StorageView } from './storage';
 import type { UsageView } from './usage';
 import type { ProbeOutcome, ProviderAction, ProviderMark, ProviderProbe, ProvidersView } from './providers';
@@ -523,6 +523,8 @@ export type HostMsg =
   | { type: 'pluginComposer'; plugin: string; text: string; replace: boolean; session?: string; attachments?: Draft[] }
   // Native rows plugins mount inside matching project groups of the session list (`rows/set`), memory-only
   | { type: 'pluginRows'; groups: PluginRowGroup[] }
+  // Live `@` mention sources plugins register for the composer picker (`mentions/set`), memory-only
+  | { type: 'pluginMentions'; sources: PluginMentionSource[] }
   // Bring a session or virtual plugin view forward on the focused page (`ui/open`)
   | { type: 'pluginOpen'; plugin: string; session: string }
   // The answer to the pluginCall with the same id: the method's result, or why there is none

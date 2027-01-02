@@ -152,6 +152,10 @@ impl BridgeCore {
       if !rows.is_empty() {
         self.post_now(HostMsg::PluginRows { groups: rows });
       }
+      let mentions = self.plugins.runtimes().plugin_mentions();
+      if !mentions.is_empty() {
+        self.post_now(HostMsg::PluginMentions { sources: mentions });
+      }
     }
     Ok(())
   }

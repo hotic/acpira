@@ -1,14 +1,15 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { pluginViewId, type PluginRowGroup, type PluginSessionView } from '@acpira/shared/plugins';
+import { pluginViewId, type PluginMentionSource, type PluginRowGroup, type PluginSessionView } from '@acpira/shared/plugins';
 import type { UserTurn } from '@acpira/shared/transcript';
 import { setLocale } from '../i18n';
 import { UserMessage } from '../chat/Turns';
 import { dropDraft, parkedDraft, writeMainComposer } from '../chat/useComposerDraft';
 import { PluginViewGate } from './PluginViewGate';
 import { WorkspacePreview, WorkspaceRows, combinePluginState, previewAvatars } from './WorkspaceRows';
-import { getPluginRows, normalizeFolderKey, setPluginRows } from './pluginSurfaces';
+import { deliverPluginHostMsg } from './hostMessages';
+import { getPluginMentions, getPluginRows, normalizeFolderKey, setPluginMentions, setPluginRows } from './pluginSurfaces';
 
 setLocale('en');
 
@@ -31,6 +32,50 @@ describe('pluginSurfaces store & helpers', () => {
     setPluginRows([{ plugin: 'board', folder: '/Users/dev/app', rows: [{ id: 'r1', title: 'Alpha', view: 'v1' }] }]);
     expect(getPluginRows()).toBe(first);
     setPluginRows([]);
+  });
+
+  it('reuses unchanged mention source references across identical pushes', () => {
+    const src: PluginMentionSource = {
+      plugin: 'tracker',
+      pluginName: 'Issue Tracker',
+      id: 'issues',
+      label: 'Issues',
+      aliases: ['issue'],
+      items: [{ id: 'ISS-42', label: 'ISS-42', detail: 'Drag preview' }],
+    };
+    setPluginMentions([src]);
+    const first = getPluginMentions();
+    setPluginMentions([{
+      plugin: 'tracker',
+      pluginName: 'Issue Tracker',
+      id: 'issues',
+      label: 'Issues',
+      aliases: ['issue'],
+      items: [{ id: 'ISS-42', label: 'ISS-42', detail: 'Drag preview' }],
+    }]);
+    expect(getPluginMentions()).toBe(first);
+    setPluginMentions([]);
+  });
+
+  it('routes pluginRows and pluginMentions host messages through deliverPluginHostMsg', () => {
+    const group: PluginRowGroup = {
+      plugin: 'board',
+      folder: '/Users/dev/app',
+      rows: [{ id: 'r1', title: 'Alpha', view: 'v1' }],
+    };
+    const src: PluginMentionSource = {
+      plugin: 'tracker',
+      pluginName: 'Issue Tracker',
+      id: 'issues',
+      label: 'Issues',
+      items: [{ id: 'ISS-1', label: 'ISS-1' }],
+    };
+    deliverPluginHostMsg({ type: 'pluginRows', groups: [group] });
+    deliverPluginHostMsg({ type: 'pluginMentions', sources: [src] });
+    expect(getPluginRows()).toEqual([group]);
+    expect(getPluginMentions()).toEqual([src]);
+    deliverPluginHostMsg({ type: 'pluginRows', groups: [] });
+    deliverPluginHostMsg({ type: 'pluginMentions', sources: [] });
   });
 });
 
@@ -126,6 +171,26 @@ describe('PluginViewGate & UserMessage author', () => {
     expect(html).toContain('Alice');
     expect(html).toContain('AL');
     expect(html).toContain('Passing this along');
+  });
+
+  it('renders inline reference pills in UserMessage prose and omits duplicated top chips', () => {
+    const turn: UserTurn = {
+      role: 'user',
+      text: 'Use @fileA.md format to do @fileB.md',
+      attachments: [
+        { kind: 'file', uri: 'file:///Users/dev/fileA.md', name: 'fileA.md' },
+        { kind: 'file', uri: 'file:///Users/dev/fileB.md', name: 'fileB.md' },
+        { kind: 'file', uri: 'file:///Users/dev/extra.md', name: 'extra.md' },
+      ],
+    };
+    const html = renderToStaticMarkup(createElement(UserMessage, { turn, index: 0 }));
+    expect(html).toContain('@fileA.md');
+    expect(html).toContain('@fileB.md');
+    expect(html).toContain('bg-reference/15');
+    // Unplaced attachment still renders in the top attachment row, while inline ones are not duplicated there
+    expect(html).toContain('extra.md');
+    expect(html.match(/fileA\.md/g)?.length).toBe(1);
+    expect(html.match(/fileB\.md/g)?.length).toBe(1);
   });
 });
 

@@ -15,7 +15,7 @@ function mergeDraftAttachments(cur: Draft[], incoming: Draft[], replace: boolean
 
 // Unsent drafts by session id. Each session has its own composer state: switching away parks what was typed / pasted here, switching back
 // restores it, and a draft never leaks into another session's field. Webview memory only — a window reload starts clean
-interface ComposerDraft { text: string; drafts: Draft[]; command?: PromptCommand }
+interface ComposerDraft { text: string; drafts: Draft[]; inline?: Draft[]; skills?: string[]; command?: PromptCommand }
 const DRAFTS = new Map<string, ComposerDraft>();
 
 type Update = (drafts: Draft[]) => Draft[];
@@ -73,8 +73,17 @@ export function writeMainComposer(text: string, replace: boolean, session?: stri
     const nextDrafts = applyAttachments
       ? mergeDraftAttachments(prev?.drafts ?? [], attachments!, replace)
       : (prev?.drafts ?? []);
-    if (nextText || nextDrafts.length || prev?.command) DRAFTS.set(session, { ...prev, text: nextText, drafts: nextDrafts });
-    else DRAFTS.delete(session);
+    const nextInline = replace ? undefined : prev?.inline;
+    const nextSkills = replace ? undefined : prev?.skills;
+    if (nextText || nextDrafts.length || nextInline?.length || nextSkills?.length || prev?.command) {
+      DRAFTS.set(session, {
+        text: nextText,
+        drafts: nextDrafts,
+        ...(nextInline?.length ? { inline: nextInline } : {}),
+        ...(nextSkills?.length ? { skills: nextSkills } : {}),
+        ...(prev?.command ? { command: prev.command } : {}),
+      });
+    } else DRAFTS.delete(session);
     return;
   }
   if (!document.hasFocus()) return;
@@ -104,13 +113,25 @@ export function parkDraftText(draftKey: string, text: string) {
   DRAFTS.set(draftKey, { drafts: [], ...DRAFTS.get(draftKey), text });
 }
 
-interface DraftState extends ComposerDraft {
+interface DraftState {
   key: string | undefined;
+  text: string;
+  drafts: Draft[];
+  inline: Draft[];
+  skills: string[];
+  command?: PromptCommand;
 }
 
 function readDraft(draftKey?: string, editText?: string): DraftState {
   const parked = draftKey ? DRAFTS.get(draftKey) : undefined;
-  return { key: draftKey, text: parked?.text ?? editText ?? '', drafts: parked?.drafts ?? [], command: parked?.command };
+  return {
+    key: draftKey,
+    text: parked?.text ?? editText ?? '',
+    drafts: parked?.drafts ?? [],
+    inline: parked?.inline ?? [],
+    skills: parked?.skills ?? [],
+    command: parked?.command,
+  };
 }
 
 export function useComposerDraft(draftKey?: string, editText?: string, main?: { focus: () => void; empty?: () => boolean; write?: (text: string, replace: boolean) => void }, floating = false) {
@@ -151,10 +172,33 @@ export function useComposerDraft(draftKey?: string, editText?: string, main?: { 
       return { ...base, drafts };
     });
   }, []);
+  const setInline = useCallback((next: Draft[] | ((cur: Draft[]) => Draft[])) => {
+    const key = keyRef.current;
+    setState(prev => {
+      const base = prev.key === key ? prev : readDraft(key, editRef.current);
+      const inline = typeof next === 'function' ? next(base.inline) : next;
+      return { ...base, inline };
+    });
+  }, []);
+  const setSkills = useCallback((next: string[] | ((cur: string[]) => string[])) => {
+    const key = keyRef.current;
+    setState(prev => {
+      const base = prev.key === key ? prev : readDraft(key, editRef.current);
+      const skills = typeof next === 'function' ? next(base.skills) : next;
+      return { ...base, skills };
+    });
+  }, []);
   useEffect(() => {
     if (!draftKey || state.key !== draftKey) return;
-    if (state.text || state.drafts.length || state.command) DRAFTS.set(draftKey, { text: state.text, drafts: state.drafts, command: state.command });
-    else DRAFTS.delete(draftKey);
+    if (state.text || state.drafts.length || state.inline.length || state.skills.length || state.command) {
+      DRAFTS.set(draftKey, {
+        text: state.text,
+        drafts: state.drafts,
+        ...(state.inline.length ? { inline: state.inline } : {}),
+        ...(state.skills.length ? { skills: state.skills } : {}),
+        ...(state.command ? { command: state.command } : {}),
+      });
+    } else DRAFTS.delete(draftKey);
   }, [draftKey, state]);
   const isMain = !!main;
   const focus = main?.focus;
@@ -176,11 +220,22 @@ export function useComposerDraft(draftKey?: string, editText?: string, main?: { 
     }
     return () => { if (sink === own) sink = undefined; };
   }, [isMain, floating, focus, empty, write, draftKey, setDrafts]);
-  return { text: current.text, setText, drafts: current.drafts, setDrafts, command: current.command, setCommand };
+  return {
+    text: current.text,
+    setText,
+    drafts: current.drafts,
+    setDrafts,
+    inline: current.inline,
+    setInline,
+    skills: current.skills,
+    setSkills,
+    command: current.command,
+    setCommand,
+  };
 }
 
 // What an inline editor parked under this key, read when its card renders closed
-export function parkedDraft(draftKey: string): { text: string; drafts: Draft[] } | undefined {
+export function parkedDraft(draftKey: string): { text: string; drafts: Draft[]; inline?: Draft[] } | undefined {
   return DRAFTS.get(draftKey);
 }
 
@@ -226,7 +281,17 @@ export function restoreStashedDraft(draftKey: string) {
     if (typeof parsed.ts === 'number' && Date.now() - parsed.ts > HANDOFF_TTL_MS) return;
     const text = typeof parsed.text === 'string' ? parsed.text : '';
     const drafts = Array.isArray(parsed.drafts) ? parsed.drafts : [];
+    const inline = Array.isArray(parsed.inline) ? parsed.inline : [];
+    const skills = Array.isArray(parsed.skills) ? parsed.skills.filter((s): s is string => typeof s === 'string') : [];
     const command = parsed.command === 'goal' || parsed.command === 'swarm' ? parsed.command : undefined;
-    if (text || drafts.length || command) DRAFTS.set(draftKey, { text, drafts, command });
+    if (text || drafts.length || inline.length || skills.length || command) {
+      DRAFTS.set(draftKey, {
+        text,
+        drafts,
+        ...(inline.length ? { inline } : {}),
+        ...(skills.length ? { skills } : {}),
+        ...(command ? { command } : {}),
+      });
+    }
   } catch { /* ignore malformed entry */ }
 }

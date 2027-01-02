@@ -292,7 +292,7 @@ fn host_message_type(line: &str) -> Option<&str> {
 }
 
 fn is_plugin_ui_message(line: &str) -> bool {
-  matches!(host_message_type(line), Some("pluginUi" | "pluginTheme" | "pluginPost" | "pluginRows"))
+  matches!(host_message_type(line), Some("pluginUi" | "pluginTheme" | "pluginPost" | "pluginRows" | "pluginMentions"))
 }
 
 fn engine_line(
@@ -548,6 +548,7 @@ mod tests {
       HostMsg::PluginTheme { css: "body{}".into(), skin: None, generation: 1 },
       HostMsg::PluginPost { plugin: "p".into(), message: json!({}) },
       HostMsg::PluginRows { groups: vec![] },
+      HostMsg::PluginMentions { sources: vec![] },
     ];
     for message in skipped {
       let frames = parking_lot::Mutex::new(Vec::new());

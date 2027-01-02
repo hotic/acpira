@@ -168,7 +168,8 @@ pub(super) async fn prepare_with_preview(
         let mime = sniff_image_mime(&bytes).unwrap_or(mime_type.as_str());
         let saved = stage(&mut out, blobs, session_id, ext_of_mime(mime), &bytes, &label).await;
         out.attachments.push(image_attachment(index, mime, name.clone(), &saved));
-        push_image(&mut out, mime, bytes, Some(data), &label, saved.as_ref().map(|s| s.1.as_str())).await;
+        let inline_token = inline_image_token(text, name.as_deref());
+        push_image(&mut out, mime, bytes, Some(data), &label, saved.as_ref().map(|s| s.1.as_str()), inline_token.as_deref()).await;
       }
       Draft::Text { name, text, context } => {
         if text.len() > MAX_TEXT_BYTES {
@@ -261,7 +262,8 @@ pub(super) async fn prepare_with_preview(
           }
           let saved = stage(&mut out, blobs, session_id, ext_of_mime(mime), &bytes, name).await;
           out.attachments.push(image_attachment(index, mime, Some(name.clone()), &saved));
-          push_image(&mut out, mime, bytes, None, name, saved.as_ref().map(|s| s.1.as_str())).await;
+          let inline_token = inline_image_token(text, Some(name.as_str()));
+          push_image(&mut out, mime, bytes, None, name, saved.as_ref().map(|s| s.1.as_str()), inline_token.as_deref()).await;
         } else {
           let link_name = if name.is_empty() { basename(uri) } else { name.clone() };
           out.blocks.push(json!({ "type": "resource_link", "uri": uri, "name": link_name }));
@@ -277,7 +279,15 @@ pub(super) async fn prepare_with_preview(
 /// would see only the first frame (`acpira_agent::frames`). The attachment keeps the GIF, so the transcript still
 /// plays it, and a retry or an edit builds the same sheet again from it. `data`: the bytes' base64 when the caller has
 /// it; `saved`: the staged copy's path, named in the note so an agent with a shell can take more frames from it
-async fn push_image(out: &mut PreparedPrompt, mime: &str, bytes: Vec<u8>, data: Option<&str>, label: &str, saved: Option<&str>) {
+async fn push_image(
+  out: &mut PreparedPrompt,
+  mime: &str,
+  bytes: Vec<u8>,
+  data: Option<&str>,
+  label: &str,
+  saved: Option<&str>,
+  inline_token: Option<&str>,
+) {
   let bytes = std::sync::Arc::new(bytes);
   let sheet = if mime == "image/gif" {
     // Decoding a long recording takes a while: off the async workers. A decoder that panics leaves the GIF as it is
@@ -292,10 +302,87 @@ async fn push_image(out: &mut PreparedPrompt, mime: &str, bytes: Vec<u8>, data: 
       out.blocks.push(json!({ "type": "image", "mimeType": "image/png", "data": B64.encode(&sheet.png) }));
     }
     None => {
+      // When the prompt names this image inline (`@image-1`, `@[Screenshot 1.png]`), precede the image block with its
+      // token so models can unambiguously bind multiple referenced images to the prose that refers to them.
+      if let Some(token) = inline_token {
+        out.blocks.push(json!({ "type": "text", "text": format!("[Image: {token}]") }));
+      }
       let data = data.map_or_else(|| B64.encode(&*bytes), str::to_owned);
       out.blocks.push(json!({ "type": "image", "mimeType": mime, "data": data }));
     }
   }
+}
+
+/// Format an attachment label into its inline `@` token, mirroring `packages/ui/chat/inlineRefs.ts` (`formatRefToken`).
+fn format_ref_token(label: &str) -> String {
+  let clean: String = label.split_whitespace().collect::<Vec<_>>().join(" ");
+  if clean.is_empty() {
+    return "@item".to_owned();
+  }
+  if !clean.chars().any(|c| c.is_whitespace() || matches!(c, '[' | ']' | '@' | ',')) {
+    return format!("@{clean}");
+  }
+  let safe = clean.replace('[', "(").replace(']', ")");
+  format!("@[{safe}]")
+}
+
+fn is_cjk_char(c: char) -> bool {
+  matches!(
+    c as u32,
+    0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0xAC00..=0xD7AF
+  )
+}
+
+fn sigil_leads(text: &str, byte_idx: usize) -> bool {
+  let Some(prev) = text.get(..byte_idx).and_then(|s| s.chars().next_back()) else { return true };
+  prev.is_whitespace() || is_cjk_char(prev) || matches!(prev, '(' | '[' | '{' | '"' | '\'' | '“' | '‘' | '（' | '【' | '《')
+}
+
+fn continues_token(token: &str, rest: &str) -> bool {
+  let mut chars = rest.chars();
+  let Some(next) = chars.next() else { return false };
+  let after = chars.next();
+  let is_ascii_last = token.chars().next_back().is_some_and(|c| c.is_ascii());
+  if is_ascii_last {
+    if next.is_ascii_alphanumeric() || matches!(next, '_' | '/' | '@' | '-') {
+      return true;
+    }
+    matches!(next, '.' | ':') && after.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '-'))
+  } else {
+    if next.is_alphanumeric() || matches!(next, '_' | '/' | '@' | '-') {
+      return true;
+    }
+    matches!(next, '.' | ':') && after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '/' | '-'))
+  }
+}
+
+/// Return the inline token (`@img1`, `@plot.png`, `@[shot 1.png]`) if `text` explicitly references this image inline.
+/// Checks full path and shorter path suffixes (basename, `dir/basename`, ...) so shortened file pills match cleanly.
+fn inline_image_token(text: &str, name: Option<&str>) -> Option<String> {
+  if !text.contains('@') {
+    return None;
+  }
+  let label = name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("image");
+  let parts: Vec<&str> = label.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+  let mut candidates: Vec<String> = Vec::with_capacity(parts.len().max(1));
+  candidates.push(format_ref_token(label));
+  for depth in (1..parts.len()).rev() {
+    let tok = format_ref_token(&parts[parts.len() - depth..].join("/"));
+    if !candidates.contains(&tok) {
+      candidates.push(tok);
+    }
+  }
+  for token in candidates {
+    let bracketed = token.starts_with("@[");
+    for (start, _) in text.match_indices(&token) {
+      let end = start + token.len();
+      let after_ok = bracketed || text.get(end..).is_none_or(|rest| !continues_token(&token, rest));
+      if sigil_leads(text, start) && after_ok {
+        return Some(token);
+      }
+    }
+  }
+  None
 }
 
 async fn stage(
@@ -493,5 +580,44 @@ mod tests {
     let retried = prepare_prompt("s", "retry", &restored, &blobs, &FileReader::Local, None).await;
     assert_eq!(retried.blocks[1]["mimeType"], "image/jpeg");
     assert!(matches!(&retried.attachments[0], Attachment::Image { mime_type, .. } if mime_type == "image/jpeg"));
+  }
+
+  #[tokio::test]
+  async fn inline_referenced_images_carry_their_token_label_for_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);
+    let png = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+    let b64 = B64.encode(png);
+    let img1 = Draft::Image { mime_type: "image/png".into(), data: b64.clone(), name: Some("image-1".into()) };
+    let img2 = Draft::Image { mime_type: "image/png".into(), data: b64.clone(), name: Some("image-2".into()) };
+    let tray = Draft::Image { mime_type: "image/png".into(), data: b64, name: Some("extra.png".into()) };
+    let fig_path = dir.path().join("plot.png");
+    std::fs::write(&fig_path, png).unwrap();
+    let sub_fig = Draft::File {
+      uri: path_to_file_url(&fig_path.to_string_lossy()),
+      name: "evals/runs/figs/plot.png".into(),
+      data: None,
+    };
+
+    let out = prepare_prompt(
+      "s",
+      "this @image-1 shows the bug, see @image-2, and match @plot.png.",
+      &[img1, img2, sub_fig, tray],
+      &blobs,
+      &FileReader::Local,
+      None,
+    )
+    .await;
+
+    assert_eq!(out.blocks.len(), 8);
+    assert_eq!(out.blocks[0]["type"], "text");
+    assert_eq!(out.blocks[1], json!({ "type": "text", "text": "[Image: @image-1]" }));
+    assert_eq!(out.blocks[2]["type"], "image");
+    assert_eq!(out.blocks[3], json!({ "type": "text", "text": "[Image: @image-2]" }));
+    assert_eq!(out.blocks[4]["type"], "image");
+    assert_eq!(out.blocks[5], json!({ "type": "text", "text": "[Image: @plot.png]" }));
+    assert_eq!(out.blocks[6]["type"], "image");
+    // Unreferenced top-tray image keeps the legacy unlabeled block shape
+    assert_eq!(out.blocks[7]["type"], "image");
   }
 }

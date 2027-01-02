@@ -1,31 +1,33 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentProps, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { Plus, Shrink, SquareDashedMousePointer, TextSelect, X } from 'lucide-react';
-import type { ConfigControl, Draft, SessionControls, SessionOption, SlashCommand, Turn, Usage } from '@acpira/shared/transcript';
+import { Plus, Shrink, X } from 'lucide-react';
+import type { Draft, SessionControls, SessionOption, SlashCommand, Turn, Usage } from '@acpira/shared/transcript';
 import type { EditorSelection, FileHit } from '@acpira/shared/protocol';
 import type { HiddenMap } from '@acpira/shared/settings';
 import { composerControls } from '@acpira/shared/composerControls';
-import { visibleOptions } from '@acpira/shared/models';
-import { MAX_TEXT_BYTES, lineRangeLabel } from '@acpira/shared/attachments';
+import { MAX_TEXT_BYTES } from '@acpira/shared/attachments';
 import { collectPastedText } from '@acpira/shared/pastedText';
 import { sessionLink } from '@acpira/shared/sessionLinks';
 import { useAppearance } from '../appearance';
 import { getLocale, t, useLocale } from '../i18n';
 import { cn } from '../ui/cn';
 import { Chip, IconButton } from '../ui/Button';
-import { DropdownMenu, optionClass } from '../ui/DropdownMenu';
-import { OptionContent } from '../ui/Panel';
 import { WorkingBeam } from '../effects/WorkingBeam';
 import { SendButton } from '../effects/SendButton';
 import type { ModelMemory, ModelShapes } from '@acpira/shared/modelShapes';
 import { DraftChips } from './Attachments';
+import { ContextChip, ContextsMenu, MAX_CONTEXT_CHIPS, ModeMenu, ModePill, SelectionChip, type LiveNarrow } from './ComposerChips';
 import { CommandButtons } from '../plugins/CommandButtons';
 import { collectDrafts, collectImageSources, hasPayload, hiddenText, imageSources, pastedText, pathlessWorkbenchDrag, typeInto, type Collected } from './drafts';
 import { droppedPathResolver, hostDragPaths } from '../vscodeApi';
 import { carriesDrafts, droppedDrafts, pastedSessions } from './pageDrag';
 import { SessionTitleContext } from '../markdown/fileLinks';
-import { MentionList, mentionAt, personaOfHit, useMentionHits, type MentionPersona } from './Mention';
-import { PROMPT_COMMANDS, SlashList, commandAt, commandHint, completeCommand, isHostAction, promptCommand, promptMarks, removeCommand, useSlashHits, type HostAction, type PromptCommand, type SlashHit } from './Slash';
-import { accessIcon, accessLabel, modeHint, modeIcon, modeLabel, modeName, type ModeIcon } from './modeIcons';
+import { isCompletionDismissed, type CompletionDismissReason, type CompletionDismissed } from './Completion';
+import { mentionAt, type MentionPersona } from './Mention';
+import { PROMPT_COMMANDS, SlashList, commandAt, commandHint, completeCommand, isHostAction, promptCommand, removeCommand, useSlashHits, type HostAction, type PromptCommand, type SlashHit } from './Slash';
+import { DEFAULT_INLINE_PLACEMENT, combineDraftsForSend, isBoundRefToken, prependStagedSkills } from './inlineRefs';
+import { getActiveRefDrag } from './inlineDrag';
+import { useComposerMentions, type RetainedInlineBridge } from './useComposerMentions';
+import { accessIcon, accessLabel, modeHint, modeIcon, modeLabel, modeName } from './modeIcons';
 import { ModelControl, OptionControl, ReasoningControl } from './ModelPicker';
 import { ContextRing } from './ContextUsage';
 import { parkDraftText, useComposerDraft } from './useComposerDraft';
@@ -84,7 +86,7 @@ export interface ComposerProps {
   // Inline history editors keep their draft until the host accepts the resend.
   // Outside-dismiss editors omit the cancel button; `attachments` are bare chip items (with their own removal controls)
   // that open the draft row, `hasAttachments` says whether any are still retained, and `pillLead` marks whether they lead with a pill.
-  edit?: { text: string; attachments?: ReactNode; hasAttachments: boolean; pillLead?: boolean; onCancel: () => void; dismissOnOutside?: boolean };
+  edit?: { text: string; attachments?: ReactNode; hasAttachments: boolean; pillLead?: boolean; retainedInline?: RetainedInlineBridge; onCancel: () => void; dismissOnOutside?: boolean };
   // Where the unsent draft (text + attachments) is parked while another session is shown; the session id. Absent: nothing is kept across remounts
   draftKey?: string;
   // The session the main composer belongs to: the field (draft, chips, menus) starts over when it changes, while the frame
@@ -167,20 +169,38 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const focusInput = useCallback(() => textarea.current?.focus(), []);
   // Text from a plugin: typed into the field, so the field's own undo takes it back; state alone where that fails
   const typedFallback = useRef<(value: string) => void>(() => {});
+  const writeHooks = useRef<{
+    pad: (value: string) => { text: string; caret: number } | undefined;
+    clearInline: () => void;
+    placeCaret: (pos: number) => void;
+  }>({ pad: () => undefined, clearInline: () => {}, placeCaret: () => {} });
   const writeInput = useCallback((value: string, replace: boolean) => {
     const el = textarea.current;
     if (!el || (!value && !replace)) return;
     el.focus();
-    if (replace) el.select();
+    if (replace) {
+      el.select();
+      writeHooks.current.clearInline();
+    }
     const [start, end] = replace ? [0, el.value.length] : [el.selectionStart, el.selectionEnd];
-    const typed = value ? document.execCommand('insertText', false, value) : !el.value || document.execCommand('delete');
-    if (!typed) typedFallback.current(el.value.slice(0, start) + value + el.value.slice(end));
+    const padded = !replace && value ? writeHooks.current.pad(value) : undefined;
+    const inserted = padded ? padded.text : value;
+    const nextCaret = padded ? padded.caret : start + inserted.length;
+    const typed = inserted ? document.execCommand('insertText', false, inserted) : !el.value || document.execCommand('delete');
+    if (!typed) {
+      typedFallback.current(el.value.slice(0, start) + inserted + el.value.slice(end));
+      writeHooks.current.placeCaret(nextCaret);
+    } else if (padded) {
+      writeHooks.current.placeCaret(nextCaret);
+    }
   }, []);
   const textNow = useRef('');
   const draftsNow = useRef<Draft[]>([]);
+  const inlineNow = useRef<Draft[]>([]);
+  const skillsNow = useRef<string[]>([]);
   const commandNow = useRef<PromptCommand>(undefined);
-  const emptyInput = useCallback(() => !commandNow.current && textNow.current.length === 0 && draftsNow.current.length === 0, []);
-  const { text, setText: updateText, drafts, setDrafts, command: picked, setCommand } = useComposerDraft(
+  const emptyInput = useCallback(() => !commandNow.current && textNow.current.length === 0 && draftsNow.current.length === 0 && skillsNow.current.length === 0, []);
+  const { text, setText: updateText, drafts, setDrafts, inline, setInline, skills, setSkills, command: picked, setCommand } = useComposerDraft(
     p.draftKey, p.edit?.text, p.main ? { focus: focusInput, empty: emptyInput, write: writeInput } : undefined, p.floating,
   );
   // A start-page draft can move to a different agent. Never prefix a command the new session doesn't offer.
@@ -190,6 +210,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   typedFallback.current = updateText;
   textNow.current = text;
   draftsNow.current = drafts;
+  inlineNow.current = inline;
+  skillsNow.current = skills;
   const [recall] = useState(() => new PromptRecall());
   const setText = (value: string) => { recall.reset(); updateText(value); };
   const turnsNow = useRef(p.turns);
@@ -203,6 +225,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const voiceOn = useVoiceOn();
   const removeDrafts = useCallback((gone: number[]) => setDrafts(d => d.filter((_, j) => !gone.includes(j))), [setDrafts]);
   const updateDraft = useCallback((i: number, next: Draft) => setDrafts(d => d.map((x, j) => (j === i ? next : x))), [setDrafts]);
+  const removeSkill = useCallback((i: number) => setSkills(s => s.filter((_, j) => j !== i)), [setSkills]);
   // The editor's live selection: offered as a chip beside the mode, clicked away to leave it out of this prompt
   const live = useEditorSelection();
   const offered = p.main && p.shareSelection && !p.edit ? live : undefined;
@@ -224,6 +247,15 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const contextOn = (c: LiveContext) => !excludedContexts.has(excludedKey(c));
   // Two or more live chips fold to their icons on anything narrower than a wide editor tab, so the model name keeps its room
   const liveNarrow = (offered ? 1 : 0) + Math.min(contexts.length, MAX_CONTEXT_CHIPS + 1) > 1 ? 'icon-xl' : 'icon';
+  const excludeOffered = useCallback(() => {
+    const cur = offeredRef.current.offered;
+    if (cur) setExcluded(selectionKey(cur));
+  }, []);
+  const excludeContext = useCallback((c: LiveContext) => setExcludedContexts(cur => {
+    const next = new Set(cur);
+    next.add(`${c.source.id}\n${c.key}`);
+    return next;
+  }), []);
   const toggleContext = useCallback((c: LiveContext) => setExcludedContexts(cur => {
     const next = new Set(cur);
     if (!next.delete(`${c.source.id}\n${c.key}`)) next.add(`${c.source.id}\n${c.key}`);
@@ -256,7 +288,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const [sending, setSending] = useState(false);
   // A tag still needs an objective or task. Sending a bare /goal would query the agent instead.
   const hasText = text.trim().length > 0;
-  const hasContent = hasText || (!command && (drafts.length > 0 || !!p.edit?.hasAttachments));
+  const hasContent = hasText || (!command && (drafts.length > 0 || skills.length > 0 || !!p.edit?.hasAttachments));
   const imeHold = useImeEmptyHold(hasText, p.resetKey);
   const canSend = !p.disabled && !sending && reading === 0 && hasContent;
   // A follow-up uses the same send path as Enter; pending attachment reads / sends keep it from becoming a stop action.
@@ -321,15 +353,19 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     try {
       const sel = offeredOn ? selectionDraft(offered, p.cwd) : undefined;
       const included = contexts.filter(contextOn);
+      const baseDrafts = combineDraftsForSend(text, inline, drafts);
       const offeredDrafts = [...(sel ? [sel] : []), ...included.flatMap(c => contextDrafts(c.source, c.items))]
-        .filter(l => !drafts.some(d => sameRange(d, l) || sameContext(d, l)));
-      await p.onSend(as ?? (command ? `/${command} ${text}` : text), [...drafts, ...offeredDrafts], invertSteer);
+        .filter(l => !baseDrafts.some(d => sameRange(d, l) || sameContext(d, l)));
+      const body = prependStagedSkills(text, skills, p.commands);
+      await p.onSend(as ?? (command ? `/${command} ${body}` : body), [...baseDrafts, ...offeredDrafts], invertSteer);
       if (offeredOn) markSelectionSent(offered);
       for (const c of included) markContextSent(c);
       if (resetGen.current === gen) {
         setText('');
         setCommand(undefined);
         setDrafts([]);
+        setInline([]);
+        setSkills([]);
         setDismissed(undefined);
         setSlashDismissed(undefined);
         setAwaiting(true);
@@ -352,7 +388,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const onRewrittenRef = useRef(onRewritten);
   onRewrittenRef.current = onRewritten;
   const getDraft = useCallback(() => textNow.current, []);
-  const getAttachments = useCallback(() => draftsNow.current, []);
+  const getAttachments = useCallback(() => combineDraftsForSend(textNow.current, inlineNow.current, draftsNow.current), []);
   const onSendCommand = useCallback((as: string) => { void sendRef.current(as); }, []);
   const onSendBareCommand = useCallback((command: string) => { void sendBareRef.current(command); }, []);
   const onDraftRewritten = useCallback((value: string, from: string, forSession?: string) => { onRewrittenRef.current(value, from, forSession); }, []);
@@ -379,14 +415,21 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
   const fieldRef = useRef<HTMLDivElement>(null);
+  const insertInlineRef = useRef<(items: readonly Draft[]) => void>(() => {});
   // Takes the read already started: a DataTransfer's files and data are only readable during its event
-  const addFrom = async (collecting: Promise<Collected>) => {
+  const addFrom = async (collecting: Promise<Collected>, source: 'paste' | 'drop' = 'drop') => {
     const gen = resetGen.current;
     setReading(n => n + 1);
     try {
       const { drafts: more, refused } = await collecting;
       if (resetGen.current !== gen) return;
-      if (more.length) setDrafts(d => [...d, ...more.filter(m => m.kind !== 'file' || !!m.data || !d.some(x => x.kind === 'file' && x.uri === m.uri))]);
+      if (more.length) {
+        const inlineImages = DEFAULT_INLINE_PLACEMENT[source === 'paste' ? 'pasteImage' : 'dropImage'] === 'inline';
+        const toInline = inlineImages ? more.filter(m => m.kind === 'image') : [];
+        const toTray = inlineImages ? more.filter(m => m.kind !== 'image') : more;
+        if (toInline.length) insertInlineRef.current(toInline);
+        if (toTray.length) setDrafts(d => [...d, ...toTray.filter(m => m.kind !== 'file' || !!m.data || !d.some(x => x.kind === 'file' && x.uri === m.uri))]);
+      }
       if (refused.length) p.onNotice(refused.join(t('common.listSep')));
     } catch (e) {
       if (resetGen.current === gen) p.onNotice(t('composer.attachFailed', { error: e instanceof Error ? e.message : String(e) }));
@@ -395,7 +438,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     }
   };
   const attachmentsOn = p.allowAttachments !== false;
-  const takes = (dt: DataTransfer | null) => attachmentsOn && !p.disabled && (hasPayload(dt) || carriesDrafts(dt));
+  const takes = (dt: DataTransfer | null) => !getActiveRefDrag() && attachmentsOn && !p.disabled && (hasPayload(dt) || carriesDrafts(dt));
   const onDragEnter = (e: DragEvent) => { if (!takes(e.dataTransfer)) return; e.preventDefault(); dragDepth.current++; setDragging(true); };
   // A workbench drag without any readable path is still accepted (no highlight), so its drop can report what arrived instead of vanishing
   const pathless = (dt: DataTransfer | null) => (!attachmentsOn || p.disabled ? undefined : pathlessWorkbenchDrag(dt));
@@ -435,10 +478,19 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const onPaste = (e: ClipboardEvent) => {
     if (p.disabled) return;
     const dt = e.clipboardData;
+    const gen = resetGen.current;
+    if (mentions.pasteInline(dt, {
+      start: () => setReading(n => n + 1),
+      finish: () => { if (resetGen.current === gen) setReading(n => n - 1); },
+      isLive: () => resetGen.current === gen,
+    })) {
+      e.preventDefault();
+      return;
+    }
     const files = attachmentsOn && hasPayload(dt) && dt.files.length > 0;
     const sources = !attachmentsOn || files ? [] : imageSources(dt);
-    if (files) void addFrom(collectDrafts(dt, p.cwd));
-    else if (sources.length) void addFrom(collectImageSources(sources));
+    if (files) void addFrom(collectDrafts(dt, p.cwd), 'paste');
+    else if (sources.length) void addFrom(collectImageSources(sources), 'paste');
     const pasted = pastedText(dt);
     // Text that is not the event's text/plain (taken from the HTML flavour) is typed here, the textarea would insert nothing
     const insert = pasted !== dt.getData('text/plain');
@@ -474,46 +526,69 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       if (draft) setDrafts(current => [...current, draft]);
       if (draft || tooBig) return true;
     }
+    const padded = mentions.padPlainPaste(pasted);
+    if (padded) {
+      typeInto(textarea.current, padded.text);
+      requestAnimationFrame(() => textarea.current?.setSelectionRange(padded.caret, padded.caret));
+      return true;
+    }
     if (insert) typeInto(textarea.current, pasted);
     return insert;
   };
 
-  // @ mention: the span under the caret drives the file list (only with a collapsed selection); Esc parks it for that @ until the caret leaves or the message is sent
+  // @ mention: unified root -> drill-down picker + inline references + tray <-> inline transfer
   const [caret, setCaret] = useState(0);
   const [collapsed, setCollapsed] = useState(true);
-  const [dismissed, setDismissed] = useState<number>();
-  const span = collapsed ? mentionAt(text, caret) : undefined;
-  const mentioning = attachmentsOn && !!span && span.start !== dismissed && !p.disabled;
+  const [dismissed, setDismissed] = useState<CompletionDismissed>();
   const personas = p.personas;
-  const { hits, ready, open: hasList, active, setActive, move } = useMentionHits(mentioning ? span.query : undefined, p.onSearchFiles, personas);
-  // Arrows, Enter and Esc belong to the list only while it shows
-  const mentionOpen = mentioning && hasList;
-  // `@name ` at `at` (replacing `cut` characters there): a summon is text the agent reads, not an attachment
-  const summon = (name: string, at: number, cut = 0) => {
-    const before = text.slice(0, at);
-    const lead = before && !/\s$/.test(before) ? ' ' : '';
-    const token = `${lead}@${name} `;
-    const next = before + token + text.slice(at + cut);
-    setText(next);
-    const end = at + token.length;
-    setCaret(end);
-    requestAnimationFrame(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(end, end); });
-  };
-  const pick = (hit: FileHit) => {
-    if (!span || !ready) return;
-    const persona = personaOfHit(hit, personas);
-    if (persona) { summon(persona.name, span.start, caret - span.start); return; }
-    const next = text.slice(0, span.start) + text.slice(caret);
-    setText(next);
-    setCaret(span.start);
-    setDrafts(d => (d.some(x => x.kind === 'file' && x.uri === hit.uri) ? d : [...d, { kind: 'file', uri: hit.uri, name: hit.path }]));
-    requestAnimationFrame(() => textarea.current?.setSelectionRange(span.start, span.start));
+  const mentions = useComposerMentions({
+    textarea,
+    fieldRef,
+    resetKey: p.resetKey,
+    sessionId: p.sessionId,
+    cwd: p.cwd,
+    text,
+    setText,
+    drafts,
+    setDrafts,
+    inline,
+    setInline,
+    skills,
+    setSkills,
+    caret,
+    setCaret,
+    collapsed,
+    dismissed,
+    setDismissed,
+    attachmentsOn,
+    disabled: p.disabled,
+    commands: p.commands,
+    personas,
+    offered,
+    offeredOn,
+    onConsumeOffered: excludeOffered,
+    contexts,
+    contextOn,
+    onConsumeContext: excludeContext,
+    onSearchFiles: p.onSearchFiles,
+    onNotice: p.onNotice,
+    retainedBridge: p.edit?.retainedInline,
+  });
+  insertInlineRef.current = mentions.insertDraftsInline;
+  writeHooks.current = {
+    pad: mentions.padPlainPaste,
+    clearInline: () => { setInline([]); setSkills([]); },
+    placeCaret: pos => {
+      setCaret(pos);
+      setCollapsed(true);
+      requestAnimationFrame(() => textarea.current?.setSelectionRange(pos, pos));
+    },
   };
   // / command: a slash at the start or after whitespace with the caret in its token lists the commands the agent advertised for
   // this session, so a skill can also be called up mid-sentence like an @ mention. Most picks complete the token in place (`/name `)
   // — the command goes out through the ordinary send path and the agent runs it; the list is discovery, never a whitelist, so with
   // no match the slash stays plain text. The two lists stay mutually exclusive: the token under the caret starts with @ or /, never both
-  const [slashDismissed, setSlashDismissed] = useState<number>();
+  const [slashDismissed, setSlashDismissed] = useState<CompletionDismissed>();
   // Reset session-scoped composer state in place instead of remounting ComposerField so `composer.toolbar` plugin frames stay live
   if (p.resetKey !== lastReset) {
     resetGen.current += 1;
@@ -538,7 +613,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     setSlashDismissed(undefined);
   }
   const slashSpan = collapsed && !p.disabled ? commandAt(text, caret) : undefined;
-  const slashLive = slashSpan && slashSpan.start !== slashDismissed ? slashSpan : undefined;
+  const slashLive = slashSpan && !isCompletionDismissed(slashDismissed, slashSpan) ? slashSpan : undefined;
+  const dismissSlash = (reason: CompletionDismissReason) => {
+    if (!slashSpan) return;
+    setSlashDismissed(reason === 'escape' ? { start: slashSpan.start } : { start: slashSpan.start, query: slashSpan.query });
+  };
   // What the shell does itself leads the list by name: the working modes of an agent whose permission is its own control
   // (so no mode chip), and Compact wherever the context ring offers it. The agent's own `/compact` then leaves the list
   const hostActions: HostAction[] = useMemo(() => (p.main && !p.edit ? [
@@ -547,10 +626,14 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   ] : []), [p.main, p.edit, split, p.controlsLocked, p.controls.modes, p.onSetMode, canCompact, p.running, p.onCompact, locale]);
   const hostCompact = hostActions.some(a => a.id === 'compact');
   const listed = useMemo(() => (hostCompact ? p.commands?.filter(c => c.name !== 'compact') : p.commands), [p.commands, hostCompact]);
-  const slash = useSlashHits(listed, slashLive?.query, hostActions);
-  const slashOpen = !!slashLive && slash.hits.length > 0;
+  const slash = useSlashHits(listed, slashLive?.query, hostActions, skills);
   const tagOf = (hit: SlashHit) => p.main && !p.edit && !isHostAction(hit) ? promptCommand(hit) : undefined;
-  const pickCommand = (c: SlashHit) => {
+  const boundSkillAtCaret = !!slashLive
+    && isBoundRefToken(mentions.commandSpans, slashLive.start, caret)
+    && !slash.hits.some(h => isHostAction(h) || !!tagOf(h));
+  const slashOpen = !!slashLive && !boundSkillAtCaret && slash.hits.length > 0;
+  const canStageSkill = (hit: SlashHit) => !isHostAction(hit) && !tagOf(hit);
+  const pickCommand = (c: SlashHit, toTray?: boolean) => {
     if (!slashSpan) return;
     // Host actions run immediately. A goal or swarm instead qualifies just the next send, even when picked
     // in the middle of a draft. Picking another replaces it rather than nesting slash commands.
@@ -563,6 +646,15 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       else setCommand(tag);
       return;
     }
+    if (toTray) {
+      setText(removeCommand(text, slashSpan, caret));
+      setCaret(slashSpan.start);
+      setSkills(cur => (cur.includes(c.name) ? cur : [...cur, c.name]));
+      requestAnimationFrame(() => textarea.current?.setSelectionRange(slashSpan.start, slashSpan.start));
+      return;
+    }
+    // Picking an already-staged skill inline moves it out of the top tray (matching `@` staged items)
+    setSkills(cur => (cur.includes(c.name) ? cur.filter(s => s !== c.name) : cur));
     const next = completeCommand(text, slashSpan, caret, c.name);
     setText(next.text);
     setCaret(next.caret);
@@ -570,10 +662,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   };
   // The input hint of the command the text names, while its arguments are still empty (the open list already shows it in the row)
   const hint = !slashOpen && p.commands ? commandHint(p.commands, text, getLocale()) : undefined;
-  // Every advertised `/name` token paints the command mark — leading or mid-sentence alike (Cursor / Codex do the same) —
-  // and every `@name` of an enabled persona the summon mark
-  const summons = useMemo(() => personas?.map(x => x.name) ?? [], [personas]);
-  const marks = promptMarks(p.commands ?? [], summons, text);
+  // Every advertised `/name` token, `@name` summon, and inline `@file` / `@[ref]` reference painted cleanly in one pass
+  const marks = mentions.marks;
   const modelToggle = useRef<(() => void) | undefined>(undefined);
   if (!models.length) modelToggle.current = undefined;
   const modelKeyState = useRef({ disabled: !!p.disabled, locked: !!p.controlsLocked, sending });
@@ -624,24 +714,22 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     if (dictating || imeKey(e.nativeEvent)) return;
     if (slashOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); slash.move(e.key === 'ArrowDown' ? 1 : -1); return; }
-      if (e.key === 'Escape') { e.preventDefault(); setSlashDismissed(slashSpan!.start); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); dismissSlash('escape'); return; }
       // Enter picks a tag even on an exact match. Ordinary exact commands still send in one keystroke.
+      // Shift+Enter on an ordinary skill stages it in the top tray.
       const hit = slash.hits[slash.active];
+      if (e.key === 'Enter' && e.shiftKey && hit && !isHostAction(hit) && !tagOf(hit)) {
+        e.preventDefault();
+        pickCommand(hit, true);
+        return;
+      }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && hit && (isHostAction(hit) || tagOf(hit) || hit.name !== slashSpan!.query))) {
         e.preventDefault();
         if (hit) pickCommand(hit);
         return;
       }
     }
-    if (mentionOpen) {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); move(e.key === 'ArrowDown' ? 1 : -1); return; }
-      if (e.key === 'Escape') { e.preventDefault(); setDismissed(span!.start); return; }
-      // Local hits are pickable immediately. With only a pending file lookup, don't send a half-typed @.
-      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
-        if (!ready) { e.preventDefault(); return; }
-        if (hits[active]) { e.preventDefault(); pick(hits[active]!); return; }
-      }
-    }
+    if (mentions.handleKeyDown(e)) return;
     // Shift+Tab (or user-customized cycleMode) cycles the session's working / permission mode
     if (p.main && !p.edit && !p.disabled && !p.controlsLocked && !sending && hitShortcut(e.nativeEvent, 'cycleMode')) {
       if (cycleComposerMode(p.controls, p.onSetMode, p.onSetConfig)) { e.preventDefault(); return; }
@@ -658,8 +746,10 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         setCaret(next.length);
         setCollapsed(true);
         // A recalled /command or @name is already complete; keep its list closed so arrows keep browsing history.
-        setDismissed(mentionAt(next, next.length)?.start);
-        setSlashDismissed(commandAt(next, next.length)?.start);
+        const recalledMention = mentionAt(next, next.length);
+        const recalledCommand = commandAt(next, next.length);
+        setDismissed(recalledMention ? { start: recalledMention.start, query: recalledMention.query } : undefined);
+        setSlashDismissed(recalledCommand ? { start: recalledCommand.start, query: recalledCommand.query } : undefined);
         requestAnimationFrame(() => textarea.current?.setSelectionRange(next.length, next.length));
         return;
       }
@@ -673,10 +763,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     }
   };
   const syncCaret = (el: HTMLTextAreaElement) => {
-    setCaret(el.selectionStart);
-    setCollapsed(el.selectionStart === el.selectionEnd);
-    if (dismissed !== undefined && !mentionAt(el.value, el.selectionStart)) setDismissed(undefined);
-    if (slashDismissed !== undefined && !commandAt(el.value, el.selectionStart)) setSlashDismissed(undefined);
+    const { caret: pos, collapsed: isCollapsed } = mentions.normalizeSelection(el);
+    setCaret(pos);
+    setCollapsed(isCollapsed);
+    if (dismissed && !isCompletionDismissed(dismissed, mentionAt(el.value, pos))) setDismissed(undefined);
+    if (slashDismissed && !isCompletionDismissed(slashDismissed, commandAt(el.value, pos))) setSlashDismissed(undefined);
   };
 
   const imeHeld = imeHold.holding && !p.disabled && rewrite !== 'busy' && reading === 0;
@@ -703,16 +794,26 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     >
       {/* Kept attachments of an edited prompt lead the same wrapping row as freshly pasted ones; inline editors match
           UserMessage's py-gap top inset while keeping px-draft-chip / px-pad so opening or closing an edit never shifts pills or thumbnails */}
-      <MemoDraftChips drafts={drafts} before={p.edit?.hasAttachments ? p.edit.attachments : undefined}
+      <MemoDraftChips drafts={drafts} skills={skills} before={p.edit?.hasAttachments ? p.edit.attachments : undefined}
         beforePill={p.edit?.hasAttachments ? p.edit.pillLead : undefined}
         className={p.edit ? 'pt-gap' : undefined}
         onRemove={removeDrafts}
-        onUpdate={updateDraft} />
+        onUpdate={updateDraft}
+        onMoveToInline={attachmentsOn && !p.disabled ? mentions.moveTrayToInline : undefined}
+        onDropFromInline={attachmentsOn && !p.disabled ? mentions.onDropFromInline : undefined}
+        onRemoveSkill={removeSkill}
+        onMoveSkillToInline={!p.disabled ? mentions.moveTraySkillToInline : undefined}
+        onDropSkillFromInline={!p.disabled ? mentions.onDropSkillFromInline : undefined} />
       <PromptInput
         key={p.resetKey}
         marks={marks}
         spoken={spoken}
         ref={textarea}
+        refThumb={mentions.refThumb}
+        onRefHover={mentions.onRefHover}
+        onRefClick={mentions.onRefClick}
+        onRefDragStart={mentions.onRefDragStart}
+        onRefDrop={!p.disabled ? mentions.onRefDrop : undefined}
         data-main-composer={p.main && !p.floating && !p.edit ? '' : undefined}
         rows={1}
         value={text}
@@ -728,6 +829,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         onClick={e => syncCaret(e.currentTarget)}
         onSelect={e => syncCaret(e.currentTarget)}
         onKeyDown={onKeyDown}
+        onCopy={mentions.onCopy}
+        onCut={mentions.onCut}
         onPaste={onPaste}
         placeholder={imeHeld ? '' : dictating ? t(dictation.state === 'starting' ? 'voice.starting' : 'voice.listening') : p.draftOnly ? p.draftOnly.placeholder : p.disabled ? t('composer.notReady') : command ? t(PROMPT_COMMANDS[command].placeholder)
           : p.placeholder ?? (p.revisePlan ? t('composer.placeholder.revisePlan') : p.running ? t(p.steer ? 'composer.placeholder.steer' : 'composer.placeholder.queue') : t('composer.placeholder'))}
@@ -744,8 +847,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       />
       {/* The hint sits under the text like a second, faint line: the agent's own wording for what to type after the command */}
       {hint && <div className="truncate px-composer-text pb-1 font-mono text-mono text-fg-3">{hint}</div>}
-      {slashOpen && <SlashList anchor={fieldRef} hits={slash.hits} active={slash.active} onHover={slash.setActive} onPick={pickCommand} />}
-      {mentionOpen && <MentionList anchor={fieldRef} hits={hits} personas={personas} active={active} ready={ready} onHover={setActive} onPick={pick} />}
+      {slashOpen && <SlashList anchor={fieldRef} ignoreOutside={textarea} hits={slash.hits} active={slash.active} stagedSkills={skills} canStage={canStageSkill} onHover={slash.setActive} onPick={pickCommand} onDismiss={dismissSlash} />}
+      {mentions.overlays}
       {/* The row is a container: below the sm tier (a 380 sidebar leaves ~324 here) the mode chip collapses to icon + caret so the option chips keep their room —
           the same move Cursor makes in a narrow sidebar; the editor panel is wide enough for the names */}
       {/* The row keeps a --ctl vertical floor so toolbar height stays consistent across densities and custom plugin slot
@@ -1020,134 +1123,5 @@ export function cycleComposerMode(
   return false;
 }
 
-// One mode chip and its menu: single-line rows with a glyph each, the agent's own name and description ride along as a tooltip.
-// Chip and rows use the same short label (`modeLabel`); a permission control passes its own label and glyph
-const ModeMenu = memo(function ModeMenu({ modes, hidden, value, title, controlId, onSelect, onSetConfig, onOpenChange, labelOf = modeLabel, iconOf = modeIcon }: {
-  modes: SessionOption[];
-  hidden?: string[];
-  value?: string;
-  title: string;
-  controlId?: string;
-  onSelect?: (id: string) => void;
-  onSetConfig?: (id: string, value: string) => void;
-  onOpenChange: (open: boolean) => void;
-  // Codex's collaboration `default` is its Build mode, not the permission default beside it
-  labelOf?: (mode: SessionOption) => string;
-  iconOf?: (mode: SessionOption) => ModeIcon;
-}) {
-  useLocale();
-  const shownModes = useMemo(() => (hidden ? visibleOptions(modes, hidden, value) : modes), [modes, hidden, value]);
-  const pick = (id: string) => (onSelect ? onSelect(id) : controlId !== undefined ? onSetConfig?.(controlId, id) : undefined);
-  const mode = shownModes.find(m => m.id === value);
-  const ModeIcon = mode ? iconOf(mode) : undefined;
-  return (
-    <DropdownMenu.Root onOpenLifecycle={onOpenChange}>
-      <DropdownMenu.Trigger render={<Chip data-part="composer-mode" className="shrink-0" narrow="icon"
-        title={mode ? [mode.name, mode.description].filter(Boolean).join(t('common.metaSep')) : title}
-        icon={ModeIcon && <ModeIcon strokeWidth={1.75} />}>
-        {mode ? labelOf(mode) : title}
-      </Chip>} />
-      <DropdownMenu.Portal><DropdownMenu.Positioner side="top" width="sm"><DropdownMenu.Popup>
-        <DropdownMenu.RadioGroup value={value} className="scroll-none flex max-h-pop flex-col overflow-y-auto">
-          {shownModes.map(m => {
-            const Icon = iconOf(m);
-            const label = labelOf(m);
-            return <DropdownMenu.RadioItem key={m.id} value={m.id} title={[label === m.name ? undefined : m.name, m.description].filter(Boolean).join(t('common.metaSep')) || undefined} onClick={() => pick(m.id)}>
-              <OptionContent icon={<Icon strokeWidth={1.75} />} checked={m.id === value} checkSlot={!!mode}>{label}</OptionContent>
-            </DropdownMenu.RadioItem>;
-          })}
-        </DropdownMenu.RadioGroup>
-      </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
-    </DropdownMenu.Root>
-  );
-});
-
-// Working modes and one-send commands share a single hover fill. Only the glyph and × stay below the sm tier.
-function ModePill({ icon: Icon, name, title, exit = t('composer.modeExit', { mode: name }), onExit }: {
-  icon: ModeIcon; name: string; title: string; exit?: string; onExit: () => void;
-}) {
-  return (
-    <span title={title}
-      className="inline-flex h-ctl-sm shrink-0 animate-[acp-fade-in_var(--dur-open)_ease-out] items-center gap-1 rounded-sm px-1.5 text-3 text-fg-2 transition-colors hover:bg-active hover:text-fg-1">
-      <Icon className="size-icon shrink-0" strokeWidth={1.75} />
-      <span className="@max-sm:hidden group-data-[squeezed]/bar:hidden">{name}</span>
-      <button type="button" title={exit} aria-label={exit} onClick={onExit}
-        className="flex size-4 shrink-0 items-center justify-center rounded-xs text-fg-3 outline-none transition-colors hover:text-fg-strong focus-visible:text-fg-strong">
-        <X className="size-3" strokeWidth={1.75} />
-      </button>
-    </span>
-  );
-}
-
 const NO_CONTEXTS: LiveContext[] = [];
 const NO_EXCLUDED_CONTEXTS: ReadonlySet<string> = new Set();
-type LiveNarrow = 'icon' | 'icon-xl';
-// Beyond this many sources the toolbar shows one count chip whose menu toggles each
-const MAX_CONTEXT_CHIPS = 2;
-
-// A source's chip label: its one item's label, or the source name with the item count
-function contextLabel(c: LiveContext): string {
-  return c.items.length === 1 ? c.items[0]!.label : t('composer.context.items', { source: c.source.name, n: c.items.length });
-}
-
-// Another tool's live selection in the toolbar, styled and folded like the editor's
-function ContextChip({ context, on, narrow, onToggle }: { context: LiveContext; on: boolean; narrow: LiveNarrow; onToggle: () => void }) {
-  const label = contextLabel(context);
-  const hint = on ? t('composer.context.include') : t('composer.selection.excluded');
-  return (
-    <Chip caret={false} narrow={narrow} aria-pressed={on} onClick={onToggle}
-      className={cn('min-w-0 max-w-fit flex-1', !on && 'opacity-50 hover:opacity-80')}
-      title={`${context.source.name}: ${label}\n${hint}`} aria-label={`${context.source.name}: ${label}. ${hint}`}
-      icon={<SquareDashedMousePointer strokeWidth={1.5} />}>
-      <span className="min-w-0 truncate">{label}</span>
-    </Chip>
-  );
-}
-
-// More live sources than the toolbar holds: one chip with the count, its menu switching each source in or out
-function ContextsMenu({ contexts, on, narrow, onToggle, onOpenChange }: {
-  contexts: LiveContext[];
-  narrow: LiveNarrow;
-  on: (c: LiveContext) => boolean;
-  onToggle: (c: LiveContext) => void;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const included = contexts.filter(on).length;
-  return (
-    <DropdownMenu.Root onOpenLifecycle={onOpenChange}>
-      <DropdownMenu.Trigger render={<Chip caret={false} narrow={narrow} className={cn('min-w-0 max-w-fit flex-1', !included && 'opacity-50 hover:opacity-80')}
-        title={t('composer.context.sources', { n: contexts.length })} icon={<SquareDashedMousePointer strokeWidth={1.5} />}>
-        <span className="min-w-0 truncate">{t('composer.context.sources', { n: contexts.length })}</span>
-      </Chip>} />
-      <DropdownMenu.Portal><DropdownMenu.Positioner side="top" width="sm"><DropdownMenu.Popup>
-        {contexts.map(c => (
-          <DropdownMenu.CheckboxItem key={c.source.id} checked={on(c)} closeOnClick={false} onCheckedChange={() => onToggle(c)}
-            render={<button type="button" />} nativeButton className={cn(optionClass)} title={`${c.source.name}: ${contextLabel(c)}`}>
-            <OptionContent checked={on(c)} checkSlot
-              description={c.items.length === 1 ? c.items[0]!.label : t('composer.context.count', { n: c.items.length })}>{c.source.name}</OptionContent>
-          </DropdownMenu.CheckboxItem>
-        ))}
-      </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
-    </DropdownMenu.Root>
-  );
-}
-
-// The editor's live selection in the toolbar: `name (12-19)`, dimmed while left out. The name truncates first so the range stays readable
-function SelectionChip({ selection, cwd, on, narrow, onToggle }: { selection: EditorSelection; cwd: string; on: boolean; narrow: LiveNarrow; onToggle: () => void }) {
-  const draft = selectionDraft(selection, cwd);
-  const range = lineRangeLabel(draft.startLine, draft.endLine);
-  const hint = on ? t('composer.selection.include') : t('composer.selection.excluded');
-  return (
-    // Splits the free width with the right-hand controls (both basis 0, this one capped at its content) and folds to its icon
-    // on a narrow toolbar, so a long file name never squeezes the model name
-    <Chip caret={false} narrow={narrow} aria-pressed={on} onClick={onToggle}
-      className={cn('min-w-0 max-w-fit flex-1', !on && 'opacity-50 hover:opacity-80')}
-      title={`${draft.name} ${range}\n${hint}`} aria-label={`${draft.name} ${range}. ${hint}`}
-      icon={<TextSelect strokeWidth={1.5} />}>
-      <span className="flex min-w-0 gap-1">
-        <span className="min-w-0 truncate">{draft.name.split('/').pop()}</span>
-        <span className="shrink-0 text-fg-3">{range}</span>
-      </span>
-    </Chip>
-  );
-}

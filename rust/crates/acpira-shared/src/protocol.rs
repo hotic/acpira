@@ -8,7 +8,7 @@ use crate::appearance::Appearance;
 use crate::i18n::Locale;
 use crate::inventory::AgentInventory;
 use crate::model_shapes::ModelShapes;
-use crate::plugins::{PluginAction, PluginCardOp, PluginRowGroup, PluginSkin, PluginSlot, PluginsView};
+use crate::plugins::{PluginAction, PluginCardOp, PluginMentionSource, PluginRowGroup, PluginSkin, PluginSlot, PluginsView};
 use crate::providers::{ProbeOutcome, ProviderAction, ProviderMark, ProviderProbe, ProvidersView};
 use crate::remote::{ConnectionOp, ConnectionView, InboundPeer, RemoteDirEntry, SshHost};
 use crate::settings::{HiddenMap, SettingsView};
@@ -682,6 +682,10 @@ pub enum HostMsg {
   PluginRows {
     groups: Vec<PluginRowGroup>,
   },
+  /// Live `@` mention sources plugins register for the composer picker (`mentions/set`), memory-only
+  PluginMentions {
+    sources: Vec<PluginMentionSource>,
+  },
   /// Bring a session or virtual plugin view forward on the focused page (`ui/open`)
   PluginOpen {
     plugin: String,
@@ -977,6 +981,7 @@ impl HostMsg {
       HostMsg::PluginPost { .. } => "pluginPost",
       HostMsg::PluginComposer { .. } => "pluginComposer",
       HostMsg::PluginRows { .. } => "pluginRows",
+      HostMsg::PluginMentions { .. } => "pluginMentions",
       HostMsg::PluginOpen { .. } => "pluginOpen",
       HostMsg::ProviderMarks { .. } => "providerMarks",
       HostMsg::Providers { .. } => "providers",
