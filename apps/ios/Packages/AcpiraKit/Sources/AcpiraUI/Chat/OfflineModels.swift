@@ -30,7 +30,7 @@ enum VoiceEngine: String {
 
   /// nil in a build without the recognizer (`AcpiraRemote`)
   @ObservationIgnored private(set) var service: (any OfflineVoice)?
-  @ObservationIgnored private var downloads: [String: Task<Void, Never>] = [:]
+  @ObservationIgnored private var downloads: [String: (id: UUID, task: Task<Void, Never>)] = [:]
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private let system: [String]
   private static let engineKey = "dictation.engine", languageKey = "dictation.offlineLanguage"
@@ -66,6 +66,23 @@ enum VoiceEngine: String {
       Spoken(pack: pack, lang: pack.langs.first { $0 == Self.code(L10n.locale) } ?? pack.langs[0])
     }
   }
+  /// The language and pack shown in settings: a pack being downloaded or failed, else the active one, else the needed
+  /// pack when none is on the phone yet
+  var selected: Spoken? {
+    if let pack = needed, progress[pack.id] != nil || failed.contains(pack.id) || spoken == nil {
+      return Spoken(pack: pack, lang: pack.langs.contains(wanted) ? wanted : pack.langs[0])
+    }
+    return spoken
+  }
+
+  /// Pick an offline language: keeps hearing with a pack that is here until the new one arrives, cancels any other
+  /// download, and starts fetching the picked language's pack when it is not on the phone yet
+  func chooseLanguage(_ lang: String) {
+    language = lang
+    let target = packs.first { $0.langs.contains(lang) }
+    for id in Array(progress.keys) where id != target?.id { cancelDownload(id) }
+    if let target, !target.installed, progress[target.id] == nil { download(target.id) }
+  }
 
   static func code(_ tag: String) -> String { String(tag.prefix { $0 != "-" && $0 != "_" }) }
 
@@ -87,24 +104,31 @@ enum VoiceEngine: String {
     guard let service, downloads[id] == nil else { return }
     failed.remove(id)
     progress[id] = 0
-    downloads[id] = Task {
+    let token = UUID()
+    let task = Task {
       do {
         try await service.download(id) { part in
           Task { @MainActor in
             // A count that arrives after the end brings no download back, and a slower source never moves the bar back
-            if let now = self.progress[id], part > now { self.progress[id] = part }
+            if self.downloads[id]?.id == token, let now = self.progress[id], part > now { self.progress[id] = part }
           }
         }
       } catch {
-        if !Task.isCancelled { failed.insert(id) }
+        if self.downloads[id]?.id == token, !Task.isCancelled { failed.insert(id) }
       }
+      guard self.downloads[id]?.id == token else { return }
       progress[id] = nil
       downloads[id] = nil
       packs = service.packs()
     }
+    downloads[id] = (token, task)
   }
 
-  func cancelDownload(_ id: String) { downloads[id]?.cancel() }
+  func cancelDownload(_ id: String) {
+    downloads.removeValue(forKey: id)?.task.cancel()
+    progress[id] = nil
+    failed.remove(id)
+  }
 
   func remove(_ id: String) {
     guard let service else { return }

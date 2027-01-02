@@ -2,13 +2,14 @@ import AcpiraDesign
 import AcpiraSync
 import SwiftUI
 
-// Voice input, the desktop's groups (VoiceSettings.tsx) as system form sections: the switch, what recognizes speech and
-// in which language, then the packs of the offline model. The dictionary stays on the computer and applies here too
+// Voice input, the desktop's layout (VoiceSettings.tsx) as one system form section: the switch, what recognizes speech,
+// and the spoken language (picking an offline language downloads its pack when missing). The dictionary stays on the
+// computer and applies here too
 
 struct VoiceSettingsSections: View {
   @AppStorage(Prefs.voiceInput) private var voiceInput = true
   @State private var language = Dictation.language ?? ""
-  /// The offline model picked here before it has a pack: the packs show, and the system's recognizer hears until one is there
+  /// The offline model picked here before it has a pack: its language row shows, and the system's recognizer hears until one is there
   @State private var picking = false
   private var models: OfflineModels { .shared }
 
@@ -17,34 +18,40 @@ struct VoiceSettingsSections: View {
   }
 
   var body: some View {
-    let needsPack = !models.usable
-    let active = voiceInput && !needsPack
-    let engine: VoiceEngine = pending || needsPack ? .local : models.engine
-    Section {
-      Toggle(t("voice.start"), isOn: Binding(get: { active }, set: { voiceInput = $0 })).tint(.green).disabled(needsPack)
-      if active {
-        // A build without the offline model leaves nothing to pick, as does a phone without a recognizer of its own
-        if !models.packs.isEmpty, models.hasSystem {
-          Picker(t("settings.voice.engine"), selection: Binding(get: { engine }, set: {
-            picking = $0 == .local
-            models.picked = $0
-          })) {
-            Text(web: t("settings.voice.engine.local"), paragraph: false).tag(VoiceEngine.local)
-            Text(web: t("settings.voice.engine.system"), paragraph: false).tag(VoiceEngine.system)
+    if models.usable || !models.packs.isEmpty {
+      let needsPack = !models.usable
+      let active = voiceInput && !needsPack
+      let engine: VoiceEngine = pending || needsPack ? .local : models.engine
+      Section {
+        Toggle(t("voice.start"), isOn: Binding(get: { active }, set: { voiceInput = $0 })).tint(.green).disabled(needsPack)
+        if active || needsPack {
+          // A build without the offline model leaves nothing to pick, as does a phone without a recognizer of its own
+          if active, !models.packs.isEmpty, models.hasSystem {
+            Picker(t("settings.voice.engine"), selection: Binding(get: { engine }, set: {
+              picking = $0 == .local
+              models.picked = $0
+              if $0 == .local, let pack = models.selected?.pack, !pack.installed, models.progress[pack.id] == nil {
+                models.download(pack.id)
+              }
+            })) {
+              Text(web: t("settings.voice.engine.local"), paragraph: false).tag(VoiceEngine.local)
+              Text(web: t("settings.voice.engine.system"), paragraph: false).tag(VoiceEngine.system)
+            }
           }
+          if engine == .local { offlineLanguage } else if active { systemLanguage }
         }
-        if engine == .local { PackPicker() } else { systemLanguage }
-      }
-    } header: {
-      Text(web: t("settings.group.input"))
-    } footer: {
-      if needsPack {
-        Text(web: t("settings.voice.needsPack"))
-      } else if active, !models.packs.isEmpty {
-        Text(web: t(pending ? "settings.voice.engine.untilPack" : engine == .local ? "settings.voice.engine.localDesc" : "settings.voice.engine.systemDesc"))
+      } header: {
+        Text(web: t("settings.group.input"))
+      } footer: {
+        if let pack = models.selected?.pack, engine == .local, models.failed.contains(pack.id) {
+          Text(web: t("voice.pack.failed"))
+        } else if needsPack {
+          Text(web: t("settings.voice.needsPack"))
+        } else if active, !models.packs.isEmpty {
+          Text(web: t(pending ? "settings.voice.engine.untilPack" : engine == .local ? "settings.voice.engine.localDesc" : "settings.voice.engine.systemDesc"))
+        }
       }
     }
-    if (active || needsPack) && engine == .local && !models.packs.isEmpty { PacksSection() }
   }
 
   /// One of the phone's own languages; a single one leaves nothing to pick
@@ -58,90 +65,82 @@ struct VoiceSettingsSections: View {
       }
     }
   }
-}
 
-/// The pack in use. One of several languages cannot tell them apart, so each of them is a choice
-private struct PackPicker: View {
-  private var models: OfflineModels { .shared }
-
-  var body: some View {
-    let choices = models.packs.filter(\.installed).flatMap { pack in
-      pack.langs.map { (lang: $0, name: pack.langs.count > 1 ? spokenName($0) : packName(pack)) }
-    }
-    if choices.count > 1, let spoken = models.spoken {
-      Picker(t("settings.voice.pack"), selection: Binding(get: { spoken.lang }, set: { models.language = $0 })) {
-        ForEach(choices, id: \.lang) { Text(verbatim: $0.name).tag($0.lang) }
+  /// Every language of every offline pack in one row: picking an uninstalled language downloads it in place with a
+  /// trailing circular progress ring (Apple Settings pattern) so the section never grows or shifts below
+  @ViewBuilder private var offlineLanguage: some View {
+    if let selected = models.selected {
+      let choices = models.packs.flatMap { pack in
+        pack.langs.map { (lang: $0, name: pack.langs.count > 1 ? spokenName($0) : packName(pack), pack: pack) }
       }
-    }
-  }
-}
-
-/// The packs on this phone, and the one voice input still needs; the others wait in the menu
-private struct PacksSection: View {
-  private var models: OfflineModels { .shared }
-
-  private func here(_ pack: VoicePack) -> Bool {
-    pack.installed || models.progress[pack.id] != nil || models.failed.contains(pack.id) || pack.id == models.needed?.id
-  }
-
-  var body: some View {
-    let more = models.packs.filter { !here($0) }
-    Section {
-      ForEach(models.packs.filter(here)) { PackRow(pack: $0) }
-      if !more.isEmpty {
-        Menu {
-          ForEach(more) { pack in
-            Button { models.download(pack.id) } label: {
-              Text(verbatim: packName(pack))
-              Text(verbatim: packSize(pack))
+      let currentName = choices.first { $0.lang == selected.lang }?.name ?? spokenName(selected.lang)
+      if let part = models.progress[selected.pack.id] {
+        LabeledContent(t("settings.voice.language")) {
+          HStack(spacing: Metrics.s2) {
+            Text(verbatim: currentName).foregroundStyle(.secondary)
+            DownloadCancelRing(fraction: part) {
+              models.cancelDownload(selected.pack.id)
+              picking = false
             }
           }
-        } label: {
-          Label(t("settings.voice.packs.add"), systemImage: "plus")
+        }
+      } else if models.failed.contains(selected.pack.id) {
+        LabeledContent(t("settings.voice.language")) {
+          HStack(spacing: Metrics.s3) {
+            Button { models.download(selected.pack.id) } label: {
+              HStack(spacing: Metrics.s1) {
+                Text(verbatim: t("common.retry")).foregroundStyle(Palette.fg1)
+                Image(systemName: "arrow.clockwise").foregroundStyle(Palette.fg1)
+              }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(t("common.retry"))
+            Button {
+              models.cancelDownload(selected.pack.id)
+              picking = false
+            } label: { Image(systemName: "xmark.circle.fill") }
+              .buttonStyle(.borderless)
+              .foregroundStyle(Palette.fg3)
+              .accessibilityLabel(t("common.cancel"))
+          }
+        }
+      } else {
+        Picker(t("settings.voice.language"), selection: Binding(get: { selected.lang }, set: { models.chooseLanguage($0) })) {
+          ForEach(choices, id: \.lang) { item in
+            Button {} label: {
+              Text(verbatim: item.name)
+              if !item.pack.installed {
+                Text(verbatim: t("settings.voice.language.download", ["size": packSize(item.pack)]))
+              }
+            }
+            .tag(item.lang)
+          }
         }
       }
-    } header: {
-      Text(web: t("settings.voice.packs"))
     }
   }
 }
 
-/// The languages, then the size or how far the download is, then the one thing to do about it. A pack on the phone goes
-/// with a swipe, as a source's model does
-private struct PackRow: View {
-  let pack: VoicePack
-  private var models: OfflineModels { .shared }
+/// Circular download meter with a centred stop square (iOS Settings / Siri voice style); tapping cancels the download
+private struct DownloadCancelRing: View {
+  let fraction: Double
+  let onCancel: () -> Void
 
   var body: some View {
-    let name = packName(pack)
-    if let part = models.progress[pack.id] {
-      LabeledContent(name) {
-        HStack(spacing: Metrics.s3) {
-          ProgressView(value: part).frame(width: Metrics.packBar)
-          Button { models.cancelDownload(pack.id) } label: { Image(systemName: "xmark.circle.fill") }
-            .buttonStyle(.borderless)
-            .foregroundStyle(Palette.fg3)
-            .accessibilityLabel(t("voice.pack.cancel"))
-        }
-      }
-    } else if pack.installed {
-      LabeledContent(name, value: packSize(pack))
-        .swipeActions {
-          Button(role: .destructive) { models.remove(pack.id) } label: { Label(t("common.remove"), systemImage: "trash") }.tint(.red)
-        }
-    } else {
-      let failed = models.failed.contains(pack.id)
-      Button { models.download(pack.id) } label: {
-        LabeledContent(name) {
-          HStack(spacing: Metrics.s3) {
-            Text(verbatim: failed ? t("voice.pack.failed") : packSize(pack)).foregroundStyle(.secondary)
-            Image(systemName: failed ? "arrow.clockwise" : "arrow.down.circle").foregroundStyle(Palette.fg1)
-          }
-        }
+    let side = Metrics.iconCtl
+    Button(action: onCancel) {
+      ZStack {
+        DownloadRing(fraction: fraction, side: side)
+        RoundedRectangle(cornerRadius: side / 12)
+          .fill(Palette.fg1)
+          .frame(width: side / 3, height: side / 3)
       }
       .foregroundStyle(Palette.fg1)
-      .accessibilityHint(t(failed ? "common.retry" : "voice.pack.download"))
+      .contentShape(Rectangle())
     }
+    .buttonStyle(.borderless)
+    .accessibilityLabel(t("voice.pack.cancel"))
+    .accessibilityValue(Text(web: t("mobile.download.progress", ["percent": Int((fraction * 100).rounded())])))
   }
 }
 
