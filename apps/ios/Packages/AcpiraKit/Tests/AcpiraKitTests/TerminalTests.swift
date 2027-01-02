@@ -169,7 +169,7 @@ struct TerminalRoutingTests {
     #expect(screen.shown == ["replay:% ", "ls\r\n"])
     #expect(session.title == "zsh")
     for _ in 0..<400 where !wire.types.contains("webviewMessage:terminalOpen") { try await Task.sleep(for: .milliseconds(5)) }
-    #expect(wire.sent.contains { $0.contains(#""type":"terminalOpen""#) && $0.contains(#""id":"phone:\/w""#) })
+    #expect(wire.sent.contains { $0.contains(#""type":"terminalOpen""#) && $0.contains(#""id":"phone:/w""#) })
     // The same project gives the same terminal; the demo has none to give
     #expect(model.terminal("/w") === session)
     let demo = AppModel(options: LaunchOptions(fixture: "showcase", theme: nil, motion: false, locale: "en", screen: "chat"))

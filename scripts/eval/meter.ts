@@ -18,6 +18,7 @@ export interface Call {
   t: number;
   path: string;
   model: string;
+  responseModel?: string;
   status: number;
   ms: number;
   // Every prompt token, cached ones included
@@ -51,6 +52,8 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0
 export function readUsage(body: string): Omit<Call, 'run' | 't' | 'path' | 'model' | 'status' | 'ms'> {
   const u = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 } as ReturnType<typeof readUsage>;
   const take = (o: Record<string, any>) => {
+    const reported = o.response?.model ?? o.message?.model ?? o.model;
+    if (typeof reported === 'string') u.responseModel = reported;
     // Anthropic: input_tokens excludes the cached parts
     if (o.type === 'message_start' && o.message?.usage) {
       const x = o.message.usage;
@@ -129,7 +132,7 @@ function withUsage(path: string, body: Buffer): Buffer {
 
 // Starts the proxy; `log` (optional) gets one ndjson line per call, `keys` (by upstream) replace whatever credentials a
 // harness sends, `dump` keeps every request body
-export function startMeter(opts: { log?: string; keys?: Record<string, string>; dump?: string } = {}): Promise<Meter> {
+export function startMeter(opts: { log?: string; keys?: Record<string, string>; dump?: string; allow?: (run: string, model: string) => boolean } = {}): Promise<Meter> {
   const { log, keys, dump } = opts;
   let seq = 0;
   const calls: Call[] = [];
@@ -150,6 +153,7 @@ export function startMeter(opts: { log?: string; keys?: Record<string, string>; 
       }
       let model = '';
       try { model = String((JSON.parse(body.toString('utf8')) as { model?: unknown }).model ?? ''); } catch { /* GET or non-JSON */ }
+      if (opts.allow && !opts.allow(run, model)) { res.writeHead(403).end('not an eligible helper request'); return; }
       const started = Date.now();
       const target = new URL(path, upstream);
       // Identity encoding so the answer can be read here; host and length follow the upstream

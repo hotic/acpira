@@ -10,9 +10,9 @@ import { basename, dirname, join } from 'node:path';
 // or any run's folder but its own (an earlier writer's work is an answer as well). A writer that lists processes
 // still sees paths; it cannot follow them. Elsewhere the writer runs as is, with a warning.
 
-let jail: { app: string; dir: string; denied: string[]; runs: string } | undefined;
+let jail: { app: string; dir: string; denied: string[]; runs: string; readOnly: string[] } | undefined;
 
-export function setupJail(dir: string, root: string, runs: string): string | undefined {
+export function setupJail(dir: string, root: string, runs: string, readOnly: string[] = []): string | undefined {
   if (process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec')) return 'no sandbox-exec: writers run unconfined';
   const home = homedir();
   const denied = [
@@ -25,7 +25,7 @@ export function setupJail(dir: string, root: string, runs: string): string | und
     tmpdir(),
     ...(process.env.EVAL_DS_KEY_FILE ? [process.env.EVAL_DS_KEY_FILE] : []),
   ];
-  jail = { app: dir, dir: join(dir, 'jail'), denied, runs };
+  jail = { app: dir, dir: join(dir, 'jail'), denied, runs, readOnly };
   mkdirSync(jail.dir, { recursive: true });
   return undefined;
 }
@@ -52,10 +52,12 @@ function profile(runDir: string, app: boolean): string {
   const q = (p: string) => JSON.stringify(real(p));
   const deny = [...j.denied, j.runs, ...(app ? [] : [j.app])].map(p => `  (subpath ${q(p)})`).join('\n');
   // Every ancestor of the run's folder up to the root: the folders it lies in may be denied, their metadata is not
-  const ancestors: string[] = [];
+  const ancestors: string[] = j.readOnly.map(p => dirname(real(p)));
   for (let d = dirname(real(runDir)); d !== dirname(d); d = dirname(d)) ancestors.push(d);
   writeFileSync(file, [
     '(version 1)', '(allow default)', `(deny file-read* file-write*\n${deny})`,
+    // Historical package fixtures share installed third-party dependencies, never the workspace sources.
+    ...j.readOnly.map(p => `(allow file-read* (subpath ${q(p)}))`),
     `(allow file-read-metadata\n${ancestors.map(a => `  (literal ${JSON.stringify(a)})`).join('\n')})`,
     // xcrun's cache (/usr/bin/git is an xcrun shim): denied, every git call takes a second longer
     `(allow file-read* file-write* (regex #"^${real(tmpdir()).replace(/[.^$*+?()[\]{}|\\]/g, '\\$&')}/xcrun_db"))`,
