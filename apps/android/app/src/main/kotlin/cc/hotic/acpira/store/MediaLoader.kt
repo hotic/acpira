@@ -222,19 +222,16 @@ class MediaLoader(
 
   /** Loads and keeps the image; joins a load already under way for the same source */
   suspend fun image(source: MediaSource): DecodedImage {
-    // A file is staged every time: the engine answers the blob it already read while the file is unchanged (a stat, no
-    // transfer), and a new one once it changed, so a rewritten file shown again is not the old picture
-    if (source is MediaSource.HostFile) {
+    // Share the whole read with an early tap. Only the immutable content is kept: a later visit rechecks the path.
+    if (source is MediaSource.HostFile) return cache.load(source, retain = false) {
       val name = stage?.invoke(source.session, source.path, source.shown) ?: throw Failure("not staged")
       val blob = MediaSource.Blob(source.session, name)
-      stagedAs[source] = blob
-      return image(blob)
+      image(blob).also { stagedAs[source] = blob }
     }
-    if (source is MediaSource.SvgFile) {
+    if (source is MediaSource.SvgFile) return cache.load(source, retain = false) {
       val text = readText?.invoke(source.session, source.path)?.takeIf(::looksLikeSvg) ?: throw Failure("not staged")
       val key = MediaSource.InlineSvg(text)
-      stagedAs[source] = key
-      return image(key)
+      image(key).also { stagedAs[source] = key }
     }
     peek(source)?.let { return it }
     return cache.load(source) {

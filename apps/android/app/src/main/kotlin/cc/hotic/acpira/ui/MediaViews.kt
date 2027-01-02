@@ -104,7 +104,7 @@ import java.nio.ByteBuffer
  * The image the Lightbox shows, its name when it has a real one, and its source among the session's images.
  * [framed] keeps a rendered card (ShareCard) clear of the bars and screen edges at rest
  */
-class LightboxItem(val image: DecodedImage, val name: String?, val source: MediaSource?, val framed: Boolean = false)
+class LightboxItem(val image: DecodedImage?, val name: String?, val source: MediaSource?, val framed: Boolean = false)
 
 /** Opens and closes a chat's Lightbox: a holder in the scope rather than a callback, so image views do not redraw with it */
 @Stable
@@ -195,7 +195,9 @@ fun MediaImage(
   val motion = LocalMotion.current
   // The finished load of `source`: null while it runs, an empty holder when it failed
   var loaded by remember(source, loader) { mutableStateOf<Loaded?>(null) }
-  val peeked = remember(source, loader, loaded) { loaded?.image ?: loader.peek(source) }
+  // A retry in the viewer may have populated the cache after this card failed.
+  val viewer = if (loaded != null && loaded?.image == null) LocalMedia.current.lightbox?.item else null
+  val peeked = remember(source, loader, loaded, viewer) { loaded?.image ?: loader.peek(source) }
   LaunchedEffect(source, loader) {
     if (peeked != null) {
       // A file shown from the copy an earlier view loaded: checked again, swapped only when it changed
@@ -370,9 +372,20 @@ fun ImageSlot(source: MediaSource?, name: String?) {
         },
       ) { Picture(image, Modifier.fillMaxSize()) }
     },
-    placeholder = { ImagePlaceholder() },
+    placeholder = {
+      ImageCard(
+        Metrics.agentImage,
+        Modifier.clickable { media.lightbox?.open(LightboxItem(null, name, source)) }
+          .semantics { contentDescription = t("common.previewImage", "name" to label) },
+        fill = { Box(Modifier.fillMaxSize().background(Palette.chip)) },
+      ) { DownloadRing(null) }
+    },
     failure = {
-      AttachmentPill(label, "image", Modifier.semantics { contentDescription = t("attach.loadFailed", "name" to label) })
+      AttachmentPill(
+        label, if (source == null) "image" else "rotateCw",
+        Modifier.semantics { contentDescription = t("attach.loadFailed", "name" to label) },
+        onOpen = source?.let { { media.lightbox?.open(LightboxItem(null, name, it)) } },
+      )
     },
   )
 }
@@ -409,7 +422,7 @@ fun ImageCard(width: Dp, modifier: Modifier = Modifier, fill: @Composable () -> 
   }
 }
 
-/** The card's stand-in while the pixels load, and a running image generation's: a square card with the image glyph */
+/** A running generation with no source yet cannot open a viewer. */
 @Composable
 fun ImagePlaceholder() {
   ImageCard(Metrics.agentImage, Modifier.semantics { contentDescription = t("common.image") }, fill = {
@@ -478,12 +491,9 @@ fun AttachmentThumbnail(blob: String?, name: String?, side: Dp = Metrics.thumb) 
   val inBubble = LocalInMessageBubble.current
   val shape = RoundedCornerShape(if (inBubble) Metrics.rMd else Metrics.rSm)
   val fill = if (inBubble) Palette.active else Palette.chip
-  val glyph = @Composable {
-    Box(Modifier.size(side).background(fill, shape), contentAlignment = Alignment.Center) {
-      Lucide("image", Palette.fg3, size = Metrics.icon)
-    }
-  }
   val source = MediaSource.stored(blob, media.session)
+  val tile = Modifier.size(side).clip(shape).background(fill)
+    .clickable(enabled = source != null) { media.lightbox?.open(LightboxItem(null, name, source)) }
   MediaImage(
     source,
     content = { image ->
@@ -494,8 +504,17 @@ fun AttachmentThumbnail(blob: String?, name: String?, side: Dp = Metrics.thumb) 
         description = t("common.previewImage", "name" to (name ?: t("common.image"))),
       )
     },
-    placeholder = glyph,
-    failure = glyph,
+    placeholder = {
+      Box(tile.semantics { contentDescription = t("attach.loading") }, contentAlignment = Alignment.Center) {
+        DownloadRing(null, Metrics.icon)
+      }
+    },
+    failure = {
+      Box(tile, contentAlignment = Alignment.Center) {
+        Lucide(if (source == null) "image" else "rotateCw", Palette.fg3, size = Metrics.icon,
+          contentDescription = t("attach.loadFailed", "name" to (name ?: t("common.image"))))
+      }
+    },
   )
 }
 

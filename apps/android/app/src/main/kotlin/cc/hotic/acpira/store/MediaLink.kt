@@ -13,6 +13,8 @@ import cc.hotic.acpira.sync.PairedBlobs
 import cc.hotic.acpira.ui.VideoCache
 import cc.hotic.acpira.ui.prose.SvgRenderer
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** What staging a file answered: its blob and size, or why not (apps/ios Files/FileDownload.swift StagedFile) */
@@ -43,9 +45,10 @@ class MediaLink(
   val loader: MediaLoader = when (wire) {
     is Wire.Engine, is Wire.Paired -> MediaLoader(
       fetch = paired?.let { p -> { s: String, n: String -> p.blob(s, n) } } ?: HttpBlobs.fetch { blobBase },
-      stage = { s, p, shown -> stage(s, p, shown) },
+      // Shared image loads run on the cache dispatcher. Store requests belong to the main thread.
+      stage = { s, p, shown -> withContext(Dispatchers.Main.immediate) { stage(s, p, shown) } },
       download = paired?.let { p -> { s, n, to, progress -> p.download(s, n, to, progress) } },
-      readText = readText,
+      readText = { s, p -> withContext(Dispatchers.Main.immediate) { readText?.invoke(s, p) } },
       svgRasterize = { svg -> SvgRenderer.rasterize(app, svg) },
     )
     else -> MediaLoader.demo(app)
