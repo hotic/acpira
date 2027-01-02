@@ -46,8 +46,6 @@ pub struct TakeOpts {
   pub simplified: bool,
   /// Names and terms to lean towards
   pub words: Vec<String>,
-  /// Spend less on a phone
-  pub low_cpu: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -104,7 +102,8 @@ fn listen(models: &Models, opts: TakeOpts, rx: &Receiver<Msg>, on: &impl Fn(Hear
   // Without a real clock the session estimates its own cost and, in a long sentence, re-decodes without pause
   let began = Instant::now();
   let clock: Box<dyn Fn() -> f64> = Box::new(move || began.elapsed().as_secs_f64());
-  let mut session = Session::new(models, &opts.lang, Options { clock: Some(clock), low_cpu: opts.low_cpu, ..Options::default() })?;
+  // `low_cpu` rewrites the words already shown less often, and the final text is the same
+  let mut session = Session::new(models, &opts.lang, Options { clock: Some(clock), low_cpu: true, ..Options::default() })?;
   let words: Vec<&str> = opts.words.iter().map(String::as_str).collect();
   session.set_context_phrases(&words, WORDS_SCORE);
   let mut resampler = Resampler::new(opts.rate);

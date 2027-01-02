@@ -115,7 +115,7 @@ fn run(req: Request, tx: &Sender<Signal>, rx: &Receiver<Signal>, say: &impl Fn(S
   let heard = tx.clone();
   let (store, pack, loaded) = (req.store, req.pack, req.loaded);
   let take = Take::start(
-    TakeOpts { rate: stream.rate, lang: req.lang, simplified: req.simplified, words: req.words, low_cpu: false },
+    TakeOpts { rate: stream.rate, lang: req.lang, simplified: req.simplified, words: req.words },
     move || {
       let mut kept = loaded.lock().map_err(|_| "the models are not readable")?;
       if let Some(v) = kept.as_ref().filter(|v| v.pack() == pack.id) {

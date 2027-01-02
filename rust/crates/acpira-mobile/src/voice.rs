@@ -126,7 +126,7 @@ impl VoicePacks {
     let store = self.store.clone();
     let (tx, rx) = mpsc::unbounded_channel();
     let take = Take::start(
-      TakeOpts { rate: options.rate, lang: options.lang, simplified: options.simplified, words: options.words, low_cpu: true },
+      TakeOpts { rate: options.rate, lang: options.lang, simplified: options.simplified, words: options.words },
       move || Voice::load(&store, pack).map(Arc::new),
       move |h| {
         let _ = tx.send(match h {
