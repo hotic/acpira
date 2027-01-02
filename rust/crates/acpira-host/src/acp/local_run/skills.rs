@@ -161,7 +161,7 @@ mod tests {
     let stand = Stand::new(builtin("antigravity").and_then(|l| l.stand().cloned()).unwrap(), "example-host", "/home/u/proj", Path::new("/Users/dev/.acpira"));
     assert!(note(&stand, &[]).is_none());
     let hidden = Skill { disable_model_invocation: true, routing: false, ..skill("poteto", "/home/u/proj/.agents/skills/poteto/SKILL.md", "") };
-    assert!(note(&stand, &[hidden.clone()]).is_none());
+    assert!(note(&stand, std::slice::from_ref(&hidden)).is_none());
     let text = note(&stand, &[skill("release", "/home/u/proj/.agents/skills/release/SKILL.md", ""), hidden]).unwrap();
     assert!(text.contains("## Skills on example-host") && text.contains("mcp_acpira_Read"), "{text}");
     assert!(text.contains("\n- release: release things (/home/u/proj/.agents/skills/release/SKILL.md)"), "{text}");
