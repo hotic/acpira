@@ -32,6 +32,10 @@ class SlashCommandsTest {
     assertEquals(SigilSpan(2, "GPT"), SlashCommands.mentionAt("问问@GPT", 6))
     assertEquals(SigilSpan(0, "foo"), SlashCommands.mentionAt("@foo bar", 4))
     assertNull(SlashCommands.mentionAt("@a@b", 4))
+    // Sentence punctuation ends the query where the prose has no spaces
+    assertEquals(SigilSpan(3, "一个小组"), SlashCommands.mentionAt("只需要@一个小组", 8))
+    assertNull(SlashCommands.mentionAt("只需要@一个小组，对吧", 11))
+    assertEquals(SigilSpan(3, "GPT"), SlashCommands.mentionAt("对吧，@GPT", 7))
   }
 
   @Test fun completingACommandKeepsItsArguments() {
@@ -46,6 +50,18 @@ class SlashCommandsTest {
     assertEquals(listOf("agents:dig"), SlashCommands.match(commands, "dig").map { it.name })
     assertEquals(listOf("review", "compact", "agents:dig", "init"), SlashCommands.match(commands, "").map { it.name })
     assertEquals(emptyList(), SlashCommands.match(commands, "zzz"))
+  }
+
+  @Test fun matchingRanksSkillsByTheirBareName() {
+    for (prefix in listOf("\$", "skill:", "agents:")) {
+      val skills = listOf(
+        SlashCommand("${prefix}mobius", "Plugins, Git commits and PRs"),
+        SlashCommand("${prefix}git-commit", "Split the changes"),
+      )
+      val ranked = listOf("${prefix}git-commit", "${prefix}mobius")
+      assertEquals(ranked, SlashCommands.match(skills, "git").map { it.name })
+      assertEquals(ranked, SlashCommands.match(skills, "commit").map { it.name })
+    }
   }
 
   @Test fun inputHintWhileTheArgumentsAreEmpty() {
@@ -70,6 +86,8 @@ class SlashCommandsTest {
     for (plain in listOf("foo /rev bar", "a/review", "look at /tmp/review.ts", "foo /review.", "a /$ b /$\$x")) {
       assertEquals(emptyList(), SlashCommands.commandMarks(names, plain), plain)
     }
+    // An older message's `$` still finds the skill the list now names bare
+    assertEquals(listOf(PromptMark(2, "\$dig")), SlashCommands.commandMarks(listOf("dig"), "x /\$dig"))
     assertEquals(listOf(PromptMark(2, "审查", summon = true)), SlashCommands.summonMarks(listOf("审查"), "叫 @审查，看看"))
     assertEquals(emptyList(), SlashCommands.summonMarks(listOf("code"), "@code-review x"))
     assertEquals(listOf(PromptMark(0, "code review", summon = true)), SlashCommands.summonMarks(listOf("code", "code review"), "@code review now"))

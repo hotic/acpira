@@ -14,7 +14,7 @@ export interface MentionPersona {
   // The persona's reasoning effort as the composer chip names it; shown apart from the model, whose id may carry an
   // unrelated level (Devin's `gemini-4-argon-medium` runs at whatever its effort select says)
   effort?: string;
-  // A group of personas (settings → Orchestration): one @name summons every member
+  // A group of personas (settings → Orchestration): the calling conversation assigns work to selected members
   group?: boolean;
 }
 export const personaOfHit = (hit: FileHit, personas: MentionPersona[] = []) =>

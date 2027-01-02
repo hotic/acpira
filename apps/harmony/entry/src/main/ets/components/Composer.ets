@@ -390,12 +390,6 @@ export struct Composer {
     return SlashCommands.personaHits(this.personas, span.query).concat(this.files?.hits ?? []);
   }
 
-  private showsMentions(): boolean {
-    const span = this.mentionSpan();
-    return span !== undefined &&
-      (this.mentionHits().length > 0 || (this.files?.answered === span.query && span.query.length > 0));
-  }
-
   /** The input hint of the command the text names, while the list is not showing it */
   private commandHint(): string | undefined {
     return !this.watching && this.slashHits().length === 0 && this.modeHits().length === 0 ? SlashCommands.hint(this.commands, this.d().text) :
@@ -506,15 +500,15 @@ export struct Composer {
         })
           .margin({ bottom: Cmp.gooGap - Cmp.s1_5 })
       }
-      // The `/` list, else the `@` list
+      // The `/` list, else the `@` list, each only with hits
       if (this.slashHits().length > 0 || this.modeHits().length > 0) {
         CommandList({
           modes: this.modeHits(), items: this.slashHits(), pick: (c: SlashCommand) => this.pickCommand(c),
           pickMode: (m: SessionOption) => this.pickMode(m)
         })
-      } else if (this.showsMentions()) {
+      } else if (this.mentionHits().length > 0) {
         MentionList({
-          items: this.mentionHits(), personas: this.personas, empty: t('mention.noFiles'),
+          items: this.mentionHits(), personas: this.personas,
           pick: (hit: FileHit) => this.pickMention(hit)
         })
       }

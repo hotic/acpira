@@ -625,7 +625,7 @@ struct Composer: View {
   /// The input hint of the command the text names, while the list is not showing it
   private var commandHint: String? { watch == nil && slashHits.isEmpty ? SlashCommands.hint(session.commands, text: text) : nil }
 
-  /// The `/` list, else the `@` list (the personas, then the files the engine found for the query)
+  /// The `/` list, else the `@` list (the personas, then the files the engine found for the query), each only with hits
   @ViewBuilder private var suggestions: some View {
     let commands = slashHits
     if !commands.isEmpty {
@@ -637,9 +637,8 @@ struct Composer: View {
       }
     } else if let span = mentionSpan {
       let hits = MentionPersona.hits(personas, query: span.query) + (files?.hits ?? [])
-      let answered = files?.answered == span.query
-      if !hits.isEmpty || (answered && !span.query.isEmpty) {
-        SuggestionList(items: hits, empty: t("mention.noFiles"), key: \.uri, pick: pickMention) { hit in
+      if !hits.isEmpty {
+        SuggestionList(items: hits, key: \.uri, pick: pickMention) { hit in
           MentionRow(hit: hit, persona: MentionPersona.of(hit, in: personas))
         }
       }

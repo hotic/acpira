@@ -26,6 +26,7 @@ data class PromptMark(val start: Int, val name: String, val summon: Boolean = fa
 
 object SlashCommands {
   private val scope = Regex("^(?:agents|claude):")
+  private val spelling = Regex("^(?:\\$|skill:|agents:|claude:)")
   private val lastCommand = Regex("(?:^|\\s)/(\\S+)\\s*$")
 
   /**
@@ -63,13 +64,20 @@ object SlashCommands {
     return null
   }
 
-  /** mentionAt: the last `@` in the run before the caret, when it leads; the query holds no further `@` */
+  /** Sentence punctuation ends an `@` query: Chinese prose has no spaces to end it */
+  private const val MENTION_ENDS = "，。！？；：、…"
+
+  /**
+   * mentionAt: the last `@` in the run before the caret, when it leads; the query holds no further `@` and no sentence
+   * punctuation
+   */
   fun mentionAt(text: String, caret: Int): SigilSpan? {
     val head = text.take(caret.coerceIn(0, text.length))
     val from = runStart(head)
     val i = head.lastIndexOf('@')
     if (i < from || !leadsAt(head, i)) return null
-    return SigilSpan(i, head.substring(i + 1))
+    val query = head.substring(i + 1)
+    return if (query.any { it in MENTION_ENDS }) null else SigilSpan(i, query)
   }
 
   /** completeCommand: the token becomes `/name ` (the rest of it after the caret goes too); what follows stays */
@@ -98,19 +106,25 @@ object SlashCommands {
   }
 
   /**
-   * matchCommands: name prefixes first, then names containing the query or descriptions with a word starting with it,
-   * each tier in the agent's order; case-insensitive. An empty query lists everything
+   * matchCommands, best tier first: the name starts with the query, the name without its CLI's skill prefix does (`git`
+   * finds Codex's `$git-commit`), the name contains it, only a description word starts with it. Each tier in the agent's
+   * order; case-insensitive. An empty query lists everything
    */
   fun match(commands: List<SlashCommand>, query: String): List<SlashCommand> {
     val q = query.lowercase()
     if (q.isEmpty()) return mergeSkillCopies(commands)
     fun wordStart(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).any { it.isNotEmpty() && it.startsWith(q) }
-    val prefix = commands.filter { it.name.lowercase().startsWith(q) }
-    val rest = commands.filter { c ->
+    val tiers = List(4) { mutableListOf<SlashCommand>() }
+    for (c in commands) {
       val n = c.name.lowercase()
-      !n.startsWith(q) && (n.contains(q) || wordStart(c.description))
+      when {
+        n.startsWith(q) -> tiers[0] += c
+        n.replaceFirst(spelling, "").startsWith(q) -> tiers[1] += c
+        n.contains(q) -> tiers[2] += c
+        wordStart(c.description) -> tiers[3] += c
+      }
     }
-    return mergeSkillCopies(prefix + rest)
+    return mergeSkillCopies(tiers.flatten())
   }
 
   /** A skill listed from both `~/.agents/skills` and `~/.claude/skills` (`agents:dig`, `claude:dig`) shows once */
@@ -164,7 +178,8 @@ object SlashCommands {
           while (j < text.length && nameChar(text[j])) j++
           if (j == text.length || text[j].isWhitespace()) {
             val name = text.substring(i + 1, j)
-            if (name in known) marks += PromptMark(i, name)
+            // Older messages spell a Codex skill with its `$`
+            if (name in known || name.removePrefix("$") in known) marks += PromptMark(i, name)
             i = j
             continue
           }

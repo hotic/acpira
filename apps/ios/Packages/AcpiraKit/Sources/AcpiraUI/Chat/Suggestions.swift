@@ -6,10 +6,9 @@ import SwiftUI
 // as one glass card over the composer. The card is part of the composer's own stack, above the staged attachments: a
 // list hung outside the composer's frame over the transcript would lose its taps to the thread's scroll view.
 
-/// One card of suggestions: a row per item, scrolling past `gooPanelRows`; `empty` stands in for no rows
+/// One card of suggestions: a row per item, scrolling past `gooPanelRows`
 struct SuggestionList<Item, Label: View>: View {
   var items: [Item]
-  var empty: String?
   var key: (Item) -> String
   var pick: (Item) -> Void
   @ViewBuilder var label: (Item) -> Label
@@ -17,20 +16,13 @@ struct SuggestionList<Item, Label: View>: View {
   @Environment(\.room) private var room
 
   var body: some View {
-    let rows = CGFloat(max(1, items.count))
+    let rows = CGFloat(items.count)
     let oneRow = Metrics.gooRow + Metrics.s1_5 * 2
     let full = min(rows, Metrics.gooPanelRows) * Metrics.gooRow + Metrics.s1_5 * 2
     // A chat dock asks for its ideal height even with the keyboard up. Bound that ideal too.
     let cap = room.visible > 0 ? min(full, max(oneRow, room.visible * Metrics.dockShare)) : full
     ScrollView {
       VStack(spacing: 0) {
-        if items.isEmpty, let empty {
-          Text(web: empty, paragraph: false)
-            .textStyle(TypeScale.text3)
-            .foregroundStyle(Palette.fg3)
-            .padding(.horizontal, Metrics.gooPadX)
-            .frame(maxWidth: .infinity, minHeight: Metrics.gooRow, alignment: .leading)
-        }
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
           Button { pick(item) } label: {
             HStack(spacing: Metrics.s2) { label(item) }
