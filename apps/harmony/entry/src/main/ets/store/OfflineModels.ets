@@ -115,6 +115,16 @@ export class OfflineModels {
     return spoken;
   }
 
+  /** The language and pack shown in settings: a pack being downloaded or failed, else the active one, else the needed pack when none is installed yet */
+  get selected(): SpokenPack | undefined {
+    const needed = this.needed;
+    if (needed !== undefined && (this.progress.has(needed.id) || this.failed.includes(needed.id) || this.spoken === undefined)) {
+      const spoken: SpokenPack = { pack: needed, lang: needed.langs.includes(this.wanted) ? this.wanted : needed.langs[0] };
+      return spoken;
+    }
+    return this.spoken;
+  }
+
   pickEngine(engine: VoiceEngine): void {
     this.picked = engine;
     prefs.set(PrefKey.voiceEngine, engine);
@@ -123,6 +133,21 @@ export class OfflineModels {
   pickLanguage(lang: string): void {
     this.language = lang;
     prefs.set(PrefKey.voiceOfflineLanguage, lang);
+  }
+
+  /** Pick an offline language: keeps hearing with an installed pack until the new one arrives, cancels any other download, and fetches a missing pack */
+  chooseLanguage(lang: string): void {
+    this.pickLanguage(lang);
+    const target = this.packs.find((p: VoicePack) => p.langs.includes(lang));
+    const running = Array.from(this.progress.keys());
+    running.forEach((id: string) => {
+      if (id !== target?.id) {
+        this.cancelDownload(id);
+      }
+    });
+    if (target !== undefined && !target.installed && !this.progress.has(target.id)) {
+      this.download(target.id);
+    }
   }
 
   /** undefined with no pack to hear with */
@@ -184,6 +209,7 @@ export class OfflineModels {
     this.downloads.get(id)?.cancel();
     this.downloads.delete(id);
     this.progress.delete(id);
+    this.failed = this.failed.filter((f: string) => f !== id);
   }
 
   remove(id: string): void {

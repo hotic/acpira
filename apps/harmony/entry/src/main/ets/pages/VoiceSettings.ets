@@ -1,16 +1,22 @@
-import { FormMetrics, Metrics, Type } from '../design/Tokens';
+import { FormMetrics, ListMetrics, Metrics, Type } from '../design/Tokens';
 import { activeVoiceLanguage, dictationLanguages } from '../store/Dictation';
 import { t } from '../store/L10n';
-import { offlineModels, VoiceEngine } from '../store/OfflineModels';
+import { offlineModels, SpokenPack, VoiceEngine } from '../store/OfflineModels';
 import { voicePrefs } from '../store/Prefs';
 import { VoicePack } from '../remote/Net';
 import { Lucide } from '../components/Glyphs';
 import { MenuCard, MenuRow, menuOptions } from '../components/Menu';
-import { Choice, choice, FormSection, PickRow, rowRule, SwitchRow, voiceLanguageName } from './Settings';
+import { choice, FormSection, PickRow, rowRule, SwitchRow, voiceLanguageName } from './Settings';
 
 // Voice input (apps/ios Settings/VoiceSettings.swift, apps/android ui/VoiceSettings.kt): the switch, what recognizes
-// speech and in which language, then the packs of the offline model. The phone's own, apart from the paired computer's
-// voice settings, whose dictionary alone applies here too.
+// speech, and the spoken language in one section (picking an offline language downloads its pack when missing). The
+// phone's own, apart from the paired computer's voice settings, whose dictionary alone applies here too.
+
+class OfflineChoice {
+  lang: string = '';
+  name: string = '';
+  subtitle: string | undefined = undefined;
+}
 
 function packName(pack: VoicePack): string {
   return pack.langs.concat(pack.also).map((l: string) => voiceLanguageName(l)).join(t('common.listSep'));
@@ -23,7 +29,7 @@ function packSize(pack: VoicePack): string {
 
 @ComponentV2
 export struct VoiceSections {
-  /** The offline model picked here before it has a pack: the packs show, and the system's recognizer hears until one is there */
+  /** The offline model picked here before it has a pack: its language row shows, and the system's recognizer hears until one is there */
   @Local picking: boolean = false;
 
   pending(): boolean {
@@ -40,6 +46,10 @@ export struct VoiceSections {
   }
 
   footer(): string {
+    const selected = this.selectedOffline();
+    if (this.local() && selected !== undefined && offlineModels.failed.includes(selected.pack.id)) {
+      return t('voice.pack.failed');
+    }
     if (!offlineModels.usable) {
       return t('settings.voice.needsPack');
     }
@@ -50,121 +60,170 @@ export struct VoiceSections {
     return t(this.pending() ? 'settings.voice.engine.untilPack' : 'settings.voice.engine.localDesc');
   }
 
-  /** The packs here. One of several languages cannot tell them apart, so each of them is a choice */
-  packChoices(): Choice[] {
-    const out: Choice[] = [];
-    offlineModels.packs.filter((p: VoicePack) => p.installed).forEach((p: VoicePack) => {
-      p.langs.forEach((l: string) => {
-        out.push(choice(l, p.langs.length > 1 ? voiceLanguageName(l) : packName(p)));
+  selectedOffline(): SpokenPack | undefined {
+    return offlineModels.selected;
+  }
+
+  build() {
+    FormSection({ title: t('settings.group.input'), footer: this.footer() }) {
+      SwitchRow({
+        label: t('voice.start'), on: this.active(), active: offlineModels.usable, tag: 'settings.voiceInput',
+        onChange: (on: boolean) => voicePrefs.setEnabled(on)
+      })
+      // A build without the offline model leaves nothing to pick, as does a phone without a recognizer of its own
+      if (this.active() && offlineModels.packs.length > 0 && offlineModels.hasSystem) {
+        rowRule(false)
+        PickRow({
+          label: t('settings.voice.engine'), value: this.local() ? VoiceEngine.Local : VoiceEngine.System, tag: 'settings.voiceEngine',
+          choices: [VoiceEngine.Local, VoiceEngine.System].map((e: VoiceEngine) => choice(e, t(`settings.voice.engine.${e}`))),
+          onPick: (v: string) => {
+            const next = v === VoiceEngine.Local ? VoiceEngine.Local : VoiceEngine.System;
+            this.picking = next === VoiceEngine.Local;
+            offlineModels.pickEngine(next);
+            if (next === VoiceEngine.Local) {
+              const pack = offlineModels.selected?.pack;
+              if (pack !== undefined && !pack.installed && !offlineModels.progress.has(pack.id)) {
+                offlineModels.download(pack.id);
+              }
+            }
+          }
+        })
+      }
+      if ((this.active() || !offlineModels.usable) && this.local() && this.selectedOffline() !== undefined) {
+        rowRule(false)
+        OfflineLanguageRow({ selected: this.selectedOffline()!, onCancel: () => { this.picking = false; } })
+      }
+      if (this.active() && !this.local() && dictationLanguages().length > 1) {
+        rowRule(false)
+        PickRow({
+          label: t('settings.voice.language'), value: voicePrefs.language.length > 0 ? voicePrefs.language : activeVoiceLanguage(),
+          tag: 'settings.voiceLanguage',
+          choices: dictationLanguages().map((id: string) => choice(id, voiceLanguageName(id))),
+          onPick: (v: string) => voicePrefs.setLanguage(v)
+        })
+      }
+    }
+  }
+}
+
+/** Every language of every offline pack in one row; downloading or failure renders inline in the trailing slot */
+@ComponentV2
+struct OfflineLanguageRow {
+  @Require @Param selected: SpokenPack;
+  @Event onCancel: () => void = () => {};
+  @Local open: boolean = false;
+
+  choices(): OfflineChoice[] {
+    const out: OfflineChoice[] = [];
+    offlineModels.packs.forEach((pack: VoicePack) => {
+      const subtitle = pack.installed
+        ? undefined
+        : t('settings.voice.language.download', new Map<string, string>([['size', packSize(pack)]]));
+      pack.langs.forEach((lang: string) => {
+        const item = new OfflineChoice();
+        item.lang = lang;
+        item.name = pack.langs.length > 1 ? voiceLanguageName(lang) : packName(pack);
+        item.subtitle = subtitle;
+        out.push(item);
       });
     });
     return out;
   }
 
-  here(pack: VoicePack): boolean {
-    return pack.installed || offlineModels.progress.has(pack.id) || offlineModels.failed.includes(pack.id) || pack.id === offlineModels.needed?.id;
-  }
-
-  build() {
-    Column({ space: FormMetrics.sectionGap }) {
-      FormSection({ title: t('settings.group.input'), footer: this.footer() }) {
-        SwitchRow({
-          label: t('voice.start'), on: this.active(), active: offlineModels.usable, tag: 'settings.voiceInput',
-          onChange: (on: boolean) => voicePrefs.setEnabled(on)
-        })
-        // A build without the offline model leaves nothing to pick, as does a phone without a recognizer of its own
-        if (this.active() && offlineModels.packs.length > 0 && offlineModels.hasSystem) {
-          rowRule(false)
-          PickRow({
-            label: t('settings.voice.engine'), value: this.local() ? VoiceEngine.Local : VoiceEngine.System, tag: 'settings.voiceEngine',
-            choices: [VoiceEngine.Local, VoiceEngine.System].map((e: VoiceEngine) => choice(e, t(`settings.voice.engine.${e}`))),
-            onPick: (v: string) => {
-              this.picking = v === VoiceEngine.Local;
-              offlineModels.pickEngine(v === VoiceEngine.Local ? VoiceEngine.Local : VoiceEngine.System);
-            }
-          })
-        }
-        if (this.active() && this.local() && this.packChoices().length > 1) {
-          rowRule(false)
-          PickRow({
-            label: t('settings.voice.pack'), value: offlineModels.spoken?.lang ?? '', tag: 'settings.voicePack',
-            choices: this.packChoices(), onPick: (v: string) => offlineModels.pickLanguage(v)
-          })
-        }
-        if (this.active() && !this.local() && dictationLanguages().length > 1) {
-          rowRule(false)
-          PickRow({
-            label: t('settings.voice.language'), value: voicePrefs.language.length > 0 ? voicePrefs.language : activeVoiceLanguage(),
-            tag: 'settings.voiceLanguage',
-            choices: dictationLanguages().map((id: string) => choice(id, voiceLanguageName(id))),
-            onPick: (v: string) => voicePrefs.setLanguage(v)
-          })
-        }
-      }
-      // The packs on this phone, and the one voice input still needs; the others wait in the menu
-      if ((this.active() || !offlineModels.usable) && this.local() && offlineModels.packs.length > 0) {
-        FormSection({ title: t('settings.voice.packs') }) {
-          ForEach(offlineModels.packs.filter((p: VoicePack) => this.here(p)), (pack: VoicePack, i: number) => {
-            Column() {
-              if (i > 0) {
-                rowRule(false)
-              }
-              PackRow({ pack: pack })
-            }
-            .width('100%')
-          // The key carries what the row shows of the pack: ForEach keeps a child whose key is unchanged
-          }, (pack: VoicePack, i: number) => `${i}:${pack.id}:${pack.installed}`)
-          if (offlineModels.packs.some((p: VoicePack) => !this.here(p))) {
-            rowRule(false)
-            AddPackRow({ packs: offlineModels.packs.filter((p: VoicePack) => !this.here(p)) })
-          }
-        }
-      }
-    }
-    .width('100%')
-  }
-}
-
-/** The languages, then the size or how far the download is. A tap fetches a missing pack and opens the menu of one that is here */
-@ComponentV2
-struct PackRow {
-  @Require @Param pack: VoicePack;
-  @Local open: boolean = false;
-
-  failed(): boolean {
-    return offlineModels.failed.includes(this.pack.id);
+  label(): string {
+    return this.choices().find((c: OfflineChoice) => c.lang === this.selected.lang)?.name ?? voiceLanguageName(this.selected.lang);
   }
 
   loading(): boolean {
-    return offlineModels.progress.has(this.pack.id);
+    return offlineModels.progress.has(this.selected.pack.id);
+  }
+
+  failed(): boolean {
+    return offlineModels.failed.includes(this.selected.pack.id);
   }
 
   @Builder
   card() {
     MenuCard() {
-      MenuRow({
-        text: t('common.remove'), icon: 'trash2', danger: true, tag: 'voice.pack.remove', onTap: () => {
-          this.open = false;
-          offlineModels.remove(this.pack.id);
-        }
-      })
+      ForEach(this.choices(), (c: OfflineChoice) => {
+        MenuRow({
+          text: c.name, subtitle: c.subtitle, checked: c.lang === this.selected.lang, tag: `settings.voiceLanguage:${c.lang}`,
+          onTap: () => {
+            this.open = false;
+            offlineModels.chooseLanguage(c.lang);
+          }
+        })
+      // Key includes subtitle so ForEach redraws rows once a pack finishes downloading
+      }, (c: OfflineChoice) => `${c.lang}:${c.subtitle ?? ''}`)
     }
   }
 
   build() {
-    Row({ space: Metrics.s2 }) {
-      Text(packName(this.pack))
-        .fontSize(Type.text1)
-        .fontColor($r('app.color.fg1'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
-      if (this.loading()) {
-        Progress({ value: offlineModels.progress.get(this.pack.id) ?? 0, total: 1, type: ProgressType.Linear })
-          .color($r('app.color.fg1'))
-          .backgroundColor($r('app.color.line'))
-          .width(FormMetrics.packBar)
-        // The glyph ends on the values' edge, its touch target reaching into the row's padding
+    if (this.loading()) {
+      Row({ space: Metrics.s2 }) {
+        Text(t('settings.voice.language'))
+          .fontSize(Type.text1)
+          .fontColor($r('app.color.fg1'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text(this.label())
+          .fontSize(Type.text1)
+          .fontColor($r('app.color.fg2'))
+          .maxLines(1)
+        // Circular download ring with a centred stop square, its touch target reaching into the row's padding
+        Stack() {
+          Progress({ value: 1, total: 1, type: ProgressType.Ring })
+            .style({ strokeWidth: Metrics.iconCtl / 8 })
+            .color($r('app.color.fg1'))
+            .opacity(0.25)
+            .width(Metrics.iconCtl)
+            .height(Metrics.iconCtl)
+          Progress({ value: (offlineModels.progress.get(this.selected.pack.id) ?? 0) * 100, total: 100, type: ProgressType.Ring })
+            .style({ strokeWidth: Metrics.iconCtl / 8, shadow: false, status: ProgressStatus.PROGRESSING })
+            .color($r('app.color.fg1'))
+            .backgroundColor(Color.Transparent)
+            .width(Metrics.iconCtl)
+            .height(Metrics.iconCtl)
+          Column()
+            .width(Metrics.iconCtl / 3)
+            .height(Metrics.iconCtl / 3)
+            .borderRadius(Metrics.iconCtl / 12)
+            .backgroundColor($r('app.color.fg1'))
+        }
+        .id('voice.pack.cancel')
+        .width(Metrics.barCtl)
+        .height(FormMetrics.row)
+        .margin({ right: (Metrics.iconCtl - Metrics.barCtl) / 2 })
+        .accessibilityText(t('voice.pack.cancel'))
+        .onClick(() => {
+          offlineModels.cancelDownload(this.selected.pack.id);
+          this.onCancel();
+        })
+      }
+      .id(`voice.pack:${this.selected.pack.id}`)
+      .constraintSize({ minHeight: FormMetrics.row })
+      .padding({ left: Metrics.pad, right: Metrics.pad })
+      .width('100%')
+    } else if (this.failed()) {
+      Row({ space: Metrics.s2 }) {
+        Text(t('settings.voice.language'))
+          .fontSize(Type.text1)
+          .fontColor($r('app.color.fg1'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Row({ space: Metrics.s1 }) {
+          Text(t('common.retry'))
+            .fontSize(Type.text1)
+            .fontColor($r('app.color.fg1'))
+            .maxLines(1)
+          Lucide({ name: 'rotateCw', tint: $r('app.color.fg1'), extent: Metrics.icon })
+        }
+        .id('voice.pack.retry')
+        .onClick(() => {
+          offlineModels.download(this.selected.pack.id);
+        })
         Stack() {
           Lucide({ name: 'x', tint: $r('app.color.fg2'), extent: Metrics.icon })
         }
@@ -172,70 +231,39 @@ struct PackRow {
         .width(Metrics.barCtl)
         .height(FormMetrics.row)
         .margin({ right: (Metrics.icon - Metrics.barCtl) / 2 })
-        .accessibilityText(t('voice.pack.cancel'))
-        .onClick(() => offlineModels.cancelDownload(this.pack.id))
-      } else {
-        Text(this.failed() ? t('voice.pack.failed') : packSize(this.pack))
-          .fontSize(Type.text1)
-          .fontColor($r('app.color.fg2'))
-          .maxLines(1)
-          .bindMenu(this.open, this.card(), menuOptions(() => { this.open = false; }))
-        if (!this.pack.installed) {
-          Lucide({ name: this.failed() ? 'rotateCw' : 'download', tint: $r('app.color.fg1'), extent: Metrics.icon })
-        }
-      }
-    }
-    .id(`voice.pack:${this.pack.id}`)
-    .constraintSize({ minHeight: FormMetrics.row })
-    .padding({ left: Metrics.pad, right: Metrics.pad })
-    .width('100%')
-    .onClick(() => {
-      if (this.pack.installed) {
-        this.open = true;
-      } else {
-        offlineModels.download(this.pack.id);
-      }
-    })
-  }
-}
-
-/** The packs not on this phone, in a menu */
-@ComponentV2
-struct AddPackRow {
-  @Param packs: VoicePack[] = [];
-  @Local open: boolean = false;
-
-  @Builder
-  card() {
-    MenuCard() {
-      ForEach(this.packs, (pack: VoicePack) => {
-        MenuRow({
-          text: packName(pack), subtitle: packSize(pack), tag: `voice.packs.add:${pack.id}`, onTap: () => {
-            this.open = false;
-            offlineModels.download(pack.id);
-          }
+        .accessibilityText(t('common.cancel'))
+        .onClick(() => {
+          offlineModels.cancelDownload(this.selected.pack.id);
+          this.onCancel();
         })
-      }, (pack: VoicePack) => pack.id)
-    }
-  }
-
-  build() {
-    Row({ space: Metrics.gap }) {
-      Row({ space: Metrics.gap }) {
-        Lucide({ name: 'plus', tint: $r('app.color.fg1'), extent: Metrics.rowMark })
-        Text(t('settings.voice.packs.add'))
+      }
+      .id(`voice.pack:${this.selected.pack.id}`)
+      .constraintSize({ minHeight: FormMetrics.row })
+      .padding({ left: Metrics.pad, right: Metrics.pad })
+      .width('100%')
+    } else {
+      Row({ space: Metrics.s2 }) {
+        Text(t('settings.voice.language'))
           .fontSize(Type.text1)
           .fontColor($r('app.color.fg1'))
           .maxLines(1)
+          .layoutWeight(1)
+        Row({ space: Metrics.s1 }) {
+          Text(this.label())
+            .fontSize(Type.text1)
+            .fontColor($r('app.color.fg2'))
+            .maxLines(1)
+          Lucide({ name: 'chevronsUpDown', tint: $r('app.color.fg3'), extent: ListMetrics.chevron })
+        }
+        .bindMenu(this.open, this.card(), menuOptions(() => { this.open = false; }))
       }
-      .bindMenu(this.open, this.card(), menuOptions(() => { this.open = false; }, Placement.BottomLeft))
+      .id('settings.voiceLanguage')
+      .constraintSize({ minHeight: FormMetrics.row })
+      .padding({ left: Metrics.pad, right: Metrics.pad })
+      .width('100%')
+      .onClick(() => {
+        this.open = true;
+      })
     }
-    .id('voice.packs.add')
-    .constraintSize({ minHeight: FormMetrics.row })
-    .padding({ left: Metrics.pad, right: Metrics.pad })
-    .width('100%')
-    .onClick(() => {
-      this.open = true;
-    })
   }
 }
