@@ -79,7 +79,7 @@ export interface SessionListProps {
   onSelect: (id: string, location?: SessionHit['location']) => void;
   onRename: (id: string, title: string, done?: (saved: boolean) => void) => void;
   onSuggestTitle?: (id: string) => Promise<string | undefined>;
-  onDelete: (id: string) => void;
+  onDelete: (id: string, done?: (deleted: boolean) => void) => void;
   onPin: (id: string, pinned: boolean) => void;
   // The row menu's "archive" (beside delete), "mark as unread" and "fork"; absent where the host does not offer them
   onArchive?: (id: string, archived: boolean) => void;
@@ -258,6 +258,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   // list renders, where asking after that render put the two one after the other
   const asked = useMemo(() => searchTerms(query).join(' '), [query]);
   // Content hits belong to the query they answered; a reply for an older query is ignored rather than mixed in
+  const [searchRetry, setSearchRetry] = useState(0);
   const [hits, setHits] = useState<{ q: string; snippets: Map<string, SessionHit>; summaries: SessionSummary[] }>();
   useEffect(() => {
     if (!onSearch || !asked) { setHits(undefined); return; }
@@ -268,7 +269,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
       });
     }, SEARCH_DEBOUNCE);
     return () => { live = false; clearTimeout(timer); };
-  }, [asked, onSearch]);
+  }, [asked, onSearch, searchRetry]);
   const snippets = hits?.q === q ? hits.snippets : undefined;
   const searching = !!onSearch && !!q && !snippets;
   // Search-only remote summaries never enter the persistent list and are released when the query clears.
@@ -620,7 +621,12 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     // Search-only rows have no list push. Keep their saved title until the owner confirms.
     rename: (s, title, rollback) => onRename(s.id, title, saved => saved ? patchSearch(s.id, { title }) : rollback()),
     suggestTitle: onSuggestTitle ? s => onSuggestTitle(s.id) : undefined,
-    delete: s => { setEditing(undefined); onDelete(s.id); patchSearch(s.id); },
+    delete: s => {
+      setEditing(undefined);
+      patchSearch(s.id);
+      // Search-only rows have no list push to bring them back after a refusal.
+      onDelete(s.id, deleted => { if (!deleted && q) setSearchRetry(n => n + 1); });
+    },
     pin: s => { onPin(s.id, !s.pinned); patchSearch(s.id, { pinned: !s.pinned }); },
     archive: (s, archived) => { onArchive?.(s.id, archived); patchSearch(s.id, { archived }); },
     unread: (s, unread) => { onUnread?.(s.id, unread); patchSearch(s.id, { state: unread ? 'unread' : undefined, unread }); },

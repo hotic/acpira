@@ -278,12 +278,12 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const handlers = useMemo<ShellHandlers>(() => ({
     ...on,
     unlockCredentials: canUnlock ? on.unlockCredentials : undefined,
-    deleteSession: async id => {
+    deleteSession: async (id, done) => {
       if (deleting.has(id)) return false;
       const target = sessionsRef.current.find(s => s.id === id);
       deleting.add(id);
       try {
-        const undo = await on.deleteSession(id) === true;
+        const undo = await on.deleteSession(id, done) === true;
         // An unsent, unlisted session has no saved record to undo. Unmounting also discards the pending toast.
         if (undo && target && deleting.has(id)) {
           const title = target.title || t('session.fallbackTitle');

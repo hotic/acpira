@@ -42,7 +42,7 @@ export interface ShellHandlers {
   // Ask the engine's fast/default model to suggest a short title from the session's conversation
   suggestSessionTitle?: (id: string) => Promise<string | undefined>;
   // Resolves only when deletion commits; true means this engine can undo it. Errors are shown by the host.
-  deleteSession: (id: string) => Promise<boolean> | void;
+  deleteSession: (id: string, done?: (deleted: boolean) => void) => Promise<boolean> | void;
   restoreSession: (id: string) => void;
   pinSession: (id: string, pinned: boolean) => void;
   // Archive a session (left out of the list until its archived filter is on) or bring it back

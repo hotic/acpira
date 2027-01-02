@@ -14,6 +14,7 @@ import type { SessionLocator } from '@acpira/shared/sessionLinks';
 import { effortLabel } from '@acpira/shared/composerControls';
 import { makeSessionLinkTarget, type SessionLinkTarget } from './chat/linkJump';
 import { EarlierRequests, isPureTextStreamPatch, mayHaveGrown, sessionAccess, SessionViews } from './sessionViews';
+import { SessionDeletes } from './sessionDeletes';
 import { restoredStreamText } from './markdown/streamMotion';
 import type { BeforeHistoryPrepend } from './shell/ShellProps';
 import { BASE_APPEARANCE, type Appearance } from './appearance';
@@ -124,14 +125,6 @@ const editTurn = (edit: EditTurnRequest) => new Promise<void>((resolve, reject) 
   post({ type: 'editTurn', requestId, edit });
 });
 
-// A slow agent start can delay deletion indefinitely; only its completion may settle the undo, not a timer or list push.
-const deleteWaits = new Map<string, (undo: boolean) => void>();
-const deleteSession = (id: string) => new Promise<boolean>(resolve => {
-  const requestId = crypto.randomUUID();
-  deleteWaits.set(requestId, resolve);
-  post({ type: 'deleteSession', id, requestId });
-});
-
 // A lost reply must not leave a speculative title covering the host's list indefinitely.
 const renameRequests = requestTable<Extract<HostMsg, { type: 'renameSessionResult' }> | undefined>(20_000, undefined);
 const renameSession: ShellHandlers['renameSession'] = async (id, title, done) => {
@@ -198,6 +191,7 @@ export function App() {
   const [init, setInit] = useState<InitEnv>();
   const [appearance, setAppearance] = useState<Appearance>(BASE_APPEARANCE);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [deletes] = useState(() => new SessionDeletes(setSessions, (id, requestId) => post({ type: 'deleteSession', id, requestId })));
   // Patches can arrive back to back, before React commits the rendered list.
   const wireSessionsRef = useRef<SessionSummary[]>([]);
   const wireSessionsRevRef = useRef(0);
@@ -459,7 +453,7 @@ export function App() {
     const setWireSessions = (next: SessionSummary[], rev: number) => {
       wireSessionsRef.current = next;
       wireSessionsRevRef.current = rev;
-      setSessions(next);
+      deletes.list(next);
     };
     const onMsg = (e: MessageEvent<HostMsg>) => {
       // A widget frame (show_widget) runs an agent's page: whatever it posts is never a host message
@@ -478,12 +472,7 @@ export function App() {
           break;
         }
         case 'renameSessionResult': renameRequests.settle(m.seq, m); break;
-        case 'deleteSessionResult': {
-          const settle = deleteWaits.get(m.requestId);
-          deleteWaits.delete(m.requestId);
-          settle?.(!m.error && m.undo);
-          break;
-        }
+        case 'deleteSessionResult': deletes.settle(m.requestId, m.undo, !m.error); break;
         case 'suggestSessionTitleResult': {
           const wait = suggestTitleWaits.get(m.requestId);
           suggestTitleWaits.delete(m.requestId);
@@ -503,6 +492,7 @@ export function App() {
           lastAgents.current = s.agents;
           setAgents(s.agents);
           setVoiceAgents(launchable(s.agents).map(a => a.name));
+          deletes.reset();
           setWireSessions(s.sessions, 0);
           setCategories(s.categories);
           setAccounts(s.accounts);
@@ -754,7 +744,7 @@ export function App() {
     const onFocus = () => post({ type: 'viewFocus' });
     window.addEventListener('focus', onFocus);
     return () => { window.removeEventListener('message', onMsg); window.removeEventListener('focus', onFocus); earlierRequests.clear(); };
-  }, [selectSession, detachBranch, earlierRequests, setPending]);
+  }, [selectSession, detachBranch, earlierRequests, setPending, deletes]);
 
   // Observed transcripts belong to the session they streamed from
   const sessionId = session?.id;
@@ -853,8 +843,8 @@ export function App() {
     },
     renameSession,
     suggestSessionTitle,
-    deleteSession,
-    restoreSession: id => post({ type: 'restoreSession', id }),
+    deleteSession: deletes.remove,
+    restoreSession: id => { deletes.restoring(id); post({ type: 'restoreSession', id }); },
     pinSession: (id, pinned) => post({ type: 'pinSession', id, pinned }),
     archiveSession: (id, archived) => post({ type: 'archiveSession', id, archived }),
     setSessionUnread: (id, unread) => post({ type: 'setSessionUnread', id, unread }),
@@ -923,7 +913,7 @@ export function App() {
       folderPick.current = resolve;
       post({ type: 'pickFolder' });
     }) : undefined,
-  }), [observeSubagent, unobserveSubagent, beginSwap, selectSession, detachBranch, init?.openDefaultApp]);
+  }), [observeSubagent, unobserveSubagent, beginSwap, selectSession, detachBranch, init?.openDefaultApp, deletes]);
 
   const [probedThisVisit] = useState(() => new Set<string>());
   const [probedLive] = useState(() => new Set<string>());
