@@ -24,11 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Mobile settings categories (iOS, Android, and HarmonyOS): reorganizes mobile Settings into a two-level hub with category pages (General, Appearance, Agents, Voice, Usage, Connections, Notifications, and About) matching desktop navigation.
 - Computer use with Antigravity takes fewer steps: its tools load up front, long window outlines are shortened to fit one reply, and on macOS a window's picture usually comes back in the reply for Gemini models instead of as a file to open.
 - The Linux desktop packages (deb, rpm and AppImage) remain a preview.
 
 ### Fixed
 
+- Built-in agent tool profiles and turn steering: honors withheld tool profiles throughout a turn (filtering MCP notes and rider schemas for omitted tools and keeping budget wrap-up turns and goal chains on the same tool set), and exposes steering capability while delaying automatic compaction during autonomous and late replies so queued prompts can join in without losing direct summon threads on busy-session handbacks.
 - Shared session control, remote renames, and deletion rollback: enforces shared-session takeover controls, routes remote renames (with mobile contract acknowledgements and localized recovery copy across all nine locales), and hides deleted session rows optimistically only on the requesting page so refused deletes restore the latest host list.
 - Shared image staging and previews across shells: lets desktop, IDE, iOS, Android, and HarmonyOS open image previews during staging, share pending loads with the lightbox, and retry failed reads; HarmonyOS streams GIF frames and isolates image cache entries across session or wire changes.
 - Composer, mentions, and desktop/IDE UI: holds the send control steady through IME commits, closes empty mention lists and ranks skill names first, keeps the composer toolbar still when returning from Settings, updates scroll fades and inspector limits in WebKit, and aligns embedded diff borders with their cards.
