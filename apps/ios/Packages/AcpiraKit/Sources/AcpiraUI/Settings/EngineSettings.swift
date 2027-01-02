@@ -9,6 +9,11 @@ import SwiftUI
 
 /// The pages the settings push
 enum SettingsRoute: Hashable {
+  case general
+  case appearance
+  case agents
+  case connections
+  case about
   case agent(AgentId)
   case models(AgentId)
   /// The built-in agent's model sources
@@ -23,48 +28,65 @@ enum SettingsRoute: Hashable {
     guard let arg else { return NavigationPath() }
     let parts = arg.split(separator: ":", maxSplits: 1).map(String.init)
     let routes: [SettingsRoute] = switch (parts.first, parts.count > 1 ? parts[1] : nil) {
-    case ("agent", let id?): [.agent(id)]
-    case ("models", let id?): [.agent(id), .models(id)]
-    case ("providers", _): [.agent(AppModel.builtinAgent), .providers]
+    case ("general", _): [.general]
+    case ("appearance", _): [.appearance]
+    case ("agents", _): [.agents]
+    case ("connections", _): [.connections]
+    case ("about", _): [.about]
+    case ("agent", let id?): [.agents, .agent(id)]
+    case ("models", let id?): [.agents, .agent(id), .models(id)]
+    case ("providers", _): [.agents, .agent(AppModel.builtinAgent), .providers]
     case ("usage", _): [.usage]
-    case ("developer", _): [.developer]
-    case ("steps", _): [.steps]
+    case ("developer", _): [.about, .developer]
+    case ("steps", _): [.appearance, .steps]
     default: []
     }
     return NavigationPath(routes)
   }
 }
 
-/// The settings sheet's sections for the engine's settings, between the app's own and the connection
-struct EngineSettingsSections: View {
+/// Settings → Agents: the default agent above the ordered list; each row opens its page, touch and hold reorders
+struct AgentsSettingsPage: View {
+  @Environment(AppModel.self) private var model
+
+  var body: some View {
+    Form {
+      if let settings = model.settings {
+        let agents = model.agents
+        // Own card above the list: a row without a mark among the marked ones would break their column
+        Section {
+          // Switched-off agents are not offered; a default that was switched off reads as the agent new sessions fall
+          // back to (pickDefaultAgent)
+          Picker(t("settings.defaultAgent"), selection: Binding(
+            get: { pickDefaultAgent(model.agents, settings.defaultAgent) },
+            set: { model.setSetting(\.defaultAgent, "defaultAgent", $0) })) {
+            ForEach(launchable(agents)) { a in Text(verbatim: a.name).tag(a.id) }
+          }
+        }
+        // Every agent laid out, as the system's Settings lists its apps: a row opens that agent's page (its on / off
+        // switch included) in one tap, and touch and hold drags it into the order every list follows
+        Section {
+          ForEach(agents) { a in
+            NavigationLink(value: SettingsRoute.agent(a.id)) { AgentRow(agent: a) }
+          }
+          .onMove { model.moveAgents(from: $0, to: $1) }
+        } footer: {
+          Text(web: t("mobile.settings.agents.desc"))
+        }
+      }
+    }
+    .formPage()
+    .navigationTitle(t("settings.nav.models"))
+    .navigationBarTitleDisplayModeInline()
+  }
+}
+
+/// How sessions run, synced with the paired computer's engine (embedded inside GeneralSettingsPage)
+struct SessionsSettingsSection: View {
   @Environment(AppModel.self) private var model
 
   var body: some View {
     if let settings = model.settings {
-      let agents = model.agents
-      // Under the agents' header, its own card above the list: a row without a mark among the marked ones would break
-      // their column
-      Section {
-        // Switched-off agents are not offered; a default that was switched off reads as the agent new sessions fall
-        // back to (pickDefaultAgent)
-        Picker(t("settings.defaultAgent"), selection: Binding(
-          get: { pickDefaultAgent(model.agents, settings.defaultAgent) },
-          set: { model.setSetting(\.defaultAgent, "defaultAgent", $0) })) {
-          ForEach(launchable(agents)) { a in Text(verbatim: a.name).tag(a.id) }
-        }
-      } header: {
-        Text(web: t("mobile.settings.agents"))
-      }
-      // Every agent laid out, as the system's Settings lists its apps: a row opens that agent's page (its on / off
-      // switch included) in one tap, and touch and hold drags it into the order every list follows
-      Section {
-        ForEach(agents) { a in
-          NavigationLink(value: SettingsRoute.agent(a.id)) { AgentRow(agent: a) }
-        }
-        .onMove { model.moveAgents(from: $0, to: $1) }
-      } footer: {
-        Text(web: t("mobile.settings.agents.desc"))
-      }
       Section {
         // The menu first, the switches under it; the threshold stays under the switch it depends on
         Picker(t("settings.accountSwitch"), selection: Binding(

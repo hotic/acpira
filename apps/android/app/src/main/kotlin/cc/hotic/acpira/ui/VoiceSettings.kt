@@ -61,7 +61,7 @@ internal fun VoiceSections(model: AppModel) {
     // The table's line about the system's recognizer is about Apple's
     else -> null
   }
-  FormSection(t("settings.group.voice"), footer = footer) {
+  FormSection(t("settings.group.input"), footer = footer) {
     SwitchRow(t("voice.start"), active, tag = "settings.voiceInput", enabled = !needsPack, onChange = voice::pickEnabled)
     if (!active) return@FormSection
     // A build without the offline model leaves nothing to pick, as does a phone without a recognizer of its own

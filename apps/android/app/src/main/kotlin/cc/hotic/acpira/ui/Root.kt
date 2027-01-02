@@ -320,6 +320,11 @@ private fun Page(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?, 
       androidx.compose.runtime.key(draft) { NewSessionScreen(model, screen, draft) }
     }
     Screen.Settings -> SettingsScreen(model)
+    Screen.GeneralSettings -> GeneralSettingsScreen(model)
+    Screen.AppearanceSettings -> AppearanceSettingsScreen(model)
+    Screen.AgentsSettings -> AgentsSettingsScreen(model)
+    Screen.ConnectionsSettings -> ConnectionsSettingsScreen(model)
+    Screen.AboutSettings -> AboutSettingsScreen(model)
     is Screen.Computer -> if (pairing != null) ComputerScreen(model, pairing, screen.id)
     is Screen.AgentSettings -> AgentSettingsScreen(model, screen.id)
     is Screen.ModelSettings -> ModelsSettingsScreen(model, screen.id)
@@ -468,6 +473,11 @@ private fun key(screen: Screen): String = when (screen) {
   is Screen.Chat -> "chat:${screen.id}"
   is Screen.New -> "new"
   Screen.Settings -> "settings"
+  Screen.GeneralSettings -> "general"
+  Screen.AppearanceSettings -> "appearance"
+  Screen.AgentsSettings -> "agents"
+  Screen.ConnectionsSettings -> "connections"
+  Screen.AboutSettings -> "about"
   is Screen.Computer -> "computer:${screen.id}"
   is Screen.AgentSettings -> "agent:${screen.id}"
   is Screen.ModelSettings -> "models:${screen.id}"

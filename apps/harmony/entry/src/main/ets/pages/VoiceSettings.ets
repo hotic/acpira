@@ -67,7 +67,7 @@ export struct VoiceSections {
 
   build() {
     Column({ space: FormMetrics.sectionGap }) {
-      FormSection({ title: t('settings.group.voice'), footer: this.footer() }) {
+      FormSection({ title: t('settings.group.input'), footer: this.footer() }) {
         SwitchRow({
           label: t('voice.start'), on: this.active(), active: offlineModels.usable, tag: 'settings.voiceInput',
           onChange: (on: boolean) => voicePrefs.setEnabled(on)

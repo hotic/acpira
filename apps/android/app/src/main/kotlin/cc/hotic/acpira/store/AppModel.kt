@@ -64,6 +64,12 @@ sealed interface Screen {
   /** A new session draft: the agent and folder it starts with (null: the defaults) */
   data class New(val agent: String? = null, val cwd: String? = null) : Screen
   data object Settings : Screen
+  /** Level-2 settings pages matching the desktop rail's categories */
+  data object GeneralSettings : Screen
+  data object AppearanceSettings : Screen
+  data object AgentsSettings : Screen
+  data object ConnectionsSettings : Screen
+  data object AboutSettings : Screen
   /** One paired computer's page, from the settings */
   data class Computer(val id: String) : Screen
   /** One agent's settings page, and its models page under it */

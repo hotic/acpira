@@ -36,7 +36,7 @@ struct VoiceSettingsSections: View {
         if engine == .local { PackPicker() } else { systemLanguage }
       }
     } header: {
-      Text(web: t("settings.group.voice"))
+      Text(web: t("settings.group.input"))
     } footer: {
       if needsPack {
         Text(web: t("settings.voice.needsPack"))

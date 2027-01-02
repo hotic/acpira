@@ -1,13 +1,14 @@
 import AcpiraDesign
+import AcpiraModels
+import AcpiraSync
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
 
-// The phone's settings: the webview's appearance and language preferences that make sense on a phone (theme, motion,
-// the interface language, how a turn's process reads), the engine's settings a phone may change (EngineSettings.swift), the engine connection and
-// the app's version, as a system form in a sheet. Preferences
-// persist in UserDefaults (`Prefs`); launch arguments for screenshots override them.
+// The phone's settings: a two-level system form in a sheet matching the desktop's categories (General, Appearance,
+// Agents, Voice, Usage, Connections, Notifications, About). Preferences persist in UserDefaults (`Prefs`); launch
+// arguments for screenshots override them.
 
 /// UserDefaults keys of the phone's preferences
 enum Prefs {
@@ -47,7 +48,7 @@ enum Prefs {
 struct SettingsSheet: View {
   @Environment(\.dismiss) private var dismiss
   @AppStorage(Prefs.textSize) private var textSize = TextSize.default.rawValue
-  /// `-settingsPage agents | agent:ID | models:ID | providers | developer` opens a page for screenshots
+  /// `-settingsPage general | appearance | agents | connections | about | agent:ID | models:ID | providers | steps | usage | developer`
   @State private var path = SettingsRoute.launchPath(UserDefaults.standard.string(forKey: "settingsPage"))
   var body: some View {
     NavigationStack(path: $path) {
@@ -77,28 +78,145 @@ extension View {
   func applyTextSize(_ raw: String) -> some View { modifier(ApplyTextSize(raw: raw)) }
 }
 
-/// The settings as a system `Form` under an inline title: menu pickers, a toggle and read-only values in grouped
-/// sections
+/// The top-level settings hub: monochrome outline icons leading into level-2 pages in three grouped cards, matching
+/// the desktop rail's categories so the root fits on one screen
 struct SettingsScreen: View {
-  @AppStorage(Prefs.theme) private var theme = "system"
   @AppStorage(Prefs.locale) private var locale = "auto"
   @AppStorage(Prefs.textSize) private var textSize = TextSize.default.rawValue
-  @AppStorage(Prefs.motion) private var motion = true
-  @AppStorage(Prefs.imageRendering) private var imageRendering = ImageRendering.linear
   @Environment(\.pairing) private var pairing
   @Environment(AppModel.self) private var model
 
   var body: some View {
-    Form {
-      // Everything about how the app looks and reads in one group
-      Section(t("settings.appearance.title")) {
-        Picker(t("settings.theme"), selection: $theme) {
-          Text(web: t("mobile.theme.system")).tag("system")
-          Text(web: t("settings.theme.light")).tag("light")
-          Text(web: t("settings.theme.dark")).tag("dark")
+    // Keep `.navigationDestination` and `.pairSettingsHooks` on a container whose identity never resets when locale or
+    // textSize changes on a pushed page, while the form rebuilds its localized labels in place
+    ZStack {
+      Form {
+        Section {
+          NavigationLink(value: SettingsRoute.general) {
+            SettingsNavLabel(title: t("settings.nav.general"), symbol: "gearshape")
+          }
+          NavigationLink(value: SettingsRoute.appearance) {
+            SettingsNavLabel(title: t("settings.nav.appearance"), symbol: "paintbrush")
+          }
+          if let settings = model.settings {
+            let fallback = pickDefaultAgent(model.agents, settings.defaultAgent)
+            NavigationLink(value: SettingsRoute.agents) {
+              LabeledContent {
+                Text(verbatim: model.agent(fallback).name).lineLimit(1)
+              } label: {
+                SettingsNavLabel(title: t("settings.nav.models"), symbol: "cube")
+              }
+            }
+          }
+          NavigationLink(value: SettingsRoute.usage) {
+            SettingsNavLabel(title: t("settings.nav.usage"), symbol: "chart.bar", disabled: !model.supportsUsage)
+          }
+          .disabled(!model.supportsUsage)
+        } footer: {
+          if !model.supportsUsage { Text(web: t("mobile.outdated")) }
         }
-        // The same system menu as the theme, so every choice in the group opens the same way; a pick switches the
-        // table first, so the rebuilt screens read the new language
+
+        Section {
+          NavigationLink(value: SettingsRoute.connections) {
+            LabeledContent {
+              connectionSummary
+            } label: {
+              SettingsNavLabel(title: t("settings.nav.connections"), symbol: "macbook")
+            }
+          }
+          if pairing != nil {
+            NotificationsRow()
+          }
+        }
+
+        Section {
+          NavigationLink(value: SettingsRoute.about) {
+            LabeledContent {
+              Text(verbatim: appShortVersion)
+            } label: {
+              SettingsNavLabel(title: t("settings.nav.about"), symbol: "info.circle")
+            }
+          }
+        }
+      }
+      .id("\(locale)|\(textSize)")
+      .formPage()
+    }
+    .pairSettingsHooks(pairing)
+    .navigationDestination(for: SettingsRoute.self) { route in
+      // Every pushed page hands on the same untitled back item as the root (`backWithoutMenu`)
+      Group {
+        switch route {
+        case .general: GeneralSettingsPage()
+        case .appearance: AppearanceSettingsPage()
+        case .agents: AgentsSettingsPage()
+        case .connections: ConnectionsSettingsPage()
+        case .about: AboutSettingsPage()
+        case .agent(let id): AgentSettingsPage(id: id)
+        case .models(let id): ModelsSettingsPage(id: id)
+        case .providers: ProvidersPage()
+        case .steps: StepsSettingsPage()
+        case .usage: UsagePage()
+        case .developer: DeveloperSettingsPage()
+        }
+      }
+      .backWithoutMenu()
+    }
+    .navigationTitle(t("session.settings"))
+    .navigationBarTitleDisplayModeInline()
+  }
+
+  /// Brief connection summary on the root row: paired computer name + online dot, or dev/demo engine status
+  @ViewBuilder private var connectionSummary: some View {
+    if let pairing {
+      if let selected = pairing.selected {
+        HStack(spacing: Metrics.s1_5) {
+          if pairing.online(selected) == true {
+            Circle().fill(Palette.ok).frame(width: Metrics.rowDot, height: Metrics.rowDot)
+          }
+          Text(verbatim: selected.name).lineLimit(1)
+        }
+      } else {
+        Text(web: t("mobile.pair.none"), paragraph: false)
+      }
+    } else {
+      HStack(spacing: Metrics.s1_5) {
+        Circle().fill(model.live ? Palette.ok : Palette.fg3).frame(width: Metrics.rowDot, height: Metrics.rowDot)
+        Text(web: t(model.live ? "connections.state.connected" : "connections.state.off"), paragraph: false)
+      }
+    }
+  }
+}
+
+/// One top-level settings row's icon and title: bold primary-ink SF Symbol matched to the row's label weight and size
+private struct SettingsNavLabel: View {
+  let title: String
+  let symbol: String
+  var disabled = false
+
+  var body: some View {
+    Label {
+      Text(web: title, paragraph: false).lineLimit(1)
+    } icon: {
+      // Semibold stroke in primary ink keeps outline glyphs crisp and grounded beside the label instead of spindly grey
+      Image(systemName: symbol)
+        .symbolRenderingMode(.monochrome)
+        .font(.system(size: TypeScale.text1.size, weight: .semibold))
+        .imageScale(.medium)
+        .foregroundStyle(disabled ? Palette.fg3 : Palette.fg1)
+    }
+  }
+}
+
+/// Settings → General: interface language, voice input and engine-synced session behaviour (General.tsx)
+struct GeneralSettingsPage: View {
+  @AppStorage(Prefs.locale) private var locale = "auto"
+  @AppStorage(Prefs.textSize) private var textSize = TextSize.default.rawValue
+
+  var body: some View {
+    Form {
+      Section {
+        // Switching the table first ensures rebuilt screens read the new language immediately
         Picker(t("settings.language"), selection: Binding(get: { locale }, set: { id in
           L10n.setLocale(Prefs.resolve(id))
           locale = id
@@ -106,6 +224,33 @@ struct SettingsScreen: View {
           ForEach(["auto"] + L10n.locales, id: \.self) { id in
             Text(verbatim: languageName(id)).tag(id)
           }
+        }
+      }
+      VoiceSettingsSections()
+      SessionsSettingsSection()
+    }
+    .id("\(locale)|\(textSize)")
+    .formPage()
+    .navigationTitle(t("settings.nav.general"))
+    .navigationBarTitleDisplayModeInline()
+  }
+}
+
+/// Settings → Appearance: theme, text size, image rendering, motion and turn process display (Appearance.tsx)
+struct AppearanceSettingsPage: View {
+  @AppStorage(Prefs.theme) private var theme = "system"
+  @AppStorage(Prefs.locale) private var locale = "auto"
+  @AppStorage(Prefs.textSize) private var textSize = TextSize.default.rawValue
+  @AppStorage(Prefs.motion) private var motion = true
+  @AppStorage(Prefs.imageRendering) private var imageRendering = ImageRendering.linear
+
+  var body: some View {
+    Form {
+      Section(t("settings.group.ui")) {
+        Picker(t("settings.theme"), selection: $theme) {
+          Text(web: t("mobile.theme.system")).tag("system")
+          Text(web: t("settings.theme.light")).tag("light")
+          Text(web: t("settings.theme.dark")).tag("dark")
         }
         Picker(t("mobile.textSize"), selection: Binding(get: { TextSize.resolve(textSize).rawValue }, set: { id in
           let picked = TextSize.resolve(id)
@@ -120,19 +265,27 @@ struct SettingsScreen: View {
           Text(web: t("image.rendering.linear")).tag(ImageRendering.linear)
           Text(web: t("image.rendering.nearest")).tag(ImageRendering.nearest)
         }
-        // The app tints controls with the body ink; a switch keeps the system's own green (not the app's muted
-        // --ok) so "on" reads as on, as in every system app
+        // Keep the system's own green so "on" reads as on, as in every system app
         Toggle(t("settings.motion"), isOn: $motion).tint(.green)
       }
-      VoiceSettingsSections()
       ProcessSettingsSection()
-      // The engine's own settings, shared with the computer
-      EngineSettingsSections()
-      UsageSettingsSection()
+    }
+    .id("\(locale)|\(textSize)")
+    .formPage()
+    .navigationTitle(t("settings.nav.appearance"))
+    .navigationBarTitleDisplayModeInline()
+  }
+}
+
+/// Settings → Connections: paired computers (or dev/demo engine status when unpaired)
+struct ConnectionsSettingsPage: View {
+  @Environment(\.pairing) private var pairing
+  @Environment(AppModel.self) private var model
+
+  var body: some View {
+    Form {
       if let pairing {
-        // Paired remote access: the paired computers take the engine row's place
         PairComputersSection(pairing: pairing)
-        NotificationsSection()
       } else {
         Section {
           // One fact: the state, with its dot; what it means goes in the footnote
@@ -149,40 +302,39 @@ struct SettingsScreen: View {
           if !model.live { Text(web: t("mobile.engine.desc")) }
         }
       }
-      Section(t("mobile.about")) {
-        LabeledContent(t("settings.fact.version"), value: version)
+    }
+    .formPage()
+    .navigationTitle(t("settings.nav.connections"))
+    .navigationBarTitleDisplayModeInline()
+    .task(id: pairing?.loaded) {
+      if let pairing, pairing.loaded { await pairing.refreshPresence() }
+    }
+  }
+}
+
+/// Settings → About: full version with build number and developer overlay tools
+struct AboutSettingsPage: View {
+  var body: some View {
+    Form {
+      Section {
+        LabeledContent(t("settings.fact.version"), value: appFullVersion)
         // Developer tools sit under the version, one tap away, as the system's own Developer page does
         NavigationLink(value: SettingsRoute.developer) { Text(web: t("mobile.dev"), paragraph: false) }
       }
     }
-    // The sheet sits outside the root's `.id(locale)`, and its sections are views of their own whose inputs a language
-    // pick leaves unchanged, so SwiftUI keeps their old text (and a menu picker its old value label); a new identity
-    // rebuilds the whole form in the new table. The language row sits in the first section, so the reset scroll is moot
-    .id("\(locale)|\(textSize)")
     .formPage()
-    .pairSettingsHooks(pairing)
-    .navigationDestination(for: SettingsRoute.self) { route in
-      // Every pushed page hands on the same untitled back item as the root (`backWithoutMenu`)
-      Group {
-        switch route {
-        case .agent(let id): AgentSettingsPage(id: id)
-        case .models(let id): ModelsSettingsPage(id: id)
-        case .providers: ProvidersPage()
-        case .steps: StepsSettingsPage()
-        case .usage: UsagePage()
-        case .developer: DeveloperSettingsPage()
-        }
-      }
-      .backWithoutMenu()
-    }
-    .navigationTitle(t("session.settings"))
+    .navigationTitle(t("settings.nav.about"))
     .navigationBarTitleDisplayModeInline()
   }
+}
 
-  private var version: String {
-    let info = Bundle.main.infoDictionary
-    return "\(info?["CFBundleShortVersionString"] as? String ?? "0") (\(info?["CFBundleVersion"] as? String ?? "0"))"
-  }
+private var appShortVersion: String {
+  Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+}
+
+private var appFullVersion: String {
+  let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+  return "\(appShortVersion) (\(build))"
 }
 
 /// How a turn's work reads, the desktop's Process group (Appearance.tsx): which step kinds it lists, a page of its own
@@ -241,20 +393,18 @@ struct StepsSettingsPage: View {
 
 /// Notifications from the paired computers: the system's word on them, one tap to ask or to change it there. Sound,
 /// banners and Focus are the system's settings, so the app keeps no switches of its own
-struct NotificationsSection: View {
+struct NotificationsRow: View {
   @State private var push = PushCenter.shared
 
   var body: some View {
-    Section {
-      Button(action: act) {
-        LabeledContent(t("mobile.notify")) {
-          Text(web: t(state), paragraph: false)
-        }
+    Button(action: act) {
+      LabeledContent {
+        Text(web: t(state), paragraph: false).foregroundStyle(.secondary)
+      } label: {
+        SettingsNavLabel(title: t("mobile.notify"), symbol: "bell")
       }
-      .foregroundStyle(Palette.fg1)
-    } footer: {
-      Text(web: t("mobile.notify.desc"))
     }
+    .foregroundStyle(Palette.fg1)
     .task { await push.refresh() }
   }
 
@@ -273,22 +423,6 @@ struct NotificationsSection: View {
       #if canImport(UIKit)
       if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
       #endif
-    }
-  }
-}
-
-/// Settings → Usage: usage across every session; an older engine predating paired usage reads stays off
-private struct UsageSettingsSection: View {
-  @Environment(AppModel.self) private var model
-
-  var body: some View {
-    Section {
-      NavigationLink(value: SettingsRoute.usage) {
-        Text(web: t("settings.nav.usage"), paragraph: false)
-      }
-      .disabled(!model.supportsUsage)
-    } footer: {
-      if !model.supportsUsage { Text(web: t("mobile.outdated")) }
     }
   }
 }

@@ -104,6 +104,11 @@ internal fun AppModel.loadDemo() {
     }
     "new" -> path.add(Screen.New())
     "settings" -> path.add(Screen.Settings)
+    "general" -> { path.add(Screen.Settings); path.add(Screen.GeneralSettings) }
+    "appearance" -> { path.add(Screen.Settings); path.add(Screen.AppearanceSettings) }
+    "agents" -> { path.add(Screen.Settings); path.add(Screen.AgentsSettings) }
+    "connections" -> { path.add(Screen.Settings); path.add(Screen.ConnectionsSettings) }
+    "about" -> { path.add(Screen.Settings); path.add(Screen.AboutSettings) }
     "usage" -> {
       path.add(Screen.Settings)
       path.add(Screen.Usage)
