@@ -190,7 +190,7 @@ export function RowChunk({ count, first, keep, children }: { count: number; firs
 // document first, so cancelling, measuring and animating row by row cost a restyle per row: with ~500 rows listed that
 // froze the column for most of a second on every new or deleted session (lab/session-list-perf). Only rows on screen
 // before or after the commit animate; the others land where they belong out of sight
-type FlipFirst = { tops: Map<string, number>; rows: Map<string, [HTMLElement, number]>; known: Set<string>; open: Set<Element> };
+type FlipFirst = { tops: Map<string, number>; rows: Map<string, [HTMLElement, number]>; known: Set<string>; nextHidden: Set<string>; open: Set<Element> };
 // Each row carries its own unique key: a project's full path, never its display name, which a local folder and one on an
 // SSH host (or two local folders) can share; with a shared key one row slid from the other's place
 const flipKey = (el: HTMLElement) => el.dataset.session
@@ -306,7 +306,11 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
     if (!rows.length) return null;
     // Record all existing row keys via pure dataset reads (no layout) so an off-screen row moving into view never fades like a new row.
     const known = new Set<string>();
-    for (let i = 0; i < rows.length; i++) known.add(flipKey(rows[i]!));
+    const nextHidden = new Set<string>();
+    for (const el of rows) {
+      known.add(flipKey(el));
+      if (el.dataset.nextSession) nextHidden.add(el.dataset.nextSession);
+    }
     const margin = Math.max(300, below - above);
     const bandTop = above - margin;
     const bandBottom = below + margin;
@@ -329,7 +333,7 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
       const r = el.getBoundingClientRect();
       if (!isHiddenRect(r)) tops.set(flipKey(el), r.top);
     }
-    return { tops, rows: seenRows, known, open: new Set(box.querySelectorAll('[data-fold][data-open]')) };
+    return { tops, rows: seenRows, known, nextHidden, open: new Set(box.querySelectorAll('[data-fold][data-open]')) };
   }
   componentDidUpdate(_prev: unknown, _state: unknown, first: FlipFirst | null) {
     const box = this.box.current;
@@ -354,6 +358,7 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
     const skip = (el: HTMLElement) => this.active.has(el) || inSkippedFold(el, first.open);
     const slides: [HTMLElement, number][] = [];
     const entries: HTMLElement[] = [];
+    const backfills: [HTMLElement, number][] = [];
     const swaps: [HTMLElement, HTMLElement][] = [];
     // The session row that left the DOM from this top, looked for only when a new row shows
     let gone: [number, HTMLElement][] | undefined;
@@ -397,11 +402,30 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
       }
       if (first.known.has(key)) continue;
       if (!seen(r.top, r.height)) continue;
+      if (first.nextHidden.has(key)) {
+        backfills.push([el, r.height]);
+        continue;
+      }
       const old = el.dataset.session === undefined ? undefined : left(r.top);
       if (old) swaps.push([el, old]);
       else entries.push(el);
     }
-    for (const [el, dy] of slides) this.track(el, el.animate([{ translate: `0 ${dy}px` }, { translate: '0 0' }], { id: 'flip', duration: 260, easing: MOVE_EASE }));
+    const slide = (el: Element, dy: number) => {
+      // On a page refill, WebKit can rasterize the SVG mark one device pixel higher on a translated
+      // layer than at rest. Move the visible rows within their slots for this slide only.
+      const frames = backfills.length
+        ? [{ position: 'relative', top: `${dy}px` }, { position: 'relative', top: '0px' }]
+        : [{ translate: `0 ${dy}px` }, { translate: '0 0' }];
+      return el.animate(frames, { id: 'flip', duration: 260, easing: MOVE_EASE });
+    };
+    for (const [el, dy] of slides) this.track(el, slide(el, dy));
+    for (const [el, dy] of backfills) {
+      // The next hidden row rises one pitch with its neighbours. Clip its contents to the vacated slot
+      // so they never paint over More (or the section after it when the last hidden row comes out).
+      el.style.overflow = 'clip';
+      const motions = Array.from(el.children, child => slide(child, dy).finished);
+      void Promise.allSettled(motions).then(() => { el.style.removeProperty('overflow'); });
+    }
     for (const el of entries) this.track(el, el.animate([{ opacity: 0, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }], { id: 'flip', duration: 220, easing: MOVE_EASE }));
     for (const [el, old] of swaps) crossMarks(el, old);
   }
