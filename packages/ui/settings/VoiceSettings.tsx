@@ -112,7 +112,10 @@ export function VoiceDialog({ on, onClose }: { on: SettingsHandlers; onClose: ()
             <Select options={choices} value={lang} disabled={!voice.packs} onChange={pick} label={t('settings.voice.language')} />
           </Field>
         )}
-        <Dictionary words={voice.prefs.voiceWords} auto={voice.prefs.voiceAutoWords} on={on} />
+        <Field label={t('settings.voice.words.auto')} desc={t('settings.voice.words.autoDesc')}>
+          <Switch checked={voice.prefs.voiceAutoWords} onChange={v => on.setSetting('voiceAutoWords', v)} label={t('settings.voice.words.auto')} />
+        </Field>
+        <Dictionary words={voice.prefs.voiceWords} on={on} />
       </Section>
     </DialogBody></SettingsDialog>
   );
@@ -148,7 +151,7 @@ function PackProgress({ value, label, className }: { value: number; label: strin
 
 // Names and terms the recognizer is told about, held by the field they are typed in. Enter, a comma or leaving the field
 // keeps what is typed; a pasted list comes in as its words
-function Dictionary({ words, auto, on }: { words: string[]; auto: boolean; on: SettingsHandlers }) {
+function Dictionary({ words, on }: { words: string[]; on: SettingsHandlers }) {
   const [text, setText] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const keep = (typed: string) => {
@@ -164,29 +167,24 @@ function Dictionary({ words, auto, on }: { words: string[]; auto: boolean; on: S
     else if (e.key === 'Backspace' && !text && !e.repeat && words.length) on.setSetting('voiceWords', words.slice(0, -1));
   };
   return (
-    <>
-      <Field stack label={t('settings.voice.words')}>
-        <div className="flex min-h-ctl w-full min-w-0 cursor-text flex-wrap items-center gap-1.5 rounded-md border border-line bg-chip p-[calc(--spacing(2)-1px)] focus-within:border-line-strong"
-          onMouseDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}>
-          {words.map(w => (
-            <span key={w} className="inline-flex h-ctl-sm max-w-full items-center rounded-sm bg-hover pl-2 text-3 text-fg-1">
-              <span className="truncate">{w}</span>
-              <button type="button" title={t('common.remove')} aria-label={t('common.removeNamed', { name: w })} onClick={() => on.setSetting('voiceWords', words.filter(x => x !== w))}
-                className="flex size-ctl-sm shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:text-fg-1 focus-visible:text-fg-1"><X className="size-3" strokeWidth={2} /></button>
-            </span>
-          ))}
-          <input ref={input} value={text} maxLength={MAX_VOICE_WORDS * MAX_VOICE_WORD_CHARS} disabled={words.length >= MAX_VOICE_WORDS} spellCheck={false}
-            aria-label={t('settings.voice.words.add')} placeholder={t('settings.voice.words.add')}
-            onChange={e => { const v = e.target.value; if (!(e.nativeEvent as InputEvent).isComposing && SEPARATORS.test(v)) keep(v); else setText(v); }}
-            // A one-line field would run a pasted list's lines together
-            onPaste={e => { const v = e.clipboardData.getData('text/plain'); if (SEPARATORS.test(v.trim())) { e.preventDefault(); keep(`${text}${v}`); } }}
-            onBlur={() => keep(text)} onKeyDown={onKeyDown}
-            className="h-ctl-sm min-w-24 flex-1 border-0 bg-transparent px-2 text-2 text-fg-1 outline-none placeholder:text-fg-3" />
-        </div>
-      </Field>
-      <Field label={t('settings.voice.words.auto')} desc={t('settings.voice.words.autoDesc')}>
-        <Switch checked={auto} onChange={v => on.setSetting('voiceAutoWords', v)} label={t('settings.voice.words.auto')} />
-      </Field>
-    </>
+    <Field stack label={t('settings.voice.words')}>
+      <div className="flex min-h-ctl w-full min-w-0 cursor-text flex-wrap items-center gap-1.5 rounded-md border border-line bg-chip p-[calc(--spacing(2)-1px)] focus-within:border-line-strong"
+        onMouseDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}>
+        {words.map(w => (
+          <span key={w} className="inline-flex h-ctl-sm max-w-full items-center rounded-sm bg-hover pl-2 text-3 text-fg-1">
+            <span className="truncate">{w}</span>
+            <button type="button" title={t('common.remove')} aria-label={t('common.removeNamed', { name: w })} onClick={() => on.setSetting('voiceWords', words.filter(x => x !== w))}
+              className="flex size-ctl-sm shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:text-fg-1 focus-visible:text-fg-1"><X className="size-3" strokeWidth={2} /></button>
+          </span>
+        ))}
+        <input ref={input} value={text} maxLength={MAX_VOICE_WORDS * MAX_VOICE_WORD_CHARS} disabled={words.length >= MAX_VOICE_WORDS} spellCheck={false}
+          aria-label={t('settings.voice.words.add')} placeholder={t('settings.voice.words.add')}
+          onChange={e => { const v = e.target.value; if (!(e.nativeEvent as InputEvent).isComposing && SEPARATORS.test(v)) keep(v); else setText(v); }}
+          // A one-line field would run a pasted list's lines together
+          onPaste={e => { const v = e.clipboardData.getData('text/plain'); if (SEPARATORS.test(v.trim())) { e.preventDefault(); keep(`${text}${v}`); } }}
+          onBlur={() => keep(text)} onKeyDown={onKeyDown}
+          className="h-ctl-sm min-w-24 flex-1 border-0 bg-transparent px-2 text-2 text-fg-1 outline-none placeholder:text-fg-3" />
+      </div>
+    </Field>
   );
 }
