@@ -80,13 +80,16 @@ data class SubagentPersona(
   val userRequest: Boolean? = null,
 )
 
+@Serializable
+data class GroupMemberSettings(val role: String, val limit: Int)
+
 /** Personas summoned together by one `@name` (subagents.ts SubagentGroup) */
 @Serializable
 data class SubagentGroup(
   val id: String,
   val name: String = "",
-  /** Persona ids, in the order their rounds start */
   val members: List<String> = emptyList(),
+  val memberSettings: Map<String, GroupMemberSettings>? = null,
   @SerialName("when") val summonWhen: String = "",
   val enabled: Boolean = true,
 )

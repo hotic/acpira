@@ -92,15 +92,32 @@ fn group_lines(groups: &[acpira_shared::subagents::SubagentGroup]) -> String {
     .iter()
     .map(|g| {
       let when = if g.when.trim().is_empty() { String::new() } else { format!(": {}", g.when.trim()) };
-      format!("- {} (@{}){when} [group: {}]", g.id, g.name, g.members.join(", "))
+      let members = g.members.iter().map(|id| match g.member_settings.get(id) {
+        Some(setting) => format!("{id} (max {}{})", setting.limit, if setting.role.is_empty() { String::new() } else { format!(", {}", setting.role) }),
+        None => id.clone(),
+      }).collect::<Vec<_>>();
+      format!("- {} (@{}){when} [group: {}]", g.id, g.name, members.join(", "))
     })
     .collect();
   format!(
-    "\n\nGroups: one call naming a group gives every member the same task (and the same handoff pack), each working on \
-its own without seeing the others; their replies come back together, in one message or, with `wait`, in this call's \
-answer. Follow up with one member through the `thread` its reply named.\n{}",
+    "\n\nGroups: one call naming a group creates a shared task board. You coordinate, integrate and verify. Pass the common \
+goal in `prompt` and one `assignments` entry per worker (required for multi-member groups). Choose only the members needed. Give each a distinct scope. \
+Repeat an id for parallel tasks up to its maximum (default 1). Each gets its own conversation, even on your own model. \
+Use `board` with the group and new assignments for another batch on that board. Follow up with one member via its `thread`.\n{}",
     lines.join("\n")
   )
+}
+
+/// A worker at the nesting limit can still coordinate through its board without any summon options.
+pub(super) fn board_only_def() -> Value {
+  json!({
+    "name": ASK_TOOL, "title": "Shared task board",
+    "description": "Read your group's task board or post an update to it.",
+    "inputSchema": { "type": "object", "properties": {
+      "board": { "type": "string", "description": "The board id from your assignment." },
+      "note": { "type": "string", "description": "An optional update for the team." }
+    }, "required": ["board"] }
+  })
 }
 
 /// `ask_agent`: the personas (and groups) are the enum of `agent`, and their "when" lines are the menu the model picks from. The
@@ -172,6 +189,10 @@ sees the user's own wording while still following your scoped subtask. Agents wh
     "inputSchema": {
       "type": "object",
       "properties": {
+        "board": { "type": "string", "description": "Read a shared task board by id. Omit agent and prompt when reading or posting." },
+        "note": { "type": "string", "description": "With board, post a brief update visible to the other workers and the caller." },
+        "assignments": { "type": "array", "description": "Group only. One item per worker, up to six in total.",
+          "items": { "type": "object", "properties": { "member": { "type": "string" }, "task": { "type": "string" } }, "required": ["member", "task"] } },
         "agent": { "type": "string", "enum": ids, "description": "Which agent (or group) to summon. Not needed with `thread`." },
         "prompt": { "type": "string", "description": "The task, guidance for a running thread, or a reply to its single open question. Leave empty to wait." },
         "title": { "type": "string", "description": "A few words naming the task, shown to the user." },

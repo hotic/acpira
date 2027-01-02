@@ -154,13 +154,18 @@ export function sanitizePersonas(value: unknown): SubagentPersona[] {
   return out;
 }
 
-// Personas summoned together (subagents.json `groups`): one ask_agent call naming the group starts a round for each
-// enabled member, same task and handoff pack, each on its own; the replies come back together. Mirror of
-// acpira_shared::subagents::SubagentGroup
+// Only the group's overrides live here. A persona can have different duties in different groups.
+export interface GroupMemberSettings {
+  role: string;
+  limit: number;
+}
+
+// Mirror of acpira_shared::subagents::SubagentGroup. The caller leads and chooses the assignments at invocation time.
 export interface SubagentGroup {
   id: string;           // stable slug, unique among groups and never a persona's id (the tool's `agent` names either)
   name: string;
-  members: string[];    // persona ids, in the order their rounds start
+  members: string[];    // persona ids in display order
+  memberSettings?: Record<string, GroupMemberSettings>;
   when: string;         // tells the model when to summon the group
   enabled: boolean;
 }
@@ -189,7 +194,15 @@ export function sanitizeGroups(value: unknown, personas: SubagentPersona[]): Sub
       const want = m.trim();
       if (members.length < GROUP_MEMBERS_MAX && personas.some(p => p.id === want) && !members.includes(want)) members.push(want);
     }
-    out.push({ id, name, members, when: str(o.when, TEXT_MAX), enabled: o.enabled !== false });
+    const settings = o.memberSettings as Record<string, Partial<GroupMemberSettings>> | undefined;
+    const memberSettings = Object.fromEntries(members.flatMap(member => {
+      const entry = settings?.[member];
+      const role = str(entry?.role, TEXT_MAX);
+      const raw = entry?.limit;
+      const limit = typeof raw === 'number' && Number.isInteger(raw) ? Math.max(1, Math.min(GROUP_MEMBERS_MAX, raw)) : 1;
+      return role || limit > 1 ? [[member, { role, limit }] as const] : [];
+    }));
+    out.push({ id, name, members, ...(Object.keys(memberSettings).length ? { memberSettings } : {}), when: str(o.when, TEXT_MAX), enabled: o.enabled !== false });
   }
   return out;
 }

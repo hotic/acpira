@@ -337,7 +337,18 @@ impl Relay {
     use crate::relay::wire::{AskArgs, HubOp};
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
     let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_owned);
+    let assignments = match args.get("assignments").filter(|v| !v.is_null()) {
+      Some(v) => match serde_json::from_value(v.clone()) {
+        Ok(items) => Some(items),
+        Err(_) => return tool_error("Expected assignments as an array of {member, task} objects.".into()),
+      },
+      None => None,
+    };
     let ask = AskArgs {
+      // Strict clients can send [] for an unused optional list, including on thread and board reads.
+      assignments: assignments.filter(|items: &Vec<_>| !items.is_empty()),
+      board: text("board").filter(|s| !s.trim().is_empty()),
+      note: text("note").filter(|s| !s.trim().is_empty()),
       agent: text("agent").unwrap_or_default(),
       prompt: text("prompt").unwrap_or_default(),
       title: text("title"),

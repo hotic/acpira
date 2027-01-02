@@ -128,10 +128,24 @@ pub struct SessionReadArgs {
   pub detail: Option<String>,
 }
 
+/// Each item opens one separate worker thread, even when several items name the same member.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Assignment {
+  pub member: String,
+  pub task: String,
+}
+
 /// `ask_agent`'s arguments
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AskArgs {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub assignments: Option<Vec<Assignment>>,
+  /// A board id alone reads it. The owner can also use it for the next batch of assignments.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub board: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub note: Option<String>,
   /// Persona id (or name)
   #[serde(default)]
   pub agent: String,

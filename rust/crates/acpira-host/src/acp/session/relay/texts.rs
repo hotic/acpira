@@ -373,12 +373,12 @@ pub(super) fn final_reply(end: std::result::Result<String, String>, thread: &str
   }
 }
 
-/// What a group call that sent its task off answers: every member's thread, and that the replies come together
+/// What a group call that sent its task off answers: each selected worker's thread, and that the replies come together
 pub(super) fn group_dispatched_text(group: &SubagentGroup, started: &[(String, SubagentPersona)]) -> String {
   let members: Vec<String> = started.iter().map(|(th, p)| format!("{} (thread: {th})", who(p))).collect();
   let whom = if started.len() == 1 { "the one member".to_owned() } else { format!("the {} members", started.len()) };
   format!(
-    "Sent to {whom} of {}: {}. Each works on its own, without seeing the others. Carry on with other work that does not \
+    "Sent to {whom} of {}: {}. Workers share this task board and can post updates to it. Carry on with other work that does not \
 depend on them, or end your turn if there is none: Acpira sends you their replies together in one message when all are \
 done. Do not poll, and do not do this task yourself meanwhile.",
     group.name,

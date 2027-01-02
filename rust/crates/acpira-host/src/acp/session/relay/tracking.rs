@@ -323,6 +323,7 @@ impl AcpSession {
     // Results owed for the removed turns go with them, finished or not
     let gone: Vec<String> = c.relays.ledger.iter().filter(|o| o.cohort >= turn_index).map(|o| o.node.clone()).collect();
     c.relays.void(Some(&gone));
+    c.relays.boards.retain_mut(|b| b.truncate(turn_index));
     c.tree.truncate(turn_index);
   }
 

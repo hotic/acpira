@@ -612,8 +612,13 @@ public struct SubagentPersona: Codable, Hashable, Sendable, Identifiable {
 public struct SubagentGroup: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
-  /// Persona ids, in the order their rounds start
+  public struct MemberSettings: Codable, Hashable, Sendable {
+    public var role: String
+    public var limit: Int
+  }
+
   public var members: [String]
+  public var memberSettings: [String: MemberSettings]?
   public var when: String
   public var enabled: Bool
 

@@ -62,6 +62,7 @@ const BUILTIN: &[(&str, &str)] = &[
   ("edit/history", include_str!("builtin/edit/history.md")),
   ("edit/continue", include_str!("builtin/edit/continue.md")),
   ("fork/history", include_str!("builtin/fork/history.md")),
+  ("relay/board", include_str!("builtin/relay/board.md")),
   ("relay/pack", include_str!("builtin/relay/pack.md")),
   ("relay/consult", include_str!("builtin/relay/consult.md")),
   ("relay/user-request", include_str!("builtin/relay/user-request.md")),
