@@ -66,7 +66,7 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
   }
 }
 
-// Voice input's groups, as far as they show
+// Voice input's rows, as far as they show
 const voiceHolds = (): MsgKey[] => (canDictate() ? ['settings.group.voice', 'voice.start',
   ...(voiceOn() ? [...(hasSystemSpeech() ? ['settings.voice.engine' as const] : []), 'settings.voice.device' as const] : []),
   ...(voiceEngine(voiceState()) === 'local' ? ['settings.voice.packs' as const] : []),

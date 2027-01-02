@@ -18,7 +18,7 @@ const packSize = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_000_000)
 
 const SEPARATORS = /[,，、;；\n]/;
 
-// Voice input's groups on General: the switch, what recognizes, from which microphone, with which pack (the system's
+// Voice input's group on General, one card: the switch, what recognizes, from which microphone, with which pack (the system's
 // recognizer: in which language), the packs, and the user's own words. Switched off, only the switch is left; with nothing
 // to recognize speech yet, the switch waits for the first pack, offered right under it. Its shortcut is on the Shortcuts page
 export function VoiceSettings({ on }: { on: SettingsHandlers }) {
@@ -68,34 +68,30 @@ export function VoiceSettings({ on }: { on: SettingsHandlers }) {
   const choices = (voice.packs ?? []).filter(p => p.installed)
     .flatMap(p => (p.langs.length > 1 ? p.langs.map(l => ({ value: l, label: languageName(l) })) : [{ value: p.langs[0]!, label: packName(p) }]));
   return (
-    <>
-      <Section title={t('settings.group.voice')}>
-        <Field label={t('voice.start')} desc={t(needsPack ? 'settings.voice.needsPack' : 'settings.voice.inputDesc')} disabled={needsPack}>
-          <Switch checked={active} disabled={needsPack} onChange={v => on.setSetting('voiceInput', v)} label={t('voice.start')} />
+    <Section title={t('settings.group.voice')}>
+      <Field label={t('voice.start')} desc={t(needsPack ? 'settings.voice.needsPack' : 'settings.voice.inputDesc')} disabled={needsPack}>
+        <Switch checked={active} disabled={needsPack} onChange={v => on.setSetting('voiceInput', v)} label={t('voice.start')} />
+      </Field>
+      {active && hasSystemSpeech() && (
+        <Field label={t('settings.voice.engine')} desc={pending ? t('settings.voice.engine.untilPack') : undefined}>
+          <Select<VoiceEngine> options={engines} value={engine} onChange={v => { setPicking(v === 'local'); on.setSetting('voiceEngine', v); }} label={t('settings.voice.engine')} />
         </Field>
-        {active && hasSystemSpeech() && (
-          <Field label={t('settings.voice.engine')} desc={pending ? t('settings.voice.engine.untilPack') : undefined}>
-            <Select<VoiceEngine> options={engines} value={engine} onChange={v => { setPicking(v === 'local'); on.setSetting('voiceEngine', v); }} label={t('settings.voice.engine')} />
-          </Field>
-        )}
-        {active && <Field label={t('settings.voice.device')}>
-          <Select options={devices} value={voiceDevice} onChange={v => on.setSetting('voiceDevice', v)} label={t('settings.voice.device')} />
-        </Field>}
-        {active && (engine === 'system' ? (
-          <Field label={t('settings.voice.language')}>
-            <Select options={languages} value={language?.value ?? VOICE_LANGUAGE_AUTO} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.language')} />
-          </Field>
-        ) : choices.length > 0 && (
-          <Field label={t('settings.voice.pack')}>
-            <Select options={choices} value={lang} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.pack')} />
-          </Field>
-        ))}
-      </Section>
-
+      )}
+      {active && <Field label={t('settings.voice.device')}>
+        <Select options={devices} value={voiceDevice} onChange={v => on.setSetting('voiceDevice', v)} label={t('settings.voice.device')} />
+      </Field>}
+      {active && (engine === 'system' ? (
+        <Field label={t('settings.voice.language')}>
+          <Select options={languages} value={language?.value ?? VOICE_LANGUAGE_AUTO} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.language')} />
+        </Field>
+      ) : choices.length > 0 && (
+        <Field label={t('settings.voice.pack')}>
+          <Select options={choices} value={lang} onChange={v => on.setSetting('voiceLanguage', v)} label={t('settings.voice.pack')} />
+        </Field>
+      ))}
       {open && engine === 'local' && <Packs packs={voice.packs} needed={needed} />}
-
       {active && <Dictionary words={voice.prefs.voiceWords} auto={voice.prefs.voiceAutoWords} on={on} />}
-    </>
+    </Section>
   );
 }
 
@@ -106,19 +102,23 @@ function Packs({ packs, needed }: { packs: VoicePack[] | undefined; needed: Voic
   const here = (p: VoicePack) => p.installed || p.progress !== undefined || !!p.error || p.id === needed?.id;
   const more = packs?.filter(p => !here(p)) ?? [];
   return (
-    <Section title={t('settings.voice.packs')} stableHead action={more.length > 0 && <DropdownMenu.Root>
-      <DropdownMenu.Trigger render={<SectionAction icon={<Plus />} className="data-[popup-open]:bg-hover data-[popup-open]:text-fg-1">{t('settings.voice.packs.add')}</SectionAction>} />
-      <DropdownMenu.Portal><DropdownMenu.Positioner align="end" width="md"><DropdownMenu.Popup>
-        {more.map(p => (
-          <DropdownMenu.Item key={p.id} onClick={() => postVoice({ type: 'voice', op: 'download', pack: p.id })}>
-            <span className="min-w-0 flex-1 truncate">{packName(p)}</span>
-            <span className="shrink-0 text-3 text-fg-3 tabular-nums">{packSize(p.bytes)}</span>
-          </DropdownMenu.Item>
-        ))}
-      </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
-    </DropdownMenu.Root>}>
+    // One child of the card, so no rule parts the packs from their name
+    <div>
+      <Field label={t('settings.voice.packs')}>
+        {more.length > 0 ? <DropdownMenu.Root>
+          <DropdownMenu.Trigger render={<SectionAction icon={<Plus />} className="data-[popup-open]:bg-hover data-[popup-open]:text-fg-1">{t('settings.voice.packs.add')}</SectionAction>} />
+          <DropdownMenu.Portal><DropdownMenu.Positioner align="end" width="md"><DropdownMenu.Popup>
+            {more.map(p => (
+              <DropdownMenu.Item key={p.id} onClick={() => postVoice({ type: 'voice', op: 'download', pack: p.id })}>
+                <span className="min-w-0 flex-1 truncate">{packName(p)}</span>
+                <span className="shrink-0 text-3 text-fg-3 tabular-nums">{packSize(p.bytes)}</span>
+              </DropdownMenu.Item>
+            ))}
+          </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
+        </DropdownMenu.Root> : undefined}
+      </Field>
       {packs ? packs.filter(here).map(p => <PackRow key={p.id} pack={p} />) : <Note shimmer>{t('settings.loading')}</Note>}
-    </Section>
+    </div>
   );
 }
 
@@ -171,10 +171,9 @@ function Dictionary({ words, auto, on }: { words: string[]; auto: boolean; on: S
     else if (e.key === 'Backspace' && !text && !e.repeat && words.length) on.setSetting('voiceWords', words.slice(0, -1));
   };
   return (
-    <Section title={t('settings.voice.words')}>
-      {/* As far from the rules above and below as from the block's sides (`px-3`) */}
-      <div className="py-3">
-        <div className="flex min-h-ctl cursor-text flex-wrap items-center gap-1.5 rounded-md border border-line bg-chip p-[calc(--spacing(2)-1px)] focus-within:border-line-strong"
+    <>
+      <Field stack label={t('settings.voice.words')}>
+        <div className="flex min-h-ctl w-full min-w-0 cursor-text flex-wrap items-center gap-1.5 rounded-md border border-line bg-chip p-[calc(--spacing(2)-1px)] focus-within:border-line-strong"
           onMouseDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}>
           {words.map(w => (
             <span key={w} className="inline-flex h-ctl-sm max-w-full items-center rounded-sm bg-hover pl-2 text-3 text-fg-1">
@@ -191,10 +190,10 @@ function Dictionary({ words, auto, on }: { words: string[]; auto: boolean; on: S
             onBlur={() => keep(text)} onKeyDown={onKeyDown}
             className="h-ctl-sm min-w-24 flex-1 border-0 bg-transparent px-2 text-2 text-fg-1 outline-none placeholder:text-fg-3" />
         </div>
-      </div>
+      </Field>
       <Field label={t('settings.voice.words.auto')} desc={t('settings.voice.words.autoDesc')}>
         <Switch checked={auto} onChange={v => on.setSetting('voiceAutoWords', v)} label={t('settings.voice.words.auto')} />
       </Field>
-    </Section>
+    </>
   );
 }
