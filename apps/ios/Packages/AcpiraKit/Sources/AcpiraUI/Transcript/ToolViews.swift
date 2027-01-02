@@ -612,8 +612,7 @@ func imageMimeOf(_ name: String) -> String? {
 
 /// A read or search row's file (FileResultRow / FileRef): its name in mono fg-2 and the line as a faint note. A file
 /// with an image to show (`fileRowImage`) is underlined, as the desktop underlines it under the pointer (a phone has no
-/// hover), and the whole row opens it in the Lightbox. Its pixels may still have to come over the link: the file glyph
-/// then turns into the desktop's spinner until they land, and a picture that cannot load says so in a toast
+/// hover), and the whole row opens the Lightbox, which owns loading and retry.
 struct FileRow<Label: View, Trailing: View>: View {
   let hit: String
   var image: ImageRef?
@@ -622,11 +621,7 @@ struct FileRow<Label: View, Trailing: View>: View {
   let label: Label
   let trailing: Trailing
   @Environment(\.media) private var media
-  @Environment(\.sessionActions) private var actions
-  @Environment(\.motionEnabled) private var motion
   @Environment(\.initialPopup) private var initialPopup
-  /// The tap's load while the pixels are on their way
-  @State private var pending: Task<Void, Never>?
 
   init(hit: String, image: ImageRef? = nil, dense: Bool = false, icon: LucideIcon = .fileText,
        @ViewBuilder label: () -> Label, @ViewBuilder trailing: () -> Trailing) {
@@ -637,12 +632,8 @@ struct FileRow<Label: View, Trailing: View>: View {
   var body: some View {
     let split = splitHit(hit)
     let source = fileRowImage(hit, image: image, session: media.session, canStage: media.loader.canStage)
-    let loading = pending != nil
     Row(tone: .action, dense: dense) {
-      // The glyph stays in place, hidden, so the rail keeps measuring the file icon under the spinner
       LeadIcon(icon)
-        .opacity(loading ? 0 : 1)
-        .overlay { if loading { LoadingGlyph(size: WebMetrics.icon).transition(.opacity) } }
     } content: {
       label
       HStack(alignment: .firstTextBaseline, spacing: Metrics.s1) {
@@ -652,7 +643,6 @@ struct FileRow<Label: View, Trailing: View>: View {
     } trailing: { trailing }
     .onTapGesture { if let source { open(source, name: split.main) } }
     .accessibilityAddTraits(source != nil ? .isButton : [])
-    .onDisappear { settle() }
     .task {
       // `-popup readimage` taps the first file row with an image, for screenshots
       guard initialPopup == "readimage", let source, !ReadImageProbe.claimed else { return }
@@ -662,31 +652,8 @@ struct FileRow<Label: View, Trailing: View>: View {
     }
   }
 
-  /// Opens the picture at once when it is at hand, else after its load; a second tap while it loads does nothing
   private func open(_ source: MediaSource, name: String) {
-    guard pending == nil, let lightbox = media.lightbox else { return }
-    if let image = media.loader.peek(source) {
-      lightbox.open(LightboxItem(image: image, name: name, source: source))
-      return
-    }
-    let (loader, toast, motion) = (media.loader, actions.toast, motion)
-    let task = Task {
-      let image = try? await loader.image(source)
-      // A row that left the screen meanwhile opens nothing: the reader has moved on (the load still fills the cache)
-      guard !Task.isCancelled else { return }
-      withAnimation(motion ? Motion.quick : nil) { pending = nil }
-      if let image {
-        lightbox.open(LightboxItem(image: image, name: name, source: source))
-      } else {
-        toast(t("attach.loadFailed", ["name": name]), .image)
-      }
-    }
-    withAnimation(motion ? Motion.quick : nil) { pending = task }
-  }
-
-  private func settle() {
-    pending?.cancel()
-    pending = nil
+    media.lightbox?.open(LightboxItem(image: media.loader.peek(source), name: name, source: source))
   }
 }
 
@@ -699,24 +666,6 @@ extension FileRow where Label == EmptyView, Trailing == EmptyView {
 /// `-popup readimage` opens once per launch
 enum ReadImageProbe {
   static var claimed = false
-}
-
-/// The desktop's loading glyph (Loader2 under animate-spin: one turn a second, linear) at a row icon's size and stroke.
-/// It keeps turning with motion off, as the list's working ring does: a still one reads as stuck. Drawn as a bare shape,
-/// so it offers no rail anchor of its own
-struct LoadingGlyph: View {
-  var size: CGFloat
-
-  var body: some View {
-    Loop(period: 1) {
-      IconShape(icon: .loaderCircle)
-        .stroke(style: StrokeStyle(lineWidth: 1.5 * size / 24, lineCap: .round, lineJoin: .round))
-        .frame(width: size, height: size)
-    } move: { glyph, far in
-      glyph.rotationEffect(.degrees(far ? 360 : 0))
-    }
-    .accessibilityLabel(Text(web: t("attach.loading")))
-  }
 }
 
 // MARK: - Groups

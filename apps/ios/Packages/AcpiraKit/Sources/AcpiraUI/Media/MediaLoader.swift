@@ -307,19 +307,11 @@ final class MediaLoader {
 
   /// Loads and keeps the image; joins a load already under way for the same source
   func image(_ source: MediaSource) async throws -> DecodedImage {
-    // A file is staged every time: the engine answers the blob it already read while the file is unchanged (a stat,
-    // no transfer), and a new one once it changed, so a rewritten file shown again is not the old picture
-    if case let .file(session, path, shown) = source {
-      guard let stage, let name = await stage(session, path, shown) else { throw Failure.notStaged }
-      let blob = MediaSource.blob(session: session, name: name)
-      stagedAs[source] = blob
-      return try await image(blob)
-    }
-    if case let .svgFile(session, path) = source {
-      guard let readText, let text = await readText(session, path), looksLikeSvg(text) else { throw Failure.notStaged }
-      let key = MediaSource.inlineSvg(text)
-      stagedAs[source] = key
-      return try await image(key)
+    // The card and an early tap share the whole read. Later visits recheck the path for a rewrite.
+    switch source {
+    case .file, .svgFile:
+      return try await cache.load(source, retain: false) { try await self.stagedImage(source) }
+    default: break
     }
     let (fetch, web, rasterize) = (fetch, web, svgRasterize)
     return try await cache.load(source) {
@@ -342,6 +334,22 @@ final class MediaLoader {
       if let svg = svgText(from: data), let rasterize { return try await rasterize(svg) }
       throw Failure.undecodable
     }
+  }
+
+  private func stagedImage(_ source: MediaSource) async throws -> DecodedImage {
+    let key: MediaSource
+    switch source {
+    case .file(let session, let path, let shown):
+      guard let stage, let name = await stage(session, path, shown) else { throw Failure.notStaged }
+      key = .blob(session: session, name: name)
+    case .svgFile(let session, let path):
+      guard let readText, let text = await readText(session, path), looksLikeSvg(text) else { throw Failure.notStaged }
+      key = .inlineSvg(text)
+    default: throw Failure.notStaged
+    }
+    let result = try await image(key)
+    stagedAs[source] = key
+    return result
   }
 
   /// The blob a video or widget plays from: its saved copy, else its file on the engine's side (the host's for a session

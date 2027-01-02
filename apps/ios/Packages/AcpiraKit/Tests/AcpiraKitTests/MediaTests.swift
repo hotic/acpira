@@ -328,6 +328,25 @@ struct MediaLoaderTests {
     #expect((126...128).contains(alpha))
   }
 
+  @Test func cardAndViewerShareStagingButLaterVisitsCheckForRewrites() async throws {
+    let calls = Calls()
+    let loader = MediaLoader(fetch: { _, name in
+      await calls.add(name)
+      return Data(base64Encoded: dotPNG)!
+    }, stage: { _, _, _ in
+      await calls.add("stage")
+      try? await Task.sleep(for: .milliseconds(30))
+      return await calls.list.contains("first.png") ? "next.png" : "first.png"
+    })
+    let source = MediaSource.file(session: "s", path: "preview.png")
+    async let card = loader.image(source)
+    async let viewer = loader.image(source)
+    let (a, b) = try await (card, viewer)
+    #expect(a == b && loader.peek(source) == a)
+    _ = try await loader.image(source)
+    #expect(await calls.list == ["stage", "first.png", "stage", "next.png"])
+  }
+
   @Test func blobsFetchOnceAndFilesAreStagedFirst() async throws {
     let calls = Calls()
     let loader = MediaLoader(fetch: { session, name in
@@ -497,6 +516,32 @@ struct LightboxGeometryTests {
 #if canImport(UIKit)
 @MainActor
 struct LightboxLayoutTests {
+  @Test func pendingPageCanRetryInPlace() async throws {
+    let calls = Calls()
+    let loader = MediaLoader(fetch: { _, name in
+      await calls.add(name)
+      if await calls.list.count == 1 { throw MediaLoader.Failure.noSource }
+      return Data(base64Encoded: dotPNG)!
+    })
+    let item = LightboxItem(image: nil, source: .blob(session: "s", name: "preview.png"))
+    let pager = PagerView(loader: loader)
+    var image: DecodedImage?
+    pager.onPage = { _, result in image = result }
+    pager.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+    pager.show([item.tapped], at: 0)
+    pager.layoutIfNeeded()
+    func controls() -> [UIView] {
+      pager.subviews.flatMap(\.subviews).flatMap(\.subviews)
+    }
+    #expect(controls().contains { $0 is UIActivityIndicatorView })
+    try await EngineModelTests().until { controls().contains { $0 is UIButton } }
+    let retry = try #require(controls().compactMap { $0 as? UIButton }.first)
+    retry.sendActions(for: .primaryActionTriggered)
+    try await EngineModelTests().until { image != nil }
+    #expect(image?.width == 1)
+    #expect(await calls.list == ["preview.png", "preview.png"])
+  }
+
   @Test func layoutDuringAPullPreservesTheTransformAndCenter() throws {
     let image = try #require(UIImage(data: Data(base64Encoded: dotPNG)!))
     let view = ZoomView(image: image)

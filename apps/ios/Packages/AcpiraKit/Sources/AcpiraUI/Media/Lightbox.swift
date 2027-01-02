@@ -272,7 +272,11 @@ struct Lightbox: View {
       current = image
     }, onEdge: { beyond = $0 }, onPull: { pull = $0 }, onClose: close, onTap: toggleBars)
     #else
-    ZoomableImage(image: item.image, onPull: { pull = $0 }, onClose: close, onTap: toggleBars)
+    if let current {
+      ZoomableImage(image: current, onPull: { pull = $0 }, onClose: close, onTap: toggleBars)
+    } else if let source = item.source {
+      ProgressView().task { current = try? await loader.image(source) }
+    }
     #endif
   }
 
@@ -413,6 +417,11 @@ final class PagerView: UIView, UIScrollViewDelegate {
     arranging = false
     for (i, slot) in slots { slot.frame = frame(of: i) }
     fill()
+    // The card may have finished between the tap and the cover's first layout. Publish those
+    // cached pixels to the share/original controls after the SwiftUI update.
+    if pages.indices.contains(index), pages[index].image == nil, slots[index] is ZoomView {
+      Task { [weak self] in self?.report() }
+    }
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -482,6 +491,12 @@ final class PagerView: UIView, UIScrollViewDelegate {
     if !lost { load(i) }
     let placeholder = PagePlaceholder(failed: lost, name: page.name)
     placeholder.onTap = { [weak self] in self?.onTap() }
+    if lost, page.source != nil {
+      placeholder.onRetry = { [weak self] in
+        guard let self, failed.remove(i) != nil else { return }
+        replaceSlot(i)
+      }
+    }
     return placeholder
   }
 
@@ -492,13 +507,15 @@ final class PagerView: UIView, UIScrollViewDelegate {
       guard let self, !Task.isCancelled else { return }
       loads[i] = nil
       if let image { held[i] = image } else { failed.insert(i) }
-      // The spinner gives way to the picture, or to the failure, if the page is still built
-      guard let slot = slots[i] else { return }
-      slot.removeFromSuperview()
-      slots[i] = nil
-      fill()
-      if i == index { report() }
+      replaceSlot(i)
     }
+  }
+
+  private func replaceSlot(_ i: Int) {
+    guard let slot = slots.removeValue(forKey: i) else { return }
+    slot.removeFromSuperview()
+    fill()
+    if i == index { report() }
   }
 }
 
@@ -531,18 +548,19 @@ private final class ZoomScrollView: UIScrollView {
   }
 }
 
-/// A page whose pixels are on their way (a spinner) or could not come (the image glyph); a tap hides the bars, as on a
-/// picture
+/// A tap on a loading page toggles the bars. Failed downloads offer a retry in place.
 private final class PagePlaceholder: UIView {
   var onTap: () -> Void = {}
+  var onRetry: (() -> Void)?
   private let mark: UIView
 
   init(failed: Bool, name: String?) {
     if failed {
-      let glyph = UIImageView(image: UIImage(systemName: "photo",
-                                             withConfiguration: UIImage.SymbolConfiguration(pointSize: Metrics.iconCtl)))
-      glyph.tintColor = UIColor(Palette.fg3)
-      mark = glyph
+      let retry = UIButton(configuration: .bordered())
+      retry.setTitle(t("common.retry"), for: .normal)
+      retry.tintColor = .white
+      retry.accessibilityHint = t("attach.loadFailed", ["name": name ?? t("common.image")])
+      mark = retry
     } else {
       let spinner = UIActivityIndicatorView(style: .medium)
       spinner.color = UIColor(Palette.fg3)
@@ -551,10 +569,10 @@ private final class PagePlaceholder: UIView {
     }
     super.init(frame: .zero)
     addSubview(mark)
-    addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
-    if failed {
-      isAccessibilityElement = true
-      accessibilityLabel = t("attach.loadFailed", ["name": name ?? t("common.image")])
+    if let retry = mark as? UIButton {
+      retry.addAction(UIAction { [weak self] _ in self?.onRetry?() }, for: .primaryActionTriggered)
+    } else {
+      addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
     }
   }
 

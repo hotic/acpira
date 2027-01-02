@@ -45,14 +45,15 @@ public final class MediaCache<Key: Hashable & Sendable, Value: Sendable> {
 
   /// The kept value, else the load already under way for `key`, else a new one from `make`. The load runs on even when
   /// the caller is cancelled, so a row scrolled away still fills the cache for the next one
-  public func load(_ key: Key, _ make: @escaping @Sendable () async throws -> Value) async throws -> Value {
-    if let hit = cached(key) { return hit }
+  /// Mutable paths share only the pending load. Their content-addressed blob owns the cache entry.
+  public func load(_ key: Key, retain: Bool = true, _ make: @escaping @Sendable () async throws -> Value) async throws -> Value {
+    if retain, let hit = cached(key) { return hit }
     if let running = loading[key] { return try await running.value }
     let task = Task {
       do {
         let value = try await make()
         loading[key] = nil
-        keep(key, value)
+        if retain { keep(key, value) }
         return value
       } catch {
         loading[key] = nil
