@@ -98,6 +98,26 @@ class OfflineModelsTest {
     assertTrue(m.progress.isEmpty() && m.failed == setOf("fr-de"))
   }
 
+  @Test fun choosingAMissingLanguageDownloadsAndRevertsOnCancel() = runTest {
+    val m = models("zh")
+    assertEquals("zh", m.selected?.lang)
+    m.chooseLanguage("ru")
+    runCurrent()
+    assertEquals("en-ru-uk", m.selected?.pack?.id)
+    assertEquals("ru", m.selected?.lang)
+    assertEquals("zh", m.spoken?.pack?.id)
+    m.cancelDownload("en-ru-uk")
+    runCurrent()
+    assertEquals("zh", m.selected?.lang)
+    m.chooseLanguage("fr")
+    runCurrent()
+    assertEquals(setOf("fr-de"), m.failed)
+    assertEquals("fr", m.selected?.lang)
+    assertEquals("zh", m.spoken?.lang)
+    m.chooseLanguage("zh")
+    assertEquals("zh", m.selected?.lang)
+  }
+
   @Test fun chineseIsWrittenAsTheAppIs() {
     assertTrue(OfflineModels.simplified("zh-CN", listOf("zh-Hant-TW")))
     assertFalse(OfflineModels.simplified("zh-TW", emptyList()))

@@ -91,6 +91,13 @@ class OfflineModels(
       Spoken(pack, pack.langs.firstOrNull { it == code(L10n.locale) } ?: pack.langs.first())
     }
   }
+  /** The language and pack shown in settings: a pack being downloaded or failed, else the active one, else the needed pack when none is installed yet */
+  val selected: Spoken? get() {
+    needed?.takeIf { it.id in progress || it.id in failed || spoken == null }?.let {
+      return Spoken(it, if (wanted in it.langs) wanted else it.langs.first())
+    }
+    return spoken
+  }
 
   fun pickEngine(engine: VoiceEngine) {
     picked = engine
@@ -100,6 +107,14 @@ class OfflineModels(
   fun pickLanguage(lang: String) {
     language = lang
     kept[LANGUAGE] = lang
+  }
+
+  /** Pick an offline language: keeps hearing with an installed pack until the new one arrives, cancels any other download, and fetches a missing pack */
+  fun chooseLanguage(lang: String) {
+    pickLanguage(lang)
+    val target = packs.firstOrNull { lang in it.langs }
+    for (id in progress.keys.toList()) if (id != target?.id) cancelDownload(id)
+    if (target != null && !target.installed && target.id !in progress) download(target.id)
   }
 
   /** null with no pack to hear with */
@@ -154,6 +169,7 @@ class OfflineModels(
   fun cancelDownload(id: String) {
     downloads.remove(id)?.cancel()
     progress.remove(id)
+    failed = failed - id
   }
 
   fun remove(id: String): Job = scope.launch {

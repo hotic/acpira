@@ -1,21 +1,21 @@
 package cc.hotic.acpira.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -36,9 +36,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Voice input (apps/ios Settings/VoiceSettings.swift): the switch, what recognizes speech and in which language, then the
- * packs of the offline model. This phone's own, apart from the paired computer's voice settings, whose dictionary alone
- * applies here too
+ * Voice input (apps/ios Settings/VoiceSettings.swift): the switch, what recognizes speech, and the spoken language in one
+ * section (picking an offline language downloads its pack in place with a trailing progress ring). This phone's own,
+ * apart from the paired computer's voice settings, whose dictionary alone applies here too
  */
 @Composable
 internal fun VoiceSections(model: AppModel) {
@@ -46,14 +46,16 @@ internal fun VoiceSections(model: AppModel) {
   val models = voice.offline
   // A phone without a recognizer, in a build without the offline model: nothing to set
   if (!models.usable && models.packs.isEmpty()) return
-  // The offline model picked here before it has a pack: the packs show, and the system's recognizer hears until one is there
+  // The offline model picked here before it has a pack: its language row shows, and the system's recognizer hears until one is there
   var picking by remember { mutableStateOf(false) }
   val pending = models.engine == VoiceEngine.System && models.picked == VoiceEngine.Local &&
     (picking || models.progress.isNotEmpty() || models.failed.isNotEmpty())
   val needsPack = !models.usable
   val active = voice.enabled && !needsPack
   val engine = if (pending || needsPack) VoiceEngine.Local else models.engine
+  val selectedPack = models.selected?.pack
   val footer = when {
+    engine == VoiceEngine.Local && selectedPack != null && selectedPack.id in models.failed -> t("voice.pack.failed")
     needsPack -> t("settings.voice.needsPack")
     !active || models.packs.isEmpty() -> null
     pending -> t("settings.voice.engine.untilPack")
@@ -63,9 +65,9 @@ internal fun VoiceSections(model: AppModel) {
   }
   FormSection(t("settings.group.input"), footer = footer) {
     SwitchRow(t("voice.start"), active, tag = "settings.voiceInput", enabled = !needsPack, onChange = voice::pickEnabled)
-    if (!active) return@FormSection
+    if (!active && !needsPack) return@FormSection
     // A build without the offline model leaves nothing to pick, as does a phone without a recognizer of its own
-    if (models.packs.isNotEmpty() && models.hasSystem) {
+    if (active && models.packs.isNotEmpty() && models.hasSystem) {
       RowRule()
       PickRow(
         t("settings.voice.engine"), engine.id, VoiceEngine.entries.map { it.id },
@@ -74,12 +76,15 @@ internal fun VoiceSections(model: AppModel) {
           val picked = VoiceEngine.entries.first { it.id == id }
           picking = picked == VoiceEngine.Local
           models.pickEngine(picked)
+          if (picked == VoiceEngine.Local) {
+            val pack = models.selected?.pack
+            if (pack != null && !pack.installed && pack.id !in models.progress) models.download(pack.id)
+          }
         },
       )
     }
-    if (engine == VoiceEngine.Local) PackPick(models) else SystemLanguage(model)
+    if (engine == VoiceEngine.Local) OfflineLanguage(models) { picking = false } else if (active) SystemLanguage(model)
   }
-  if ((active || needsPack) && engine == VoiceEngine.Local && models.packs.isNotEmpty()) PacksSection(models)
 }
 
 /** The language the system's recognizer is told */
@@ -98,92 +103,73 @@ private fun SystemLanguage(model: AppModel) {
   )
 }
 
-/** The pack in use. One of several languages cannot tell them apart, so each of them is a choice */
+/** Every language of every offline pack in one row; downloading or failure renders inline in the trailing slot */
 @Composable
-private fun PackPick(models: OfflineModels) {
-  val names = models.packs.filter { it.installed }
-    .flatMap { pack -> pack.langs.map { it to if (pack.langs.size > 1) spokenName(it) else packName(pack) } }.toMap()
-  val spoken = models.spoken
-  if (names.size < 2 || spoken == null) return
-  RowRule()
-  PickRow(
-    t("settings.voice.pack"), spoken.lang, names.keys.toList(),
-    name = { names[it] ?: it }, tag = "settings.voicePack", onPick = models::pickLanguage,
-  )
-}
-
-/** The packs on this phone, and the one voice input still needs; the others wait in the menu */
-@Composable
-private fun PacksSection(models: OfflineModels) {
-  val (here, more) = models.packs.partition {
-    it.installed || it.id in models.progress || it.id in models.failed || it.id == models.needed?.id
+private fun OfflineLanguage(models: OfflineModels, onCancel: () -> Unit) {
+  val selected = models.selected ?: return
+  val choices = models.packs.flatMap { pack ->
+    pack.langs.map { lang -> Triple(lang, if (pack.langs.size > 1) spokenName(lang) else packName(pack), pack) }
   }
-  FormSection(t("settings.voice.packs")) {
-    here.forEachIndexed { i, pack ->
-      key(pack.id) {
-        if (i > 0) RowRule()
-        PackRow(pack, models)
-      }
-    }
-    if (more.isNotEmpty()) {
-      var open by remember { mutableStateOf(false) }
-      if (here.isNotEmpty()) RowRule()
-      Box {
-        ActionRow(t("settings.voice.packs.add"), "plus", tag = "voice.packs.add") { open = true }
-        AppMenu(expanded = open, onDismiss = { open = false }) {
-          for (pack in more) {
-            AppMenuItem(
-              packName(pack), onClick = { open = false; models.download(pack.id) }, subtitle = packSize(pack),
-              modifier = Modifier.testTag("voice.packs.add:${pack.id}"),
-            )
+  val label = choices.firstOrNull { it.first == selected.lang }?.second ?: spokenName(selected.lang)
+  val part = models.progress[selected.pack.id]
+  RowRule()
+  when {
+    part != null -> {
+      val cancel = t("voice.pack.cancel")
+      FormRow(t("settings.voice.language"), Modifier.testTag("voice.pack:${selected.pack.id}")) {
+        Text(label, color = Palette.fg2, fontSize = Type.text1)
+        // Circular download ring with a centred stop square, its touch target reaching into the row's padding
+        IconButton(
+          onClick = { models.cancelDownload(selected.pack.id); onCancel() },
+          modifier = Modifier.offset(x = (Metrics.ctlSm - Metrics.iconCtl) / 2).size(Metrics.ctlSm).testTag("voice.pack.cancel").semantics { contentDescription = cancel },
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            DownloadRing(part, side = Metrics.iconCtl, tint = Palette.fg1)
+            Box(Modifier.size(Metrics.iconCtl / 3).background(Palette.fg1, RoundedCornerShape(Metrics.iconCtl / 12)))
           }
         }
       }
     }
-  }
-}
-
-/** The languages, then the size or how far the download is. A tap fetches a missing pack and opens the menu of one that is here */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun PackRow(pack: VoicePack, models: OfflineModels) {
-  val name = packName(pack)
-  val tag = Modifier.testTag("voice.pack:${pack.id}")
-  val part = models.progress[pack.id]
-  when {
-    part != null -> FormRow(name, tag) {
-      // Without Material's dot at the track's end, which reads as a speck of progress
-      LinearProgressIndicator(
-        progress = { part }, color = Palette.fg1, trackColor = Palette.line, drawStopIndicator = {}, modifier = Modifier.width(Metrics.packBar),
-      )
-      val cancel = t("voice.pack.cancel")
-      // The glyph ends on the values' edge, its touch target reaching into the row's padding
-      IconButton(
-        onClick = { models.cancelDownload(pack.id) },
-        modifier = Modifier.offset(x = (Metrics.ctlSm - Metrics.icon) / 2).size(Metrics.ctlSm).testTag("voice.pack.cancel").semantics { contentDescription = cancel },
-      ) {
-        Lucide("x", Palette.fg2, size = Metrics.icon)
-      }
-    }
-    pack.installed -> {
-      var menu by remember { mutableStateOf(false) }
-      Box {
-        FormRow(name, Modifier.combinedClickable(onClick = { menu = true }, onLongClick = { menu = true }).then(tag)) {
-          Text(packSize(pack), color = Palette.fg2, fontSize = Type.text1)
+    selected.pack.id in models.failed -> {
+      val retry = t("common.retry")
+      val cancel = t("common.cancel")
+      FormRow(t("settings.voice.language"), Modifier.testTag("voice.pack:${selected.pack.id}")) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(Metrics.s1),
+          modifier = Modifier.clickable(onClickLabel = retry) { models.download(selected.pack.id) }.testTag("voice.pack.retry"),
+        ) {
+          Text(retry, color = Palette.fg1, fontSize = Type.text1)
+          Lucide("rotateCw", Palette.fg1, size = Metrics.icon)
         }
-        AppMenu(expanded = menu, onDismiss = { menu = false }) {
-          AppMenuItem(
-            t("common.remove"), onClick = { menu = false; models.remove(pack.id) }, danger = true,
-            icon = { MenuGlyph("trash2", danger = true) }, modifier = Modifier.testTag("voice.pack.remove"),
-          )
+        IconButton(
+          onClick = { models.cancelDownload(selected.pack.id); onCancel() },
+          modifier = Modifier.offset(x = (Metrics.ctlSm - Metrics.icon) / 2).size(Metrics.ctlSm).testTag("voice.pack.cancel").semantics { contentDescription = cancel },
+        ) {
+          Lucide("x", Palette.fg2, size = Metrics.icon)
         }
       }
     }
     else -> {
-      val failed = pack.id in models.failed
-      FormRow(name, Modifier.clickable(onClickLabel = t(if (failed) "common.retry" else "voice.pack.download")) { models.download(pack.id) }.then(tag)) {
-        Text(if (failed) t("voice.pack.failed") else packSize(pack), color = Palette.fg2, fontSize = Type.text1)
-        Lucide(if (failed) "rotateCw" else "download", Palette.fg1, size = Metrics.icon)
+      var open by remember { mutableStateOf(false) }
+      FormRow(t("settings.voice.language"), Modifier.clickable { open = true }.testTag("settings.voiceLanguage")) {
+        Box {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s1)) {
+            Text(label, color = Palette.fg2, fontSize = Type.text1)
+            Lucide("chevronsUpDown", Palette.fg3, size = Metrics.chevron)
+          }
+          AppMenu(expanded = open, onDismiss = { open = false }) {
+            for ((lang, name, pack) in choices) {
+              AppMenuItem(
+                name,
+                subtitle = if (pack.installed) null else t("settings.voice.language.download", "size" to packSize(pack)),
+                checked = lang == selected.lang,
+                onClick = { open = false; models.chooseLanguage(lang) },
+                modifier = Modifier.testTag("settings.voiceLanguage:$lang"),
+              )
+            }
+          }
+        }
       }
     }
   }
