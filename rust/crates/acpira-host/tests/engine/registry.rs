@@ -271,7 +271,7 @@ async fn an_agent_missing_a_required_helper_is_unavailable_and_says_what_is_miss
 #[test]
 fn opencode_dsh_and_pi_are_built_in_and_a_custom_entry_overrides_its_builtin() {
   let ids: Vec<String> = AgentRegistry::new(&json!({})).list().into_iter().map(|a| a.id).collect();
-  for id in ["grok", "devin", "kimi", "codex", "claude", "opencode", "dsh", "antigravity", "pi", "droid", "hermes", "omp", "fx"] {
+  for id in ["grok", "devin", "kimi", "codex", "astracode", "claude", "opencode", "dsh", "antigravity", "pi", "droid", "hermes", "omp", "fx"] {
     assert!(ids.contains(&id.to_owned()), "{id}");
   }
   let r = AgentRegistry::new(&json!({ "opencode": { "name": "OC Fork", "command": "/x/oc-fork" } }));
