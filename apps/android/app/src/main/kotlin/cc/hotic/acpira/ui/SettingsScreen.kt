@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -46,19 +43,28 @@ import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.PerfHud
 import cc.hotic.acpira.design.Type
-import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.store.AppModel
+import cc.hotic.acpira.store.Screen
+import cc.hotic.acpira.store.pickDefaultAgent
 
 /**
- * Settings (apps/ios Settings/SettingsScreen.swift): grouped sections on the form page. The look of the app (theme,
- * language, motion), the agents (the default one, the list), the engine connection and the version. Pickers are
- * dropdown menus on the row, the motion switch keeps the system's own colours
+ * Top-level settings hub (apps/ios Settings/SettingsScreen.swift): monochrome outline icons leading into level-2 pages
+ * in three grouped cards matching the desktop rail's categories so the root fits on one screen
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(model: AppModel) {
+  val context = LocalContext.current
+  val pairing = LocalPairing.current
+  // Refresh paired computers' presence on entry so the Connections row's online dot stays current
+  androidx.compose.runtime.LaunchedEffect(pairing?.loaded) { if (pairing?.loaded == true) pairing.refreshPresence() }
+  val activity = context as? cc.hotic.acpira.MainActivity
+  val localOn = cc.hotic.acpira.local.LocalEngine.available(context) && activity?.local == true
+  val shortVersion = remember {
+    runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()?.versionName.orEmpty()
+  }
   Scaffold(
     containerColor = Palette.formPage,
     topBar = {
@@ -76,48 +82,144 @@ fun SettingsScreen(model: AppModel) {
       Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).verticalScroll(rememberScrollState()).readableWidth().padding(horizontal = Metrics.pad).navigationBarsPadding().padding(bottom = Metrics.pad),
       verticalArrangement = Arrangement.spacedBy(Metrics.s6),
     ) {
-      FormSection(t("settings.appearance.title")) {
-        PickRow(
-          t("settings.theme"), model.theme, listOf("system", "light", "dark"),
-          name = { t(if (it == "system") "mobile.theme.system" else "settings.theme.$it") },
-          tag = "settings.theme", onPick = model::pickTheme,
-        )
-        RowRule()
-        PickRow(
-          t("settings.language"), model.language, listOf("auto") + L10n.locales,
-          name = { if (it == "auto") t("mobile.language.system") else t("settings.language.$it") },
-          tag = "settings.language", onPick = model::pickLanguage,
-        )
-        RowRule()
-        PickRow(
-          t("mobile.textSize"), model.textSize, cc.hotic.acpira.design.TextSize.keys,
-          name = { t("mobile.textSize.$it") },
-          tag = "settings.textSize", onPick = model::pickTextSize,
-        )
-        RowRule()
-        PickRow(
-          t("settings.imageRendering"), model.imageRendering, listOf("linear", "nearest"),
-          name = { t("image.rendering.$it") },
-          tag = "settings.imageRendering", onPick = model::pickImageRendering,
-        )
-        RowRule()
-        FormRow(t("settings.motion"), Modifier.clickable { model.pickMotion(!model.motion) }.testTag("settings.motion")) {
-          Switch(checked = model.motion, onCheckedChange = model::pickMotion, colors = SwitchDefaults.colors())
+      FormSection(null, footer = if (model.supportsUsage) null else t("mobile.outdated")) {
+        SettingsNavRow(t("settings.nav.general"), "settings", "settings.general", onClick = { model.push(Screen.GeneralSettings) })
+        RowRule(lead = true)
+        SettingsNavRow(t("settings.nav.appearance"), "paintbrush", "settings.appearance", onClick = { model.push(Screen.AppearanceSettings) })
+        RowRule(lead = true)
+        val fallback = pickDefaultAgent(model.agents, model.settings.defaultAgent)
+        SettingsNavRow(t("settings.nav.models"), "sparkles", "settings.agents", onClick = { model.push(Screen.AgentsSettings) }) {
+          Text(model.agent(fallback).name, color = Palette.fg2, fontSize = Type.text1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        RowRule(lead = true)
+        SettingsNavRow(t("settings.nav.usage"), "chartNoAxesColumn", "settings.usage", enabled = model.supportsUsage, onClick = { model.push(Screen.Usage) })
+      }
+
+      FormSection(null) {
+        SettingsNavRow(t("settings.nav.connections"), "laptop", "settings.connections", onClick = { model.push(Screen.ConnectionsSettings) }) {
+          ConnectionSummary(model, pairing, localOn)
+        }
+        // Notices come from a live wire's list (store/Attention.kt): none for the demo
+        if (pairing != null || model.live) {
+          RowRule(lead = true)
+          NotificationsRow()
         }
       }
-      ProcessSection(model)
-      // The engine's own settings, shared with the computer (AgentSettings.kt)
-      AgentsSections(model)
-      SessionsSection(model)
-      UsageSettingsSection(model)
-      LocalSection()
-      // Paired remote access: the computers in place of the engine row
-      val pairing = LocalPairing.current
-      if (pairing != null) PairComputersSection(pairing) { model.push(cc.hotic.acpira.store.Screen.Computer(it.id)) }
-      // Notices come from a live wire's list (store/Attention.kt): none for the demo
-      if (pairing != null || model.live) NotificationsSection()
-      // One fact: the state, with its dot; what it means goes in the footnote
-      else FormSection(t("mobile.engine"), footer = if (model.live) null else t("mobile.engine.desc")) {
+
+      FormSection(null) {
+        SettingsNavRow(t("settings.nav.about"), "info", "settings.about", onClick = { model.push(Screen.AboutSettings) }) {
+          if (shortVersion.isNotEmpty()) Text(shortVersion, color = Palette.fg2, fontSize = Type.text1, maxLines = 1)
+        }
+      }
+    }
+  }
+}
+
+/** One top-level settings row: monochrome outline icon, title, optional trailing summary and disclosure chevron */
+@Composable
+private fun SettingsNavRow(
+  label: String,
+  icon: String,
+  tag: String,
+  enabled: Boolean = true,
+  onClick: () -> Unit,
+  value: @Composable () -> Unit = {},
+) {
+  FormRow(
+    label,
+    modifier = Modifier.then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier).testTag(tag),
+    enabled = enabled,
+    lead = { Lucide(icon, if (enabled) Palette.fg1 else Palette.fg3, size = Metrics.rowMark) },
+  ) {
+    value()
+    if (enabled) Lucide("chevronRight", Palette.fg3, size = Metrics.chevron)
+  }
+}
+
+/** Brief connection summary on the root row: local mode, paired computer name + online dot, or dev/demo engine status */
+@Composable
+private fun ConnectionSummary(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?, localOn: Boolean) {
+  val live = model.connection == cc.hotic.acpira.store.Connection.Live
+  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s1_5)) {
+    when {
+      localOn -> {
+        Box(Modifier.size(Metrics.unreadDot).background(if (live) Palette.ok else Palette.fg3, CircleShape))
+        Text(t("mobile.local"), color = Palette.fg2, fontSize = Type.text1, maxLines = 1)
+      }
+      pairing != null -> {
+        val selected = pairing.selected
+        if (selected != null) {
+          if (pairing.online(selected) == true) Box(Modifier.size(Metrics.unreadDot).background(Palette.ok, CircleShape))
+          Text(selected.name, color = Palette.fg2, fontSize = Type.text1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } else {
+          Text(t("mobile.pair.none"), color = Palette.fg2, fontSize = Type.text1, maxLines = 1)
+        }
+      }
+      else -> {
+        Box(Modifier.size(Metrics.unreadDot).background(if (live) Palette.ok else Palette.fg3, CircleShape))
+        Text(t(if (live) "connections.state.connected" else "connections.state.off"), color = Palette.fg2, fontSize = Type.text1, maxLines = 1)
+      }
+    }
+  }
+}
+
+/** Settings → General: interface language, voice input and engine-synced session behaviour (General.tsx) */
+@Composable
+fun GeneralSettingsScreen(model: AppModel) {
+  FormPage(model, t("settings.nav.general")) {
+    FormSection(null) {
+      PickRow(
+        t("settings.language"), model.language, listOf("auto") + L10n.locales,
+        name = { if (it == "auto") t("mobile.language.system") else t("settings.language.$it") },
+        tag = "settings.language", onPick = model::pickLanguage,
+      )
+    }
+    VoiceSections(model)
+    SessionsSection(model)
+  }
+}
+
+/** Settings → Appearance: theme, text size, image rendering, motion and turn process display (Appearance.tsx) */
+@Composable
+fun AppearanceSettingsScreen(model: AppModel) {
+  FormPage(model, t("settings.nav.appearance")) {
+    FormSection(t("settings.group.ui")) {
+      PickRow(
+        t("settings.theme"), model.theme, listOf("system", "light", "dark"),
+        name = { t(if (it == "system") "mobile.theme.system" else "settings.theme.$it") },
+        tag = "settings.theme", onPick = model::pickTheme,
+      )
+      RowRule()
+      PickRow(
+        t("mobile.textSize"), model.textSize, cc.hotic.acpira.design.TextSize.keys,
+        name = { t("mobile.textSize.$it") },
+        tag = "settings.textSize", onPick = model::pickTextSize,
+      )
+      RowRule()
+      PickRow(
+        t("settings.imageRendering"), model.imageRendering, listOf("linear", "nearest"),
+        name = { t("image.rendering.$it") },
+        tag = "settings.imageRendering", onPick = model::pickImageRendering,
+      )
+      RowRule()
+      FormRow(t("settings.motion"), Modifier.clickable { model.pickMotion(!model.motion) }.testTag("settings.motion")) {
+        Switch(checked = model.motion, onCheckedChange = model::pickMotion, colors = SwitchDefaults.colors())
+      }
+    }
+    ProcessSection(model)
+  }
+}
+
+/** Settings → Connections: local engine mode (when bundled), paired computers or dev/demo engine status */
+@Composable
+fun ConnectionsSettingsScreen(model: AppModel) {
+  val pairing = LocalPairing.current
+  FormPage(model, t("settings.nav.connections")) {
+    LocalSection()
+    if (pairing != null) {
+      PairComputersSection(pairing) { model.push(Screen.Computer(it.id)) }
+    } else {
+      FormSection(t("mobile.engine"), footer = if (model.live) null else t("mobile.engine.desc")) {
         val live = model.connection == cc.hotic.acpira.store.Connection.Live
         FormRow(t("mobile.engine.status"), Modifier.testTag("settings.engine")) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s1_5)) {
@@ -126,30 +228,37 @@ fun SettingsScreen(model: AppModel) {
           }
         }
       }
-      FormSection(t("mobile.about")) {
-        val context = LocalContext.current
-        val version = remember {
-          runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
-            ?.let { "${it.versionName} (${it.longVersionCode})" }.orEmpty()
-        }
-        FormRow(t("settings.fact.version")) { Text(version, color = Palette.fg2, fontSize = Type.text1) }
-        RowRule()
-        // Developer tools sit under the version, one tap away, as the system's own Developer page does
-        FormRow(t("mobile.dev"), Modifier.clickable { model.push(cc.hotic.acpira.store.Screen.Developer) }.testTag("settings.developer")) {
-          Lucide("chevronRight", Palette.fg3, size = Metrics.chevron)
-        }
+    }
+  }
+}
+
+/** Settings → About: full version with build code and developer overlay tools */
+@Composable
+fun AboutSettingsScreen(model: AppModel) {
+  val context = LocalContext.current
+  val version = remember {
+    runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+      ?.let { "${it.versionName} (${it.longVersionCode})" }.orEmpty()
+  }
+  FormPage(model, t("settings.nav.about")) {
+    FormSection(null) {
+      FormRow(t("settings.fact.version")) { Text(version, color = Palette.fg2, fontSize = Type.text1) }
+      RowRule()
+      // Developer tools sit under the version, one tap away, as the system's own Developer page does
+      FormRow(t("mobile.dev"), Modifier.clickable { model.push(Screen.Developer) }.testTag("settings.developer")) {
+        Lucide("chevronRight", Palette.fg3, size = Metrics.chevron)
       }
     }
   }
 }
 
 /**
- * Notifications from the followed computer (apps/ios NotificationsSection): the system's word on them, one tap to ask
- * or to change it in the system's settings. Sound, banners and Do Not Disturb are the system's, so the app keeps no
+ * Notifications from the followed computer (apps/ios NotificationsRow): the system's word on them, one tap to ask or
+ * to change it in the system's settings. Sound, banners and Do Not Disturb are the system's, so the app keeps no
  * switches of its own
  */
 @Composable
-private fun NotificationsSection() {
+private fun NotificationsRow() {
   val context = LocalContext.current
   val prefs = remember { context.getSharedPreferences("notify", android.content.Context.MODE_PRIVATE) }
   var state by remember { mutableStateOf(notifyState(context, prefs)) }
@@ -165,22 +274,21 @@ private fun NotificationsSection() {
     owner.lifecycle.addObserver(watch)
     onDispose { owner.lifecycle.removeObserver(watch) }
   }
-  FormSection(null, footer = t("mobile.notify.desc")) {
-    FormRow(
-      t("mobile.notify"),
-      Modifier.clickable {
-        if (state == "mobile.notify.ask" && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-          prefs.edit().putBoolean("asked", true).apply()
-          ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-          val open = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-          runCatching { context.startActivity(open) }
-        }
-      }.testTag("settings.notify"),
-    ) {
-      Text(t(state), color = Palette.fg2, fontSize = Type.text1)
-    }
+  FormRow(
+    t("mobile.notify"),
+    Modifier.clickable {
+      if (state == "mobile.notify.ask" && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        prefs.edit().putBoolean("asked", true).apply()
+        ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+      } else {
+        val open = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+          .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+        runCatching { context.startActivity(open) }
+      }
+    }.testTag("settings.notify"),
+    lead = { Lucide("bell", Palette.fg1, size = Metrics.rowMark) },
+  ) {
+    Text(t(state), color = Palette.fg2, fontSize = Type.text1)
   }
 }
 
@@ -226,21 +334,6 @@ private fun notifyState(context: android.content.Context, prefs: android.content
   cc.hotic.acpira.store.Attention.allowed(context) -> "mobile.notify.on"
   android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && !prefs.getBoolean("asked", false) -> "mobile.notify.ask"
   else -> "mobile.notify.off"
-}
-
-/** Settings → Usage: usage across every session; an older engine predating paired usage reads stays off */
-@Composable
-private fun UsageSettingsSection(model: AppModel) {
-  val enabled = model.supportsUsage
-  FormSection(null, footer = if (enabled) null else t("mobile.outdated")) {
-    FormRow(
-      t("settings.nav.usage"),
-      Modifier.then(if (enabled) Modifier.clickable { model.push(cc.hotic.acpira.store.Screen.Usage) } else Modifier)
-        .testTag("settings.usage"),
-    ) {
-      if (enabled) Lucide("chevronRight", Palette.fg3, size = Metrics.chevron)
-    }
-  }
 }
 
 /** Developer (apps/ios DeveloperSettingsPage): the on-screen frame-rate and hitch overlay's switches ([PerfHud]) */
@@ -330,19 +423,34 @@ internal fun RowRule(lead: Boolean = false) {
   HorizontalDivider(color = Palette.line, modifier = Modifier.padding(start = if (lead) Metrics.pad + Metrics.rowMark + Metrics.gap else Metrics.pad))
 }
 
-/** A label with its value or control at the end; [lead] a glyph before the label, in the mark's slot */
+/** A label with its value or control at the end; [lead] a glyph before the label, aligned with [RowRule] (`lead = true`) */
 @Composable
-internal fun FormRow(label: String, modifier: Modifier = Modifier, lead: (@Composable () -> Unit)? = null, value: @Composable () -> Unit) {
+internal fun FormRow(
+  label: String,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  lead: (@Composable () -> Unit)? = null,
+  value: @Composable () -> Unit,
+) {
+  val ink = if (enabled) Palette.fg1 else Palette.fg3
   Row(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(Metrics.s2),
     modifier = Modifier.fillMaxWidth().then(modifier).heightIn(min = Metrics.formRowHeight).padding(horizontal = Metrics.pad),
   ) {
     if (lead != null) {
-      lead()
-      Spacer(Modifier.width(Metrics.gap - Metrics.s2))
+      // Group lead and label with exact `Metrics.gap` so the label's start matches `RowRule(lead = true)`
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Metrics.gap),
+        modifier = Modifier.weight(1f),
+      ) {
+        lead()
+        Text(label, color = ink, fontSize = Type.text1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+      }
+    } else {
+      Text(label, color = ink, fontSize = Type.text1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     }
-    Text(label, color = Palette.fg1, fontSize = Type.text1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     value()
   }
 }

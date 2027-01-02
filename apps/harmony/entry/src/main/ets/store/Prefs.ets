@@ -1,5 +1,7 @@
-import { preferences } from '@kit.ArkData';
+import { accessibility } from '@kit.AccessibilityKit';
 import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { hiddenSteps, STEP_KINDS } from '../logic/Folding';
 
 // The phone's own preferences (apps/ios Prefs, apps/android's SharedPreferences): the look, the list's grouping, the
@@ -15,6 +17,12 @@ export class PrefKey {
   static readonly textSize: string = 'textSize';
   static readonly imageRendering: string = 'imageRendering';
   static readonly motion: string = 'motion';
+  /** Phone-local voice input switch and spoken language (separate from the paired computer's mic switch) */
+  static readonly voiceInput: string = 'voiceInput';
+  static readonly voiceLanguage: string = 'voiceLanguage';
+  /** The offline model or the system's recognizer, and the offline model's language (store/OfflineModels.ets) */
+  static readonly voiceEngine: string = 'voiceEngine';
+  static readonly voiceOfflineLanguage: string = 'voiceOfflineLanguage';
   /** The list's grouping: time | project | agent | none */
   static readonly listView: string = 'listView';
   /** Where pins sit by project: top | project */
@@ -158,8 +166,56 @@ export class ProcessLook {
 
 export const processLook: ProcessLook = new ProcessLook();
 
+/** Phone-local voice dictation preferences and system reduce-motion state (shared across Settings and Composer). */
+@ObservedV2
+export class VoicePrefs {
+  @Trace enabled: boolean = true;
+  @Trace language: string = '';
+  @Trace reduceMotion: boolean = false;
+  private subscribed: boolean = false;
+
+  load(): void {
+    this.enabled = prefs.bool(PrefKey.voiceInput, true);
+    this.language = prefs.string(PrefKey.voiceLanguage, '');
+    this.syncReduceMotion();
+  }
+
+  setEnabled(on: boolean): void {
+    this.enabled = on;
+    prefs.set(PrefKey.voiceInput, on);
+  }
+
+  setLanguage(id: string): void {
+    this.language = id;
+    prefs.set(PrefKey.voiceLanguage, id);
+  }
+
+  effectiveMotion(motion: boolean): boolean {
+    return motion && !this.reduceMotion;
+  }
+
+  private syncReduceMotion(): void {
+    try {
+      if (deviceInfo.sdkApiVersion >= 23 && typeof accessibility.isAnimationReduceEnabledSync === 'function') {
+        this.reduceMotion = accessibility.isAnimationReduceEnabledSync();
+        if (!this.subscribed && typeof accessibility.onAnimationReduceStateChange === 'function') {
+          this.subscribed = true;
+          accessibility.onAnimationReduceStateChange((reduced: boolean) => {
+            this.reduceMotion = reduced;
+          });
+        }
+      }
+    } catch (e) {
+      this.reduceMotion = false;
+    }
+  }
+}
+
+export const voicePrefs: VoicePrefs = new VoicePrefs();
+
 /** Restore the shared display options after the preferences store opens. */
 export function loadDisplayPrefs(): void {
   imageRendering.mode = prefs.string(PrefKey.imageRendering, 'linear');
   processLook.load();
+  voicePrefs.load();
 }

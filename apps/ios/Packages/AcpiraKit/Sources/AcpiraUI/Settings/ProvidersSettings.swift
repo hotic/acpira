@@ -123,6 +123,8 @@ struct SourcePage: View {
                 next.models = p.models.filter { $0.id != m.id }
                 model.saveProviderRow(next)
               } label: { Label(t("common.remove"), systemImage: "trash") }
+                // The app's own tint would paint it in the ink colour, role or not
+                .tint(.red)
             }
           }
           Button(action: { openAdd(p) }) {

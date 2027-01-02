@@ -56,6 +56,11 @@ impl Spec {
 /// The ACP `mcpServers` list as specs, plus a note per entry that cannot be used. A stdio entry has no `type` (or
 /// `stdio`); `env` and `headers` are `[{ name, value }]` lists
 pub fn parse_specs(list: &Value) -> (Vec<Spec>, Vec<String>) {
+  let (specs, skipped) = parse_specs_keyed(list);
+  (specs, skipped.into_iter().map(|(_, note)| note).collect())
+}
+
+fn parse_specs_keyed(list: &Value) -> (Vec<Spec>, Vec<(Option<String>, String)>) {
   let (mut specs, mut skipped) = (vec![], vec![]);
   for entry in list.as_array().into_iter().flatten() {
     let s = |k: &str| entry.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -63,22 +68,23 @@ pub fn parse_specs(list: &Value) -> (Vec<Spec>, Vec<String>) {
       entry.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(|p| Some((p.get("name")?.as_str()?.to_owned(), p.get("value")?.as_str()?.to_owned()))).collect()
     };
     let Some(name) = s("name").filter(|n| !n.trim().is_empty()) else {
-      skipped.push("an entry without a name".to_owned());
+      skipped.push((None, "an entry without a name".to_owned()));
       continue;
     };
+    let key = Some(safe(&name));
     match entry.get("type").and_then(Value::as_str).unwrap_or("stdio") {
       "stdio" => match s("command").filter(|c| !c.is_empty()) {
         Some(command) => {
           let args = entry.get("args").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
           specs.push(Spec::Stdio { name, command, args, env: pairs("env") });
         }
-        None => skipped.push(format!("{name} (no command)")),
+        None => skipped.push((key, format!("{name} (no command)"))),
       },
       "http" => match s("url").filter(|u| !u.is_empty()) {
         Some(url) => specs.push(Spec::Http { name, url, headers: pairs("headers") }),
-        None => skipped.push(format!("{name} (no url)")),
+        None => skipped.push((key, format!("{name} (no url)"))),
       },
-      other => skipped.push(format!("{name} (the {other} transport is not supported)")),
+      other => skipped.push((key, format!("{name} (the {other} transport is not supported)"))),
     }
   }
   (specs, skipped)
@@ -324,21 +330,65 @@ async fn list(transport: &Transport) -> Result<Vec<Value>, String> {
 #[derive(Default)]
 pub struct Hub {
   servers: Vec<Arc<Server>>,
-  /// Entries that could not be used at all (`parse_specs`)
-  skipped: Vec<String>,
+  /// Entries that could not be used at all (`parse_specs_keyed`: `(server_key, display_note)`)
+  skipped: Vec<(Option<String>, String)>,
 }
 
-/// What a turn gets from the hub: the tools in request order, and the note for the model (instructions and failures)
+/// What a turn gets from the hub: the tools in request order, plus per-server instructions and unavailable notices
 pub struct Offer {
   pub tools: Vec<Tool>,
-  pub note: Option<String>,
+  instructions: Vec<(String, String)>,
+  unavailable: Vec<(Option<String>, String)>,
+}
+
+impl Offer {
+  /// Build the `<mcp>` note for the tools active in this turn, omitting instructions for servers whose tools were
+  /// completely filtered out by a profile or plugin `tools` hook, and hiding unrelated server failures from profiles
+  pub fn note_for(&self, active: &[crate::llm::ToolSpec], profile: Option<&crate::profile::Profile>) -> Option<String> {
+    let told: Vec<String> = self
+      .instructions
+      .iter()
+      .filter(|(key, _)| {
+        let listed_any = self.tools.iter().any(|t| t.server == *key);
+        if listed_any {
+          self.tools.iter().any(|t| t.server == *key && active.iter().any(|s| s.name == t.name))
+        } else {
+          profile.is_none_or(|p| p.mentions_server(key))
+        }
+      })
+      .map(|(key, text)| format!("## {key}\n{text}"))
+      .collect();
+    let lines: Vec<&str> = self
+      .unavailable
+      .iter()
+      .filter(|(key, _)| match (profile, key.as_deref()) {
+        (Some(p), Some(k)) if !k.is_empty() => p.mentions_server(k),
+        _ => true,
+      })
+      .map(|(_, line)| line.as_str())
+      .collect();
+    let mut note = String::new();
+    if !told.is_empty() {
+      note.push_str(&format!("Instructions from the MCP servers whose tools you have (named <server>_<tool>):\n\n{}", told.join("\n\n")));
+    }
+    if !lines.is_empty() {
+      if !note.is_empty() {
+        note.push_str("\n\n");
+      }
+      note.push_str(&format!(
+        "These MCP servers are configured but unavailable, so their tools are missing; tell the user if the task needs them:\n{}",
+        lines.join("\n")
+      ));
+    }
+    (!note.is_empty()).then_some(note)
+  }
 }
 
 impl Hub {
   /// Start connecting to every server of the list (in the background: `offer` waits for them)
   pub fn start(list: &Value, cwd: &Path) -> Arc<Hub> {
-    let (specs, skipped) = parse_specs(list);
-    for s in &skipped {
+    let (specs, skipped) = parse_specs_keyed(list);
+    for (_, s) in &skipped {
       eprintln!("[acpira agent] MCP skipped: {s}");
     }
     let mut keys: Vec<String> = vec![];
@@ -366,13 +416,13 @@ impl Hub {
   /// built-in ones (`builtin`: their names, which a server's tool cannot take)
   pub async fn offer(&self, builtin: &[&str]) -> Offer {
     let mut taken: Vec<String> = builtin.iter().map(|n| (*n).to_owned()).collect();
-    let (mut tools, mut notes, mut failed, mut told) = (vec![], vec![], vec![], vec![]);
+    let (mut tools, mut notes, mut unavailable, mut instructions) = (vec![], vec![], vec![], vec![]);
     // Every start was spawned when the hub was made, so waiting in order waits only for the slowest
     for server in &self.servers {
       let live = match server.live().await {
         Ok(l) => l,
         Err(e) => {
-          failed.push(format!("- {}: {e}", server.spec.name()));
+          unavailable.push((Some(server.key.clone()), format!("- {}: {e}", server.spec.name())));
           continue;
         }
       };
@@ -386,25 +436,16 @@ impl Hub {
       let listed = live.listed.lock().clone();
       tools.extend(tools_of(&server.key, server.spec.name(), &listed, &mut taken, &mut notes));
       if let Some(i) = &live.instructions {
-        told.push(format!("## {}\n{i}", server.key));
+        instructions.push((server.key.clone(), i.clone()));
       }
     }
     for n in &notes {
       eprintln!("[acpira agent] MCP {n}");
     }
-    let mut note = String::new();
-    if !told.is_empty() {
-      note.push_str(&format!("Instructions from the MCP servers whose tools you have (named <server>_<tool>):\n\n{}", told.join("\n\n")));
+    for (key, s) in &self.skipped {
+      unavailable.push((key.clone(), format!("- {s}")));
     }
-    if !failed.is_empty() || !self.skipped.is_empty() {
-      if !note.is_empty() {
-        note.push_str("\n\n");
-      }
-      let skipped = self.skipped.iter().map(|s| format!("- {s}"));
-      let lines: Vec<String> = failed.into_iter().chain(skipped).collect();
-      note.push_str(&format!("These MCP servers are configured but unavailable, so their tools are missing; tell the user if the task needs them:\n{}", lines.join("\n")));
-    }
-    Offer { tools, note: (!note.is_empty()).then_some(note) }
+    Offer { tools, instructions, unavailable }
   }
 
   /// Have the next `offer` list the named server's tools again: what the engine's own server lists depends on the
@@ -577,5 +618,25 @@ mod tests {
   fn roots_are_file_uris() {
     assert_eq!(file_uri(Path::new("/w/my repo")), "file:///w/my%20repo");
     assert_eq!(file_uri(Path::new("C:\\w\\x")), "file:///C:/w/x");
+  }
+
+  #[test]
+  fn note_for_drops_instructions_of_filtered_out_servers() {
+    let mut taken = vec![];
+    let mut notes = vec![];
+    let mut tools = tools_of("acpira", "acpira", &[json!({ "name": "show_image", "inputSchema": {} })], &mut taken, &mut notes);
+    tools.extend(tools_of("jina", "jina", &[json!({ "name": "search", "inputSchema": {} })], &mut taken, &mut notes));
+    let offer = Offer {
+      tools: tools.clone(),
+      instructions: vec![("acpira".into(), "Use show_image.".into()), ("jina".into(), "Use jina_search.".into())],
+      unavailable: vec![(Some("broken".into()), "- broken: connection refused".into())],
+    };
+    let jina_only = vec![tools[1].spec()];
+    let note = offer.note_for(&jina_only, None).unwrap();
+    assert!(note.contains("## jina\nUse jina_search.") && !note.contains("## acpira"), "{note}");
+    assert!(note.contains("broken: connection refused"), "{note}");
+    // Multi-word skipped server names keep their full normalized key (`Data_Warehouse`, not `Data`)
+    let (_, skipped) = parse_specs_keyed(&json!([{ "type": "http", "name": "Data Warehouse" }]));
+    assert_eq!(skipped, vec![(Some("Data_Warehouse".into()), "Data Warehouse (no url)".into())]);
   }
 }

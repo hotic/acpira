@@ -105,6 +105,7 @@ export interface Attachment {
   startLine?: number;
   endLine?: number;
   text?: string;
+  comment?: string;
 }
 
 export interface ImageRef {

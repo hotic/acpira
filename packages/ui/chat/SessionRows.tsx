@@ -131,8 +131,8 @@ interface ItemProps {
 // What a row's controls do: SessionList's handlers of the moment, read through a ref when a control is used
 export interface RowActions {
   select: (s: SessionSummary) => void;
-  edit: (s: SessionSummary) => void;
-  rename: (s: SessionSummary, title: string) => void;
+  edit: (s?: SessionSummary) => void;
+  rename: (s: SessionSummary, title: string, rollback: () => void) => void;
   suggestTitle?: (s: SessionSummary) => Promise<string | undefined>;
   delete: (s: SessionSummary) => void;
   pin: (s: SessionSummary) => void;
@@ -341,13 +341,15 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
         ? <RenameInput initial={s.title}
           onSuggest={suggestible ? () => actions.current.suggestTitle?.(s) ?? Promise.resolve(undefined) : undefined}
           onDone={value => {
+            actions.current.edit();
             const title = value.trim();
-            if (title && title !== s.title) {
-              const waiting = new Set([session.title, ...(pending?.waiting ?? []), s.title]);
-              waiting.delete(title);
-              setRenamed({ title, waiting: [...waiting] });
-            }
-            actions.current.rename(s, title);
+            if (!title || title === s.title) return;
+            const waiting = new Set([session.title, ...(pending?.waiting ?? []), s.title]);
+            waiting.delete(title);
+            const preview = { title, waiting: [...waiting] };
+            setRenamed(preview);
+            // Only undo this submission. A later rename or an authoritative push may have replaced it.
+            actions.current.rename(s, title, () => setRenamed(current => current === preview ? undefined : current));
           }} />
         : (
           <span className="flex min-w-0 flex-1 flex-col">

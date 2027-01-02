@@ -19,58 +19,63 @@ struct PhotoAttachmentPicker: View {
   @State private var picked: [PhotosPickerItem] = []
   @State private var originals = false
   @State private var preview: [PhotosPickerItem] = []
+  @State private var homeInset: CGFloat = 0
 
   var body: some View {
-    GeometryReader { space in
-      VStack(spacing: 0) {
-        ZStack {
-          grid
-            .opacity(preview.isEmpty ? 1 : 0)
-            .allowsHitTesting(preview.isEmpty)
-            .accessibilityHidden(!preview.isEmpty)
-          if !preview.isEmpty {
-            PhotoReview(items: preview, picked: $picked) { preview = [] }
-          }
-        }
-        controls
+    ZStack {
+      grid
+        .opacity(preview.isEmpty ? 1 : 0)
+        .allowsHitTesting(preview.isEmpty)
+        .accessibilityHidden(!preview.isEmpty)
+      if !preview.isEmpty {
+        PhotoReview(items: preview, picked: $picked) { preview = [] }
       }
-      .frame(width: space.size.width, height: space.size.height)
-      .clipped()
     }
+    // The photos run on under the glass; only the review, which keeps the safe area, makes room for it.
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if !picked.isEmpty || !preview.isEmpty { controls }
+    }
+    .modifier(HomeInset(inset: $homeInset))
     .background(Palette.bg0.ignoresSafeArea())
   }
 
   private var grid: some View {
-    // Keep the inline picker's intrinsic height from pushing the controls below the safe area.
-    Color.clear.overlay {
-      PhotosPicker(t("mobile.attach.photos"), selection: $picked, maxSelectionCount: 4,
-                   selectionBehavior: .continuousAndOrdered, matching: .any(of: [.images, .videos]),
-                   preferredItemEncoding: .current, photoLibrary: .shared())
-        .photosPickerStyle(.inline)
-        .photosPickerDisabledCapabilities([.selectionActions, .stagingArea])
-        // Keep system search and metadata options until the selection actions take their place.
-        .photosPickerAccessoryVisibility(picked.isEmpty ? .automatic : .hidden, edges: .bottom)
-        .tint(.blue)
-    }
-    .clipped()
-    // Albums use the leading corner for their own Back button.
-    .overlay(alignment: .topTrailing) {
-      Button { dismiss() } label: {
-        Image(systemName: "xmark").imageScale(.large)
-          .frame(width: Metrics.barCtl, height: Metrics.barCtl).background(.thinMaterial, in: Circle())
+    PhotosPicker(t("mobile.attach.photos"), selection: $picked, maxSelectionCount: 4,
+                 selectionBehavior: .continuousAndOrdered, matching: .any(of: [.images, .videos]),
+                 preferredItemEncoding: .current, photoLibrary: .shared())
+      .photosPickerStyle(.inline)
+      .photosPickerDisabledCapabilities([.selectionActions, .stagingArea])
+      // Keep system search and metadata options until the selection actions take their place.
+      .photosPickerAccessoryVisibility(picked.isEmpty ? .automatic : .hidden, edges: .bottom)
+      .tint(.blue)
+      #if canImport(UIKit)
+      .background(PickerInset(bottom: picked.isEmpty ? 0 : Metrics.barCtl))
+      #endif
+      .ignoresSafeArea()
+      // Albums use the leading corner for their own Back button.
+      .overlay(alignment: .topTrailing) {
+        Button { dismiss() } label: {
+          Image(systemName: "xmark").imageScale(.large)
+            .frame(width: Metrics.barCtl, height: Metrics.barCtl).glassSurface(GlassStyle.bar.interactive(), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(t("common.close"))
+        .padding(Metrics.pad)
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel(t("common.close"))
-      .padding(Metrics.pad)
-    }
   }
 
+  /// The system's own bottom row (options, search) steps aside for these once something is picked, so they take its
+  /// place and its material: separate glass pieces over the photos, no bar behind them.
   private var controls: some View {
     HStack(spacing: Metrics.s2) {
       Button { preview = picked } label: {
-        Text(t("mobile.attach.preview"))
-          .frame(minWidth: Metrics.barCtl, minHeight: Metrics.barCtl).contentShape(Rectangle())
+        ViewThatFits(in: .horizontal) {
+          Text(t("mobile.attach.preview")).modifier(PhotoBarGlass(pad: Metrics.pad))
+          Text(t("mobile.attach.preview")).font(.subheadline).modifier(PhotoBarGlass())
+          Image(systemName: "eye").modifier(PhotoBarGlass())
+        }
       }
+      .accessibilityLabel(t("mobile.attach.preview"))
       .disabled(picked.isEmpty || !preview.isEmpty)
       .opacity(preview.isEmpty ? 1 : 0)
       .accessibilityHidden(!preview.isEmpty)
@@ -78,12 +83,13 @@ struct PhotoAttachmentPicker: View {
 
       Toggle(isOn: $originals) {
         Label(t("mobile.attach.originals"), systemImage: originals ? "checkmark.circle.fill" : "circle")
-          .labelStyle(.titleAndIcon)
-          .frame(minHeight: Metrics.barCtl).contentShape(Rectangle())
+          .labelStyle(.titleAndIcon).modifier(PhotoBarGlass())
       }
       .toggleStyle(.button)
       .accessibilityLabel(t("mobile.attach.originals"))
       .disabled(!picked.isEmpty && picked.allSatisfy(\.isVideo))
+      // The longest label in most languages: the sides have shorter forms to fall back on.
+      .layoutPriority(1)
 
       let addLabel = picked.isEmpty ? t("mobile.add") : "\(t("mobile.add")) (\(picked.count))"
       Button {
@@ -91,13 +97,11 @@ struct PhotoAttachmentPicker: View {
         dismiss()
       } label: {
         ViewThatFits(in: .horizontal) {
-          Text(addLabel).padding(.horizontal, Metrics.pad)
-          Text(addLabel).font(.subheadline.weight(.medium)).padding(.horizontal, Metrics.s2)
-          Label("\(picked.count)", systemImage: "plus").padding(.horizontal, Metrics.s2)
+          Text(addLabel).modifier(PhotoBarGlass(pad: Metrics.pad))
+          Text(addLabel).font(.subheadline.weight(.semibold)).modifier(PhotoBarGlass())
+          Label("\(picked.count)", systemImage: "plus").modifier(PhotoBarGlass())
         }
-        .font(.body.weight(.medium)).padding(.vertical, Metrics.s2)
-        .foregroundStyle(Palette.btn1Fg).background(Palette.btn1Bg, in: Capsule())
-        .frame(minHeight: Metrics.barCtl).contentShape(Rectangle())
+        .font(.body.weight(.semibold))
       }
       .accessibilityLabel(addLabel)
       .disabled(picked.isEmpty)
@@ -105,9 +109,49 @@ struct PhotoAttachmentPicker: View {
     }
     .buttonStyle(.plain)
     .lineLimit(1).minimumScaleFactor(0.75)
-    .padding(.horizontal, Metrics.pad).padding(.vertical, Metrics.s1)
+    // The system's row keeps its size at larger text too; beyond this the long translations lose their label.
+    .dynamicTypeSize(...DynamicTypeSize.large)
+    // On the system row's spot: sunk into the home band, as far from the sides as from the bottom.
+    .padding(.horizontal, PhotoBarGlass.inset)
+    .padding(.bottom, homeInset > Metrics.barSink ? -Metrics.barSink : Metrics.s2)
   }
 }
+
+/// One control over the photos: a glass capsule as tall as the system's own round buttons there.
+private struct PhotoBarGlass: ViewModifier {
+  /// The system row's distance from the screen's edges (iOS 27.1 simulator)
+  static let inset: CGFloat = 28
+  var pad = Metrics.s3
+
+  func body(content: Content) -> some View {
+    content.padding(.horizontal, pad).frame(minHeight: Metrics.barCtl)
+      .glassSurface(GlassStyle.bar.interactive(), in: Capsule())
+      .contentShape(Capsule())
+  }
+}
+
+#if canImport(UIKit)
+/// SwiftUI's safe area does not reach the system grid (another process draws it), so its last row would rest under the
+/// controls: the inset goes to the picker's own controller.
+private struct PickerInset: UIViewRepresentable {
+  let bottom: CGFloat
+
+  func makeUIView(context: Context) -> UIView { UIView() }
+
+  func updateUIView(_ view: UIView, context: Context) {
+    let bottom = bottom
+    Task { @MainActor in
+      var top = view.window?.rootViewController
+      while let next = top?.presentedViewController { top = next }
+      top.flatMap(Self.picker(in:))?.additionalSafeAreaInsets.bottom = bottom
+    }
+  }
+
+  private static func picker(in controller: UIViewController) -> PHPickerViewController? {
+    controller as? PHPickerViewController ?? controller.children.lazy.compactMap(picker(in:)).first
+  }
+}
+#endif
 
 /// Keep the pages stable when a photo is unchecked, so it can be reselected before returning to the grid.
 private struct PhotoReview: View {
@@ -122,7 +166,7 @@ private struct PhotoReview: View {
       HStack {
         Button(action: back) {
           Image(systemName: "chevron.left").font(.title3)
-            .frame(width: Metrics.barCtl, height: Metrics.barCtl).background(.thinMaterial, in: Circle())
+            .frame(width: Metrics.barCtl, height: Metrics.barCtl).glassSurface(GlassStyle.bar.interactive(), in: Circle())
         }
         .accessibilityLabel(t("common.back"))
         Spacer()
@@ -172,7 +216,7 @@ private struct PhotoReview: View {
         }
         Spacer()
       }
-      .padding(.horizontal, Metrics.pad).padding(.bottom, Metrics.s2)
+      .padding(.horizontal, Metrics.pad).padding(.bottom, Metrics.pad)
     }
     .buttonStyle(.plain)
   }

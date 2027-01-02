@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use acpira_shared::slash_commands::{command_name, named_command};
+use acpira_shared::slash_commands::command_name;
 use acpira_shared::transcript::*;
 use acpira_shared::turn_settings::capture_turn_settings;
 
@@ -22,7 +22,7 @@ use crate::acp::session::{AcpSession, Core};
 use crate::acp::transcript::normalize::{activity_of, apply_goal};
 use crate::acp::transport::process::AgentProcess;
 use crate::acp::transport::rpc::{BoxFuture, RpcError};
-use crate::acp::vendors::{Vendor, antigravity, codex_persistent, droid_usage};
+use crate::acp::vendors::{Vendor, antigravity, codex_persistent, dollar_skills, droid_usage};
 use crate::i18n::{t, tp};
 use crate::limits::TITLE_MAX;
 use crate::util::{now_ms, random_uuid};
@@ -151,7 +151,11 @@ impl AcpSession {
     let auto = origin == Origin::Compact;
     let compact_first = match self.claim(&text, &drafts, origin, staged.as_ref(), plan_id.as_deref()) {
       Gate::Queue => {
-        self.enqueue(text, drafts, staged.map(|s| s.prepared)).await;
+        let (id, prepared) = match staged {
+          Some(s) => (s.id, Some(s.prepared)),
+          None => (None, None),
+        };
+        self.enqueue_with_id(id, text, drafts, prepared).await;
         return;
       }
       Gate::Drop => {
@@ -203,10 +207,15 @@ impl AcpSession {
         () = &mut stopped => None,
         s = async {
           self.sync_host_sidekick_sources().await;
+          let skill_source = if staged.as_ref().and_then(|s| s.id.as_deref()).is_some_and(|id| id.starts_with("side:")) {
+            super::hooks::SkillSource::Synthetic
+          } else {
+            super::hooks::SkillSource::User
+          };
           let staging = self.stage_turn(&text, &drafts, staged, origin).await;
           // The workspace hooks: `beforePrompt` may block the prompt or add context behind it, the snapshot is taken
           // before anything reaches the agent, and a first prompt carries the context files in front
-          let context = self.hooks_before_turn(origin, &text, &staging.prepared.attachments).await;
+          let context = self.hooks_before_turn(origin, skill_source, &text, &staging.prepared.attachments).await;
           // Read before the turn clock or wire starts, while cancellation can still drop the staged prompt. A pre-send
           // compaction can change the counters, so a baseline taken before it would not belong to this turn.
           let goes = matches!(&context, Ok(c) if !c.plugins.dropped && c.plugins.redirect.is_none());
@@ -270,7 +279,8 @@ impl AcpSession {
     if let Some(title) = self.core.lock().state.title.clone().filter(|t| title_before.as_ref() != Some(t)) {
       self.plugin_title(title, "prompt", Some(text.clone()));
     }
-    let blocks = std::mem::take(&mut accepted.prepared.blocks);
+    let mut blocks = std::mem::take(&mut accepted.prepared.blocks);
+    super::inline_skills::ensure_leading_command_last_text(&mut blocks, wire_text.as_deref().unwrap_or(&text));
     // From here on Claude Code has a transcript for this native session to resume
     {
       let mut c = self.core.lock();
@@ -507,7 +517,8 @@ impl AcpSession {
         c.peer.autonomous_blocked = false;
       }
       // Mid-turn /compact cannot be injected: the next user-facing request is the earliest slot, compact that first
-      let compact_first = !auto && !is_compact_command(text) && self.should_auto_compact(&c);
+      let joins_run = std::mem::take(&mut c.phase.joins_run);
+      let compact_first = !auto && !joins_run && !is_compact_command(text) && self.should_auto_compact(&c);
       // A turn the user asked for reads the settings of whoever sent last, fixed until it ends: a send meanwhile waits
       // for the next one. Turns Acpira starts on its own (a /compact ahead of an accepted prompt, a goal's next turn,
       // owed results, the gate's follow-up) go on with what the session reads and leave a pending sender pending
@@ -702,7 +713,7 @@ impl AcpSession {
       }
     }
     let before = capture_turn_settings(&c.state.controls);
-    let command = named_command(&c.state.commands, text).map(|x| x.name.clone());
+    let command = dollar_skills::named(&c.state.commands, text);
     let command_name = command_name(text).map(str::to_owned);
     let mut user_turn = match origin {
       Origin::Compact => UserTurn { text: text.to_owned(), auto: Some(true), ..Default::default() },

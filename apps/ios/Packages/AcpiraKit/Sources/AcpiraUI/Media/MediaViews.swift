@@ -39,7 +39,7 @@ extension EnvironmentValues {
 /// `source` places it among the session's images, which the Lightbox then swipes through
 struct LightboxItem: Identifiable {
   let id = UUID()
-  var image: DecodedImage
+  var image: DecodedImage?
   var name: String?
   var source: MediaSource?
   /// A rendered card (ShareCard) keeps clear of the bars and screen edges at rest
@@ -78,6 +78,7 @@ final class LightboxPresenter {
 /// pass, so a row scrolled back into a lazy stack shows no placeholder
 struct MediaImage<Content: View, Placeholder: View, Failure: View>: View {
   let source: MediaSource?
+  var name: String?
   @ViewBuilder var content: (DecodedImage) -> Content
   @ViewBuilder var placeholder: () -> Placeholder
   @ViewBuilder var failure: () -> Failure
@@ -97,15 +98,25 @@ struct MediaImage<Content: View, Placeholder: View, Failure: View>: View {
             guard refreshable, done == nil, let fresh = try? await media.loader.image(source), fresh != image else { return }
             loaded = (source, fresh)
           }
-      } else if done != nil {
-        failure()
       } else {
-        placeholder()
-          .task(id: source) {
-            let image = try? await media.loader.image(source)
-            guard !Task.isCancelled else { return }
-            withAnimation(motion ? Motion.quick : nil) { loaded = (source, image) }
-          }
+        let label = name ?? t("common.image")
+        Button {
+          media.lightbox?.open(LightboxItem(image: media.loader.peek(source), name: name, source: source))
+        } label: {
+          if done == nil { placeholder() } else { failure() }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(web: done == nil ? t("common.previewImage", ["name": label]) : t("common.retry") + " " + label))
+        .task(id: source) {
+          guard done == nil else { return }
+          let image = try? await media.loader.image(source)
+          guard !Task.isCancelled else { return }
+          withAnimation(motion ? Motion.quick : nil) { loaded = (source, image) }
+        }
+        // A retry in the viewer can fill the cache after the card's own load failed.
+        .onChange(of: media.lightbox?.item?.id) { _, id in
+          if id == nil, let image = media.loader.peek(source) { loaded = (source, image) }
+        }
       }
     } else {
       failure()
@@ -251,7 +262,7 @@ struct ImageSlot: View {
 
   var body: some View {
     let label = name ?? t("common.image")
-    MediaImage(source: source) { image in
+    MediaImage(source: source, name: name) { image in
       Button { media.lightbox?.open(LightboxItem(image: image, name: name, source: source)) } label: {
         ImageCard(width: Metrics.agentImage * image.aspect) {
           Picture(image: image).aspectRatio(contentMode: .fit)
@@ -267,7 +278,7 @@ struct ImageSlot: View {
     } placeholder: {
       ImagePlaceholder()
     } failure: {
-      AttachmentPill(name: label, icon: .image)
+      AttachmentPill(name: label, icon: source == nil ? .image : .rotateCw)
         .accessibilityLabel(Text(web: t("attach.loadFailed", ["name": label])))
     }
   }
@@ -357,12 +368,13 @@ struct AttachmentThumbnail: View {
   var name: String?
   var side = Metrics.thumb
   @Environment(\.media) private var media
+  @Environment(\.inMessageBubble) private var inBubble
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: Metrics.rSm)
-    let tile = shape.fill(Palette.chip).frame(width: side, height: side)
+    let shape = RoundedRectangle(cornerRadius: inBubble ? Metrics.rMd : Metrics.rSm)
+    let tile = shape.fill(inBubble ? Palette.active : Palette.chip).frame(width: side, height: side)
     let source = MediaSource.stored(blob, session: media.session)
-    MediaImage(source: source) { image in
+    MediaImage(source: source, name: name) { image in
       Button { media.lightbox?.open(LightboxItem(image: image, name: name, source: source)) } label: {
         Picture(image: image)
           .aspectRatio(contentMode: image.isOpaqueStill ? .fill : .fit)
@@ -376,7 +388,7 @@ struct AttachmentThumbnail: View {
       tile.overlay { DownloadRing(fraction: nil, side: Metrics.icon).controlSize(.small) }
         .accessibilityLabel(Text(web: t("attach.loading")))
     } failure: {
-      tile.overlay { Icon(.image, size: Metrics.icon).foregroundStyle(Palette.fg3) }
+      tile.overlay { Icon(source == nil ? .image : .rotateCw, size: Metrics.icon).foregroundStyle(Palette.fg3) }
         .accessibilityLabel(Text(web: t("attach.loadFailed", ["name": name ?? t("common.image")])))
     }
   }

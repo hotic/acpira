@@ -6,12 +6,15 @@ import {
 import { Branches } from './Branches';
 import { ChatImages } from './ChatImages';
 import { sampleUsageView } from '../logic/UsageStats';
+import { needsTakeOver } from '../logic/RunLocation';
 import { EngineClient, EngineTransport, replayable, ResyncWaiters, WebviewMsg } from '../wire/EngineClient';
 import { EarlierRequests, SessionViews } from '../wire/SessionViews';
 import { demoAccounts, demoAgents, demoNow, demoSessions, demoView } from './Demo';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { ListHost, SessionLists } from './SessionLists';
 import { loadDisplayPrefs, PrefKey, prefs } from './Prefs';
+import { offlineModels } from './OfflineModels';
+import { tinyVoice } from '../remote/TinyVoice';
 import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
 import { arrangeAgents, isUnread, newestSummaries } from './SessionLogic';
@@ -80,7 +83,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
    */
   private replay: WebviewMsg[] = [];
   /** The app is in the background: the chat on screen is not watched (no unread mark would show for it) */
-  private away: boolean = false;
+  @Trace away: boolean = false;
   private demoSeq: number = 0;
   /** The fixtures' "now" while the demo shows: their timestamps are written relative to it */
   private demoClock: number | undefined = undefined;
@@ -375,7 +378,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   send(text: string, attachments: Attachment[] = []): void {
     const body = text.trim();
     const view = this.view;
-    if ((body.length === 0 && attachments.length === 0) || view === undefined) return;
+    if ((body.length === 0 && attachments.length === 0) || view === undefined || needsTakeOver(view)) return;
     if (this.live) {
       this.post(this.composer.outgoing.send(view, body, attachments, this.composer.steering()));
       return;
@@ -660,6 +663,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     this.textSize = resolveTextSize(prefs.string(PrefKey.textSize, 'default'));
     this.motion = prefs.bool(PrefKey.motion, true);
     loadDisplayPrefs();
+    offlineModels.load(context !== undefined ? tinyVoice(context) : undefined);
     this.lists.restore();
     setLocale(this.language, systemLanguage);
     setTextSize(this.textSize);
@@ -874,7 +878,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       defaultAgent: s.defaultAgent, agentOrder: s.agentOrder, disabledAgents: s.disabledAgents, autoCompact: s.autoCompact,
       compactAtTokens: s.compactAtTokens, accountSwitch: s.accountSwitch, steerQueued: s.steerQueued,
       planAutoApprove: s.planAutoApprove, hiddenOptions: s.hiddenOptions, subagents: s.subagents,
-      subagentGroups: s.subagentGroups, unavailableSubagents: s.unavailableSubagents, sideHandoffMode: s.sideHandoffMode
+      subagentGroups: s.subagentGroups, unavailableSubagents: s.unavailableSubagents, sideHandoffMode: s.sideHandoffMode, voiceWords: s.voiceWords
     };
     change(next);
     return next;

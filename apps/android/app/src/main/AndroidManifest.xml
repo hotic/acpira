@@ -5,6 +5,8 @@
   <!-- Paired remote access: the default network's changes, and the camera card that scans a pairing code -->
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
   <uses-permission android:name="android.permission.CAMERA" />
+  <!-- Voice input in the composer (store/AndroidDictation.kt): microphone capture for the system speech recognizer -->
+  <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <!-- Android 17: dialing a computer on this network and browsing the ones with pairing open (a runtime permission;
        without it NSD falls back to the system's device picker and LAN paths are refused, so only the relay is left) -->
   <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
@@ -16,8 +18,13 @@
   <!-- Android 16: the running-turn notice as a Live Update (status bar chip, top of the shade and the lock screen) -->
   <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
   <uses-feature android:name="android.hardware.camera" android:required="false" />
+  <uses-feature android:name="android.hardware.microphone" android:required="false" />
   <!-- Local mode: the apps a launcher shows, which an agent on this phone can open (local/ScreenReader.kt) -->
   <queries>
+    <!-- Let the system speech recognizer resolve on Android 11+ without declaring every vendor package -->
+    <intent>
+      <action android:name="android.speech.RecognitionService" />
+    </intent>
     <!-- Let the system photo picker resolve its embedded service without requesting library access. -->
     <intent>
       <action android:name="com.android.photopicker.core.embedded.EmbeddedService.BIND" />

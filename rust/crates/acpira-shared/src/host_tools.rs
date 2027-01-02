@@ -92,6 +92,13 @@ pub fn push_entry(servers: &mut Vec<serde_json::Value>, entry: Option<serde_json
   shadowed
 }
 
+/// Ask `agy acp` to declare this server's tools to the model from the start: by default (1.5.26+) the model first reads
+/// each tool's schema from a file, a round of its own. The key moved under `antigravity` by 1.6.7
+pub fn load_eagerly(entry: &mut serde_json::Value) {
+  entry["_meta"]["forceAllToolsEager"] = serde_json::json!(true);
+  entry["_meta"]["antigravity"]["forceAllToolsEager"] = serde_json::json!(true);
+}
+
 /// True when a session request's `mcpServers` carries the host's own entry.
 pub fn has_server(req: &serde_json::Value) -> bool {
   req.get("mcpServers").and_then(serde_json::Value::as_array).is_some_and(|l| l.iter().any(is_host_entry))

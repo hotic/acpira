@@ -161,9 +161,8 @@ impl SessionManager {
         w.nodes = ids.into_iter().map(|n| (n, None)).collect();
       }
       PeerRequest::Action { seq, message } => {
-        // A host login is not a login to this machine. Even after opt-in allow only actions on this watched
-        // session, never account, platform, plugin, configuration or local filesystem operations.
-        if current.is_none() || !publisher.control || self.yielding.lock().contains(id) {
+        let watched = current.is_some();
+        if !publisher.control || self.yielding.lock().contains(id) {
           reply(seq, Some(t("history.unavailable")), vec![]);
           return;
         }
@@ -171,7 +170,13 @@ impl SessionManager {
           reply(seq, Some(t("history.unavailable")), vec![]);
           return;
         };
-        if !super::feed::controllable(&m) || super::super::session_id_of(&m).is_some_and(|sid| sid != id) {
+        // Only a rename may target a listed session without an open view. It must name the offered id
+        // explicitly. Execution still needs the current watch token and the same session.
+        let allowed = match &m {
+          WebviewMsg::RenameSession { id: target, .. } => token == 0 && offered && target == id,
+          _ => watched && super::feed::controllable(&m) && super::super::session_id_of(&m).is_none_or(|sid| sid == id),
+        };
+        if !allowed {
           reply(seq, Some(t("history.unavailable")), vec![]);
           return;
         }

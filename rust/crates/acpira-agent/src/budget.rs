@@ -20,6 +20,15 @@ pub enum Keep {
   HeadTail,
 }
 
+/// How an oversized tool output tells the model to inspect the omitted text
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpillHint {
+  /// Spill to disk and point the model at the file with the `read` tool
+  ReadTool,
+  /// The session offers no `read` tool: report truncation without an unusable file path
+  None,
+}
+
 /// Save full tool output to `<dir>/<safe_name>.txt`; callers that compress or truncate must check this succeeded
 /// before claiming the full output is readable from disk. Oversized payloads keep head + tail within `MAX_SPILL_BYTES`.
 pub fn spill(text: &str, dir: &Path, name: &str) -> std::io::Result<std::path::PathBuf> {
@@ -52,11 +61,15 @@ fn cap_spill(text: &str, max_bytes: usize) -> Cow<'_, str> {
 
 /// The text fitted to the budget; `name` names the spill file (a tool call id)
 pub fn fit(text: &str, keep: Keep, dir: &Path, name: &str) -> String {
+  fit_with_hint(text, keep, dir, name, SpillHint::ReadTool)
+}
+
+/// Like [`fit`], tailoring the truncation banner to whether the session actually offers `read`
+pub fn fit_with_hint(text: &str, keep: Keep, dir: &Path, name: &str, hint: SpillHint) -> String {
   let lines = text.lines().count();
   if lines <= MAX_LINES && text.len() <= MAX_BYTES {
     return text.to_owned();
   }
-  let saved = spill(text, dir, name).ok();
   let preview = match keep {
     Keep::Head => head(text, MAX_LINES, MAX_BYTES),
     Keep::HeadTail => {
@@ -66,19 +79,22 @@ pub fn fit(text: &str, keep: Keep, dir: &Path, name: &str) -> String {
       format!("{h}\n… {omitted} lines omitted …\n{t}")
     }
   };
-  let note = match saved {
-    Some(file) if text.len() > MAX_SPILL_BYTES => format!(
-      "[Output truncated: {lines} lines, {} bytes in total. Head and tail (capped at {} MiB) were saved to {}; read it with the read tool (offset / limit) instead of re-running the command.]",
-      text.len(),
-      MAX_SPILL_BYTES / (1024 * 1024),
-      file.display()
-    ),
-    Some(file) => format!(
-      "[Output truncated: {lines} lines, {} bytes in total. The full output is in {}; read it with the read tool (offset / limit) instead of re-running the command.]",
-      text.len(),
-      file.display()
-    ),
-    None => format!("[Output truncated: {lines} lines, {} bytes in total; the full output could not be saved.]", text.len()),
+  let note = match hint {
+    SpillHint::None => format!("[Output truncated: {lines} lines, {} bytes in total.]", text.len()),
+    SpillHint::ReadTool => match spill(text, dir, name).ok() {
+      Some(file) if text.len() > MAX_SPILL_BYTES => format!(
+        "[Output truncated: {lines} lines, {} bytes in total. Head and tail (capped at {} MiB) were saved to {}; read it with the read tool (offset / limit) instead of re-running the command.]",
+        text.len(),
+        MAX_SPILL_BYTES / (1024 * 1024),
+        file.display()
+      ),
+      Some(file) => format!(
+        "[Output truncated: {lines} lines, {} bytes in total. The full output is in {}; read it with the read tool (offset / limit) instead of re-running the command.]",
+        text.len(),
+        file.display()
+      ),
+      None => format!("[Output truncated: {lines} lines, {} bytes in total; the full output could not be saved.]", text.len()),
+    },
   };
   format!("{preview}\n\n{note}")
 }
@@ -190,5 +206,15 @@ mod tests {
     let strict = cap_spill(&medium, 400);
     assert!(strict.len() <= 400, "strict len was {}", strict.len());
     assert!(strict.starts_with('a') && strict.ends_with('b'));
+  }
+
+  #[test]
+  fn without_read_tool_hint_omits_unusable_file_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let text: String = (1..=3000).map(|n| format!("line {n}\n")).collect();
+    let out = fit_with_hint(&text, Keep::Head, dir.path(), "no_read", SpillHint::None);
+    assert!(out.contains("[Output truncated: 3000 lines,"), "{out}");
+    assert!(!out.contains("read tool") && !out.contains("no_read.txt"), "{out}");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
   }
 }

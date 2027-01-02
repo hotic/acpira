@@ -33,7 +33,9 @@ import androidx.compose.ui.platform.testTag
 import cc.hotic.acpira.design.LocalNavLead
 import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.NavLead
+import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
+import cc.hotic.acpira.logic.DictationText
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -78,6 +80,12 @@ fun Root(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel? = null) {
     LocalPairing provides pairing,
     LocalSessionSummary provides remember(model) { model::summary },
     LocalHiddenModels provides model.settings.hiddenOptions,
+    // Local voice switch, spoken language and paired computer's custom vocabulary
+    LocalVoiceSettings provides VoiceSettings(
+      enabled = model.voice.available && model.voice.enabled,
+      resolvedLanguage = DictationText.resolveSpokenLanguage(model.voice.language, model.language, L10n.locale),
+      words = model.settings.voiceWords,
+    ),
     // The transcript's folds, rails and entrances read the motion switch (the webview's motion axis)
     cc.hotic.acpira.design.LocalMotion provides model.motion,
     LocalImageFilter provides if (model.imageRendering == "nearest") FilterQuality.None else FilterQuality.Low,
@@ -89,6 +97,8 @@ fun Root(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel? = null) {
     androidx.compose.ui.platform.LocalUriHandler provides rememberLinkHandler(model),
     // The list's bottom bar and a composer handed over as one bar across a push or pop (ui/BarHandoff.kt)
     LocalBarHandoff provides remember { BarHandoff() },
+    // Sent voice bubbles flying from the composer into the thread, including across NewSession -> Chat
+    LocalVoiceFlight provides remember { VoiceFlight() },
   ) { Stack(model, pairing) }
 }
 
@@ -106,6 +116,7 @@ private fun Stack(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?)
       PhoneStack(model, pairing)
       BarHandoffLayer(model)
     }
+    VoiceFlightLayer(LocalVoiceFlight.current, model.motion)
     // The add-computer sheet, also for an `acpira://pair/…` link opened from outside; the first-run flow pairs in place
     if (pairing != null && pairing.addOpen && !pairing.onboarding) PairSheet(pairing)
     // The engine's and the app's own notices, over every screen
@@ -312,6 +323,11 @@ private fun Page(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?, 
       androidx.compose.runtime.key(draft) { NewSessionScreen(model, screen, draft) }
     }
     Screen.Settings -> SettingsScreen(model)
+    Screen.GeneralSettings -> GeneralSettingsScreen(model)
+    Screen.AppearanceSettings -> AppearanceSettingsScreen(model)
+    Screen.AgentsSettings -> AgentsSettingsScreen(model)
+    Screen.ConnectionsSettings -> ConnectionsSettingsScreen(model)
+    Screen.AboutSettings -> AboutSettingsScreen(model)
     is Screen.Computer -> if (pairing != null) ComputerScreen(model, pairing, screen.id)
     is Screen.AgentSettings -> AgentSettingsScreen(model, screen.id)
     is Screen.ModelSettings -> ModelsSettingsScreen(model, screen.id)
@@ -460,6 +476,11 @@ private fun key(screen: Screen): String = when (screen) {
   is Screen.Chat -> "chat:${screen.id}"
   is Screen.New -> "new"
   Screen.Settings -> "settings"
+  Screen.GeneralSettings -> "general"
+  Screen.AppearanceSettings -> "appearance"
+  Screen.AgentsSettings -> "agents"
+  Screen.ConnectionsSettings -> "connections"
+  Screen.AboutSettings -> "about"
   is Screen.Computer -> "computer:${screen.id}"
   is Screen.AgentSettings -> "agent:${screen.id}"
   is Screen.ModelSettings -> "models:${screen.id}"

@@ -1,0 +1,25 @@
+describe('[extra] window identity', () => {
+  const legacy: UserTurn = { role: 'user', text: 'repeat' };
+  const reply: AgentTurn = { role: 'agent', blocks: [] };
+  it('distinguishes identical id-less prompts at different absolute indices', () => {
+    const prior = tailPrompt([legacy, reply], 11);
+    const next = tailPrompt([legacy, reply, { ...legacy }, reply], 11, undefined, prior);
+    expect(next?.index).toBe(13);
+    expect(bringsToTail(prior?.turn, next?.turn)).toBe(true);
+  });
+  it('retains identity over successive cuts and restores', () => {
+    let previous = tailPrompt([reply, legacy], 10);
+    for (const offset of [12, 13, 11, 12, 10]) {
+      const next = offset > 11
+        ? tailPrompt([reply], offset, { turns: offset, blocks: 30, prompt: { index: 11, turn: { ...legacy } } }, previous)
+        : tailPrompt([...(offset === 10 ? [reply] : []), { ...legacy }, reply], offset, undefined, previous);
+      expect(next).toBe(previous);
+      previous = next;
+    }
+  });
+  it('does not absorb an id-less replacement or a manually entered command', () => {
+    const previous = tailPrompt([legacy], 1);
+    const next = tailPrompt([{ ...legacy, text: '/compact' }], 1, undefined, previous);
+    expect(bringsToTail(previous?.turn, next?.turn)).toBe(true);
+  });
+});

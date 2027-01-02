@@ -122,9 +122,12 @@ pub struct AccountInfo {
   pub last_used_at: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub quota: Option<AccountQuota>,
-  /// Set only while `quota` is absent and the last read failed
+  /// A failed read can accompany the last known figures.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub quota_issue: Option<AccountQuotaIssue>,
+  /// ISO deadline for manual reads. A live quota snapshot can still arrive during this pause.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub quota_retry_at: Option<String>,
   /// The credential is a pasted API key: no sign-in renews it, so a rejected one is pasted again
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub key_auth: Option<bool>,

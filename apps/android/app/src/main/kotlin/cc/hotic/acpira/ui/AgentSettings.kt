@@ -92,18 +92,20 @@ import kotlin.math.roundToInt
 /** The settings' hidden models (agent → control id → family keys), for the composers' model menus */
 val LocalHiddenModels = compositionLocalOf<Map<String, Map<String, List<String>>>> { emptyMap() }
 
-/** The agents' header: the default agent's card, then every agent, a tap opening its page and a long press dragging it */
+/** Settings → Agents: the default agent above the ordered list; a tap opens its page and a long press drags it */
 @Composable
-internal fun AgentsSections(model: AppModel) {
+fun AgentsSettingsScreen(model: AppModel) {
   val agents = model.agents
-  // Switched-off and missing agents are not offered; a default that is either reads as the agent new sessions fall back to
-  FormSection(t("mobile.settings.agents")) {
-    PickRow(
-      t("settings.defaultAgent"), pickDefaultAgent(model.agents, model.settings.defaultAgent), agents.filter { it.disabled != true && it.available != false }.map { it.id },
-      name = { id -> model.agent(id).name }, tag = "settings.defaultAgent", onPick = model::setDefaultAgent,
-    )
+  FormPage(model, t("settings.nav.models")) {
+    // Switched-off and missing agents are not offered; a default that is either reads as the agent new sessions fall back to
+    FormSection(null) {
+      PickRow(
+        t("settings.defaultAgent"), pickDefaultAgent(model.agents, model.settings.defaultAgent), agents.filter { it.disabled != true && it.available != false }.map { it.id },
+        name = { id -> model.agent(id).name }, tag = "settings.defaultAgent", onPick = model::setDefaultAgent,
+      )
+    }
+    FormSection(null, footer = t("mobile.settings.agents.desc")) { AgentList(model, agents) }
   }
-  FormSection(null, footer = t("mobile.settings.agents.desc")) { AgentList(model, agents) }
 }
 
 /**

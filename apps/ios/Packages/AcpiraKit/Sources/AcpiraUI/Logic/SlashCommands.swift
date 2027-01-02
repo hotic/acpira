@@ -21,6 +21,7 @@ enum SlashCommands {
   /// Compiled once: a regex literal is compiled again each time it is evaluated, and the composer asks on every build
   private enum Patterns {
     nonisolated(unsafe) static let scope = /^(?:agents|claude):/
+    nonisolated(unsafe) static let spelling = /^(?:\$|skill:|agents:|claude:)/
     nonisolated(unsafe) static let lastCommand = /(?:^|\s)\/(\S+)\s*$/
   }
 
@@ -56,10 +57,15 @@ enum SlashCommands {
     return nil
   }
 
-  /// mentionAt: the last `@` in the run before the caret, when it leads; the query holds no further `@`
+  /// Sentence punctuation ends an `@` query: Chinese prose has no spaces to end it
+  private static let mentionEnds: Set<Character> = ["，", "。", "！", "？", "；", "：", "、", "…"]
+
+  /// mentionAt: the last `@` in the run before the caret, when it leads; the query holds no further `@` and no
+  /// sentence punctuation
   static func mentionAt(_ text: String, caret: Int) -> SigilSpan? {
     let (head, from) = tail(text, caret)
-    guard let i = head[from...].lastIndex(of: "@"), i == 0 || leads(head[i - 1]) else { return nil }
+    guard let i = head[from...].lastIndex(of: "@"), i == 0 || leads(head[i - 1]),
+          !head[(i + 1)...].contains(where: mentionEnds.contains) else { return nil }
     return SigilSpan(start: i, query: String(head[(i + 1)...]))
   }
 
@@ -72,19 +78,29 @@ enum SlashCommands {
     return PromptEdit(text: head + rest, caret: head.count)
   }
 
-  /// matchCommands: name prefixes first, then names containing the query or descriptions with a word starting with it,
-  /// each tier in the agent's order; case-insensitive. An empty query lists everything
+  /// matchCommands, best tier first: the name starts with the query, the name without its CLI's skill prefix does (`git`
+  /// finds Codex's `$git-commit`), the name contains it, only a description word starts with it. Each tier in the agent's
+  /// order; case-insensitive. An empty query lists everything
   static func match(_ commands: [SlashCommand], query: String) -> [SlashCommand] {
     let q = query.lowercased()
     guard !q.isEmpty else { return mergeSkillCopies(commands) }
     func wordStart(_ s: String) -> Bool {
       s.lowercased().split { !($0.isLetter || $0.isNumber) }.contains { $0.hasPrefix(q) }
     }
-    let prefix = commands.filter { $0.name.lowercased().hasPrefix(q) }
-    let rest = commands.filter { c in
-      !c.name.lowercased().hasPrefix(q) && (c.name.lowercased().contains(q) || wordStart(c.description))
+    var tiers: [[SlashCommand]] = [[], [], [], []]
+    for c in commands {
+      let name = c.name.lowercased()
+      if name.hasPrefix(q) {
+        tiers[0].append(c)
+      } else if name.trimmingPrefix(Patterns.spelling).hasPrefix(q) {
+        tiers[1].append(c)
+      } else if name.contains(q) {
+        tiers[2].append(c)
+      } else if wordStart(c.description) {
+        tiers[3].append(c)
+      }
     }
-    return mergeSkillCopies(prefix + rest)
+    return mergeSkillCopies(tiers.flatMap { $0 })
   }
 
   /// Slash.tsx `matchActions`: the working modes the `/` list leads with, matched on the shown name or the id (so
@@ -159,7 +175,8 @@ enum SlashCommands {
       while j < chars.count, chars[j].isLetter || chars[j].isNumber || "_.:-".contains(chars[j]) { j += 1 }
       guard j == chars.count || chars[j].isWhitespace else { continue }
       let name = String(chars[(i + 1)..<j])
-      if known.contains(name) { marks.append(PromptMark(start: i, name: name)) }
+      // Older messages spell a Codex skill with its `$`
+      if known.contains(name) || (name.first == "$" && known.contains(String(name.dropFirst()))) { marks.append(PromptMark(start: i, name: name)) }
       i = j - 1
     }
     return marks

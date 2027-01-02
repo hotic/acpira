@@ -10,11 +10,15 @@ import { SessionList } from './SessionList';
 import { ChatPage } from './ChatPage';
 import { NewArgs, NewSession } from './NewSession';
 import { AgentSettingsPage, ComingPage, DeveloperPage, SettingsPage, SettingsRoutes, StepsPage } from './Settings';
+import {
+  AboutSettingsPage, AgentsSettingsPage, AppearanceSettingsPage, ConnectionsSettingsPage, GeneralSettingsPage
+} from './SettingsPages';
 import { EditProjectPage } from './EditProject';
 import { UsagePage } from './Usage';
 import { WelcomeFlow } from './Welcome';
 import { ChatBarActions, Lead } from '../components/ChatBar';
 import { ToastLayer, toastHitTest } from '../components/Chrome';
+import { VoiceFlightLayer } from '../components/composer/VoiceFlightLayer';
 import { ComputerPage, ComputersPage, covers, PairConnect } from './Pairing';
 import { PairSheet } from './PairSheet';
 import { webPage, WebPageState, WebPageView } from '../components/WebPage';
@@ -230,6 +234,11 @@ export struct Root {
 
   settingsRoutes(): SettingsRoutes {
     const r = new SettingsRoutes();
+    r.general = () => this.push('settings.general', '');
+    r.appearance = () => this.push('settings.appearance', '');
+    r.agents = () => this.push('settings.agents', '');
+    r.connections = () => this.push('settings.connections', '');
+    r.about = () => this.push('settings.about', '');
     r.agent = (id: string) => this.push('agent', id);
     r.developer = () => this.push('developer', '');
     r.steps = () => this.push('steps', '');
@@ -277,6 +286,36 @@ export struct Root {
     } else if (name === 'settings') {
       NavDestination() {
         SettingsPage({ model: this.model, routes: this.settingsRoutes(), onBack: () => this.stack.pop() })
+      }
+      .hideTitleBar(true)
+      .backgroundColor($r('app.color.form_page'))
+    } else if (name === 'settings.general') {
+      NavDestination() {
+        GeneralSettingsPage({ model: this.model, onBack: () => this.stack.pop() })
+      }
+      .hideTitleBar(true)
+      .backgroundColor($r('app.color.form_page'))
+    } else if (name === 'settings.appearance') {
+      NavDestination() {
+        AppearanceSettingsPage({ model: this.model, routes: this.settingsRoutes(), onBack: () => this.stack.pop() })
+      }
+      .hideTitleBar(true)
+      .backgroundColor($r('app.color.form_page'))
+    } else if (name === 'settings.agents') {
+      NavDestination() {
+        AgentsSettingsPage({ model: this.model, routes: this.settingsRoutes(), onBack: () => this.stack.pop() })
+      }
+      .hideTitleBar(true)
+      .backgroundColor($r('app.color.form_page'))
+    } else if (name === 'settings.connections') {
+      NavDestination() {
+        ConnectionsSettingsPage({ model: this.model, routes: this.settingsRoutes(), onBack: () => this.stack.pop() })
+      }
+      .hideTitleBar(true)
+      .backgroundColor($r('app.color.form_page'))
+    } else if (name === 'settings.about') {
+      NavDestination() {
+        AboutSettingsPage({ routes: this.settingsRoutes(), onBack: () => this.stack.pop() })
       }
       .hideTitleBar(true)
       .backgroundColor($r('app.color.form_page'))
@@ -434,6 +473,8 @@ export struct Root {
       ToastLayer({ model: this.model })
         // The component's own wrapper node is hit-testable by default (docs/dev/harmony.md)
         .hitTestBehavior(toastHitTest(this.model))
+      VoiceFlightLayer()
+        .hitTestBehavior(HitTestMode.None)
       // Adding a computer, from the connect frame, the computers page, settings or a pairing link; the first run pairs
       // in place instead
       Column()

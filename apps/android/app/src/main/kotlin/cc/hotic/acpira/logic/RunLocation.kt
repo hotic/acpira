@@ -4,10 +4,20 @@ import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.model.AgentInfo
 import cc.hotic.acpira.model.RemoteFolder
 import cc.hotic.acpira.model.RunDevice
+import cc.hotic.acpira.model.SessionStatus
+import cc.hotic.acpira.model.SessionView
 
 // Where a session's Acpira engine runs as the phone sees it (apps/ios Logic/RunLocation.swift, packages/ui/chat/Header.tsx).
 // A phone drives an engine on a paired computer, directly on this phone in local mode, or on a development engine; an SSH
 // folder on that engine runs either locally there (tools on the SSH host) or remotely on the SSH host's own engine.
+
+// Older engines identify a shared copy by the standby flag or the read-only notice alone.
+val SessionView.isSharedCopy: Boolean
+  get() = runDevice != null || standbyCopy == true || (status == SessionStatus.readonly && errorNote?.key == "host.sessionCopy")
+
+/** Match the header for shared copies. An ordinary session lock belongs to the engine that holds it. */
+fun SessionView.shouldTakeOverLocally(agents: List<AgentInfo>): Boolean =
+  isSharedCopy && resolveRunLocation(cwd, remoteAuth != null, agent, agents, runDevice = runDevice)?.canTakeOverLocal == true
 
 /** Agents an engine predating `AgentInfo.sshLocal` can run locally against an SSH folder (`SSH_LOCAL_AGENTS`) */
 private val SSH_LOCAL_FALLBACK = setOf("acpira", "claude", "antigravity", "codex")

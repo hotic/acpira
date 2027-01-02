@@ -134,6 +134,7 @@ async fn tool_inner(a: &Value, id: u64, out: &Out) -> Result<Value, WireError> {
         // Remote sessions take no scratch folder (`acpira_agent::scratch`)
         scratch: None,
         path,
+        companions: a.get("companions").cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(),
       };
       let run = action.run(ctx);
       tokio::pin!(run);

@@ -164,7 +164,7 @@ export function SubagentsPage({ page, onPage, onReplace, settings, agents, contr
       onChange={patch => update(current.id, patch)} onDelete={() => { toList(); save(ordered.filter(p => p.id !== current.id)); }} />}
     {group.current && (() => {
       const g = group.current;
-      return <GroupDialog group={g} personas={ordered} unavailable={unavailable} agents={agents} onClose={close}
+      return <GroupDialog key={g.id} group={g} personas={ordered} unavailable={unavailable} agents={agents} onClose={close}
         onChange={patch => saveGroups(group.ordered.map(x => (x.id === g.id ? { ...x, ...patch } : x)))}
         onDelete={() => { toList(); saveGroups(group.ordered.filter(x => x.id !== g.id)); }} />;
     })()}
@@ -208,15 +208,13 @@ function useGroupList(groups: SubagentGroup[], personas: SubagentPersona[], on: 
   return { current, ordered, adding, save, commitOrder, add, canAdd };
 }
 
-// A group row's second line: its members by name, in the order their rounds start
+// A group row's second line: its members by name, in the order they joined
 function membersOf(g: SubagentGroup, personas: SubagentPersona[]): string {
   const names = g.members.map(m => personas.find(p => p.id === m)?.name ?? m);
   return names.length ? names.join(t('common.listSep')) : t('subagents.groups.noMembers');
 }
 
-// One group in a dialog: its name and when to summon it on the form, then every subagent with a switch for membership
-// (members join at the end, and once the group is full the others' switches wait until one leaves)
-function GroupDialog({ group: g, personas, unavailable, agents, onClose, onChange, onDelete }: {
+function GroupDialog({ group, personas, unavailable, agents, onClose, onChange: save, onDelete }: {
   group: SubagentGroup;
   personas: SubagentPersona[];
   unavailable: (p: SubagentPersona) => boolean;
@@ -225,8 +223,20 @@ function GroupDialog({ group: g, personas, unavailable, agents, onClose, onChang
   onChange: (patch: Partial<SubagentGroup>) => void;
   onDelete: () => void;
 }) {
+  // A field's blur and the next control's click can both precede the host's settings echo.
+  const [g, setDraft] = useState(group);
+  useEffect(() => setDraft(group), [group]);
+  const onChange = (patch: Partial<SubagentGroup>) => {
+    const next = { ...g, ...patch };
+    setDraft(next);
+    save(next);
+  };
   const full = g.members.length >= GROUP_MEMBERS_MAX;
-  const toggle = (id: string, member: boolean) => onChange({ members: member ? [...g.members, id] : g.members.filter(m => m !== id) });
+  const toggle = (id: string, add: boolean) => {
+    const memberSettings = { ...g.memberSettings };
+    if (!add) delete memberSettings[id];
+    onChange({ members: add ? [...g.members, id] : g.members.filter(m => m !== id), memberSettings });
+  };
   return (
     <SettingsDialog icon={<Users />} title={g.name} sub={t('subagents.groups.kind')} onClose={onClose}
       control={<Switch checked={g.enabled} label={t('subagents.page.enabled')} onChange={enabled => onChange({ enabled })} />}
@@ -239,10 +249,6 @@ function GroupDialog({ group: g, personas, unavailable, agents, onClose, onChang
         <FormGrid>
           <FormField label={t('subagents.page.name')} hint={t('subagents.groups.nameDesc')} className="col-span-full">
             <TextBox value={g.name} label={t('subagents.page.name')} className="w-full" onCommit={name => name.trim() && onChange({ name })} />
-          </FormField>
-          <FormField label={t('subagents.page.when')} hint={t('subagents.groups.whenDesc')} className="col-span-full">
-            <TextBox multiline value={g.when} label={t('subagents.page.when')} placeholder={t('subagents.groups.whenPlaceholder')}
-              onCommit={when => onChange({ when })} />
           </FormField>
         </FormGrid>
         <div className="flex flex-col px-pad pb-pad">

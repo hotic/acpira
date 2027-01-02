@@ -17,10 +17,13 @@ public enum L10n {
     table = load(match)
   }
 
+  /// Whether a Chinese language tag means Traditional characters
+  static func traditional(_ tag: String) -> Bool { tag.contains("Hant") || tag.hasSuffix("TW") || tag.hasSuffix("HK") }
+
   /// The device's first language mapped onto the shipped tables
   static func preferred() -> String {
     for lang in Locale.preferredLanguages {
-      if lang.hasPrefix("zh") { return lang.contains("Hant") || lang.hasSuffix("TW") || lang.hasSuffix("HK") ? "zh-TW" : "zh-CN" }
+      if lang.hasPrefix("zh") { return traditional(lang) ? "zh-TW" : "zh-CN" }
       let base = String(lang.prefix(2))
       if locales.contains(base) { return base }
     }

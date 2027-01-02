@@ -92,7 +92,10 @@
    instead of masking the whole scroller or placing position: sticky pseudo-elements inside it: in WebKit, a z-index: 51
    sticky strip inside an overflow scroller forces RenderLayerCompositor::computeCompositingRequirements + LayerOverlapMap
    walks on every scroll update. Legacy LAB callers without [data-fade-host] keep the in-scroller sticky fallback.
-   Translucent skins still use an alpha mask to let their backdrop show through the content. */
+   Translucent skins still use an alpha mask to let their backdrop show through the content.
+   Each fade utility sets its ::before / ::after height directly from the scroll state attributes instead of inheriting
+   --fade-top / --fade-bottom: WKWebView does not re-evaluate lengths that reference an explicitly inherited
+   `inherits: false` registered custom property after the host flips it from 0px. */
 @layer components {
   .acp-shell:not([data-backdrop]) [data-fade-host]:is(.thread-fade, .list-fade, .pane-fade) {
     position: relative;
@@ -107,19 +110,17 @@
     }
     &::before {
       top: 0;
-      --fade-top: inherit;
-      height: var(--fade-top);
+      height: 0;
       background: linear-gradient(to bottom, var(--edge-surface), transparent);
     }
-    html[data-macos-webkit] &.thread-fade::before {
-      /* Seal WKWebView's fractional-pixel seam. In Chromium this shadow covers the header rule except at the scrollbar. */
+    html[data-macos-webkit] &:is(.thread-fade, .pane-fade[data-more-above])::before {
+      /* Seal WKWebView's fractional-pixel seam under borderless desktop headers. In Chromium this shadow covers the header rule except at the scrollbar. */
       background: linear-gradient(to bottom, var(--edge-surface) 2px, transparent);
       box-shadow: 0 -1px 0 var(--edge-surface);
     }
     &::after {
       bottom: 0;
-      --fade-bottom: inherit;
-      height: var(--fade-bottom);
+      height: 0;
       background: linear-gradient(to top, var(--edge-surface), transparent);
     }
   }
@@ -137,19 +138,16 @@
     }
     &::before {
       top: 0;
-      --fade-top: inherit;
-      height: var(--fade-top);
-      margin-bottom: calc(-1 * var(--fade-top));
+      height: 0;
+      margin-bottom: 0;
       background: linear-gradient(to bottom, var(--edge-surface), transparent);
     }
     &::after {
-      top: calc(100% - var(--fade-bottom));
+      top: 100%;
       bottom: 0;
-      --thread-fade-clear: inherit;
-      --fade-bottom: inherit;
-      height: var(--fade-bottom);
-      margin-top: calc(-1 * var(--fade-bottom));
-      background: linear-gradient(to top, var(--edge-surface) var(--thread-fade-clear, 0px), transparent);
+      height: 0;
+      margin-top: 0;
+      background: linear-gradient(to top, var(--edge-surface), transparent);
     }
   }
 }
@@ -170,11 +168,18 @@
     mask-position: 0 0, 100% 0;
     mask-repeat: no-repeat;
   }
+  &[data-fade-host]::before { height: var(--gap); }
+  &:not([data-fade-host])::before { height: var(--gap); margin-bottom: calc(-1 * var(--gap)); }
   /* Restore the regular strip directly from the scroll flag, without inheriting the last masked height. */
   &[data-fade-host]::after { height: 0; }
   &[data-more-below] {
     --thread-fade-span: var(--scroll-fade-size);
     &[data-fade-host]::after { height: var(--scroll-fade-size); }
+    &:not([data-fade-host])::after {
+      top: calc(100% - var(--scroll-fade-size));
+      height: var(--scroll-fade-size);
+      margin-top: calc(-1 * var(--scroll-fade-size));
+    }
   }
   &:has(~ [data-plan-dock] > [data-session-connecting]) {
     /* Clear through the centred label plus 4px, even at the tail. The half-gap and any plan sit below the row. */
@@ -206,8 +211,20 @@
   --edge-right: max(0px, calc(var(--page) - 2 * var(--scrollbar)));
   --fade-top: 0px;
   --fade-bottom: 0px;
-  &[data-more-above] { --fade-top: var(--scroll-fade-size); }
-  &[data-more-below] { --fade-bottom: var(--scroll-fade-size); }
+  &[data-more-above] {
+    --fade-top: var(--scroll-fade-size);
+    &[data-fade-host]::before { height: var(--scroll-fade-size); }
+    &:not([data-fade-host])::before { height: var(--scroll-fade-size); margin-bottom: calc(-1 * var(--scroll-fade-size)); }
+  }
+  &[data-more-below] {
+    --fade-bottom: var(--scroll-fade-size);
+    &[data-fade-host]::after { height: var(--scroll-fade-size); }
+    &:not([data-fade-host])::after {
+      top: calc(100% - var(--scroll-fade-size));
+      height: var(--scroll-fade-size);
+      margin-top: calc(-1 * var(--scroll-fade-size));
+    }
+  }
   [data-backdrop] &:is([data-more-above], [data-more-below]) {
     mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent), linear-gradient(#000, #000);
     mask-size: 100% 100%, var(--scrollbar) 100%;
@@ -245,7 +262,17 @@
   }
   --fade-top: 0px;
   --fade-bottom: calc(var(--gap) * 2);
-  &[data-more-above] { --fade-top: calc(var(--gap) * 2); }
+  &[data-fade-host]::after { height: calc(var(--gap) * 2); }
+  &:not([data-fade-host])::after {
+    top: calc(100% - var(--gap) * 2);
+    height: calc(var(--gap) * 2);
+    margin-top: calc(-1 * var(--gap) * 2);
+  }
+  &[data-more-above] {
+    --fade-top: calc(var(--gap) * 2);
+    &[data-fade-host]::before { height: calc(var(--gap) * 2); }
+    &:not([data-fade-host])::before { height: calc(var(--gap) * 2); margin-bottom: calc(-1 * var(--gap) * 2); }
+  }
   .acp-shell:not([data-backdrop]) &[data-fade-host]::after {
     background: linear-gradient(to top, var(--edge-surface) var(--spacing), transparent);
   }

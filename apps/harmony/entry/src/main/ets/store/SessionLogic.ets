@@ -15,7 +15,8 @@ export function arrangeAgents(list: AgentInfo[], settings: SettingsView): AgentI
     return (at < 0 ? settings.agentOrder.length : at) * 10000 + i;
   };
   return list.map((a: AgentInfo, i: number): AgentInfo => {
-    const x: AgentInfo = { id: a.id, name: a.name, available: a.available, disabled: settings.disabledAgents.includes(a.id) ? true : undefined };
+    const x: AgentInfo = { id: a.id, name: a.name, available: a.available, sshLocal: a.sshLocal,
+      disabled: settings.disabledAgents.includes(a.id) ? true : undefined };
     return x;
   }).map((a: AgentInfo, i: number): [number, AgentInfo] => [rank(a.id, i), a])
     .sort((x: [number, AgentInfo], y: [number, AgentInfo]): number => x[0] - y[0]).map((p: [number, AgentInfo]): AgentInfo => p[1]);

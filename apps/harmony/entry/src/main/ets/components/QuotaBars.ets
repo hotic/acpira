@@ -16,6 +16,11 @@ struct QuotaBar {
   @Param bare: boolean = false;
   @Param wide: boolean = false;
 
+  @Computed
+  get percent(): number | undefined {
+    return quotaPercent(this.item, this.now);
+  }
+
   barColor(): ResourceColor {
     return this.stale ? $r('app.color.fg3') : this.item.remaining <= 0.1 ? $r('app.color.quota_danger')
       : this.item.remaining <= 0.3 ? $r('app.color.quota_warn') : $r('app.color.quota_ok');
@@ -39,7 +44,7 @@ struct QuotaBar {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-        Text(`${quotaPercent(this.item)}%`)
+        Text(this.percent === undefined ? '—' : `${this.percent}%`)
           .fontSize(Type.text4)
           .lineHeight(QuotaMetrics.line)
           .fontColor(this.stale ? $r('app.color.fg3') : $r('app.color.fg2'))
@@ -49,7 +54,7 @@ struct QuotaBar {
       Stack({ alignContent: Alignment.Start }) {
         Row().width('100%').height(QuotaMetrics.track).backgroundColor($r('app.color.quota_track'))
         Row()
-          .width(`${quotaPercent(this.item)}%`)
+          .width(`${this.percent ?? 0}%`)
           .height(QuotaMetrics.track)
           .borderRadius(QuotaMetrics.track / 2)
           .backgroundColor(this.barColor())

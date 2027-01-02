@@ -1,6 +1,7 @@
 import AcpiraModels
 import AcpiraSync
 @testable import AcpiraUI
+import Foundation
 import Testing
 
 @MainActor
@@ -74,6 +75,44 @@ struct RunLocationTests {
       #expect(loc?.kind == .sshRemote(host: "build-box"))
       #expect(loc?.canTakeOverLocal == false)
     }
+  }
+
+  @Test func sharedTakeoverTargetsTheConnectedComputerLikeTheHeader() async throws {
+    let harness = EngineModelTests()
+    let (model, wire) = try await harness.connected()
+    defer { model.stopLink() }
+    model.agents = [Self.agent("antigravity", "Antigravity", sshLocal: true)]
+    let json = """
+      {"id":"s1","agent":"antigravity","cwd":"ssh://build-box/srv/app","status":"ready","standbyCopy":true,
+       "runDevice":{"name":"MacBook","state":"snapshot"},
+       "remoteAuth":{"agent":{"id":"antigravity","name":"Antigravity","sshLocal":false},"accounts":[]}}
+      """
+    var view = try JSONDecoder().decode(SessionView.self, from: Data(json.utf8))
+    #expect(WatchDraft(view)?.canTakeOver == true)
+    model.views[view.id] = view
+    model.takeOver(view.id)
+    model.takeOverLocal(view.id)
+
+    view.standbyCopy = nil
+    view.status = .readonly
+    view.canTakeOver = true
+    view.runDevice?.state = "live"
+    model.views[view.id] = view
+    model.takeOver(view.id)
+
+    // A lock on the SSH host's own session must still be released there.
+    view.runDevice = nil
+    view.status = .error
+    model.views[view.id] = view
+    model.takeOver(view.id)
+    try await harness.until { wire.types.filter { $0 == "webviewMessage:takeOverSession" }.count == 4 }
+    let sent = try wire.sent.compactMap { line -> WebviewMsg? in
+      guard case let .webviewMessage(_, message) = try JSONDecoder().decode(ShellMsg.self, from: Data(line.utf8)),
+            case .takeOverSession = message else { return nil }
+      return message
+    }
+    let here = WebviewMsg.takeOverSession(sessionId: view.id, local: true)
+    #expect(sent == [here, here, here, .takeOverSession(sessionId: view.id)])
   }
 
   @Test func fallbackSshLocalCapableRecognizesLegacyAgents() {

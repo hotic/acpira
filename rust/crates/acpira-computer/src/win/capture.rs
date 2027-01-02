@@ -122,5 +122,5 @@ pub fn window(hwnd: isize, frame: Rect) -> Result<Shot, String> {
   }
   let (out_width, out_height, scale) = fit((width as f64, height as f64), (width, height));
   let jpeg = encode(&seen, (width as u32, height as u32), (out_width, out_height)).map_err(|error| format!("the picture could not be encoded ({error})"))?;
-  Ok(Shot { jpeg, width: out_width, height: out_height, scale })
+  Ok(Shot { bytes: jpeg, mime: "image/jpeg", width: out_width, height: out_height, scale, reduced: false })
 }

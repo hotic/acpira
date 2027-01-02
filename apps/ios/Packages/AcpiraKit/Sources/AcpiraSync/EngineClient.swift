@@ -39,7 +39,12 @@ public actor EngineClient {
   private let transport: any EngineTransport
   private let hello: Hello
   private let decoder = JSONDecoder()
-  private let encoder = JSONEncoder()
+  /// Plain slashes: escaped ones grow an attachment's base64 by 1/64, enough to push a full message past the link's frame
+  private let encoder = {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .withoutEscapingSlashes
+    return encoder
+  }()
   private let viewId: String
   private let initial: InitialView?
   private let handshakeTimeout: Duration

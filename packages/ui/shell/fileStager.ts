@@ -30,6 +30,8 @@ export function useFileStager(
               if (blob && blobUrl && imageMimeOf(path)) await decodeImage(blobUrl(blob));
               return blob;
             })
+            // A rejected host read must release the shared promise too, so a retry can reach the host.
+            .catch(() => undefined)
             .then(blob => {
               stagingFiles.delete(key);
               stagedFiles.set(key, blob ?? null);

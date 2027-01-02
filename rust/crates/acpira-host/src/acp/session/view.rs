@@ -16,6 +16,7 @@ use crate::acp::session::queue::queue_snapshot;
 use crate::util::now_ms;
 use crate::acp::transcript::normalize::has_live_async_task;
 use crate::acp::session::{AcpSession, Core, StartOutcome};
+use crate::acp::vendors::dollar_skills;
 use crate::store::record::{ForkedFrom, ImportedFrom, RecordParts, RecordSource, SessionRecord, TurnPart};
 
 /// Only facts derived from transcript blocks. Gates in child nodes, clocks, leases and phase are read live.
@@ -386,6 +387,7 @@ impl AcpSession {
         let merged = self.plugin_commands(&c.state.commands, &c.plugin_state.menus);
         let merged = crate::acp::local_run::skills::with_commands(merged, &c.state.commands, &c.host_skills);
         let merged = Self::with_droid_compact(&c, merged);
+        let merged = dollar_skills::shown(merged.as_deref().unwrap_or(&c.state.commands)).or(merged);
         let encoded: Arc<RawValue> = Arc::from(raw(merged.as_deref().unwrap_or(&c.state.commands)));
         c.head_cache.commands = Some((meta_rev, encoded.clone()));
         encoded

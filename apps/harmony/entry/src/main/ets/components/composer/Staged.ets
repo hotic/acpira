@@ -40,6 +40,7 @@ export struct AttachmentPill {
   @Param name: string = '';
   @Param icon: string = 'fileText';
   @Param removable: boolean = false;
+  @Param inBubble: boolean = false;
   @Event onOpen: () => void = () => {};
   @Event onRemove: () => void = () => {};
 
@@ -53,6 +54,7 @@ export struct AttachmentPill {
           .fontColor($r('app.color.fg2'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .ellipsisMode(EllipsisMode.CENTER)
           .constraintSize({ maxWidth: Cmp.stagedFileW })
       }
       .onClick(() => this.onOpen())
@@ -69,8 +71,8 @@ export struct AttachmentPill {
     }
     .height(Cmp.webCtlSm)
     .padding({ left: Metrics.s2, right: Metrics.s2 })
-    .borderRadius(Metrics.rSm)
-    .backgroundColor($r('app.color.chip'))
+    .borderRadius(this.inBubble ? Metrics.rMd : Metrics.rSm)
+    .backgroundColor(this.inBubble ? $r('app.color.active') : $r('app.color.chip'))
   }
 }
 
@@ -79,11 +81,12 @@ export struct AttachmentPill {
 export struct SessionAttachmentPill {
   @Require @Param file: Attachment;
   @Param removable: boolean = false;
+  @Param inBubble: boolean = false;
   @Event onRemove: () => void = () => {};
 
   build() {
     AttachmentPill({ name: sessionChipLabel(this.file.name ?? '', this.file.uri ?? ''), icon: 'messageSquareText',
-      removable: this.removable, onRemove: () => this.onRemove(),
+      removable: this.removable, inBubble: this.inBubble, onRemove: () => this.onRemove(),
       onOpen: () => emitter.emit(SESSION_LINK_EVENT, { data: { 'link': this.file.uri ?? '' } }) })
   }
 }
@@ -307,6 +310,7 @@ export struct TextAttachmentChip {
   @Param name: string = '';
   @Param isHandoff: boolean = false;
   @Param removable: boolean = false;
+  @Param inBubble: boolean = false;
   @Event onRemove: () => void = () => {};
   @Local open: boolean = false;
   @Consumer('attachmentBytes') attachmentBytes: (blob: string) => Promise<Uint8Array> =
@@ -314,7 +318,7 @@ export struct TextAttachmentChip {
 
   build() {
     AttachmentPill({ name: this.isHandoff ? t('sideChat.from') : this.name, icon: this.isHandoff ? 'cornerUpLeft' : 'fileText',
-      removable: this.removable, onOpen: () => { this.open = true; }, onRemove: () => this.onRemove() })
+      removable: this.removable, inBubble: this.inBubble, onOpen: () => { this.open = true; }, onRemove: () => this.onRemove() })
       // A wide window hangs a sheet off its host as a popup by default: centred there, the bottom sheet on a phone as before
       .bindSheet(this.open, this.sheet(), {
         preferType: SheetType.CENTER,

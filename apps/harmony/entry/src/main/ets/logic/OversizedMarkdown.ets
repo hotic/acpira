@@ -2,7 +2,7 @@ import { graphemeEnd } from './Grapheme';
 import { inlineSafeEnd } from './MarkdownInline';
 import {
   beforeLineBreak, continuesTable, Fence, FenceEnd, fenceOf, fencePageEnd, FenceSource, indentWidth, isBlankLine,
-  ListMarker, listMarkerOf, ruleRe, sameList, startsMarkdownBlock, startsTable, TableHead, trimSpaces
+  ListMarker, listMarkerOf, mathCloser, ruleRe, sameList, startsMarkdownBlock, startsTable, TableHead, trimSpaces
 } from './MarkdownLines';
 
 // The plain stream scans only incoming text. The static planner records page boundaries without building an AST.
@@ -190,13 +190,14 @@ function planStaticMarkdownSlices(source: string): StaticSlice[] {
   let pos: number = 0;
   let lines: number = 0;
   let listStart: number | undefined = undefined;
-  let math: boolean = false;
+  let math: string | undefined = undefined;
   let safeAfter: number = 0;
   while (pos < source.length) {
     const atLineStart: boolean = pos === 0 || source.charCodeAt(pos - 1) === 10;
     const after: number = lineAfter(source, pos);
     const line: string = source.slice(pos, beforeLineBreak(source, after, pos));
-    const topLevel: boolean = atLineStart && !math;
+    if (math === '\\]' && (isBlankLine(line) || trimSpaces(line).startsWith('\\[') || fenceOf(line) !== undefined)) math = undefined;
+    const topLevel: boolean = atLineStart && math === undefined;
     const continued: number | undefined = topLevel ? list.line(line) : undefined;
     const fence: Fence | undefined = topLevel && !list.inItem ? fenceOf(line) : undefined;
     if (fence !== undefined) {
@@ -273,10 +274,14 @@ function planStaticMarkdownSlices(source: string): StaticSlice[] {
     } else {
       lines++;
     }
-    if (atLineStart && line.includes('$$')) {
+    if (atLineStart && (line.includes('$$') || line.includes('\\[') || line.includes('\\]'))) {
       const trimmed: string = trimSpaces(line);
-      if (math) math = !trimmed.endsWith('$$');
-      else if (!list.inItem && trimmed.startsWith('$$')) math = trimmed.length < 4 || !trimmed.endsWith('$$');
+      if (math !== undefined) {
+        if (trimmed.endsWith(math)) math = undefined;
+      } else if (!list.inItem) {
+        const close: string | undefined = mathCloser(trimmed);
+        if (close !== undefined && !trimmed.slice(2).endsWith(close)) math = close;
+      }
     }
     pos = Math.max(after, start);
   }

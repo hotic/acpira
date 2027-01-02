@@ -134,7 +134,9 @@ pub trait Platform {
   fn keep_front(&mut self, _app: &App) -> Option<&'static str> {
     None
   }
-  fn picture(&mut self, window: &Window<Self::Elem>) -> Result<Shot, String>;
+  /// `limit`: the bytes the caller can take in its result. A system that cannot make a readable picture that small
+  /// answers with the normal one.
+  fn picture(&mut self, window: &Window<Self::Elem>, limit: Option<usize>) -> Result<Shot, String>;
   /// Requests beyond the four, for test benches. `scene` is there when the request names an app. `None` for a request
   /// the system does not know.
   fn debug(&mut self, _request: &Json, _scene: Option<&Scene<Self::Elem>>) -> Option<Result<Json, String>> {
@@ -439,7 +441,7 @@ impl<P: Platform> Driver<P> {
     self.note_target(&target, &mut text);
     let reading = at.elapsed();
     let image = if request["screenshot"] == true {
-      match self.capture(&target, &mut text) {
+      match self.capture(request, &target, &mut text) {
         Ok(image) => Some(image),
         Err(error) => {
           // A missing picture must not turn completed steps into a batch to retry.
@@ -466,21 +468,25 @@ impl<P: Platform> Driver<P> {
     let started = Instant::now();
     let target = self.target(request)?;
     let mut text = String::new();
-    let image = self.capture(&target, &mut text)?;
+    let image = self.capture(request, &target, &mut text)?;
     Ok(json!({"ok": true, "text": text, "image": image, "ms": {"total": ms(started.elapsed())}}))
   }
 
   /// Both tools picture the selected window without summoning the app again; a step may have opened a dialog.
-  fn capture(&mut self, target: &Target<P::Elem>, text: &mut String) -> Result<Json, Failure> {
+  fn capture(&mut self, request: &Json, target: &Target<P::Elem>, text: &mut String) -> Result<Json, Failure> {
     let window = target.window().ok_or_else(|| format!("{} has no window{} to picture", target.app.name, P::ELSEWHERE))?;
     self.platform.show(&scene(&self.known, target));
-    let shot = self.platform.picture(window)?;
+    let limit = request["picture_bytes"].as_u64().filter(|_| request["full"] != true).and_then(|limit| usize::try_from(limit).ok());
+    let shot = self.platform.picture(window, limit)?;
     if let Some(known) = self.known.get_mut(&target.app.pid) {
       known.windows.entry(window.key).or_default().scale = shot.scale;
     }
     text.push_str(&Self::header(target));
     text.push_str(&format!("The picture is {} x {}; a click `at` takes a point in it.\n", shot.width, shot.height));
-    Ok(json!({"mime": "image/jpeg", "data": base64::engine::general_purpose::STANDARD.encode(&shot.jpeg)}))
+    if shot.reduced {
+      text.push_str("It is reduced; where a detail is not clear, computer_see with full:true takes the sharp one.\n");
+    }
+    Ok(json!({"mime": shot.mime, "data": base64::engine::general_purpose::STANDARD.encode(&shot.bytes)}))
   }
 
   fn debug(&mut self, request: &Json) -> Result<Json, Failure> {

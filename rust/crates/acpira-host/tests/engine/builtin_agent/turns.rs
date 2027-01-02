@@ -276,3 +276,35 @@ async fn an_edited_first_message_carries_the_workspace_context_again_after_the_r
   let sent = env.server.requests().last().unwrap().body["messages"].to_string();
   assert!(sent.contains("house rule") && sent.contains("first message, edited") && !sent.contains("\"one\""), "{sent}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn step_budget_reserves_final_step_for_summary_and_blocks_late_work_tools() {
+  let env = Env::new();
+  let path = env.root.path().join("providers.json");
+  let mut providers: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+  providers["approval"] = json!("full");
+  providers["providers"][0]["models"][0]["maxSteps"] = json!(2);
+  std::fs::write(&path, providers.to_string()).unwrap();
+  std::fs::write(env.cwd().join("note.txt"), "clue").unwrap();
+
+  let s = env.session().await;
+  // Turn 1: the model obeys the final-step wrap-up steer and summarizes instead of calling more tools
+  env.server.push(mock::tools(&[("c1", "read", json!({ "path": "note.txt" }))]));
+  env.server.push(mock::text("Summary: found clue."));
+  run(&s, "investigate").await;
+  let reqs = env.server.requests();
+  assert_eq!(reqs.len(), 2);
+  let second_msgs = reqs[1].body["messages"].to_string();
+  assert!(second_msgs.contains("Step budget reached (2 of 2 steps)"), "{second_msgs}");
+  // Tool definitions stay identical so the provider's prompt cache holds
+  assert_eq!(reqs[0].body["tools"], reqs[1].body["tools"]);
+  expect_match(last_turn(&view(&s)), json!({ "stop": "end_turn" }));
+
+  // Turn 2: if the model ignores the wrap-up steer and calls a work tool anyway, execution refuses it without running
+  let blocked_file = env.cwd().join("should-not-exist.txt");
+  env.server.push(mock::tools(&[("c2", "read", json!({ "path": "note.txt" }))]));
+  env.server.push(mock::tools(&[("c3", "bash", json!({ "command": format!("touch {}", blocked_file.display()) }))]));
+  run(&s, "keep digging").await;
+  assert!(!blocked_file.exists(), "work tool ran during wrap-up step");
+  expect_match(last_turn(&view(&s)), json!({ "stop": "max_turn_requests" }));
+}

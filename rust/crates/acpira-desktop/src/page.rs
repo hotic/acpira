@@ -286,6 +286,10 @@ pub fn page_html_on(c: &PageConfig, origin: &str, platform: &str) -> String {
     "platform": platform,
     "fileBase": format!("{origin}/file"),
   });
+  // The page's prompt fields can be spoken into (voice.rs); macOS also has a recognizer of its own
+  if matches!(c.host, PageHost::Editor | PageHost::Side) {
+    config["voice"] = json!({ "system": platform == "mac" });
+  }
   if let Some(f) = &c.font {
     config["font"] = json!(f);
   }
@@ -510,7 +514,8 @@ mod tests {
     assert!(html.contains(r#"<html lang="zh-CN">"#));
     assert!(html.contains(r#"<body class="vscode-dark">"#));
     assert!(html.contains(&format!(
-      r#"window.__acpira={{"host":"editor","sessionLinkBase":"acpira://session/","shell":"desktop","platform":"{PLATFORM}","fileBase":"{APP_ORIGIN}/file","font":"inter"}}"#
+      r#"window.__acpira={{"host":"editor","sessionLinkBase":"acpira://session/","shell":"desktop","platform":"{PLATFORM}","fileBase":"{APP_ORIGIN}/file","voice":{{"system":{}}},"font":"inter"}}"#,
+      PLATFORM == "mac"
     )));
     let mac = page_html_on(&PageConfig { host: PageHost::Editor, locale: "en".into(), dark: true, font: None, tab: None, first_run: None }, app_origin(false), "mac");
     assert!(mac.contains("frame-src acpira-app:") && mac.contains("connect-src acpira-app: ipc: http://ipc.localhost"));

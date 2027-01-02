@@ -1,0 +1,43 @@
+// Exercise the historical Shell's state, selection and stale-edit effects with React. The transcript
+// and composer are supplied as values. This test doesn't claim to mount or click the full webview.
+import { useState, useMemo, useEffect } from 'react';
+function EditorProbe({ p, record }) {
+  const held = { turns: p.turns, running: false };
+  const isPluginView = false;
+  const composerProps = { disabled: false };
+  const on = p.on;
+  /* EDITOR_LOGIC */
+  record(history);
+  return null;
+}
+it('[integration] editing the visible lead of a cut reply survives a prepend, but not replacement', () => {
+  const doc = new MockDoc();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', doc.defaultView);
+  const root = createRoot(doc.createElement('div') as unknown as Element);
+  const lead = { role: 'user', id: 'lead', text: 'visible' };
+  const reply = { role: 'agent', blocks: [] };
+  const on = { editTurn() {} };
+  let selection;
+  function render(turns, earlier?) {
+    act(() => root.render(createElement(EditorProbe, { p: { activeSessionId: 's', turns, earlier, on }, record: value => { selection = value; } })));
+  }
+  try {
+    render([reply], { turns: 5, blocks: 1, prompt: { index: 4, turn: lead } });
+    expect(selection.editable).toBe(true);
+    act(() => {
+      const context = selection;
+      const p = { turn: lead, turnIndex: 4 };
+      const from = { current: undefined }, base = { current: null };
+      /* SELECT_PROMPT */
+    });
+    expect(selection.editing).toBe(4);
+    render([{ ...lead }, reply], { turns: 4, blocks: 0 });
+    expect(selection.editing).toBe(4);
+    render([{ ...lead, id: 'another' }, reply], { turns: 4, blocks: 0 });
+    expect(selection.editing).toBeUndefined();
+    render([lead, reply], { turns: 4, blocks: 0 });
+    expect(selection.editing).toBeUndefined();
+  } finally { act(() => root.unmount()); }
+});

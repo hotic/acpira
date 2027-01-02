@@ -135,6 +135,7 @@ impl Roster {
     personas.retain(|p| p.enabled && !unavailable.contains(&p.id));
     groups.retain_mut(|g| {
       g.members.retain(|id| personas.iter().any(|p| &p.id == id));
+      g.member_settings.retain(|id, _| g.members.contains(id));
       g.enabled && !g.members.is_empty()
     });
     (personas, groups)

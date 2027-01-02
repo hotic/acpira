@@ -6,6 +6,7 @@
 //   releases/download/<tag>/desktop-update.json(.sig)      the version's signed update manifest
 //   releases/download/packages/<file>                      the version's VSIXes, update packages and deltas
 //   releases/latest/download/desktop-update.json(.sig)     the latest stable version's manifest, written last
+//   releases/download/voice-models-<n>/<file>              the voice input packs, no version's (voice-models.mjs)
 //
 //   node scripts/release/mirror-r2.mjs sync <tag>     copy one version's files from GitHub to the bucket
 //   node scripts/release/mirror-r2.mjs prune <count>  drop every version outside the newest <count> stable Releases
@@ -17,10 +18,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { keptVersions, versionOf } from './packages-release.mjs';
 
 const BUCKET = process.env.R2_BUCKET || 'acpira-dl';
-const ROOT = 'releases';
+export const ROOT = 'releases';
 const SIGNED = ['SHA256SUMS', 'SHA256SUMS.sig', 'desktop-update.json', 'desktop-update.json.sig'];
 // Versioned files never change; the latest manifest is short-lived so a new release shows up soon
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -41,7 +43,7 @@ function aws(...args) {
   });
 }
 
-function put(file, key, cacheControl = IMMUTABLE) {
+export function put(file, key, cacheControl = IMMUTABLE) {
   console.log(`put ${key}`);
   aws('s3', 'cp', file, `s3://${BUCKET}/${key}`, '--cache-control', cacheControl, '--only-show-errors');
 }
@@ -82,18 +84,23 @@ function sync(tag) {
   }
 }
 
-/** Object keys under `prefix` (recursive) */
-function keys(prefix) {
+/** Object keys under `prefix` (recursive); throws when there is none, as the listing itself does */
+export function keys(prefix) {
   const out = aws('s3', 'ls', `s3://${BUCKET}/${prefix}`, '--recursive');
   // `<date> <time> <size> <key>`; keys carry no spaces
   return out.split('\n').map(line => line.trim().split(/\s+/)[3]).filter(Boolean);
+}
+
+/** The version a file under `releases/download/` goes with; undefined for a folder of no version (the voice packs), which stays */
+export function versionOfKey(tag, name = '') {
+  return tag === 'packages' ? versionOf(name) : tag.match(/^v(\d.*)$/)?.[1];
 }
 
 function prune(count) {
   const keep = keptVersions(count);
   for (const key of keys(`${ROOT}/download/`)) {
     const [tag, name] = key.slice(`${ROOT}/download/`.length).split('/');
-    const version = tag === 'packages' ? versionOf(name ?? '') : tag.replace(/^v/, '');
+    const version = versionOfKey(tag, name);
     if (version && !keep.has(version)) {
       console.log(`drop ${key}`);
       aws('s3', 'rm', `s3://${BUCKET}/${key}`, '--only-show-errors');
@@ -101,10 +108,13 @@ function prune(count) {
   }
 }
 
-const [cmd, arg] = process.argv.slice(2);
-if (cmd === 'sync' && arg) sync(arg);
-else if (cmd === 'prune' && Number(arg) > 0) prune(Number(arg));
-else {
-  console.error('usage: mirror-r2.mjs sync <tag> | prune <count>');
-  process.exit(2);
+// Run as a script, not when imported by voice-models.mjs
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [cmd, arg] = process.argv.slice(2);
+  if (cmd === 'sync' && arg) sync(arg);
+  else if (cmd === 'prune' && Number(arg) > 0) prune(Number(arg));
+  else {
+    console.error('usage: mirror-r2.mjs sync <tag> | prune <count>');
+    process.exit(2);
+  }
 }

@@ -229,16 +229,21 @@ async fn a_copy_another_machine_left_here_stands_by_and_allows_local_list_edits(
   let fake = fake_or_skip!();
   let dir = tempfile::tempdir().unwrap();
   let at = "2026-10-01T00:00:00.000Z";
-  let record = |id: &str, machine: &str| {
+  let record = |id: &str, machine: &str, running: bool| {
     serde_json::to_vec(&json!({ "id": id, "agent": "fake", "cwd": "/work/app", "title": id, "createdAt": at, "updatedAt": at,
-      "turns": [], "controls": { "modes": [], "options": [] }, "commands": [], "copyOf": { "machine": machine, "name": "Studio" } }))
+      "turns": [], "controls": { "modes": [], "options": [] }, "commands": [], "copyOf": { "machine": machine, "name": "Studio", "running": running } }))
     .unwrap()
   };
   let (me, _) = acpira_host::remote::host_store::this_machine();
-  std::fs::write(dir.path().join("s-far.json"), record("s-far", "machine-elsewhere")).unwrap();
-  std::fs::write(dir.path().join("s-own.json"), record("s-own", me)).unwrap();
+  std::fs::write(dir.path().join("s-far.json"), record("s-far", "machine-elsewhere", false)).unwrap();
+  std::fs::write(dir.path().join("s-own.json"), record("s-own", me, false)).unwrap();
+  std::fs::write(dir.path().join("s-old.json"), record("s-old", me, true)).unwrap();
   let m = Mgr::new(dir.path(), Opts::fake(&fake));
   m.init().await;
+
+  // A stale running flag from this machine cannot require renaming on another device.
+  m.handle(json!({ "type": "renameSession", "id": "s-old", "title": "My old copy", "seq": 1 })).await;
+  assert_eq!(m.store.load("s-old").await.unwrap().title, "My old copy");
 
   m.handle(json!({ "type": "selectSession", "id": "s-far" })).await;
   until(|| m.active().is_some_and(|a| a["id"] == "s-far" && a["status"] == "ready"), 5000).await;

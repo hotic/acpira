@@ -12,6 +12,7 @@ use acpira_shared::subagents::{
   RelayMode, SIDEKICK_ID, SubagentDuty, SubagentGroup, SubagentHarness, SubagentPersona, SubagentState,
 };
 
+use super::board::{self, Board, Via};
 use super::controls::{caller_access, relay_approval, relay_mode, round_mode};
 use super::hooks::BeforeRelay;
 use super::personas::{
@@ -20,10 +21,10 @@ use super::personas::{
 };
 use super::steer::SteerDelivery;
 use super::texts::{
-  answer_text, busy, caller_answers, clip, dispatched_text, final_reply, group_dispatched_text, latest_user_request, norm, question_text, round_result,
+  answer_text, busy, caller_answers, clip, dispatched_text, final_reply, group_dispatched_text, latest_user_request, norm, question_text, round_result, stop_note,
 };
 use super::{
-  DEFAULT_WAIT, Handoff, MAX_WAIT, Owed, Owing, PROGRESS_EVERY, Round, RoundEnd, STOP_WAIT, Start, Starting, TITLE_MAX, Via, Waiting, caller_scope,
+  DEFAULT_WAIT, Handoff, MAX_WAIT, Owed, Owing, PROGRESS_EVERY, Round, RoundEnd, STOP_WAIT, Start, Starting, TITLE_MAX, Waiting, caller_scope,
 };
 use crate::acp::session::controls::picked_controls;
 use crate::acp::session::updates::current_turn_index;
@@ -149,18 +150,40 @@ impl AcpSession {
 
   /// One `ask_agent` call from an agent of this session (the root, or a summoned child when `caller` names its thread)
   pub async fn relay_ask(self: Arc<Self>, roster: Arc<Roster>, caller: Option<String>, depth: u32, args: AskArgs, out: mpsc::UnboundedSender<HubReply>) {
+    let thread = args.thread.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(id) = args.board.as_deref() && args.assignments.is_none() {
+      if thread.is_some() || !args.prompt.trim().is_empty() || args.stop == Some(true) {
+        let _ = out.send(HubReply::Error("Pass only board and an optional note to read or post.".into()));
+        return;
+      }
+      let reply = Board::access(&mut self.core.lock(), id, caller.as_deref(), args.note.as_deref());
+      let _ = out.send(match reply { Ok(text) => HubReply::Done(text), Err(e) => HubReply::Error(e.to_string()) });
+      return;
+    }
+    if args.note.is_some() || (args.assignments.is_some() && (args.stop == Some(true) || thread.is_some() || args.prompt.trim().is_empty())) {
+      let _ = out.send(HubReply::Error("Use board with note, or a group and a common prompt with assignments.".into()));
+      return;
+    }
+    if let Some(th) = thread
+      && let Err(e) = Board::for_thread(&self.core.lock(), th, caller.as_deref())
+    {
+      let _ = out.send(HubReply::Error(e.to_string()));
+      return;
+    }
     if args.stop == Some(true) {
-      let _ = out.send(self.relay_stop(args.thread.as_deref().unwrap_or("")).await);
+      let _ = out.send(self.relay_stop(thread.unwrap_or("")).await);
       return;
     }
     let roster = roster.for_sender(self.settings_from().as_deref());
-    // A new task naming a group (and no persona of that name) goes to each of its members
-    let new_task = args.thread.as_deref().is_none_or(|t| t.trim().is_empty()) && !args.prompt.trim().is_empty();
-    if new_task
+    if thread.is_none() && !args.prompt.trim().is_empty()
       && self.find_persona(&roster, caller.as_deref(), &args.agent).is_none()
       && let Some((group, members)) = roster.find_group(&args.agent)
     {
       return self.relay_group(roster, caller, depth, args, group, members, out).await;
+    }
+    if args.assignments.is_some() {
+      let _ = out.send(HubReply::Error("Assignments require an enabled group id.".into()));
+      return;
     }
     let deadline = args.wait_secs.map(Duration::from_secs).unwrap_or(DEFAULT_WAIT).min(MAX_WAIT);
     // A new task is sent off unless the call asks to wait: the ledger delivers the reply, to the root in an automatic
@@ -187,10 +210,7 @@ impl AcpSession {
     }
   }
 
-  /// A new task for a group: a round per enabled member, each with the same task and the same handoff pack (built once,
-  /// before any round starts), all started by this one call so their replies are delivered together. Refused whole
-  /// when the members would not all fit beside the rounds already running. With `wait` the call answers once every
-  /// member has (or the deadline came), all the replies in one answer
+  /// The initiating conversation chooses the tasks. All selected workers share a board and one handoff snapshot.
   #[allow(clippy::too_many_arguments, reason = "one round's whole brief, passed once per group call")]
   async fn relay_group(
     self: Arc<Self>,
@@ -207,17 +227,25 @@ impl AcpSession {
       let _ = out.send(HubReply::Error(format!("Summoned agents may not summon further than {MAX_DEPTH} levels deep.")));
       return;
     }
+    let jobs = match board::plan(&self.core.lock(), &group, &members, args.assignments.as_deref(), caller.as_deref(), args.board.as_deref()) {
+      Ok(jobs) => jobs,
+      Err(e) => {
+        let _ = out.send(HubReply::Error(e.to_string()));
+        return;
+      }
+    };
+    let board = args.board.clone().unwrap_or_else(crate::util::random_uuid);
     let running = self.core.lock().tree.relay_running().len();
-    if running + members.len() > MAX_RUNNING {
+    if running + jobs.len() > MAX_RUNNING {
       let _ = out.send(HubReply::Error(format!(
         "{} has {} members, but {running} summoned agents are already running in this session (at most {MAX_RUNNING} at once). \
 Wait for some of them first: call ask_agent with their thread and an empty prompt.",
         group.name,
-        members.len()
+        jobs.len()
       )));
       return;
     }
-    let pack = if members.iter().any(|p| args.changes.unwrap_or(p.changes)) {
+    let pack = if members.iter().any(|p| args.changes.unwrap_or(p.changes) && jobs.iter().any(|j| j.member == p.id)) {
       let scope = caller_scope(&self.core.lock(), caller.as_deref());
       let recipe = handoff::recipe_in(&roster.dir());
       let built = self.handoff_build(scope.as_ref(), &recipe, &crate::acp::transport::cancel::Cancel::new()).await.unwrap_or_else(|e| {
@@ -233,15 +261,23 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     } else {
       None
     };
-    let via = Via { group: group.id.clone(), pack, user_request };
     let mut started: Vec<(String, SubagentPersona)> = vec![];
     let mut refused: Vec<String> = vec![];
-    for p in &members {
-      let one = AskArgs { agent: p.id.clone(), thread: None, answers: None, ..args.clone() };
-      match self.clone().relay_start(&roster, caller.clone(), depth, one, Some(via.clone())).await {
+    for job in jobs {
+      let setting = group.member_settings.get(&job.member);
+      let via = Via {
+        group: group.id.clone(), board: board.clone(), task: job.task,
+        role: setting.map(|s| s.role.clone()).unwrap_or_default(), limit: setting.map_or(1, |s| s.limit),
+        pack: pack.clone(), user_request: user_request.clone(),
+      };
+      let one = AskArgs {
+        agent: job.member.clone(), new_thread: Some(true), thread: None, answers: None, assignments: None,
+        title: (!via.task.is_empty()).then(|| via.task.clone()).or_else(|| args.title.clone()), ..args.clone()
+      };
+      match self.clone().relay_start(&roster, caller.clone(), depth, one, Some(via)).await {
         Ok(Start::Started { thread, persona }) => started.push((thread, persona)),
         Ok(_) => {}
-        Err(e) => refused.push(format!("{}: {e}", p.name)),
+        Err(e) => refused.push(format!("{}: {e}", job.member)),
       }
     }
     let refused_text = (!refused.is_empty()).then(|| format!("Could not start: {}", refused.join(" ")));
@@ -250,7 +286,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       return;
     }
     if !args.wait.unwrap_or(false) {
-      let text = group_dispatched_text(&group, &started);
+      let text = format!("{}\nBoard: {board}", group_dispatched_text(&group, &started));
       let _ = out.send(HubReply::Done(refused_text.map(|r| format!("{text} {r}")).unwrap_or(text)));
       return;
     }
@@ -264,6 +300,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       parts.push(format!("## {}\n\n{text}", who(persona)));
     }
     parts.extend(refused_text);
+    parts.push(format!("Board: {board}"));
     let _ = out.send(HubReply::Done(parts.join("\n\n")));
   }
 
@@ -508,13 +545,15 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         None => None,
       }
     };
+    // Keep the common prompt as the MCP row anchor. The scoped task reaches both the policy hooks and the CLI.
+    let scoped = via.as_ref().filter(|v| !v.task.is_empty()).map(|v| format!("{prompt}\n\nYour assignment: {}", v.task));
     let before_fut = self.relay_before(BeforeRelay {
       caller: caller.as_deref(),
       depth,
       round,
       persona: &persona,
       mode,
-      prompt: &prompt,
+      prompt: scoped.as_deref().unwrap_or(&prompt),
       changes: handoff.is_some(),
       user_request_explicit: args.user_request,
       user_request_preview: candidate_user_request.as_ref().map(|u| u.text.as_str()),
@@ -527,6 +566,24 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       },
       None => before_fut.await?,
     };
+    let continuation = latest.as_ref().and_then(|r| r.harness.group.as_deref()).map(|id| {
+      let (group, _) = roster.find_group(id).filter(|(g, _)| g.members.contains(&persona.id))
+        .ok_or_else(|| anyhow!("This worker is no longer available in group {id}."))?;
+      let setting = group.member_settings.get(&persona.id);
+      let board = Board::for_thread(&self.core.lock(), requested_thread.unwrap_or_default(), caller.as_deref())?
+        .ok_or_else(|| anyhow!("The previous task board has expired. Start a new group task."))?;
+      Ok::<_, anyhow::Error>(Via {
+        group: id.into(), board, task: String::new(), role: setting.map(|s| s.role.clone()).unwrap_or_default(),
+        limit: setting.map_or(1, |s| s.limit), pack: None, user_request: None,
+      })
+    }).transpose()?;
+    let via = via.or(continuation);
+    if let Some(v) = &via {
+      let role = if v.role.is_empty() { "as assigned by the caller" } else { &v.role };
+      brief.extra_context.push(self.prompts().render("relay/board", acpira_agent::prompt::BASE, &[
+        ("board", &v.board), ("member", &persona.id), ("role", role),
+      ]));
+    }
     let title = args.title.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(|x| clip(x, TITLE_MAX)).unwrap_or_else(|| clip(&brief.prompt, TITLE_MAX));
     let user_request = candidate_user_request.filter(|_| brief.user_request);
     let (tx, rx) = watch::channel::<RoundEnd>(None);
@@ -558,6 +615,9 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
           "{running} summoned agents are already running in this session (at most {MAX_RUNNING}). Wait for one first: call ask_agent with its thread and an empty prompt."
         ));
       }
+      if let Some(v) = &via {
+        board::check_limit(&c, &v.group, &persona.id, v.limit, 1)?;
+      }
       let parent = caller.as_deref().and_then(|th| c.tree.relay_latest(th)).map(|r| r.node);
       let turn_index = current_turn_index(&c);
       let harness = SubagentHarness {
@@ -574,6 +634,9 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       let node = c.tree.relay_open(RelayOpen { parent, turn_index, harness, role: persona.name.clone(), title, task: brief.prompt.clone(), model });
       brief.commit_context(&mut c.relays);
       let thread = c.tree.relay_thread_of(&node).unwrap_or_else(|| node.clone());
+      if let Some(v) = &via && round == 1 {
+        Board::join(&mut c, v, caller.as_deref(), &thread, &persona.id, &prompt);
+      }
       // A root row still names the caller's original prompt, even if a plugin rewrote the task.
       let opened = c.tree.relay_latest(&thread).map(|r| r.harness);
       let pending = opened.and_then(|h| {
@@ -635,6 +698,14 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         match &end {
           Ok(stop) => {
             let cancelled = stop == "cancelled" || c.tree.relay_cancel_requested(&round.node);
+            if !cancelled {
+              if let Some(note) = stop_note(stop) {
+                c.relays.notes.entry(round.node.clone()).or_default().push(note);
+              }
+              if let Some(ts) = acpira_shared::transcript::TurnStop::parse(stop).filter(|ts| *ts != acpira_shared::transcript::TurnStop::EndTurn) {
+                c.tree.relay_seal_turn(&round.node, ts);
+              }
+            }
             c.tree.relay_end(&round.node, if cancelled { SubagentState::Cancelled } else { SubagentState::Completed }, None);
           }
           Err(e) => {

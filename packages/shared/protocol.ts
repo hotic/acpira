@@ -5,7 +5,7 @@ import type { AccountAction, AccountActionVia, AccountInfo, AddAccountVia, Agent
 import type { SessionView } from './transcript';
 export type { AddAccountVia, AccountActionVia, AccountAction, AgentInstallProgress } from './transcriptCore';
 import type { Appearance, AxisKey } from './appearance';
-import type { HiddenMap, SettingKey, SettingsView } from './settings';
+import type { HiddenMap, SettingKey, SettingsView, VoiceEngine } from './settings';
 import type { Locale } from './i18n';
 import type { AgentInventory } from './inventory';
 import type { SharedAction, SharedView } from './sharedConfig';
@@ -367,6 +367,39 @@ export function isSafeExternalUrl(url: string): boolean {
   }
 }
 
+// Voice input. The first three failures are the microphone's (kept from the app, none connected, no recording command on
+// Linux), `model` is a language whose pack is not downloaded, `speech` and `off` are the system recognizer's (permission
+// refused, Dictation switched off)
+export type VoiceFailure = 'microphone' | 'noDevice' | 'noRecorder' | 'model' | 'unavailable' | 'speech' | 'off';
+// A pack is downloaded once and covers every language in `langs`. `bytes` is what its download still transfers, the
+// published size once installed; `progress` (0..1) while it downloads
+// langs: what it can be asked to hear, one at a time; also: what it hears beside any of them
+export interface VoicePack { id: string; langs: string[]; also?: string[]; bytes: number; installed: boolean; progress?: number; error?: string }
+export interface VoiceDevice { id: string; name: string; default?: boolean }
+// `id` is the page's number for one dictation. `text` always carries everything said so far, since a recognizer goes back
+// on its words. `packs`, `system` and `gone` reach every page: the packs changed, the languages the system's recognizer
+// takes, the listening process ended (whatever was running with it)
+export type VoiceMsg = { type: 'voice' } & (
+  | { state: 'info'; packs: VoicePack[]; devices: VoiceDevice[] }
+  | { state: 'packs'; packs: VoicePack[] }
+  | { state: 'system'; langs: string[] }
+  | { state: 'listening'; id: number }
+  // One loudness (0..1) per 50 ms
+  | { state: 'level'; id: number; levels: number[] }
+  | { state: 'text'; id: number; text: string }
+  | { state: 'done'; id: number }
+  | { state: 'failed'; id: number; reason: VoiceFailure; detail?: string | null }
+  | { state: 'gone' }
+);
+// `stop` hears the rest out and answers `done` after the last `text`; `cancel` answers nothing
+export type VoiceOp = { type: 'voice' } & (
+  | { op: 'info' }
+  // script: the offline model's one Chinese pack writes either script; `hans` asks for Simplified
+  | { op: 'start'; id: number; engine: VoiceEngine; lang: string; script?: 'hans'; device?: string; words: string[] }
+  | { op: 'stop' | 'cancel'; id: number }
+  | { op: 'download' | 'cancelDownload' | 'remove'; pack: string }
+);
+
 export type HostMsg =
   // requestId is scoped to one viewer. SSH peers negotiate sideChat and translate ids on their shared view.
   | { type: 'sideChat'; requestId: string; session?: SessionView; patch?: SessionPatch; error?: string }
@@ -396,6 +429,8 @@ export type HostMsg =
   // updater's item), and whether the window is maximized (the restore glyph). Never sent by the sidecar
   | { type: 'desktopMenu'; menus: DesktopMenu[] }
   | { type: 'windowState'; maximized: boolean; pinned?: boolean }
+  // The shell's listening process, or its system recognizer (docs/dev/voice.md). Never sent by the sidecar
+  | VoiceMsg
   // Desktop shell only: re-dock a popped-out standalone side chat into its parent window's floating stage
   | { type: 'openSideChat'; sessionId: string; parentId: string; token?: string; x?: number; y?: number; width?: number; height?: number; hostW?: number; hostH?: number }
   // Desktop shell only: Option C pop-out / dock-back handoff phases (prepare -> reveal? -> commit | cancel)
@@ -429,6 +464,7 @@ export type HostMsg =
   | { type: 'focusComposer'; session?: string }
   | { type: 'showSession'; id: string; detach?: boolean; turn?: number; to?: number; text?: string; end?: string }
   | { type: 'editTurnResult'; requestId: string; error?: string }
+  | { type: 'renameSessionResult'; seq: number; error?: string }
   // Completion belongs to this delete request; only the engine holding its undo may offer Restore.
   | { type: 'deleteSessionResult'; requestId: string; undo: boolean; error?: string }
   // Model-generated title suggestion for an inline rename
@@ -622,6 +658,8 @@ export type WebviewMsg =
   | { type: 'growSideChat'; height: number }
   // Desktop shell only, macOS: the traffic lights' left edge in CSS px, the leading line of what the page has under them
   | { type: 'windowLights'; x: number }
+  // Shells that can hear the microphone (`window.__acpira.voice`): kept by the shell, the engine never sees them
+  | VoiceOp
   // Desktop shell only: the tool panel's browser tabs. A tab opens (on `url`, or empty), its page's messages go up, it
   // closes; the new-tab page asks for the address bar's history (answered with panelHistory)
   // folder: the session folder when it is on an SSH host, whose dev servers the tab shows
@@ -710,7 +748,8 @@ export type WebviewMsg =
   // `chat` (project shells): the engine makes the session a fresh folder under InitState.chats, `cwd` ignored
   // Draft choices ride with creation so the first view and the first turn share the same picks.
   | { type: 'newSession'; agent?: AgentId; category?: string; cwd?: string; chat?: boolean; settings?: TurnSettings }
-  | { type: 'renameSession'; id: string; title: string }
+  // Supply seq to settle an optimistic title, including a rename refused by the owner.
+  | { type: 'renameSession'; id: string; title: string; seq?: number }
   | { type: 'suggestSessionTitle'; requestId: string; id: string }
   | { type: 'deleteSession'; id: string; requestId?: string }
   | { type: 'restoreSession'; id: string }

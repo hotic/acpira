@@ -1,6 +1,10 @@
 package cc.hotic.acpira.ui
 
+import android.Manifest
 import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -30,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -38,6 +43,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,10 +65,16 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,9 +92,17 @@ import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.design.play
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.ComposerControls
+import cc.hotic.acpira.logic.DictationFailure
+import cc.hotic.acpira.logic.DictationText
+import cc.hotic.acpira.logic.VoiceDemo
+import cc.hotic.acpira.logic.VoiceDraft
+import cc.hotic.acpira.logic.VoiceEnd
+import cc.hotic.acpira.logic.VoicePhase
 import cc.hotic.acpira.logic.WatchDraft
 import cc.hotic.acpira.logic.ModelChoices
 import cc.hotic.acpira.logic.ModelVisibility
+import cc.hotic.acpira.store.AndroidDictation
+import cc.hotic.acpira.store.PhoneDictation
 import cc.hotic.acpira.model.Attachment
 import cc.hotic.acpira.model.ConfigControl
 import cc.hotic.acpira.model.Draft
@@ -225,12 +245,32 @@ fun Composer(
   syncing: Boolean = false,
   watch: WatchDraft? = null,
   onTakeOver: () -> Unit = {},
+  /** Stable per-session identity keeping voice dictation scoped to one chat or new-session draft */
+  sessionKey: Any = Unit,
+  /** Launch popup (`voice`, `voice.edit`, `voice.hold`, `voice.correct`) for scripted UI verification */
+  voicePopup: String? = null,
+  /** Whether a pure voice send flies its bubble into the thread (false when editing a prompt or revising a plan) */
+  canFlyVoice: Boolean = true,
+  /** True on NewSessionScreen: bubble flies across the screen swap onto turn 0 of the newly created chat */
+  isNewSession: Boolean = false,
+  /** Session id for an existing chat's flight landing match */
+  flightSessionId: String? = null,
+  /** Next turn index in the live session for landing match */
+  flightFromIndex: Int = 0,
 ) {
   val context = LocalContext.current
   val haptics = LocalHapticFeedback.current
+  val focusManager = LocalFocusManager.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val voiceSettings = LocalVoiceSettings.current
+  val voiceScope = rememberCoroutineScope()
+  val voice = remember(sessionKey) { VoiceDraft(sessionKey, PhoneDictation(context)) }
+  SideEffect { voice.motion = motion }
+  val recording = voice.on
+  val voiceEnabled = voiceSettings.enabled && watch == null
   val filled = text.isNotBlank() || staged.isNotEmpty()
   var focused by remember { mutableStateOf(false) }
-  val expanded = focused || filled || watch != null
+  val expanded = !recording && (focused || filled || watch != null)
   val focus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
   // The field's text with its caret, the `/` and `@` tokens under it, and the lists they raise (ui/ComposerTokens.kt)
@@ -248,17 +288,156 @@ fun Composer(
     haptics.play(Haptic.Send)
     onSend()
   }
+
+  val latestText by rememberUpdatedState(text)
+  val latestStaged by rememberUpdatedState(staged)
+  val latestWatch by rememberUpdatedState(watch)
+  val latestOnText by rememberUpdatedState(onText)
+  val latestOnSend by rememberUpdatedState(onSend)
+  val latestOnToast by rememberUpdatedState(onToast)
+  val latestVoiceSettings by rememberUpdatedState(voiceSettings)
+  val latestPersonas by rememberUpdatedState(assist.personas)
+  val latestSessionKey by rememberUpdatedState(sessionKey)
+  val latestRunning by rememberUpdatedState(running)
+  val latestMotion by rememberUpdatedState(motion)
+  val latestCanFly by rememberUpdatedState(canFlyVoice)
+  val latestFlightFrom by rememberUpdatedState(flightFromIndex)
+  val latestFlightSession by rememberUpdatedState(flightSessionId)
+  val voiceFlight = LocalVoiceFlight.current
+  var voiceInsertRange by remember(sessionKey) { mutableStateOf<TextRange?>(null) }
+  var voiceBubbleBounds by remember(sessionKey) { mutableStateOf<Rect?>(null) }
+
+  fun beginVoice() {
+    if (latestWatch != null || voice.on) return
+    voiceInsertRange = prompt.selection
+    goo.close()
+    fullEditor = false
+    focusManager.clearFocus(force = true)
+    keyboard?.hide()
+    haptics.play(Haptic.Approve)
+    voice.motion = motion
+    val words = latestVoiceSettings.words + latestPersonas.map { it.name }
+    voice.start(language = latestVoiceSettings.resolvedLanguage, words = words)
+  }
+
+  var pendingVoiceSession by remember { mutableStateOf<Any?>(null) }
+  val micGrant = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    val target = pendingVoiceSession
+    pendingVoiceSession = null
+    if (target != latestSessionKey || latestWatch != null) return@rememberLauncherForActivityResult
+    if (granted) beginVoice() else latestOnToast(t(DictationFailure.Microphone.messageKey))
+  }
+  fun requestVoice() {
+    if (latestWatch != null || voice.on) return
+    if (AndroidDictation.hasMicrophonePermission(context)) beginVoice()
+    else {
+      pendingVoiceSession = sessionKey
+      micGrant.launch(Manifest.permission.RECORD_AUDIO)
+    }
+  }
+
+  BackHandler(enabled = recording) {
+    haptics.play(Haptic.Stop)
+    voiceInsertRange = null
+    voice.drop(voiceScope)
+  }
+  DisposableEffect(voice) {
+    onDispose { voice.dropImmediate() }
+  }
+  DisposableEffect(lifecycleOwner, voice) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP && voice.on) {
+        // Leaving the app preserves spoken words in the draft field instead of losing or auto-sending them
+        voice.finish(VoiceEnd.Edit)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+  fun handleTaken(taken: cc.hotic.acpira.logic.VoiceTaken) {
+    val range = voiceInsertRange
+    voiceInsertRange = null
+    if (taken.sessionKey != latestSessionKey || latestWatch != null) return
+    val body = taken.text.trim()
+    if (body.isEmpty()) return
+    val start = range?.min ?: latestText.length
+    val end = range?.max ?: latestText.length
+    val merged = DictationText.insert(latestText, start, end, body)
+    fun applyMerged() {
+      prompt.edit {
+        replace(0, length, merged.text)
+        selection = TextRange(merged.caret.coerceIn(0, merged.text.length))
+      }
+      latestOnText(merged.text)
+    }
+    when (taken.end) {
+      VoiceEnd.Send -> {
+        if (VideoJobs.pending(latestStaged)) {
+          applyMerged()
+        } else if (!fitsMessage(latestStaged, merged.text)) {
+          applyMerged()
+          latestOnToast(attachmentsTooBig())
+        } else {
+          val bounds = voiceBubbleBounds
+          if (latestCanFly && !latestRunning && latestText.isBlank() && latestStaged.isEmpty() && bounds != null) {
+            voiceFlight.launch(
+              prompt = VoiceFlightPrompt(
+                text = merged.text,
+                fromIndex = if (isNewSession) 0 else latestFlightFrom,
+                sessionId = if (isNewSession) null else latestFlightSession,
+              ),
+              start = bounds,
+              maxWaitMs = if (isNewSession) VoiceFlight.NEW_SESSION_WAIT_MS else VoiceFlight.EXISTING_WAIT_MS,
+              motion = latestMotion,
+            )
+          }
+          voiceBubbleBounds = null
+          latestOnText(merged.text)
+          fullEditor = false
+          latestOnSend()
+        }
+      }
+      VoiceEnd.Edit -> {
+        applyMerged()
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+          focus.requestFocus()
+          keyboard?.show()
+        }
+      }
+    }
+  }
+  SideEffect { voice.onTake = ::handleTaken }
+  LaunchedEffect(voice, voice.taken) {
+    val taken = voice.taken ?: return@LaunchedEffect
+    voice.consumeTaken(taken.id)
+    handleTaken(taken)
+  }
+  LaunchedEffect(voice, voice.failure) {
+    val reason = voice.failure ?: return@LaunchedEffect
+    voice.consumeFailure()
+    latestOnToast(t(reason.messageKey))
+  }
+  var voicePopupStarted by remember(sessionKey) { mutableStateOf(false) }
+  LaunchedEffect(voice, voicePopup) {
+    val popup = voicePopup ?: return@LaunchedEffect
+    if (voicePopupStarted || latestWatch != null) return@LaunchedEffect
+    voicePopupStarted = true
+    if (motion) delay(VOICE_POPUP_DELAY_MS)
+    voice.motion = motion
+    VoiceDemo.play(voice, popup, this)
+  }
+
   var lines by remember { mutableIntStateOf(1) }
   var stripHeight by remember { mutableIntStateOf(0) }
   val room = composerRoom(staged.isNotEmpty())
   val inline = watch == null && expanded && room.inline
-  val offersExpand = watch == null && expanded && text.isNotEmpty() && lines >= minOf(EXPAND_LINES, room.lines)
+  val offersExpand = watch == null && !recording && expanded && text.isNotEmpty() && lines >= minOf(EXPAND_LINES, room.lines)
   val choices = rememberChoices(controls, agentMark, LocalHiddenModels.current[agentMark].orEmpty(), onSetConfig)
   // The sidekick level's trade runs on the composer's scope
   val gooScope = rememberCoroutineScope()
   SideEffect { goo.scope = gooScope; goo.motion = motion }
   // Defer building beans and polling ClipboardManager IPC until the corresponding picker actually opens
-  LaunchedEffect(watch != null) { if (watch != null) { goo.close(); fullEditor = false } }
+  LaunchedEffect(watch != null) { if (watch != null) { goo.close(); fullEditor = false; voiceInsertRange = null; voice.dropImmediate() } }
   val open = goo.open
   val showModelChip = remember(choices) { hasModelBeans(choices) }
   var attachMounted by remember { mutableStateOf(false) }
@@ -285,7 +464,9 @@ fun Composer(
   val corner by animateDpAsState(if (expanded) Metrics.rComposer else Metrics.barCtl / 2, anim(), label = "corner")
   val padStart by animateDpAsState(if (expanded) Metrics.s3 + Metrics.s1 * 2 else lead + Metrics.s1, anim(), label = "start")
   val ring = usage?.takeIf { it.size > 0 }
-  val trailingControls = Metrics.barCtl + Metrics.s1 + if (ring != null) Metrics.ctlSm else Metrics.s0
+  val showVoiceBeside = voiceEnabled && (running || filled)
+  val showWaveInSlot = voiceEnabled && !filled && !running && !recording
+  val trailingControls = Metrics.barCtl * (if (showVoiceBeside && !recording) 2 else 1) + Metrics.s1 + if (ring != null) Metrics.ctlSm else Metrics.s0
   val stripWidth = if (staged.isEmpty()) Metrics.s0 else Metrics.stagedTile * 2
   // In the card the text stops short of the expand corner's column, so its arrival never rewraps the text
   val padEnd by animateDpAsState(
@@ -296,32 +477,48 @@ fun Composer(
   // The spring overshoots below zero on its way back to s0, which padding refuses
   val inset = if (inline) Metrics.s0 else springInset.coerceAtLeast(Metrics.s0)
   val shape = RoundedCornerShape(corner)
+  val restAlpha = takeTurnsAlpha(!recording, motion)
 
-  ComposerColumn(modifier, inline, suggestions = { if (watch == null) Suggestions(tokens, assist, motion) }) {
+  ComposerColumn(
+    modifier,
+    inline,
+    suggestions = {
+      if (watch == null) {
+        if (!recording) Suggestions(tokens, assist, motion)
+        VoiceBubbleOverlay(voice, motion, compact = room.inline, onBounds = { voiceBubbleBounds = it })
+      }
+    },
+  ) {
     Surface(
       color = Palette.bg1,
       shape = shape,
       shadowElevation = Metrics.barShadow,
       // Handed over to the list's bar across a push or pop while it rests as the bar (ui/BarHandoff.kt)
-      modifier = Modifier.handoffComposer(atRest = !expanded).fillMaxWidth().border(Metrics.hairline, Palette.line, shape),
+      modifier = Modifier.handoffComposer(atRest = !expanded && !recording && voice.phase == VoicePhase.Off).fillMaxWidth().border(Metrics.hairline, Palette.line, shape),
     ) {
       Box(
         Modifier
           .handoffFace(HandoffPart.Composer)
           .fillMaxWidth()
-          .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+          .clickable(enabled = !recording, interactionSource = remember { MutableInteractionSource() }, indication = null) {
             focus.requestFocus()
             keyboard?.show()
           },
       ) {
-        Column(Modifier.fillMaxWidth().alpha(if (goo.open != null) GOO_RECEDE else 1f).blur(if (goo.open != null) Metrics.s1 else Metrics.s0)) {
-          if (!inline && staged.isNotEmpty()) StagedStrip(staged, onStaged, Modifier.padding(start = Metrics.s3 + Metrics.s1, top = Metrics.s2).onSizeChanged { stripHeight = it.height })
+        Column(
+          Modifier
+            .fillMaxWidth()
+            .alpha((if (goo.open != null) GOO_RECEDE else 1f) * restAlpha)
+            .blur(if (goo.open != null) Metrics.s1 else Metrics.s0)
+            .then(if (recording) Modifier.clearAndSetSemantics {} else Modifier),
+        ) {
+          if (!recording && !inline && staged.isNotEmpty()) StagedStrip(staged, onStaged, Modifier.padding(start = Metrics.s3 + Metrics.s1, top = Metrics.s2).onSizeChanged { stripHeight = it.height })
           // Keep the same focused field across the change of layout.
           val fieldBox = if (inline) {
             Modifier.padding(start = lead + Metrics.s2 + stripWidth, end = trailingControls + padEnd)
               .heightIn(min = Metrics.barCtl)
           } else {
-            Modifier.padding(start = padStart, end = padEnd, top = if (staged.isEmpty()) line else Metrics.s2, bottom = padBottom)
+            Modifier.padding(start = padStart, end = padEnd, top = if (recording || staged.isEmpty()) line else Metrics.s2, bottom = padBottom)
           }
           Box(Modifier.fillMaxWidth().then(fieldBox), contentAlignment = Alignment.CenterStart) {
             if (text.isEmpty()) {
@@ -337,6 +534,7 @@ fun Composer(
               onLongPaste = longPaste,
               maxLines = if (expanded) room.lines else 1,
               below = tokens.commandHint,
+              enabled = !recording,
               onLines = { lines = it },
               fieldModifier = Modifier
                 .focusRequester(focus)
@@ -345,27 +543,49 @@ fun Composer(
             )
           }
         }
-        if (inline && staged.isNotEmpty()) {
+        if (!recording && inline && staged.isNotEmpty()) {
           StagedStrip(staged, onStaged, Modifier.align(Alignment.CenterStart).padding(start = lead + Metrics.s2)
-            .width(stripWidth - Metrics.s2).alpha(if (goo.open != null) GOO_RECEDE else 1f), tileSide = Metrics.barCtl - Metrics.s2)
+            .width(stripWidth - Metrics.s2).alpha((if (goo.open != null) GOO_RECEDE else 1f) * restAlpha), tileSide = Metrics.barCtl - Metrics.s2)
         }
         // The chips' row at the start, inset from the card's corner as send is from its own
-        if (watch == null) Row(Modifier.align(Alignment.BottomStart).padding(start = inset, bottom = inset)) {
-          Chip("attach", goo, Modifier.testTag("composer.attach")) {
+        if (watch == null) Row(
+          Modifier
+            .align(Alignment.BottomStart)
+            .padding(start = inset, bottom = inset)
+            .alpha(restAlpha)
+            .then(if (recording) Modifier.clearAndSetSemantics {} else Modifier),
+        ) {
+          Chip("attach", goo, Modifier.testTag("composer.attach"), enabled = !recording) {
             AttachGlyph(goo, motion)
           }
           if (showModelChip) {
-            Chip("model", goo, Modifier.testTag("composer.model")) {
+            Chip("model", goo, Modifier.testTag("composer.model"), enabled = !recording) {
               ModelGlyph(goo, choices, agentMark, agentName, sidekickLive, motion)
             }
           }
           val rest = controls.modes.firstOrNull()
-          if (pill != null && rest != null) {
+          if (pill != null && rest != null && !recording) {
             val density = LocalDensity.current
             ModePill(pill, Modifier.padding(horizontal = Metrics.s1).onSizeChanged { pillWidth = with(density) { it.width.toDp() } + Metrics.s1 * 2 }) {
               onSetMode(rest.id)
             }
           }
+        }
+        if (watch == null) {
+          RecorderFace(
+            draft = voice,
+            motion = motion,
+            onCancel = {
+              haptics.play(Haptic.Stop)
+              voiceInsertRange = null
+              voice.drop(voiceScope)
+            },
+            onStop = {
+              haptics.play(Haptic.Stop)
+              voice.finish(VoiceEnd.Edit)
+            },
+            modifier = Modifier.align(Alignment.BottomStart),
+          )
         }
         // The expand corner at the card's top trailing side, centred on the first line under the strip
         if (offersExpand) {
@@ -380,12 +600,32 @@ fun Composer(
           Modifier.align(Alignment.BottomEnd).padding(end = inset, bottom = inset).alpha(if (goo.open != null) GOO_RECEDE else 1f),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          if (ring != null) ContextRing(ring, motion, usageCard, running)
+          if (ring != null || showVoiceBeside) {
+            Row(
+              Modifier
+                .alpha(restAlpha)
+                .then(if (recording) Modifier.clearAndSetSemantics {} else Modifier),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              if (ring != null) ContextRing(ring, motion, usageCard, running)
+              if (showVoiceBeside) WaveButton(enabled = !recording, onClick = ::requestVoice)
+            }
+          }
           // A staged video still compressing holds the draft back, and the button does not stop the turn meanwhile
           val waiting = VideoJobs.pending(staged)
-          SendButton(running = running && !waiting, filled = filled && !waiting, motion = motion, syncing = syncing) {
-            if (!waiting) {
-              if (running && !filled) { haptics.play(Haptic.Stop); onStop() } else sendDraft()
+          VoiceSendSlot(wave = showWaveInSlot, motion = motion, onVoice = ::requestVoice) {
+            SendButton(
+              running = !recording && running && !waiting,
+              filled = if (recording) voice.said.isNotBlank() && voice.phase != VoicePhase.Ending else filled && !waiting,
+              motion = motion,
+              syncing = if (recording) false else syncing,
+            ) {
+              if (recording) {
+                haptics.play(Haptic.Send)
+                voice.finish(VoiceEnd.Send)
+              } else if (!waiting) {
+                if (running && !filled) { haptics.play(Haptic.Stop); onStop() } else sendDraft()
+              }
             }
           }
         }
@@ -417,12 +657,12 @@ private fun WatchToolbar(watch: WatchDraft, onTakeOver: () -> Unit, modifier: Mo
 
 /** A liquid chip: the bar-tall slot its glyph sits in; a tap opens its beans, or steps back one level */
 @Composable
-private fun Chip(id: String, goo: Goo, modifier: Modifier, glyph: @Composable () -> Unit) {
+private fun Chip(id: String, goo: Goo, modifier: Modifier, enabled: Boolean = true, glyph: @Composable () -> Unit) {
   Box(
     modifier
       .size(Metrics.barCtl)
       .clip(CircleShape)
-      .clickable { goo.toggle(id) }
+      .then(if (enabled) Modifier.clickable { goo.toggle(id) } else Modifier)
       .onPlaced { goo.chipCoords[id] = it },
     contentAlignment = Alignment.Center,
   ) { glyph() }
@@ -698,3 +938,4 @@ private const val PLUS_TURN = 45f
 internal const val GOO_RECEDE = 0.35f
 private const val COMPOSER_DAMPING = 0.86f
 private const val COMPOSER_STIFFNESS = 520f
+private const val VOICE_POPUP_DELAY_MS = 600L

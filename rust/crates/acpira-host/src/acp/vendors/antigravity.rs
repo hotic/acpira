@@ -64,7 +64,9 @@ pub fn steers_by_prompt(init: &Value) -> bool {
   init.pointer("/agentInfo/version").and_then(Value::as_str).and_then(super::steering::version_triple).is_some_and(|v| v >= (1, 5, 0))
 }
 
-/// 1.6.3 can keep `session/prompt` open after the model's final reply while a background command runs.
+/// 1.6.3 can keep `session/prompt` open after the model's final reply while a background command runs. The reply the
+/// command's exit wakes the model for is then written inside that prompt, so a new `session/prompt` steers it like any
+/// running turn (1.6.7, `scripts/probe/steering.ts --late`)
 pub(crate) fn holds_background_prompt(init: &Value) -> bool {
   init.pointer("/agentInfo/version").and_then(Value::as_str).and_then(super::steering::version_triple).is_some_and(|v| v >= (1, 6, 3))
 }

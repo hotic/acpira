@@ -416,3 +416,57 @@ async fn legacy_mcp_clients_without_proto_receive_wire_compatible_duties_while_v
   assert_eq!(duties(&legacy), [("peer", SubagentDuty::General), ("guided", SubagentDuty::General), ("reviewer", SubagentDuty::Reviewer)]);
   assert_eq!(duties(&current), [("peer", SubagentDuty::Peer), ("guided", SubagentDuty::Guided), ("reviewer", SubagentDuty::Reviewer)]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn group_board_routes_scoped_work_and_attributes_messages_to_the_grant() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let roster = roster(h.dir.path()).await;
+  roster.save(&json!({"groups":[{
+    "name":"Team", "members":["fake-review","fake-worker"],
+    "memberSettings":{"fake-worker":{"limit":2,"role":"Implementation"}}
+  }]})).await.unwrap();
+  let hub = RelayHub::start(roster.clone(), Arc::new(|_: &str| {})).await.unwrap();
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+  let mut lead = McpProcess::spawn(&hub.env(&s.0, None, 0));
+  let invoke = |mcp: &mut McpProcess, args: Value, ok: bool| {
+    mcp.send(json!({"jsonrpc":"2.0","id":90,"method":"tools/call","params":{"name":"ask_agent","arguments":args}}));
+    let msg = mcp.next(20, |r| r["id"] == 90).expect("ask_agent answered");
+    assert_eq!(msg["result"]["isError"] != true, ok, "{msg}");
+    msg["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+  };
+  let mut args = json!({"agent":"team","prompt":"relay: echo","wait":true});
+  invoke(&mut lead, args.clone(), false);
+  args["assignments"] = json!([{"member":"fake-worker","task":"UI"},{"member":"fake-worker","task":"Engine"}]);
+  let text = invoke(&mut lead, args.clone(), true);
+  let board = text.rsplit_once("Board: ").unwrap().1.trim();
+  assert_eq!(text.matches("Your role in this group is Implementation").count(), 2, "{text}");
+  assert_eq!(text.matches("Your assignment: UI").count(), 1, "{text}");
+  assert_eq!(text.matches("Your assignment: Engine").count(), 1, "{text}");
+  let all = nodes(&s);
+  assert_eq!(all.len(), 2);
+  let threads: Vec<_> = all.iter().map(|n| n["harness"]["thread"].as_str().unwrap()).collect();
+  assert_ne!(threads[0], threads[1]);
+  let mut a = McpProcess::spawn(&hub.env(&s.0, Some(threads[0]), 1));
+  let mut b = McpProcess::spawn(&hub.env(&s.0, Some(threads[1]), 1));
+  invoke(&mut a, json!({"board":board, "note":"Use v2", "author":"lead"}), true);
+  let view: Value = serde_json::from_str(&invoke(&mut b, json!({"board":board}), true)).unwrap();
+  assert_eq!(view["notes"][0], json!({"from":"fake-worker #1","note":"Use v2"}));
+  assert_eq!(view["tasks"][1]["state"], "completed");
+  assert_eq!(view["you"], "fake-worker #2");
+  invoke(&mut b, json!({"thread":threads[0],"prompt":"relay: not yours"}), false);
+  args["board"] = json!(board);
+  args["assignments"] = json!([{"member":"fake-review","task":"Verify both"}]);
+  invoke(&mut a, args.clone(), false);
+  assert!(invoke(&mut lead, args.clone(), true).ends_with(board));
+  let view: Value = serde_json::from_str(&invoke(&mut lead, json!({"board":board}), true)).unwrap();
+  assert_eq!(view["tasks"].as_array().unwrap().len(), 3);
+  args.as_object_mut().unwrap().remove("board");
+  let next = invoke(&mut lead, args, true);
+  let second = next.rsplit_once("Board: ").unwrap().1.trim();
+  assert_ne!(board, second);
+  invoke(&mut a, json!({"board":second}), false);
+  let view: Value = serde_json::from_str(&invoke(&mut lead, json!({"board":second}), true)).unwrap();
+  assert_eq!(view["notes"], json!([]));
+}

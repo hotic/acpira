@@ -83,7 +83,7 @@ object VideoJobs {
         out.parentFile?.deleteRecursively()
         replace(uri, null)
         failed(
-          if (e is VideoCompressor.Failure.TooBig) t("mobile.video.tooBig", "mb" to (VideoCompressor.MAX_BYTES shr 20))
+          if (e is VideoCompressor.Failure.TooBig) t("mobile.video.tooBig", "mb" to (VideoCompressor.MAX_BYTES / 1_000_000))
           else t("mobile.video.failed"),
         )
       } finally {

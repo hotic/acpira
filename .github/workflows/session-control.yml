@@ -1,0 +1,50 @@
+name: Session control
+
+# Two clients and a real workspace engine behind a fake ssh. Replays every bounded history of grant, revoke, disconnect
+# and reconnect, then checks who may change the session. The contract half (test/sessionControl.test.ts) is in rules.yml.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'rust/Cargo.lock'
+      - 'rust/crates/acpira-host/src/session_manager.rs'
+      - 'rust/crates/acpira-host/src/session_manager/**'
+      - 'rust/crates/acpira-host/src/remote/**'
+      - 'rust/crates/acpira-host/tests/engine/**'
+      - 'rust/crates/acpira-shared/src/protocol.rs'
+      - 'rust/crates/acpira-shared/src/remote.rs'
+      - 'test/fake-agent.ts'
+      - '.github/workflows/session-control.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: session-control-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  explore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      # The scripted agent is bundled from node_modules; the exploration fails without it instead of skipping
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check:session-control

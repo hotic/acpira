@@ -39,6 +39,10 @@ private let commands: [SlashCommand] = decode(#"""
     #expect(SlashCommands.mentionAt("问问@GPT", caret: 6) == SigilSpan(start: 2, query: "GPT"))
     #expect(SlashCommands.mentionAt("@foo bar", caret: 4) == SigilSpan(start: 0, query: "foo"))
     #expect(SlashCommands.mentionAt("@a@b", caret: 4) == nil)
+    // Sentence punctuation ends the query where the prose has no spaces
+    #expect(SlashCommands.mentionAt("只需要@一个小组", caret: 8) == SigilSpan(start: 3, query: "一个小组"))
+    #expect(SlashCommands.mentionAt("只需要@一个小组，对吧", caret: 11) == nil)
+    #expect(SlashCommands.mentionAt("对吧，@GPT", caret: 7) == SigilSpan(start: 3, query: "GPT"))
   }
 
   @Test func completingACommandKeepsItsArguments() {
@@ -57,6 +61,17 @@ private let commands: [SlashCommand] = decode(#"""
     #expect(SlashCommands.match(commands, query: "dig").map(\.name) == ["agents:dig"])
     #expect(SlashCommands.match(commands, query: "").map(\.name) == ["review", "compact", "agents:dig", "init"])
     #expect(SlashCommands.match(commands, query: "zzz").isEmpty)
+  }
+
+  @Test func matchingRanksSkillsByTheirBareName() throws {
+    for prefix in ["$", "skill:", "agents:"] {
+      let skills = try JSONDecoder().decode([SlashCommand].self, from: Data("""
+        [{"name":"\(prefix)mobius","description":"Plugins, Git commits and PRs"},
+         {"name":"\(prefix)git-commit","description":"Split the changes"}]
+        """.utf8))
+      #expect(SlashCommands.match(skills, query: "git").map(\.name) == ["\(prefix)git-commit", "\(prefix)mobius"])
+      #expect(SlashCommands.match(skills, query: "commit").map(\.name) == ["\(prefix)git-commit", "\(prefix)mobius"])
+    }
   }
 
   @Test func inputHintWhileTheArgumentsAreEmpty() {
@@ -88,6 +103,10 @@ private let commands: [SlashCommand] = decode(#"""
       #expect(SlashCommands.commandMarks(names, text: plain) == [])
     }
     #expect(SlashCommands.commandMarks(names, text: "/unknown /review") == [PromptMark(start: 9, name: "review")])
+  }
+
+  @Test func olderCodexSkillMarksKeepTheirSigil() {
+    #expect(SlashCommands.commandMarks(["dig"], text: "x /$dig") == [PromptMark(start: 2, name: "$dig")])
   }
 
   @Test func summonMarksMatchWholeNames() {

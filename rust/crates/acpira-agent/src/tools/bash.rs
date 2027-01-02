@@ -548,7 +548,6 @@ fn fold_build_test(text: &str) -> Option<(String, usize)> {
 fn format_model_output(command_line: &str, trimmed: &str, ctx: &Ctx) -> String {
   if classify(command_line) == OutputClass::BuildTest
     && let Some((folded, folded_count)) = fold_build_test(trimmed)
-    && let Ok(file) = crate::budget::spill(trimmed, &ctx.outputs, &ctx.call_id)
   {
     let fitted = if folded.lines().count() <= crate::budget::MAX_LINES && folded.len() <= crate::budget::MAX_BYTES {
       folded
@@ -557,11 +556,16 @@ fn format_model_output(command_line: &str, trimmed: &str, ctx: &Ctx) -> String {
       let t = crate::budget::tail(&folded, crate::budget::MAX_LINES / 2, crate::budget::MAX_BYTES / 2);
       format!("{h}\n… folded output truncated …\n{t}")
     };
-    return format!(
-      "{fitted}\n\n[Folded {folded_count} repetitive build/test lines. Full output ({} bytes) is in {}; read it with the read tool (offset / limit) if needed.]",
-      trimmed.len(),
-      file.display()
-    );
+    if !ctx.companions.read {
+      return format!("{fitted}\n\n[Folded {folded_count} repetitive build/test lines ({} bytes raw output).]", trimmed.len());
+    }
+    if let Ok(file) = crate::budget::spill(trimmed, &ctx.outputs, &ctx.call_id) {
+      return format!(
+        "{fitted}\n\n[Folded {folded_count} repetitive build/test lines. Full output ({} bytes) is in {}; read it with the read tool (offset / limit) if needed.]",
+        trimmed.len(),
+        file.display()
+      );
+    }
   }
   budgeted(trimmed, Keep::HeadTail, ctx)
 }
@@ -583,6 +587,7 @@ mod tests {
       history: Default::default(),
       scratch: None,
       path: None,
+      companions: Default::default(),
     }
   }
 
@@ -668,6 +673,13 @@ mod tests {
     assert!(folded.contains("b1.txt"), "{folded}");
     assert_eq!(std::fs::read_to_string(c.outputs.join("b1.txt")).unwrap(), noisy);
 
+    // Without `read`, folded build output omits the unusable spill pointer
+    let mut no_read = ctx(dir.path(), Default::default());
+    no_read.call_id = "b_noread".into();
+    no_read.companions.read = false;
+    let folded_no_read = format_model_output("cargo test -p acpira-agent", &noisy, &no_read);
+    assert!(folded_no_read.contains("Folded ") && !folded_no_read.contains("read tool") && !c.outputs.join("b_noread.txt").exists(), "{folded_no_read}");
+
     // 3. When spill fails (outputs points to a regular file), fall back to uncompressed output
     let blocker = dir.path().join("blocked");
     std::fs::write(&blocker, "x").unwrap();
@@ -734,7 +746,7 @@ mod windows_tests {
 
   fn ctx(dir: &Path) -> Ctx {
     let seen = Arc::new(parking_lot::Mutex::new(String::new()));
-    Ctx { cwd: dir.to_owned(), outputs: dir.join("outputs"), call_id: "b1".into(), progress: std::sync::Arc::new(move |u| seen.lock().push_str(u.to_string().as_str())), jobs: Default::default(), search: Default::default(), mcp: Default::default(), history: Default::default(), scratch: None, path: None }
+    Ctx { cwd: dir.to_owned(), outputs: dir.join("outputs"), call_id: "b1".into(), progress: std::sync::Arc::new(move |u| seen.lock().push_str(u.to_string().as_str())), jobs: Default::default(), search: Default::default(), mcp: Default::default(), history: Default::default(), scratch: None, path: None, companions: Default::default() }
   }
 
   #[tokio::test]

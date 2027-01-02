@@ -1,5 +1,6 @@
 package cc.hotic.acpira.ui
 
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
@@ -14,7 +15,12 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.LruCache
 import android.view.Gravity
+import android.view.ViewGroup
 import android.webkit.MimeTypeMap
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.MediaController
 import android.widget.VideoView
@@ -81,7 +87,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.URI
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.max
@@ -97,6 +105,127 @@ internal fun formatMediaTime(millis: Long): String {
   val m = (total % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
   val s = total % SECONDS_PER_MINUTE
   return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+/** What an inline HTML preview loads: source text (within the text limit) or a downloaded local file */
+sealed interface HtmlSource {
+  data class Text(val html: String) : HtmlSource
+  data class File(val file: java.io.File) : HtmlSource
+}
+
+/** How the inline HTML viewer handles a navigation request */
+internal enum class HtmlNavDecision { ALLOW, OPEN_EXTERNAL, CANCEL }
+
+internal const val HTML_LOCAL_HOST = "acpira-local.invalid"
+internal const val HTML_LOCAL_BASE = "https://$HTML_LOCAL_HOST/"
+
+/** Pure navigation policy matching iOS HtmlNavigationPolicy (unit-tested on JVM without Android framework classes) */
+internal fun decideHtmlNavigation(
+  url: String?,
+  isMainFrame: Boolean,
+  hasGesture: Boolean,
+  allowedLocalPath: String?,
+): HtmlNavDecision {
+  if (url.isNullOrBlank()) return HtmlNavDecision.CANCEL
+  val parsed = runCatching { URI(url) }.getOrNull() ?: return HtmlNavDecision.CANCEL
+  val scheme = parsed.scheme?.lowercase().orEmpty()
+  if (scheme == "acpira") return HtmlNavDecision.CANCEL
+  val host = parsed.host?.lowercase()
+  val isLocalHost = host == HTML_LOCAL_HOST
+  val path = parsed.rawPath.orEmpty()
+  val isSameDocument = if (allowedLocalPath != null) {
+    isLocalHost && path == allowedLocalPath
+  } else {
+    (scheme == "about" && parsed.schemeSpecificPart == "blank") || (isLocalHost && (path.isEmpty() || path == "/"))
+  }
+  if (isMainFrame) {
+    if (isSameDocument) return HtmlNavDecision.ALLOW
+    if (hasGesture && !isLocalHost && (scheme == "http" || scheme == "https")) return HtmlNavDecision.OPEN_EXTERNAL
+    return HtmlNavDecision.CANCEL
+  }
+  if (scheme == "file" || isLocalHost) return HtmlNavDecision.CANCEL
+  return if (scheme in setOf("http", "https", "about", "data", "blob")) HtmlNavDecision.ALLOW else HtmlNavDecision.CANCEL
+}
+
+private class HtmlViewHolder {
+  @Volatile var file: File? = null
+  @Volatile var localPath: String? = null
+}
+
+/**
+ * Renders an HTML page inline inside FileScreen. Downloaded files are served via a synthetic origin interceptor so
+ * `allowFileAccess` stays disabled and no other app-sandbox files are exposed.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun InlineHtmlView(source: HtmlSource) {
+  val context = LocalContext.current
+  val holder = remember { HtmlViewHolder() }
+  val localPath = remember(source) {
+    (source as? HtmlSource.File)?.let { "/" + Uri.encode(it.file.name) }
+  }
+  holder.file = (source as? HtmlSource.File)?.file
+  holder.localPath = localPath
+  AndroidView(
+    factory = { ctx ->
+      WebView(ctx).apply {
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.builtInZoomControls = true
+        settings.displayZoomControls = false
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        webViewClient = object : WebViewClient() {
+          override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            val uri = request.url ?: return null
+            if (!uri.host.equals(HTML_LOCAL_HOST, ignoreCase = true)) return null
+            val target = holder.file
+            val allowed = holder.localPath
+            if (target != null && allowed != null && uri.encodedPath == allowed) {
+              return runCatching { WebResourceResponse("text/html", "utf-8", target.inputStream()) }.getOrNull()
+            }
+            return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+          }
+
+          override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            val url = request.url?.toString()
+            return when (decideHtmlNavigation(url, request.isForMainFrame, request.hasGesture(), holder.localPath)) {
+              HtmlNavDecision.ALLOW -> false
+              HtmlNavDecision.OPEN_EXTERNAL -> {
+                request.url?.let { uri ->
+                  runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  }
+                }
+                true
+              }
+              HtmlNavDecision.CANCEL -> true
+            }
+          }
+        }
+      }
+    },
+    update = { web ->
+      holder.file = (source as? HtmlSource.File)?.file
+      holder.localPath = localPath
+      if (web.tag != source) {
+        web.tag = source
+        when (source) {
+          is HtmlSource.Text -> web.loadDataWithBaseURL(HTML_LOCAL_BASE, source.html, "text/html", "utf-8", null)
+          is HtmlSource.File -> web.loadUrl("https://$HTML_LOCAL_HOST$localPath")
+        }
+      }
+    },
+    onRelease = { web ->
+      web.stopLoading()
+      web.loadUrl("about:blank")
+      web.destroy()
+    },
+    modifier = Modifier.fillMaxSize().navigationBarsPadding().testTag("file.inline.html"),
+  )
 }
 
 /** Zoomable, pannable image rendered inside the file page (reuses Lightbox's ZoomPage without pull-to-dismiss) */

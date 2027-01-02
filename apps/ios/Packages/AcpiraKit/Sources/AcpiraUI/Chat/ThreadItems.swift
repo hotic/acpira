@@ -419,18 +419,23 @@ struct ThreadItemView: View {
     case let .returns(reports):
       SubagentReturns(reports: reports)
     case let .agent(turn, index, scope, running, last, settings, retry, subagents, cut, actions):
-      if case .piece = cut, let slices = item.settledSlices, slices.count == 1 {
-        let canTap = !last && actions && !item.compacting && showsTurnActions(turn, running: running)
-        ReplyPieceView(segments: slices[0].segments, images: slices[0].text.images,
-                       turnIndex: index, canTapActions: canTap)
-      } else {
-        AgentMessage(turn: turn, running: running, scope: scope, index: index, last: last, settings: settings, retry: retry,
-                     subagents: subagents, cut: cut, actions: actions, compacting: item.compacting)
+      Group {
+        if case .piece = cut, let slices = item.settledSlices, slices.count == 1 {
+          let canTap = !last && actions && !item.compacting && showsTurnActions(turn, running: running)
+          ReplyPieceView(segments: slices[0].segments, images: slices[0].text.images,
+                         turnIndex: index, canTapActions: canTap)
+        } else {
+          AgentMessage(turn: turn, running: running, scope: scope, index: index, last: last, settings: settings, retry: retry,
+                       subagents: subagents, cut: cut, actions: actions, compacting: item.compacting)
+        }
       }
+      .modifier(VoiceAgentHold(index: index))
     case let .replyPiece(segments, images, turnIndex, canTapActions):
       ReplyPieceView(segments: segments, images: images, turnIndex: turnIndex, canTapActions: canTapActions)
+        .modifier(VoiceAgentHold(index: turnIndex))
     case let .liveTail(payload):
       LiveReplyTailView(payload: payload)
+        .modifier(VoiceAgentHold(index: payload.index))
     case let .queue(queued, steer):
       // Prompts queued behind the running turn, as faint bubbles after it: where each lands once sent, so nothing
       // moves when it goes. Over the composer they stacked under the floating to-do card and pushed it up

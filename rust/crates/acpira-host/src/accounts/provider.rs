@@ -99,13 +99,9 @@ pub trait AccountProvider: Send + Sync {
     std::time::Duration::ZERO
   }
   /// Quota is read only on an explicit user refresh (`refresh_quotas_manual`), never automatically on startup, turn
-  /// end, fallback (but see `quota_on_fallback`) or panel open: for quota reads that run an out-of-band command or hit an
+  /// end, fallback or panel open: for quota reads that run an out-of-band command or hit an
   /// endpoint too tightly rate-limited to poll
   fn manual_quota(&self) -> bool {
-    false
-  }
-  /// A `manual_quota` provider that is still read when an account runs out, so the switch picks on current figures
-  fn quota_on_fallback(&self) -> bool {
     false
   }
   /// The account was removed: drop whatever the provider keeps outside the vault

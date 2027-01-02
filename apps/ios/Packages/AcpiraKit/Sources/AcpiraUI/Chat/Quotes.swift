@@ -341,6 +341,7 @@ struct QuoteChip: View {
   var readOnly = false
   @State private var open = false
   @Environment(\.initialPopup) private var initialPopup
+  @Environment(\.inMessageBubble) private var inBubble
 
   /// The quotes' places among the staged attachments
   private var quotes: [Int] { items.indices.filter { if case .quote = items[$0] { true } else { false } } }
@@ -357,7 +358,7 @@ struct QuoteChip: View {
       .foregroundStyle(Palette.fg2)
       .padding(.horizontal, Metrics.s2)
       .frame(height: WebMetrics.ctlSm)
-      .background(RoundedRectangle(cornerRadius: Metrics.rSm).fill(Palette.chip))
+      .background(RoundedRectangle(cornerRadius: inBubble ? Metrics.rMd : Metrics.rSm).fill(inBubble ? Palette.active : Palette.chip))
     }
     .buttonStyle(.plain)
     .popover(isPresented: $open) {

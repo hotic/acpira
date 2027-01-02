@@ -10,7 +10,10 @@ import { packPage } from './pack-page.mjs';
 // an external binary, so the bundle's signature covers it with the same identity and hardened runtime as the app. It is
 // Contents/MacOS/acpira-engine: plain `acpira` would be the shell's own `Acpira` on a case-insensitive volume.
 //
-//   node scripts/package.mjs [--layout] [--smoke]
+//   node scripts/package.mjs [--layout] [--smoke] [--fast]
+//
+// --fast is for an app installed on this machine only: no dmg, and a shell built without LTO, incrementally (14 s against
+// 86 s after an engine-crate edit, 2027-01-02). Shipped packages never pass it.
 //
 // --smoke builds the app alone with the smoke hook compiled in (`node scripts/smoke.mjs --app <the .app>`); never ship it.
 //
@@ -61,7 +64,10 @@ const env = { ...process.env };
 if (process.argv.includes('--layout')) env.TAURI_BUNDLER_DMG_IGNORE_CI = 'true';
 else env.CI = 'true';
 const smoke = process.argv.includes('--smoke');
-const what = smoke ? ['--bundles', 'app', '--features', 'smoke'] : ['--bundles', 'app,dmg'];
+const fast = process.argv.includes('--fast');
+const appOnly = smoke || fast;
+if (fast) Object.assign(env, { CARGO_PROFILE_RELEASE_LTO: 'off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '256', CARGO_PROFILE_RELEASE_INCREMENTAL: 'true' });
+const what = ['--bundles', appOnly ? 'app' : 'app,dmg', ...(smoke ? ['--features', 'smoke'] : [])];
 const r = spawnSync('pnpm', ['dlx', TAURI_CLI, 'build', '--target', TRIPLE, ...what, '--config', JSON.stringify(config)], { cwd: shell, stdio: 'inherit', env });
 if (r.status !== 0) process.exit(r.status ?? 1);
 
@@ -70,7 +76,7 @@ const bundle = join(shell, 'target', TRIPLE, 'release', 'bundle');
 // Tauri's bundle_dmg.sh writes UDZO (zlib). LZMA (ULMO, macOS 10.15+; the app needs 26) holds the same contents ~25%
 // smaller (16.5 → 12.3 MB, 2026-10-25). The conversion drops the image's own signature, so a Developer ID build signs it
 // again; the app inside keeps its signature and stapled ticket
-if (!smoke && existsSync(join(bundle, 'dmg'))) {
+if (!appOnly && existsSync(join(bundle, 'dmg'))) {
   for (const f of readdirSync(join(bundle, 'dmg')).filter(n => n.endsWith('.dmg'))) {
     const dmg = join(bundle, 'dmg', f);
     const tmp = `${dmg}.ulmo.dmg`;
@@ -108,7 +114,8 @@ function notarizeDmg(dmg) {
 // What came out, and how big: decimal megabytes of disk use, as scripts/package-windows.mjs prints its sizes
 const du = path => (Number(spawnSync('du', ['-sk', path], { encoding: 'utf8' }).stdout.split('\t')[0]) * 1024) / 1e6;
 for (const [dir, ext] of [['macos', '.app'], ['dmg', '.dmg']]) {
-  if (!existsSync(join(bundle, dir))) continue;
+  // An app-only run leaves an earlier dmg in place: not this build's
+  if (!existsSync(join(bundle, dir)) || (appOnly && dir === 'dmg')) continue;
   for (const f of readdirSync(join(bundle, dir)).filter(n => n.endsWith(ext))) {
     console.log(`${dir}/${f}: ${du(join(bundle, dir, f)).toFixed(1)} MB`);
   }

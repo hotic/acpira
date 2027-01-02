@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AgentTurn, PermissionBlock, QuestionBlock, SessionView } from '@acpira/shared/transcript';
 import { FAKE, bundleFakeAgent } from '../../test/fakeAgentBundle';
 import { Host, type View } from '../lib/host';
@@ -175,7 +176,7 @@ function driveCli(cli: NonNullable<HarnessSetup['cli']>, o: { runId: string; dir
 
 // Every permission is allowed once, the root's and the summoned children's alike; a question is skipped (the prompt
 // asks for autonomous work). A card leaves its turn once answered, so each id is clicked only once
-function approve(view: View) {
+export function approve(view: View) {
   const clicked = new Set<string>();
   const n = { cards: 0, questions: 0 };
   const allow = (sessionId: string, p: PermissionBlock) => {
@@ -231,7 +232,7 @@ const scrub = (setup: HarnessSetup) => {
 
 // Sets each picked session option (by config id, else category) and waits until the session shows it. A value the
 // option does not offer fails the run: a run on another model says nothing about the configuration
-async function applyPicks(view: View, picks: Record<string, string>) {
+export async function applyPicks(view: View, picks: Record<string, string>) {
   for (const [key, value] of Object.entries(picks)) {
     // A new session's options arrive after the view shows it (the agent answers session/new first), so wait for this
     // one, and for the value itself: one Devin session came up without the Fusion pair it was asked for, which a probe a
@@ -253,7 +254,8 @@ async function applyPicks(view: View, picks: Record<string, string>) {
 
 // One prompt through the real sidecar, every permission card allowed, then whatever it left running in the
 // background (summoned rounds and the automatic messages delivering them) waited out within the same time limit
-async function driveSidecar(setup: HarnessSetup, o: {
+export async function driveSidecar(setup: HarnessSetup, o: {
+  observe?: (view: View) => void;
   runId: string; work: string; home: string; acpiraHome: string; prompt: string; timeoutMin: number;
   picks: Record<string, string>; mode?: string; agents?: Record<string, unknown>; env: Record<string, string>;
 }): Promise<Outcome> {
@@ -296,6 +298,7 @@ async function driveSidecar(setup: HarnessSetup, o: {
     const shown = v0.controls.options.filter(x => x.category === 'model' || x.id in o.picks).map(x => `${x.id}=${x.value}`);
     console.log(`[${o.runId}] session ${v0.id} status=${v0.status} ${shown.join(' ')}`);
     firstTurn = v0.turns.length;
+    o.observe?.(view);
     try {
       await view.handle({ type: 'send', text: o.prompt }, deadline - Date.now());
       let quiet = 0;
@@ -556,4 +559,4 @@ async function main() {
   }
 }
 
-await main();
+if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) await main();

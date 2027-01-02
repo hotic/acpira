@@ -104,7 +104,7 @@ import java.nio.ByteBuffer
  * The image the Lightbox shows, its name when it has a real one, and its source among the session's images.
  * [framed] keeps a rendered card (ShareCard) clear of the bars and screen edges at rest
  */
-class LightboxItem(val image: DecodedImage, val name: String?, val source: MediaSource?, val framed: Boolean = false)
+class LightboxItem(val image: DecodedImage?, val name: String?, val source: MediaSource?, val framed: Boolean = false)
 
 /** Opens and closes a chat's Lightbox: a holder in the scope rather than a callback, so image views do not redraw with it */
 @Stable
@@ -195,7 +195,9 @@ fun MediaImage(
   val motion = LocalMotion.current
   // The finished load of `source`: null while it runs, an empty holder when it failed
   var loaded by remember(source, loader) { mutableStateOf<Loaded?>(null) }
-  val peeked = remember(source, loader, loaded) { loaded?.image ?: loader.peek(source) }
+  // A retry in the viewer may have populated the cache after this card failed.
+  val viewer = if (loaded != null && loaded?.image == null) LocalMedia.current.lightbox?.item else null
+  val peeked = remember(source, loader, loaded, viewer) { loaded?.image ?: loader.peek(source) }
   LaunchedEffect(source, loader) {
     if (peeked != null) {
       // A file shown from the copy an earlier view loaded: checked again, swapped only when it changed
@@ -370,9 +372,20 @@ fun ImageSlot(source: MediaSource?, name: String?) {
         },
       ) { Picture(image, Modifier.fillMaxSize()) }
     },
-    placeholder = { ImagePlaceholder() },
+    placeholder = {
+      ImageCard(
+        Metrics.agentImage,
+        Modifier.clickable { media.lightbox?.open(LightboxItem(null, name, source)) }
+          .semantics { contentDescription = t("common.previewImage", "name" to label) },
+        fill = { Box(Modifier.fillMaxSize().background(Palette.chip)) },
+      ) { DownloadRing(null) }
+    },
     failure = {
-      AttachmentPill(label, "image", Modifier.semantics { contentDescription = t("attach.loadFailed", "name" to label) })
+      AttachmentPill(
+        label, if (source == null) "image" else "rotateCw",
+        Modifier.semantics { contentDescription = t("attach.loadFailed", "name" to label) },
+        onOpen = source?.let { { media.lightbox?.open(LightboxItem(null, name, it)) } },
+      )
     },
   )
 }
@@ -409,7 +422,7 @@ fun ImageCard(width: Dp, modifier: Modifier = Modifier, fill: @Composable () -> 
   }
 }
 
-/** The card's stand-in while the pixels load, and a running image generation's: a square card with the image glyph */
+/** A running generation with no source yet cannot open a viewer. */
 @Composable
 fun ImagePlaceholder() {
   ImageCard(Metrics.agentImage, Modifier.semantics { contentDescription = t("common.image") }, fill = {
@@ -465,6 +478,9 @@ fun ImageResultRow(block: ToolCallBlock, grouped: Boolean, row: @Composable () -
 
 // Attachments
 
+/** Attachments inside a user prompt bubble adapt their fill and corner radius to sit concentrically on `bubbleBg` */
+val LocalInMessageBubble = compositionLocalOf { false }
+
 /**
  * Attachments.tsx AttachmentTag as a thumbnail: transparent artwork fits whole, opaque photos fill the square; a tap
  * opens the whole picture in the Lightbox. The glyph stands in while it loads and when it cannot
@@ -472,13 +488,12 @@ fun ImageResultRow(block: ToolCallBlock, grouped: Boolean, row: @Composable () -
 @Composable
 fun AttachmentThumbnail(blob: String?, name: String?, side: Dp = Metrics.thumb) {
   val media = LocalMedia.current
-  val shape = RoundedCornerShape(Metrics.rSm)
-  val glyph = @Composable {
-    Box(Modifier.size(side).background(Palette.chip, shape), contentAlignment = Alignment.Center) {
-      Lucide("image", Palette.fg3, size = Metrics.icon)
-    }
-  }
+  val inBubble = LocalInMessageBubble.current
+  val shape = RoundedCornerShape(if (inBubble) Metrics.rMd else Metrics.rSm)
+  val fill = if (inBubble) Palette.active else Palette.chip
   val source = MediaSource.stored(blob, media.session)
+  val tile = Modifier.size(side).clip(shape).background(fill)
+    .clickable(enabled = source != null) { media.lightbox?.open(LightboxItem(null, name, source)) }
   MediaImage(
     source,
     content = { image ->
@@ -489,8 +504,17 @@ fun AttachmentThumbnail(blob: String?, name: String?, side: Dp = Metrics.thumb) 
         description = t("common.previewImage", "name" to (name ?: t("common.image"))),
       )
     },
-    placeholder = glyph,
-    failure = glyph,
+    placeholder = {
+      Box(tile.semantics { contentDescription = t("attach.loading") }, contentAlignment = Alignment.Center) {
+        DownloadRing(null, Metrics.icon)
+      }
+    },
+    failure = {
+      Box(tile, contentAlignment = Alignment.Center) {
+        Lucide(if (source == null) "image" else "rotateCw", Palette.fg3, size = Metrics.icon,
+          contentDescription = t("attach.loadFailed", "name" to (name ?: t("common.image"))))
+      }
+    },
   )
 }
 
@@ -500,11 +524,13 @@ fun AttachmentThumbnail(blob: String?, name: String?, side: Dp = Metrics.thumb) 
  */
 @Composable
 fun AttachmentPill(name: String, icon: String, modifier: Modifier = Modifier, onOpen: (() -> Unit)? = null, onRemove: (() -> Unit)? = null) {
+  val inBubble = LocalInMessageBubble.current
+  val shape = RoundedCornerShape(if (inBubble) Metrics.rMd else Metrics.rSm)
   Row(
     modifier
       .height(WebMetrics.ctlSm)
-      .background(Palette.chip, RoundedCornerShape(Metrics.rSm))
-      .clip(RoundedCornerShape(Metrics.rSm))
+      .background(if (inBubble) Palette.active else Palette.chip, shape)
+      .clip(shape)
       .padding(horizontal = Metrics.s2),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(Metrics.s1),
@@ -526,21 +552,25 @@ fun AttachmentPill(name: String, icon: String, modifier: Modifier = Modifier, on
 }
 
 /**
- * A prompt's attachments, wrapping and packed to the right (Cards.swift TurnAttachments): image thumbnails, video
- * tiles, file and selection pills. A video shows its first frame and plays in the phone's player; another file on the
- * computer opens its download page
+ * A prompt's attachments, wrapping inside the bubble (Cards.swift TurnAttachments): quotes lead as one read-only
+ * annotations chip, followed by image thumbnails, video tiles, file, pasted text and selection pills. A video shows
+ * its first frame and plays in the phone's player; another file on the computer opens its download page
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TurnAttachments(attachments: List<Attachment>) {
   val media = LocalMedia.current
   val context = LocalContext.current
+  val inBubble = LocalInMessageBubble.current
   var playing by remember { mutableStateOf<Pair<java.io.File, String>?>(null) }
   val opener = rememberFileOpener()
+  val quotes = remember(attachments) { attachments.filterIsInstance<Attachment.Quote>() }
+  val spacing = if (inBubble) Metrics.s2 else Metrics.gap
   FlowRow(
-    horizontalArrangement = Arrangement.spacedBy(Metrics.gap, Alignment.End),
-    verticalArrangement = Arrangement.spacedBy(Metrics.gap),
+    horizontalArrangement = Arrangement.spacedBy(spacing, if (inBubble) Alignment.Start else Alignment.End),
+    verticalArrangement = Arrangement.spacedBy(spacing),
   ) {
+    if (quotes.isNotEmpty()) SentQuoteChip(quotes)
     for (item in attachments) {
       when (item) {
         // Inline pixels when the app staged the photo itself, else the engine's blob
@@ -560,8 +590,7 @@ fun TurnAttachments(attachments: List<Attachment>) {
           "${item.name} ${if (item.startLine == item.endLine) "L${item.startLine}" else "L${item.startLine}-${item.endLine}"}",
           "textSelect", onOpen = opener(item.uri, item.startLine),
         )
-        is Attachment.Quote -> AttachmentPill(item.text.take(QUOTE_PILL), "messageSquareText")
-        is Attachment.Unknown -> {}
+        is Attachment.Quote, is Attachment.Unknown -> {}
       }
     }
   }
@@ -609,9 +638,6 @@ fun rememberFileOpener(leave: (() -> Unit)? = null): (uri: String, line: Int?) -
 
 /** Motion.quick: a picture fading in over its placeholder */
 internal const val QUICK_MS = 180
-
-/** A quoted text's pill keeps this many characters */
-private const val QUOTE_PILL = 24
 
 /** The engine-read local images of the text being drawn (MediaViews.swift MarkdownImage, `TextBlock.images`) */
 val LocalMarkdownImages = compositionLocalOf<List<ImageRef>?> { null }

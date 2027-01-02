@@ -17,7 +17,7 @@ struct AcpiraApp: App {
 
   init() {
     #if canImport(AcpiraRemote)
-    _root = State(initialValue: RootView(pairingService: RemotePairingService()))
+    _root = State(initialValue: RootView(pairingService: RemotePairingService(), offlineVoice: TinyVoice()))
     #else
     _root = State(initialValue: RootView())
     #endif

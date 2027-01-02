@@ -6,7 +6,7 @@ import { PluginAccountRows } from '../plugins/AccountRows';
 import { PanelHeader } from '../ui/Panel';
 import { RadioGroup } from '../ui/RadioGroup';
 import { AccountLabel, type AccountState } from '../ui/AccountLabel';
-import { QuotaBars } from '../ui/QuotaBars';
+import { QuotaBars, quotaRetryHint } from '../ui/QuotaBars';
 import { savedIssueText } from '../ui/LocalAccountQuota';
 import { cn } from '../ui/cn';
 import { t } from '../i18n';
@@ -34,15 +34,15 @@ const DEFAULT_QUOTA_COOLDOWN_SECS = 15;
 // repeated clicks stay disabled instead of hammering vendor rate limits
 export function useQuotaRefresh(
   agent: AgentInfo,
-  timestamps: (string | undefined)[],
-  rateLimited: boolean,
+  saved: AccountInfo[],
   onRefreshQuota?: (agent: AgentInfo['id'], manual?: boolean) => void,
 ) {
   const cooldownMs = (agent.quotaCooldown ?? DEFAULT_QUOTA_COOLDOWN_SECS) * 1000;
   const [refreshing, setRefreshing] = useState(false);
   const [cooldownUntil, setCooldownUntil] = useState(0);
   const [now, setNow] = useState(() => Date.now());
-  const key = `${timestamps.map(ts => ts ?? '').join('|')}|${rateLimited}`;
+  const accounts: Pick<AccountInfo, 'quota' | 'quotaRetryAt' | 'quotaIssue'>[] = agent.localAccount ? [agent.localAccount] : saved;
+  const key = accounts.map(a => [a.quota?.fetchedAt, a.quotaRetryAt, a.quotaIssue].join(':')).join('|');
   const seen = useRef(key);
   useEffect(() => {
     if (seen.current !== key) {
@@ -61,22 +61,25 @@ export function useQuotaRefresh(
     setNow(Date.now());
   }, [agent.id]);
 
-  // Every tracked account already has a fresh answer: stay cooled down until the earliest one ages past the floor
-  const parsed = timestamps.map(ts => (ts ? Date.parse(ts) : Number.NaN));
-  const dataUntil = parsed.length > 0 && parsed.every(ms => Number.isFinite(ms))
-    ? Math.min(...parsed) + cooldownMs
-    : 0;
+  // A refresh can help as soon as one login is past both its freshness floor and the vendor's retry deadline.
+  const deadlines = accounts.map(a => {
+    if (a.quotaIssue === 'rate_limited' && !a.quotaRetryAt) return Infinity;
+    return Math.max(Date.parse(a.quota?.fetchedAt ?? '') + cooldownMs || 0, Date.parse(a.quotaRetryAt ?? '') || 0);
+  });
+  const dataUntil = deadlines.length ? Math.min(...deadlines) : 0;
   const until = Math.max(cooldownUntil, dataUntil);
   const cooling = !refreshing && until > now;
+  const hint = cooling && accounts.every(a => a.quotaRetryAt || a.quotaIssue === 'rate_limited') && Number.isFinite(until)
+    ? quotaRetryHint(new Date(until).toISOString()) : undefined;
 
   // Single wake-up when cooldown ends; no interval polling
   useEffect(() => {
-    if (until <= now) return;
-    const timer = setTimeout(() => setNow(Date.now()), until - now + 50);
+    if (!Number.isFinite(until) || until <= now) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, until - Date.now()) + 50);
     return () => clearTimeout(timer);
   }, [until, now]);
 
-  const disabled = refreshing || cooling || rateLimited;
+  const disabled = refreshing || cooling;
   const refresh = () => {
     if (disabled || !onRefreshQuota) return;
     const at = Date.now();
@@ -86,7 +89,7 @@ export function useQuotaRefresh(
     setRefreshing(true);
     onRefreshQuota(agent.id, true);
   };
-  return { refreshing, disabled, refresh };
+  return { refreshing, disabled, refresh, hint };
 }
 
 // True when the agent has something for the account menu to show: stored logins (Devin) or the CLI's own official account (Grok, Kimi)
@@ -101,16 +104,12 @@ export function AccountPanel(p: AccountPanelProps) {
   const { onRefreshQuota, agent } = p;
   const contributed = !p.remoteAuth && <PluginAccountRows agent={agent.id} session={p.session} showCheck={!p.accountId} only={!hasAccountMenu(agent)} />;
   const saved = p.accounts.filter(a => !a.plugin);
-  const timestamps = p.agent.localAccount
-    ? [p.agent.localAccount.quota?.fetchedAt]
-    : saved.map(a => a.quota?.fetchedAt);
-  const rateLimited = !p.agent.localAccount && saved.length > 0 && saved.every(a => a.quotaIssue === 'rate_limited');
-  const { refreshing, disabled: refreshDisabled, refresh } = useQuotaRefresh(agent, timestamps, rateLimited, onRefreshQuota);
+  const { refreshing, disabled: refreshDisabled, refresh, hint } = useQuotaRefresh(agent, saved, onRefreshQuota);
   // Lucide's RefreshCw fills 18/24 of its box while Plus fills 14/24, so size-3 (12px) balances their optical size
   const refreshAction = onRefreshQuota
     ? {
-      label: t('common.refresh'),
-      icon: <span className={cn('inline-flex size-3', refreshing && 'animate-spin live-spin')}><RefreshCw className="size-full" strokeWidth={1.75} /></span>,
+      label: hint ?? t('common.refresh'),
+      icon: <span className={cn('inline-flex size-3', hint && 'pointer-events-auto', refreshing && 'animate-spin live-spin')}><RefreshCw className="size-full" strokeWidth={1.75} /></span>,
       disabled: refreshDisabled,
       onClick: refresh,
     }
@@ -177,7 +176,7 @@ export function AccountPanel(p: AccountPanelProps) {
               {a.id === p.accountId && <Check className="size-icon text-fg-1" strokeWidth={2} />}
             </span>
           </span>
-          {a.quota && <QuotaBars quota={a.quota} stale={!!savedState(p.agent, a)} className={QUOTA_UNDER} />}
+          {a.quota && <QuotaBars quota={a.quota} retryAt={a.quotaRetryAt} stale={!!savedState(p.agent, a)} className={QUOTA_UNDER} />}
         </RadioGroup.Item>
         {/* A button cannot sit inside the radio's, so the remove button lies over the row in a copy of the identity line's box:
             the same padding and an invisible strut one text line tall, so it centres on that line at every density, not on a

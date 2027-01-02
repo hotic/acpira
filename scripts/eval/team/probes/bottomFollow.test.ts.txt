@@ -1,0 +1,79 @@
+// These exercise the transition out of following after an edit, with native scroll ordering.
+describe('[extra] post-edit reader control', () => {
+  const turn = (id: string): UserTurn => ({ role: 'user', text: id, id, edited: true });
+  const wheel = () => Object.assign(new Event('wheel'), { deltaY: -100, deltaX: 0, ctrlKey: false, deltaMode: 0 });
+  for (const gesture of ['wheel', 'keydown', 'touchmove', 'release']) {
+    it('allows ' + gesture + ' to take control before the next growth', () => {
+      const h = mountFollow(turn('before'));
+      try {
+        h.scroller.dispatchEvent(new Event('keydown'));
+        h.setHeight(1800);
+        h.update(turn('after'), 1);
+        expect(h.follow().value).toBe(true);
+        h.advance(30);
+        if (gesture === 'release') h.follow().release();
+        else h.scroller.dispatchEvent(gesture === 'wheel' ? wheel() : new Event(gesture));
+        h.scroller.scrollTop = 920;
+        h.scroller.dispatchEvent(new Event('scroll'));
+        h.advance(25);
+        h.setHeight(2400);
+        h.notifyResize(h.content);
+        expect(h.follow().value).toBe(false);
+        expect(h.scroller.scrollTop).toBe(920);
+      } finally { h.unmount(); }
+    });
+  }
+
+  it('keeps wheel intent when the delayed clamp arrives before the first wheel scroll', () => {
+    const h = mountFollow(turn('before'));
+    try {
+      h.setHeight(1800);
+      h.update(turn('after'), 1);
+      h.advance(15);
+      h.scroller.dispatchEvent(wheel());
+      h.scroller.dispatchEvent(new Event('scroll'));
+      expect(h.follow().value).toBe(false);
+      h.scroller.scrollTop = 1000;
+      h.scroller.dispatchEvent(new Event('scroll'));
+      h.setHeight(2700);
+      h.notifyResize(h.content);
+      expect(h.scroller.scrollTop).toBe(1000);
+    } finally { h.unmount(); }
+  });
+
+  it('follows repeated truncations followed by multiple reflows', () => {
+    const h = mountFollow(turn('before'));
+    try {
+      for (const rev of [1, 2, 3]) {
+        h.scroller.dispatchEvent(new Event('keydown'));
+        h.setHeight(1600 + rev * 50);
+        h.advance(20);
+        h.update(turn('edit-' + rev), rev);
+        h.setHeight(1750 + rev * 50);
+        h.advance(48);
+        h.scroller.dispatchEvent(new Event('scroll'));
+        h.setHeight(3200);
+        h.notifyResize(h.content);
+        expect(h.follow().value).toBe(true);
+        expect(h.scroller.scrollTop).toBe(2500);
+      }
+    } finally { h.unmount(); }
+  });
+
+  it('does not yank a reader back during compaction or a same-id rebuild', () => {
+    const h = mountFollow(turn('before'));
+    try {
+      h.update(turn('after'), 1);
+      h.scroller.dispatchEvent(wheel());
+      h.scroller.scrollTop = 1100;
+      h.scroller.dispatchEvent(new Event('scroll'));
+      h.update({ ...turn('after'), text: 'redrawn' }, 2);
+      expect(h.scroller.scrollTop).toBe(1100);
+      h.update({ role: 'user', auto: true, text: '/compact' }, 3);
+      expect(h.follow().value).toBe(false);
+      expect(h.scroller.scrollTop).toBe(1100);
+      h.update(turn('new'), 4);
+      expect(h.scroller.scrollTop).toBe(3300);
+    } finally { h.unmount(); }
+  });
+});

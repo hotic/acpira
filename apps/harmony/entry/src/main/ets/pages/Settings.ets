@@ -1,26 +1,28 @@
 import { bundleManager, common } from '@kit.AbilityKit';
+import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { AccountInfo, AccountQuota, AgentInfo, LocalAccountInfo } from '../wire/Wire';
-import { FormMetrics, ListMetrics, Metrics, TEXT_SIZES, Type } from '../design/Tokens';
+import { FormMetrics, ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
-import { LOCALES, t } from '../store/L10n';
-import { imageRendering, PrefKey, prefs, processLook } from '../store/Prefs';
+import { currentLocale, t } from '../store/L10n';
+import { PrefKey, prefs, processLook } from '../store/Prefs';
 import { STEP_KINDS } from '../logic/Folding';
-import { AgentMark, Lucide } from '../components/Glyphs';
+import { Lucide } from '../components/Glyphs';
 import { QuotaBars } from '../components/QuotaBars';
 import { Lead, LeadButton } from '../components/ChatBar';
 import { MenuCard, MenuRow, menuOptions } from '../components/Menu';
-import { confirmDestructive, openTextPrompt, PromptArgs } from '../components/Dialogs';
-import { PairedComputer } from '../remote/Stores';
 
 // Settings (apps/ios Settings/SettingsScreen.swift and EngineSettings.swift, apps/android ui/SettingsScreen.kt and
-// AgentSettings.kt): grouped sections on the form page. The look of the app (theme, language, motion), the agents (the
-// default one, the list in the order every list follows), how sessions run, the engine the app follows, notifications,
-// the version and the developer page. The phone's own choices persist in its preferences (store/Prefs.ets); the engine's
-// are saved on the computer and shared with Acpira there.
+// AgentSettings.kt): a two-level form matching the desktop rail's categories (General, Appearance, Agents, Usage,
+// Connections, Notifications, About). Level-2 pages live in SettingsPages.ets.
 
-/** What a settings page leads to: an agent's page, the developer page, a page still to come (by its title key) */
+/** What a settings page leads to */
 export class SettingsRoutes {
+  general: () => void = () => {};
+  appearance: () => void = () => {};
+  agents: () => void = () => {};
+  connections: () => void = () => {};
+  about: () => void = () => {};
   agent: (id: string) => void = () => {};
   developer: () => void = () => {};
   /** The step kinds a turn's process lists (StepsPage) */
@@ -33,25 +35,25 @@ export class SettingsRoutes {
 }
 
 /** One choice of a pick row: its value and the name it reads as */
-class Choice {
+export class Choice {
   value: string = '';
   name: string = '';
 }
 
-function choice(value: string, name: string): Choice {
+export function choice(value: string, name: string): Choice {
   const c = new Choice();
   c.value = value;
   c.name = name;
   return c;
 }
 
-/** 0 first (each session's own model window), then the presets, the current value kept in its place */
-function compactPresets(current: number): number[] {
-  const out = [0, 100000, 200000, 300000, 400000, 600000, 800000, 1000000];
-  if (!out.includes(current)) {
-    out.push(current);
+export function voiceLanguageName(id: string): string {
+  try {
+    const label = i18n.System.getDisplayLanguage(id, currentLocale(), true);
+    return label.length > 0 ? label : id;
+  } catch (e) {
+    return id;
   }
-  return out.sort((a: number, b: number) => a - b);
 }
 
 /** A pushed form page: the bar (back, the title centred) and the sections scrolling under it */
@@ -135,17 +137,18 @@ export struct FormSection {
 
 /** The hairline between rows, from the text's start (past the mark with `lead`) to the card's end */
 @Builder
-function rowRule(lead: boolean) {
+export function rowRule(lead: boolean) {
   Divider()
     .color($r('app.color.line'))
     .strokeWidth(Metrics.hairline)
     .margin({ left: lead ? Metrics.pad + Metrics.rowMark + Metrics.gap : Metrics.pad })
 }
 
-/** A label with its value at the end, or a chevron when it leads somewhere */
+/** A label with an optional leading outline icon, trailing value or dot, and disclosure chevron */
 @ComponentV2
-struct ValueRow {
+export struct ValueRow {
   @Param label: string = '';
+  @Param icon: string = '';
   @Param value: string = '';
   @Param chevron: boolean = false;
   @Param danger: boolean = false;
@@ -156,22 +159,45 @@ struct ValueRow {
 
   build() {
     Row({ space: Metrics.s2 }) {
-      Text(this.label)
-        .fontSize(Type.text1)
-        .fontColor(!this.active ? $r('app.color.fg3') : this.danger ? $r('app.color.danger') : $r('app.color.fg1'))
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (this.icon.length > 0) {
+        // Pair icon and title with `Metrics.gap` so the label's start lines up with `rowRule(true)`
+        Row({ space: Metrics.gap }) {
+          Lucide({
+            name: this.icon,
+            tint: !this.active ? $r('app.color.fg3') : this.danger ? $r('app.color.danger') : $r('app.color.fg1'),
+            extent: Metrics.rowMark
+          })
+          Text(this.label)
+            .fontSize(Type.text1)
+            .fontColor(!this.active ? $r('app.color.fg3') : this.danger ? $r('app.color.danger') : $r('app.color.fg1'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+        }
         .layoutWeight(1)
-      if (this.dot !== undefined) {
-        Circle().width(FormMetrics.dot).height(FormMetrics.dot).fill(this.dot)
-      }
-      if (this.value.length > 0) {
-        Text(this.value)
+      } else {
+        Text(this.label)
           .fontSize(Type.text1)
-          .fontColor($r('app.color.fg2'))
+          .fontColor(!this.active ? $r('app.color.fg3') : this.danger ? $r('app.color.danger') : $r('app.color.fg1'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .flexShrink(1)
+          .layoutWeight(1)
+      }
+      if (this.dot !== undefined || this.value.length > 0) {
+        Row({ space: Metrics.gapHalf }) {
+          if (this.dot !== undefined) {
+            Circle().width(FormMetrics.dot).height(FormMetrics.dot).fill(this.dot)
+          }
+          if (this.value.length > 0) {
+            Text(this.value)
+              .fontSize(Type.text1)
+              .fontColor($r('app.color.fg2'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+          }
+        }
+        .flexShrink(1)
       }
       if (this.chevron && this.active) {
         Lucide({ name: 'chevronRight', tint: $r('app.color.fg3'), extent: ListMetrics.chevron })
@@ -192,7 +218,7 @@ struct ValueRow {
 
 /** A row whose value opens a menu of choices at the row's end; the picked one carries a tick */
 @ComponentV2
-struct PickRow {
+export struct PickRow {
   @Param label: string = '';
   @Param value: string = '';
   @Param choices: Choice[] = [];
@@ -248,7 +274,7 @@ struct PickRow {
 
 /** A switch row: the whole row flips it; the switch keeps the system's green so "on" reads as on */
 @ComponentV2
-struct SwitchRow {
+export struct SwitchRow {
   @Param label: string = '';
   @Param on: boolean = false;
   @Param active: boolean = true;
@@ -280,7 +306,7 @@ struct SwitchRow {
   }
 }
 
-/** The settings form */
+/** Top-level settings hub: monochrome outline icons in three grouped cards leading into level-2 pages */
 @ComponentV2
 export struct SettingsPage {
   @Require @Param model: AppModel;
@@ -291,6 +317,9 @@ export struct SettingsPage {
 
   aboutToAppear(): void {
     this.notify = this.notifyState();
+    if (this.model.pairing !== undefined && this.model.pairing.loaded) {
+      this.model.pairing.refreshPresence();
+    }
   }
 
   /** On, off, or not asked yet */
@@ -318,179 +347,65 @@ export struct SettingsPage {
     }
   }
 
-  version(): string {
+  shortVersion(): string {
     try {
-      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-      return `${info.versionName} (${info.versionCode})`;
+      return bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName;
     } catch (e) {
       return '';
     }
   }
 
-  /** The engine's address and token, typed anew: the app follows it from then on */
-  editEngine(): void {
-    const args = new PromptArgs();
-    args.title = t('mobile.pair.connectTitle');
-    args.placeholder = 'host:port';
-    args.initial = this.model.engineAddress;
-    args.secondPlaceholder = 'token';
-    args.save = t('mobile.pair.connect');
-    args.onSave = (address: string, token: string) => {
-      const a = address.trim();
-      if (a.split(':').length === 2 && token.trim().length > 0) {
-        this.model.follow(a, token.trim(), true);
-      }
-    };
-    openTextPrompt(this.getUIContext(), args);
+  connectionValue(): string {
+    if (this.model.pairing !== undefined && this.model.engineAddress.length === 0) {
+      const selected = this.model.pairing.selected;
+      return selected !== undefined ? selected.name : t('mobile.pair.none');
+    }
+    return t(this.model.connection === Connection.Live ? 'connections.state.connected' :
+      this.model.connection === Connection.Connecting ? 'connections.state.connecting' : 'connections.state.off');
+  }
+
+  connectionDot(): ResourceColor | undefined {
+    if (this.model.pairing !== undefined && this.model.engineAddress.length === 0) {
+      const selected = this.model.pairing.selected;
+      return selected !== undefined && this.model.pairing.online(selected) === true ? $r('app.color.ok') : undefined;
+    }
+    return this.model.connection === Connection.Live ? $r('app.color.ok') : $r('app.color.fg3');
   }
 
   build() {
     FormPage({ title: t('session.settings'), lead: this.lead, onBack: () => this.onBack() }) {
-      // Everything about how the app looks and reads in one group
-      FormSection({ title: t('settings.appearance.title') }) {
-        PickRow({
-          label: t('settings.theme'), value: this.model.theme, tag: 'settings.theme',
-          choices: [choice('system', t('mobile.theme.system')), choice('light', t('settings.theme.light')), choice('dark', t('settings.theme.dark'))],
-          onPick: (v: string) => this.model.pickTheme(v)
-        })
-        rowRule(false)
-        PickRow({
-          label: t('settings.language'), value: this.model.language, tag: 'settings.language',
-          choices: [choice('auto', t('mobile.language.system'))].concat(LOCALES.map((l: string) => choice(l, t(`settings.language.${l}`)))),
-          onPick: (v: string) => this.model.pickLanguage(v)
-        })
-        rowRule(false)
-        PickRow({
-          label: t('mobile.textSize'), value: this.model.textSize, tag: 'settings.textSize',
-          choices: TEXT_SIZES.map((s: string) => choice(s, t(`mobile.textSize.${s}`))),
-          onPick: (v: string) => this.model.pickTextSize(v)
-        })
-        rowRule(false)
-        PickRow({
-          label: t('settings.imageRendering'), value: imageRendering.mode, tag: 'settings.imageRendering',
-          choices: [choice('linear', t('image.rendering.linear')), choice('nearest', t('image.rendering.nearest'))],
-          onPick: (v: string) => imageRendering.pick(v)
-        })
-        rowRule(false)
-        SwitchRow({ label: t('settings.motion'), on: this.model.motion, tag: 'settings.motion', onChange: (on: boolean) => this.model.pickMotion(on) })
-      }
-      // How a turn's work reads, the desktop's Process group: which step kinds it lists (a page of its own), then the
-      // two switches, titles alone like the other switches here
-      FormSection({ title: t('settings.group.process') }) {
-        ValueRow({ label: t('settings.steps'), value: stepsValue(), chevron: true, tag: 'settings.steps', onTap: () => this.routes.steps() })
-        rowRule(false)
-        SwitchRow({
-          label: t('settings.stepIcons'), on: processLook.stepIcons, tag: 'settings.stepIcons',
-          onChange: (on: boolean) => processLook.setStepIcons(on)
-        })
-        rowRule(false)
-        SwitchRow({
-          label: t('settings.keepProcess'), on: processLook.keepProcess, tag: 'settings.keepProcess',
-          onChange: (on: boolean) => processLook.setKeepProcess(on)
-        })
-        rowRule(false)
-        SwitchRow({
-          label: t('settings.toolInput'), on: processLook.toolInput, tag: 'settings.toolInput',
-          onChange: (on: boolean) => processLook.setToolInput(on)
-        })
-      }
-      // The engine's own settings, shared with the computer
-      FormSection({ title: t('mobile.settings.agents') }) {
-        PickRow({
-          label: t('settings.defaultAgent'), value: this.model.defaultAgent(), tag: 'settings.defaultAgent',
-          choices: this.model.agents.filter((a: AgentInfo) => a.disabled !== true && a.available !== false).map((a: AgentInfo) => choice(a.id, a.name)),
-          onPick: (v: string) => this.model.setDefaultAgent(v)
-        })
-      }
-      FormSection({ footer: t('mobile.settings.agents.desc') }) {
-        this.agentList()
-      }
-      FormSection({ title: t('mobile.settings.sessions'), footer: t('mobile.settings.engine.desc') }) {
-        PickRow({
-          label: t('settings.accountSwitch'), value: this.model.settings.accountSwitch, tag: 'settings.accountSwitch',
-          choices: ['off', 'earliestReset', 'mostRemaining', 'listOrder'].map((v: string) => choice(v, t(`settings.accountSwitch.${v}`))),
-          onPick: (v: string) => this.model.setAccountSwitch(v)
-        })
-        rowRule(false)
-        SwitchRow({
-          label: t('settings.steerQueued'), on: this.model.settings.steerQueued, tag: 'settings.steerQueued',
-          onChange: (on: boolean) => this.model.setSteerQueued(on)
-        })
-        rowRule(false)
-        SwitchRow({
-          label: t('settings.autoCompact'), on: this.model.settings.autoCompact, tag: 'settings.autoCompact',
-          onChange: (on: boolean) => this.model.setAutoCompact(on)
-        })
-        if (this.model.settings.autoCompact) {
-          rowRule(false)
-          // Presets in the menu instead of a number field; a value set on the computer stays listed
-          PickRow({
-            label: t('settings.compactAt'), value: `${this.model.settings.compactAtTokens}`, tag: 'settings.compactAt',
-            choices: compactPresets(this.model.settings.compactAtTokens).map((n: number) =>
-              choice(`${n}`, n === 0 ? t('settings.compactAt.model') : `${n / 1000}${t('settings.compactAt.unit')}`)),
-            onPick: (v: string) => this.model.setCompactAt(Number(v))
-          })
-        }
-      }
       FormSection({ footer: this.model.supportsUsage ? '' : t('mobile.outdated') }) {
         ValueRow({
-          label: t('settings.nav.usage'), chevron: true, active: this.model.supportsUsage, tag: 'settings.usage',
-          onTap: () => this.routes.usage()
+          label: t('settings.nav.general'), icon: 'settings', chevron: true, tag: 'settings.general',
+          onTap: () => this.routes.general()
+        })
+        rowRule(true)
+        ValueRow({
+          label: t('settings.nav.appearance'), icon: 'paintbrush', chevron: true, tag: 'settings.appearance',
+          onTap: () => this.routes.appearance()
+        })
+        rowRule(true)
+        ValueRow({
+          label: t('settings.nav.models'), icon: 'sparkles', value: this.model.agentName(this.model.defaultAgent()),
+          chevron: true, tag: 'settings.agents', onTap: () => this.routes.agents()
+        })
+        rowRule(true)
+        ValueRow({
+          label: t('settings.nav.usage'), icon: 'chartNoAxesColumn', chevron: true, active: this.model.supportsUsage,
+          tag: 'settings.usage', onTap: () => this.routes.usage()
         })
       }
-      // Paired remote access in place of the engine by address: every computer with how it is reached, then add one
-      if (this.model.pairing !== undefined && this.model.engineAddress.length === 0) {
-        FormSection({ title: t('mobile.pair.computers'), footer: t('mobile.pair.computers.desc') }) {
-          ForEach(this.model.pairing.computers, (c: PairedComputer) => {
-            ValueRow({
-              label: c.name, value: this.model.pairing?.status(c) ?? '', chevron: true, tag: `settings.computer:${c.id}`,
-              dot: this.model.pairing?.online(c) === true ? $r('app.color.ok') : undefined,
-              onTap: () => this.routes.computer(c.id)
-            })
-            rowRule(false)
-          }, (c: PairedComputer) => `${c.id}:${c.name}`)
+
+      FormSection() {
+        ValueRow({
+          label: t('settings.nav.connections'), icon: 'laptop', value: this.connectionValue(), dot: this.connectionDot(),
+          chevron: true, tag: 'settings.connections', onTap: () => this.routes.connections()
+        })
+        // Notices about the engine's sessions; the demo has none
+        if (this.model.live) {
+          rowRule(true)
           ValueRow({
-            label: t('mobile.pair.add'), chevron: true, tag: 'settings.computers.add', onTap: () => {
-              if (this.model.pairing !== undefined) {
-                this.model.pairing.addOpen = true;
-              }
-            }
-          })
-          rowRule(false)
-          // An engine by address instead (the development engine): it takes over from the computers
-          ValueRow({ label: t('connections.address'), chevron: true, tag: 'settings.engine.address', onTap: () => this.editEngine() })
-        }
-      } else {
-        // The engine followed: one fact, the state with its dot, then where it is; what it means goes in the footnote
-        FormSection({ title: t('mobile.engine'), footer: this.model.live ? '' : t('mobile.engine.desc') }) {
-          ValueRow({
-            label: t('mobile.engine.status'), tag: 'settings.engine',
-            value: t(this.model.connection === Connection.Live ? 'connections.state.connected' :
-              this.model.connection === Connection.Connecting ? 'connections.state.connecting' : 'connections.state.off'),
-            dot: this.model.connection === Connection.Live ? $r('app.color.ok') : $r('app.color.fg3')
-          })
-          rowRule(false)
-          ValueRow({
-            label: t('connections.address'), tag: 'settings.engine.address',
-            value: this.model.engineAddress.length > 0 ? this.model.engineAddress : t('mobile.pair.none'),
-            chevron: true, onTap: () => this.editEngine()
-          })
-          if (this.model.engineAddress.length > 0) {
-            rowRule(false)
-            ValueRow({
-              label: t('mobile.pair.remove'), danger: true, tag: 'settings.engine.remove',
-              onTap: () => confirmDestructive(this.getUIContext(),
-                t('mobile.pair.remove.confirm', new Map<string, string>([['name', this.model.engineAddress]])),
-                t('common.delete'), () => this.model.forgetEngine())
-            })
-          }
-        }
-      }
-      // Notices about the engine's sessions; the demo has none
-      if (this.model.live) {
-        FormSection({ footer: t('mobile.notify.desc') }) {
-          ValueRow({
-            label: t('mobile.notify'), value: t(this.notify), tag: 'settings.notify', onTap: () => {
+            label: t('mobile.notify'), icon: 'bell', value: t(this.notify), tag: 'settings.notify', onTap: () => {
               if (this.notify === 'mobile.notify.ask') {
                 this.askNotify();
               }
@@ -498,59 +413,14 @@ export struct SettingsPage {
           })
         }
       }
-      FormSection({ title: t('mobile.about') }) {
-        ValueRow({ label: t('settings.fact.version'), value: this.version() })
-        rowRule(false)
-        // Developer tools sit under the version, one tap away
-        ValueRow({ label: t('mobile.dev'), chevron: true, tag: 'settings.developer', onTap: () => this.routes.developer() })
+
+      FormSection() {
+        ValueRow({
+          label: t('settings.nav.about'), icon: 'info', value: this.shortVersion(), chevron: true, tag: 'settings.about',
+          onTap: () => this.routes.about()
+        })
       }
     }
-  }
-
-  /**
-   * Every agent laid out, as the system's Settings lists its apps: a row opens that agent's page, touch and hold lifts
-   * it to drag into the order every list follows
-   */
-  @Builder
-  agentList() {
-    List() {
-      ForEach(this.model.agents, (a: AgentInfo, i: number) => {
-        ListItem() {
-          Column() {
-            if (i > 0) {
-              rowRule(true)
-            }
-            Row({ space: Metrics.gap }) {
-              AgentMark({ agent: a.id, name: a.name, tint: $r('app.color.fg2'), extent: Metrics.rowMark })
-              Text(a.name)
-                .fontSize(Type.text1)
-                .fontColor($r('app.color.fg1'))
-                .maxLines(1)
-                .layoutWeight(1)
-              // Not installed on that computer reads before a stored off: the switch means nothing until it is there
-              if (a.available === false) {
-                Text(t('mobile.agent.notInstalled')).fontSize(Type.text1).fontColor($r('app.color.fg2'))
-              } else if (a.disabled === true) {
-                Text(t('mobile.settings.agentOff')).fontSize(Type.text1).fontColor($r('app.color.fg2'))
-              }
-              Lucide({ name: 'chevronRight', tint: $r('app.color.fg3'), extent: ListMetrics.chevron })
-            }
-            .constraintSize({ minHeight: FormMetrics.row })
-            .padding({ left: Metrics.pad, right: Metrics.pad })
-            .width('100%')
-          }
-          .backgroundColor($r('app.color.form_row'))
-        }
-        .id(`settings.agent:${a.id}`)
-        .onClick(() => this.routes.agent(a.id))
-      // No index in the key: a move keeps every row, only the moved one changes place
-      }, (a: AgentInfo) => `${a.id}:${a.name}:${a.disabled === true}:${a.available === false}`)
-        .onMove((from: number, to: number) => this.model.moveAgent(from, to))
-    }
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.None)
-    .width('100%')
-    .height(this.model.agents.length * (FormMetrics.row + Metrics.hairline))
   }
 }
 
@@ -740,7 +610,7 @@ export struct AgentSettingsPage {
 }
 
 /** The steps row's value: every kind, none, or the bare count between */
-function stepsValue(): string {
+export function stepsValue(): string {
   const shown = STEP_KINDS.length - processLook.hidden.length;
   return shown === STEP_KINDS.length ? t('settings.steps.all') : shown === 0 ? t('settings.steps.none') : `${shown}`;
 }

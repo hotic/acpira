@@ -29,7 +29,7 @@ printf '%s\n' "{\"type\":\"response\",\"id\":\"droid.compact_session\",$ANSWER}"
   std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
   let init =
     json!({"agentInfo":{"name":"@factory/cli","version":"1.30.0"},"agentCapabilities":{"sessionCapabilities":{"close":{},"resume":{}}}});
-  let handlers = Arc::new(SessionHandlers { session: Arc::downgrade(&s), gen_id: s.core.lock().proc_gen });
+  let handlers = Arc::new(SessionHandlers { session: Arc::downgrade(&s), gen_id: s.core.lock().proc_gen, quota_account: None });
   let (mut proc, peer) = AgentProcess::from_duplex(init, handlers);
   Arc::get_mut(&mut proc).unwrap().droid_launch = Some(SpawnSpec {
     binary: binary.to_string_lossy().into_owned(),

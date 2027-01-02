@@ -12,7 +12,8 @@
 //! restarts the stream, so a replay read while the reply streams brings its steps a second time. The model writes the
 //! reply step by step (thoughts, calls, words), each step moving the time, so the turn stays open and ends once, when
 //! the time and the stream have stood still. The session is held as detached while a replay is read or the turn is
-//! open, so a prompt sent meanwhile queues behind it
+//! open, so a prompt sent meanwhile queues behind it, unless it was sent to steer and joins the run
+//! (`prompt_joins_run`)
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

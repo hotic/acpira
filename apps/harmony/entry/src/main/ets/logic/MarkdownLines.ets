@@ -74,6 +74,13 @@ export function trimSpaces(s: string): string {
   return s.replace(/^[ \t]+/, '').replace(/[ \t]+$/, '');
 }
 
+export function mathCloser(line: string): string | undefined {
+  const t: string = trimSpaces(line);
+  if (t.startsWith('$$')) return '$$';
+  if (t === '\\[' || (t.startsWith('\\[') && t.endsWith('\\]'))) return '\\]';
+  return undefined;
+}
+
 export function fenceOf(line: string): Fence | undefined {
   const m: RegExpExecArray | null = /^( {0,3})(`{3,}|~{3,})/.exec(line);
   if (m === null) return undefined;
@@ -174,7 +181,7 @@ export function sameList(first: ListMarker, next: ListMarker): boolean {
 /** Whether a line can interrupt a paragraph. A top-level list can also follow a blank line. */
 export function startsMarkdownBlock(line: string, marker: ListMarker | undefined = listMarkerOf(line)): boolean {
   if (fenceOf(line) !== undefined || headingRe.test(line) || ruleRe.test(line)) return true;
-  if (line.replace(/^ +/, '').startsWith('>') || trimSpaces(line).startsWith('$$')) return true;
+  if (line.replace(/^ +/, '').startsWith('>') || mathCloser(line) !== undefined) return true;
   return marker !== undefined && (!marker.ordered || marker.num === 1) &&
     !isBlankLine(line.slice(Math.min(marker.content, line.length)));
 }

@@ -30,6 +30,7 @@ mod decision_hooks;
 pub mod hooks;
 pub mod host_sidekick;
 pub mod images;
+pub mod inline_skills;
 pub mod late_reply;
 pub mod lifecycle;
 pub mod plan_build;
@@ -50,7 +51,8 @@ pub mod usage;
 pub mod view;
 pub mod workflow_logs;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use anyhow::Result;
@@ -231,6 +233,9 @@ pub(crate) struct Phase {
   /// session (or gives up), else a queued prompt would take the freed turn first
   pub edit_waiting: bool,
   pub edit_notifications: Vec<Value>,
+  /// The next prompt joins a run the agent started on its own (`hand_over_run`): an auto /compact ahead of it would cut
+  /// that run off, so it waits for the turn's end
+  pub joins_run: bool,
   /// Running turn (`started_at`) currently awaiting a peer reply after `session/cancel`, plus when Stop was first sent
   pub cancelling: Option<(i64, tokio::time::Instant)>,
 }
@@ -351,6 +356,8 @@ pub(crate) struct Core {
   /// A stand-in CLI's skills on its SSH host, read with the last session request (`local_run::skills`): menu entries
   /// and prompt expansions the CLI itself cannot offer
   pub host_skills: Vec<acpira_agent::skills::Skill>,
+  /// `SKILL.md` paths advertised alongside slash commands (`_meta.jetbrains.air.skillPath` / `_meta.skillPath`)
+  pub command_skill_paths: BTreeMap<String, PathBuf>,
   /// The settled turn asks for a fresh connection before anything else is sent (a server just joined `mcp_skip`)
   pub reconnect_after_turn: bool,
   /// A Retry is sending its prompt: the agent turn that prompt opens becomes `retried_turn`
@@ -666,6 +673,7 @@ impl AcpSession {
           unprompted: false,
           mcp_skip: vec![],
           host_skills: vec![],
+          command_skill_paths: BTreeMap::new(),
           reconnect_after_turn: false,
           retry_pending: false,
           retried_turn: None,
@@ -991,9 +999,24 @@ impl AcpSession {
     c.state.commands.iter().any(|x| x.name == "compact") || Self::droid_compact_launch(c).is_some()
   }
 
-  /// A queued prompt can join the running turn: over `_session/steering` (`vendors::steering::supported`), or as a
-  /// `session/prompt` of its own on an agent that takes one as a steer (`Vendor::steers_by_prompt`)
+  /// A queued prompt can join what runs now. Clients label the queue row's button by it: Steer, else Send now, which stops
+  /// the turn. A turn the agent started on its own takes no steer, at most a prompt (`prompt_joins_run`)
   pub(crate) fn can_steer_of(&self, c: &Core) -> bool {
+    self.steers(c) && (!c.peer.detached || self.prompt_joins_run(c))
+  }
+
+  /// The agent writes on by itself with no prompt of the host's turn to steer, and a `session/prompt` sent meanwhile joins
+  /// that run: a Claude autonomous cycle, or the late reply Antigravity writes inside the prompt it still holds. Not on a
+  /// process due for a reopen, which would come ahead of the prompt and end the run
+  pub(crate) fn prompt_joins_run(&self, c: &Core) -> bool {
+    let Some(p) = c.proc.as_ref().filter(|_| !c.adapter_stale) else { return false };
+    (c.peer.autonomous && crate::acp::vendors::claude_autonomous::prompt_joins_cycle(&p.init))
+      || (c.late.open && self.vendor == Vendor::Antigravity && crate::acp::vendors::antigravity::holds_background_prompt(&p.init))
+  }
+
+  /// The agent takes steers: over `_session/steering` (`vendors::steering::supported`), or as a `session/prompt` of its own
+  /// (`Vendor::steers_by_prompt`)
+  pub(crate) fn steers(&self, c: &Core) -> bool {
     c.proc.as_ref().is_some_and(|p| crate::acp::vendors::steering::supported(&p.init) || self.vendor.steers_by_prompt(&p.init) || self.vendor.batches_prompts(&p.init))
   }
 
@@ -1114,6 +1137,10 @@ pub(crate) mod test_support {
   use crate::acp::transport::process::ClientHandlers;
 
   pub(crate) fn make_session(record: serde_json::Value) -> (tempfile::TempDir, Arc<AcpSession>) {
+    make_session_with(record, Arc::new(InertPolicy))
+  }
+
+  pub(crate) fn make_session_with(record: serde_json::Value, policy: Arc<dyn SessionPolicy>) -> (tempfile::TempDir, Arc<AcpSession>) {
     let dir = tempfile::tempdir().unwrap();
     let store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_| {}), None);
     let deps = SessionDeps {
@@ -1123,7 +1150,7 @@ pub(crate) mod test_support {
       blobs: store,
       notify: None,
       accounts: None,
-      policy: Arc::new(InertPolicy),
+      policy,
       pool: None,
       host_mcp: None,
       shared_mcp: None,
@@ -1138,7 +1165,7 @@ pub(crate) mod test_support {
 
   pub(crate) fn attach_duplex(s: &Arc<AcpSession>, init: Value) -> (Arc<AgentProcess>, tokio::io::DuplexStream) {
     let gen_id = s.core.lock().proc_gen;
-    let handlers: Arc<dyn ClientHandlers> = Arc::new(SessionHandlers { session: s.me.clone(), gen_id });
+    let handlers: Arc<dyn ClientHandlers> = Arc::new(SessionHandlers::for_process(s, gen_id, s.account_id().as_deref(), None));
     let (proc, peer) = AgentProcess::from_duplex(init, handlers);
     s.core.lock().proc = Some(proc.clone());
     (proc, peer)

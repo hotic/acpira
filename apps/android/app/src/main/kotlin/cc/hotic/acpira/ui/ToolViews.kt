@@ -5,7 +5,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -93,13 +92,7 @@ import cc.hotic.acpira.model.ToolCallBlock
 import cc.hotic.acpira.model.ToolContent
 import cc.hotic.acpira.model.ToolKind
 import cc.hotic.acpira.model.ToolStatus
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -113,7 +106,6 @@ import cc.hotic.acpira.model.ImageRef
 import cc.hotic.acpira.store.MediaSource
 import cc.hotic.acpira.store.imageMimeOf
 import cc.hotic.acpira.store.toolImages
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -778,8 +770,7 @@ internal fun fileRowImage(hit: String, image: ImageRef?, session: String?, canSt
 /**
  * A read or search row's file (FileResultRow / FileRef): its name in mono fg-2 and the line as a faint note. A file with
  * an image to show (`fileRowImage`) is underlined, as the desktop underlines it under the pointer (a phone has no hover),
- * and the whole row opens it in the Lightbox. Its pixels may still have to come over the link: the file glyph then turns
- * into the desktop's spinner until they land, and a picture that cannot load says so in a toast
+ * and the whole row opens the Lightbox, which owns loading and retry.
  */
 @Composable
 private fun FileRow(
@@ -792,23 +783,8 @@ private fun FileRow(
 ) {
   val split = splitHit(hit)
   val media = LocalMedia.current
-  val motion = LocalMotion.current
   val source = remember(hit, image, media) { fileRowImage(hit, image, media.session, media.loader.canStage) }
-  // The tap's load while the pixels are on their way; the scope ends with the row, so a row that left the screen
-  // meanwhile opens nothing (the load still fills the cache)
-  val scope = rememberCoroutineScope()
-  var pending by remember { mutableStateOf<Job?>(null) }
-  val open: (MediaSource) -> Unit = open@{ s ->
-    val lightbox = media.lightbox ?: return@open
-    if (pending != null) return@open
-    media.loader.peek(s)?.let { lightbox.open(LightboxItem(it, split.first, s)); return@open }
-    pending = scope.launch {
-      val picture = runCatching { media.loader.image(s) }.getOrNull()
-      pending = null
-      if (picture != null) lightbox.open(LightboxItem(picture, split.first, s))
-      else media.model?.showToast(t("attach.loadFailed", "name" to split.first))
-    }
-  }
+  val open: (MediaSource) -> Unit = { s -> media.lightbox?.open(LightboxItem(media.loader.peek(s), split.first, s)) }
   // The `popup` launch extra `readimage` taps the first file row with an image, for screenshots
   LaunchedEffect(source) {
     if (source == null || media.model?.options?.popup != "readimage" || ReadImageProbe.claimed) return@LaunchedEffect
@@ -816,14 +792,9 @@ private fun FileRow(
     delay(PROBE_DELAY_MS)
     open(source)
   }
-  val loading by animateFloatAsState(if (pending != null) 1f else 0f, tween(if (motion) QUICK_MS else 0), label = "fileLoad")
-  val ink = Palette.actionFg
   AcpRow(
     if (source == null) Modifier else Modifier.clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) { open(source) },
     tone = RowTone.action, dense = dense, icon = icon, trailing = trailing,
-    // The glyph stays in place, hidden, so the rail keeps measuring the file icon under the spinner
-    iconTint = if (loading > 0f) ink.copy(alpha = ink.alpha * (1 - loading)) else null,
-    iconOverlay = if (loading > 0f) ({ LoadingGlyph(WebMetrics.icon, Modifier.alpha(loading)) }) else null,
   ) {
     label?.invoke(this)
     TargetWithAside(split.first, split.second, mono = true, ink = Palette.fg2, underline = source != null)
@@ -836,23 +807,6 @@ private object ReadImageProbe {
 }
 
 private const val PROBE_DELAY_MS = 1_000L
-
-/**
- * The desktop's loading glyph (Loader2 under animate-spin: one turn a second, linear) at a row icon's size and stroke.
- * It keeps turning with motion off, as the list's working ring does: a still one reads as stuck
- */
-@Composable
-private fun LoadingGlyph(size: Dp, modifier: Modifier = Modifier) {
-  val turn = rememberInfiniteTransition(label = "loading")
-  val angle by turn.animateFloat(0f, FULL_TURN, infiniteRepeatable(tween(SPIN_MS, easing = LinearEasing)), label = "spin")
-  Glyph(
-    "loaderCircle", LocalContentColor.current, size, IconStroke.icon,
-    modifier.graphicsLayer { rotationZ = angle }.semantics { contentDescription = t("attach.loading") },
-  )
-}
-
-private const val FULL_TURN = 360f
-private const val SPIN_MS = 1_000
 
 // Groups
 

@@ -54,6 +54,7 @@ export interface AccountInfo {
   quota?: AccountQuota;
   /** Why there are no fresh figures (rate_limited | expired | unavailable); absent while `quota` is fresh */
   quotaIssue?: string;
+  quotaRetryAt?: string;
   /** The plugin that lists this account, and its tag shown in place of a plan */
   plugin?: string;
   badge?: string;
@@ -184,9 +185,25 @@ export interface ForkOrigin {
   agent?: string;
 }
 
+/** The shared session's source, separate from the computer running the SSH workspace. */
+export interface RunDevice {
+  name: string;
+  state: string;
+}
+
+export interface ViewNote {
+  key: string;
+  params?: Record<string, string>;
+}
+
 export interface SessionView {
   id: string;
   remoteAuth?: RemoteAuth;
+  runDevice?: RunDevice;
+  standbyCopy?: boolean;
+  canTakeOver?: boolean;
+  error?: string;
+  errorNote?: ViewNote;
   agent: string;
   title: string;
   cwd: string;
@@ -598,6 +615,8 @@ export interface SettingsView {
   subagents?: SubagentPersona[];
   unavailableSubagents?: string[];
   subagentGroups?: SubagentGroup[];
+  /** Custom vocabulary terms sent by the paired computer for voice dictation */
+  voiceWords?: string[];
 }
 
 /** subagents.ts SubagentPersona: only what the `@` list shows */
@@ -869,7 +888,9 @@ export function viewWithTurns(view: SessionView, turns: Turn[]): SessionView {
     id: view.id, agent: view.agent, title: view.title, cwd: view.cwd, status: view.status, running: view.running,
     rev: view.rev, turns: turns, controls: view.controls, usage: view.usage, commands: view.commands, queued: view.queued,
     sideHandoffs: view.sideHandoffs, canSteer: view.canSteer, goal: view.goal, goalActions: view.goalActions, subagents: view.subagents,
-    earlier: view.earlier, remoteAuth: view.remoteAuth, forkedFrom: view.forkedFrom
+    earlier: view.earlier, remoteAuth: view.remoteAuth, forkedFrom: view.forkedFrom,
+    runDevice: view.runDevice, standbyCopy: view.standbyCopy, canTakeOver: view.canTakeOver,
+    error: view.error, errorNote: view.errorNote
   };
   return out;
 }

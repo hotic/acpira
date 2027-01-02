@@ -15,6 +15,8 @@ pub struct Skill {
   pub description: String,
   /// False when the skill is available only by explicit request.
   pub routing: bool,
+  /// True when frontmatter sets `disable-model-invocation: true` (omitted from model-facing skill listings).
+  pub disable_model_invocation: bool,
   /// The frontmatter's `argument-hint`, shown under the composer while the arguments are empty
   pub hint: Option<String>,
   /// The `SKILL.md`
@@ -58,8 +60,17 @@ fn scan_roots(places: &Places, roots: Vec<PathBuf>) -> Vec<Skill> {
         doc::Meta::List(_) => None,
       });
       let name = text_of("name").filter(|n| !n.chars().any(char::is_whitespace)).unwrap_or(folder);
-      let routing = !text_of("routing").is_some_and(|s| s.eq_ignore_ascii_case("false"));
-      let skill = Skill { name, routing, description: text_of("description").unwrap_or_default(), hint: text_of("argument-hint"), path, body: body.trim().to_owned() };
+      let disable_model_invocation = text_of("disable-model-invocation").is_some_and(|s| s.eq_ignore_ascii_case("true"));
+      let routing = !disable_model_invocation && !text_of("routing").is_some_and(|s| s.eq_ignore_ascii_case("false"));
+      let skill = Skill {
+        name,
+        routing,
+        disable_model_invocation,
+        description: text_of("description").unwrap_or_default(),
+        hint: text_of("argument-hint"),
+        path,
+        body: body.trim().to_owned(),
+      };
       match out.iter_mut().find(|s| s.name == skill.name) {
         Some(s) => *s = skill,
         None => out.push(skill),
@@ -121,10 +132,22 @@ fn boundary(c: char) -> bool {
   c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '，' | '。' | '！' | '？' | '；' | '：' | '）' | '」' | '』')
 }
 
+/// Whether `after` cleanly ends a `/name` token. ASCII `:` and `.` terminate a token unless immediately followed
+/// by a name-continuation character, so `please /dig...` and `please /dig.)` still match `/dig` while namespaced
+/// or dotted identifiers like `/pstack:poteto-mode` and `/v1.2` do not false-match `/pstack` or `/v1`.
+pub fn ends_token(after: &str) -> bool {
+  let mut chars = after.chars();
+  match chars.next() {
+    None => true,
+    Some(':' | '.') => chars.next().is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '/')),
+    Some(c) => boundary(c),
+  }
+}
+
 /// What may sit right before a `/` for it to start a skill: whitespace, or CJK text and its full-width punctuation, which
 /// Chinese / Japanese / Korean prose writes without spaces (`然后/release`). The same ranges as `SIGIL_LEAD` in the
 /// webview's `chat/slashCommands.ts`, so whatever the composer paints is what gets expanded
-fn sigil_lead(c: char) -> bool {
+pub fn sigil_lead(c: char) -> bool {
   c.is_whitespace()
     || matches!(c,
       '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{2fdf}' | '\u{3000}'..='\u{30ff}' | '\u{3130}'..='\u{318f}'
@@ -147,7 +170,7 @@ pub fn mentioned<'a>(text: &str, skills: &'a [Skill]) -> Vec<(&'a Skill, String)
     let rest = text.get(i + 1..).unwrap_or_default();
     let hit = skills
       .iter()
-      .filter(|s| rest.strip_prefix(s.name.as_str()).is_some_and(|after| after.chars().next().is_none_or(boundary)))
+      .filter(|s| rest.strip_prefix(s.name.as_str()).is_some_and(ends_token))
       .max_by_key(|s| s.name.len());
     let Some(skill) = hit else { continue };
     if out.iter().any(|(s, _)| s.name == skill.name) {
@@ -238,9 +261,37 @@ mod tests {
     // CJK prose writes no space before the slash
     let m = mentioned("然后/release 1.2", &skills);
     assert_eq!((m[0].0.name.as_str(), m[0].1.as_str()), ("release", "1.2"));
+    // Namespaced commands (`/dig:extra`) and dotted names (`/dig.v2`) do not false-match `/dig`, while trailing `:` / `.` before whitespace, EOF or closing punctuation still do
+    assert!(mentioned("/dig:extra fix", &skills).is_empty());
+    assert!(mentioned("run /dig.v2 now", &skills).is_empty());
+    assert_eq!(mentioned("use /dig: now", &skills).len(), 1);
+    assert_eq!(mentioned("use /dig.", &skills).len(), 1);
+    assert_eq!(mentioned("please /dig...", &skills).len(), 1);
+    assert_eq!(mentioned("(see /dig.)", &skills).len(), 1);
     let text = expansion(&mentioned("/release 1.2", &skills));
     assert!(text.contains("<skill name=\"release\" path=") && text.contains("\nTag 1.2 and push.\n</skill>"), "{text}");
     assert_eq!(skills[1].body, "no frontmatter");
     assert!(is_compact(" /compact ") && is_compact("/compact now") && !is_compact("/compaction") && !is_compact("x /compact"));
+  }
+
+  #[test]
+  fn disable_model_invocation_sets_flag_and_disables_routing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (home, work) = (dir.path().join("home"), dir.path().join("work"));
+    std::fs::create_dir_all(work.join(".git")).unwrap();
+    let hidden = work.join(".agents/skills/poteto-mode");
+    std::fs::create_dir_all(&hidden).unwrap();
+    std::fs::write(
+      hidden.join("SKILL.md"),
+      "---\nname: poteto-mode\ndescription: Manual only\ndisable-model-invocation: true\n---\nPotato instructions.\n",
+    )
+    .unwrap();
+    let skills = scan(&Places::new(&work, Some(&home)));
+    assert_eq!(skills.len(), 1);
+    assert!(skills[0].disable_model_invocation);
+    assert!(!skills[0].routing);
+    // Still advertised as a slash command and expanded when explicitly mentioned
+    assert!(commands(&skills).iter().any(|c| c["name"] == "poteto-mode"));
+    assert_eq!(mentioned("fix /poteto-mode", &skills).len(), 1);
   }
 }

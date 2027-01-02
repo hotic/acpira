@@ -581,6 +581,7 @@ impl AcpSession {
       // A folder on an SSH host takes no scratch folder (`acpira_agent::scratch`)
       scratch: None,
       path: None,
+      companions: Default::default(),
     };
     action.run(ctx).await
   }

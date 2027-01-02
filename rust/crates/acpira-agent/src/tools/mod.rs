@@ -26,6 +26,25 @@ use serde_json::{Value, json};
 use crate::budget::{self, Keep};
 use crate::llm::ToolSpec;
 
+/// Which local inspection tools the turn offers alongside a tool call, so truncation and download notes never direct a
+/// restricted profile to call a tool it does not have
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CompanionTools {
+  pub read: bool,
+  pub bash: bool,
+}
+
+impl CompanionTools {
+  pub const ALL: Self = Self { read: true, bash: true };
+}
+
+impl Default for CompanionTools {
+  fn default() -> Self {
+    Self::ALL
+  }
+}
+
 /// Everything a running tool may use
 pub struct Ctx {
   pub cwd: PathBuf,
@@ -48,6 +67,8 @@ pub struct Ctx {
   pub scratch: Option<PathBuf>,
   /// PATH for commands with the skills' `bin` folders added (`skills::path_with`); None leaves the inherited one
   pub path: Option<std::ffi::OsString>,
+  /// Local inspection tools available in this turn
+  pub companions: CompanionTools,
 }
 
 impl Ctx {
@@ -523,5 +544,6 @@ pub fn num_arg(args: &Value, key: &str) -> Option<u64> {
 
 /// Fit a tool's model copy to the budget
 pub fn budgeted(text: &str, keep: Keep, ctx: &Ctx) -> String {
-  budget::fit(text, keep, &ctx.outputs, &ctx.call_id)
+  let hint = if ctx.companions.read { budget::SpillHint::ReadTool } else { budget::SpillHint::None };
+  budget::fit_with_hint(text, keep, &ctx.outputs, &ctx.call_id, hint)
 }

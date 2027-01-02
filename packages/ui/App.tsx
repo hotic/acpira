@@ -14,6 +14,7 @@ import type { SessionLocator } from '@acpira/shared/sessionLinks';
 import { effortLabel } from '@acpira/shared/composerControls';
 import { makeSessionLinkTarget, type SessionLinkTarget } from './chat/linkJump';
 import { EarlierRequests, isPureTextStreamPatch, mayHaveGrown, sessionAccess, SessionViews } from './sessionViews';
+import { SessionDeletes } from './sessionDeletes';
 import { restoredStreamText } from './markdown/streamMotion';
 import type { BeforeHistoryPrepend } from './shell/ShellProps';
 import { BASE_APPEARANCE, type Appearance } from './appearance';
@@ -35,8 +36,9 @@ import { deliverTerminal, startTerminals, terminalsConnected } from './panel/ter
 import { vscodeApi } from './vscodeApi';
 import { requestTable } from './requestTable';
 import { deliverSideChatHandoff, desktopShell, postWindowControl, pushShellToast, runShellCommand, setDesktopMenu, setUpdateState, setWindowMaximized, setWindowPinned } from './desktop';
-import { setActiveKeybindings } from './keybindings';
-import { syncImageRendering } from './markdown/imageRendering';
+import { launchable } from '@acpira/shared/agentOrder';
+import { receiveVoice, setVoiceAgents } from './voice';
+import { syncSetting, syncSettings } from './shell/syncSettings';
 import { connectionOp, deliverRemote, getConnections, subscribeConnections, watchConnections } from './remote/api';
 import { deliverRemoteAccess, watchRemoteAccess } from './remote/access';
 import type { QuickSettings } from './shell/DesktopFrame';
@@ -82,7 +84,7 @@ declare global {
   // `opensTour`: the shell plays the tour in a tab of its own when the General page asks (VS Code)
   // `imageCopy`: the shell answers copyImage with copiedImage, putting an image on the system clipboard (VS Code, local)
   // `imageSave`: the shell answers saveImage with savedImage via the host's save dialog (VS Code)
-  interface Window { __acpira?: { host: 'sidebar' | 'editor' | 'browser' | 'side'; font?: Appearance['font']; sessionLinkBase?: string; shell?: 'desktop'; platform?: 'mac' | 'win' | 'linux'; tab?: string; remote?: boolean; fileBase?: string; firstRun?: { home?: string; locale: string }; tourPage?: { locale: string }; opensTour?: boolean; imageCopy?: boolean; imageSave?: boolean } }
+  interface Window { __acpira?: { host: 'sidebar' | 'editor' | 'browser' | 'side'; font?: Appearance['font']; sessionLinkBase?: string; shell?: 'desktop'; platform?: 'mac' | 'win' | 'linux'; tab?: string; remote?: boolean; fileBase?: string; firstRun?: { home?: string; locale: string }; tourPage?: { locale: string }; opensTour?: boolean; imageCopy?: boolean; imageSave?: boolean; voice?: { system?: boolean } } }
 }
 
 // Always through the memo: acquireVsCodeApi() throws when called twice, and other components (Link) reach the api via vscodeApi()
@@ -123,13 +125,13 @@ const editTurn = (edit: EditTurnRequest) => new Promise<void>((resolve, reject) 
   post({ type: 'editTurn', requestId, edit });
 });
 
-// A slow agent start can delay deletion indefinitely; only its completion may settle the undo, not a timer or list push.
-const deleteWaits = new Map<string, (undo: boolean) => void>();
-const deleteSession = (id: string) => new Promise<boolean>(resolve => {
-  const requestId = crypto.randomUUID();
-  deleteWaits.set(requestId, resolve);
-  post({ type: 'deleteSession', id, requestId });
-});
+// A lost reply must not leave a speculative title covering the host's list indefinitely.
+const renameRequests = requestTable<Extract<HostMsg, { type: 'renameSessionResult' }> | undefined>(20_000, undefined);
+const renameSession: ShellHandlers['renameSession'] = async (id, title, done) => {
+  const result = await renameRequests.ask(seq => post({ type: 'renameSession', id, title, seq }));
+  if (result?.error) pushShellToast({ type: 'toast', level: 'error', text: result.error });
+  done?.(!!result && !result.error);
+};
 
 // Model-generated title suggestion for an inline rename
 const suggestTitleWaits = new Map<string, { resolve: (title: string) => void; reject: (error: Error) => void }>();
@@ -172,21 +174,6 @@ type InitEnv = Pick<InitState, 'host' | 'home' | 'cwd' | 'blobBase' | 'chats' | 
 const EMPTY_TURNS: Turn[] = [];
 const EMPTY_CONTROLS: SessionControls = { modes: [], options: [] };
 
-function syncPanelScope(incoming: SettingsView): SettingsView {
-  setActiveKeybindings(incoming.keybindings);
-  syncImageRendering(incoming.imageRendering);
-  panel.setModules({
-    files: incoming.panelFiles !== false,
-    terminal: incoming.panelTerminal !== false,
-    browser: incoming.panelBrowser !== false,
-  });
-  if (incoming.panelScope) {
-    panel.setScope(incoming.panelScope);
-    return incoming;
-  }
-  return { ...incoming, panelScope: panelState().scope };
-}
-
 // Root of the real webview: consumes the whole state pushed by the host, posts actions back via postMessage unchanged.
 // The settings page is a local view swap over the chat (Codex-style), not a separate webview
 // How long a picked session's row stays selected with no view of it landing
@@ -204,6 +191,7 @@ export function App() {
   const [init, setInit] = useState<InitEnv>();
   const [appearance, setAppearance] = useState<Appearance>(BASE_APPEARANCE);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [deletes] = useState(() => new SessionDeletes(setSessions, (id, requestId) => post({ type: 'deleteSession', id, requestId })));
   // Patches can arrive back to back, before React commits the rendered list.
   const wireSessionsRef = useRef<SessionSummary[]>([]);
   const wireSessionsRevRef = useRef(0);
@@ -465,7 +453,7 @@ export function App() {
     const setWireSessions = (next: SessionSummary[], rev: number) => {
       wireSessionsRef.current = next;
       wireSessionsRevRef.current = rev;
-      setSessions(next);
+      deletes.list(next);
     };
     const onMsg = (e: MessageEvent<HostMsg>) => {
       // A widget frame (show_widget) runs an agent's page: whatever it posts is never a host message
@@ -483,12 +471,8 @@ export function App() {
           if (m.error) wait?.reject(new Error(m.error)); else wait?.resolve();
           break;
         }
-        case 'deleteSessionResult': {
-          const settle = deleteWaits.get(m.requestId);
-          deleteWaits.delete(m.requestId);
-          settle?.(!m.error && m.undo);
-          break;
-        }
+        case 'renameSessionResult': renameRequests.settle(m.seq, m); break;
+        case 'deleteSessionResult': deletes.settle(m.requestId, m.undo, !m.error); break;
         case 'suggestSessionTitleResult': {
           const wait = suggestTitleWaits.get(m.requestId);
           suggestTitleWaits.delete(m.requestId);
@@ -507,6 +491,8 @@ export function App() {
           setAppearance(s.appearance);
           lastAgents.current = s.agents;
           setAgents(s.agents);
+          setVoiceAgents(launchable(s.agents).map(a => a.name));
+          deletes.reset();
           setWireSessions(s.sessions, 0);
           setCategories(s.categories);
           setAccounts(s.accounts);
@@ -515,7 +501,7 @@ export function App() {
           setHidden(s.hidden);
           commitSessionNow(views.init(s.active));
           setNoProject(!s.active);
-          whenLocale(s.locale, () => { setSettings(syncPanelScope(s.settings)); setLocale(s.locale); setLoc(s.locale); });
+          whenLocale(s.locale, () => { setSettings(syncSettings(s.settings)); setLocale(s.locale); setLoc(s.locale); });
           terminalsConnected(s.home);
           watchConnections();
           watchRemoteAccess();
@@ -531,6 +517,7 @@ export function App() {
           }).map(a => a.id);
           lastAgents.current = m.agents;
           setAgents(m.agents);
+          setVoiceAgents(launchable(m.agents).map(a => a.name));
           if (flipped.length) setInventories(inv => { const next = { ...inv }; for (const id of flipped) delete next[id]; return next; });
           break;
         }
@@ -597,6 +584,7 @@ export function App() {
           break;
         }
         case 'updateState': setUpdateState(m.state); break;
+        case 'voice': receiveVoice(m); break;
         case 'desktopMenu': setDesktopMenu(m.menus); break;
         case 'windowState':
           setWindowMaximized(m.maximized);
@@ -654,7 +642,7 @@ export function App() {
         case 'subagent': subagentObserver.receiveWhole(m); break;
         case 'subagentPatch': subagentObserver.receivePatch(m.patch); break;
         // Nothing renders before settings, so holding them for the dictionary's read shows no en first
-        case 'settings': whenLocale(m.locale, () => { setSettings(syncPanelScope(m.settings)); setLocale(m.locale); setLoc(m.locale); }); break;
+        case 'settings': whenLocale(m.locale, () => { setSettings(syncSettings(m.settings)); setLocale(m.locale); setLoc(m.locale); }); break;
         case 'inventory': setInventories(inv => ({ ...inv, [m.agent]: m.inventory })); break;
         case 'shared': setShared({ view: m.view, error: m.error }); break;
         // A reply without the review lists (a plain refresh) keeps the ones already shown: a review always re-asks on open
@@ -750,7 +738,7 @@ export function App() {
     const onFocus = () => post({ type: 'viewFocus' });
     window.addEventListener('focus', onFocus);
     return () => { window.removeEventListener('message', onMsg); window.removeEventListener('focus', onFocus); earlierRequests.clear(); };
-  }, [selectSession, detachBranch, earlierRequests, setPending]);
+  }, [selectSession, detachBranch, earlierRequests, setPending, deletes]);
 
   // Observed transcripts belong to the session they streamed from
   const sessionId = session?.id;
@@ -847,10 +835,10 @@ export function App() {
       beginSwap();
       post({ type: 'newSession', ...(agent ? { agent } : {}), ...(category ? { category } : {}), ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}) });
     },
-    renameSession: (id, title) => post({ type: 'renameSession', id, title }),
+    renameSession,
     suggestSessionTitle,
-    deleteSession,
-    restoreSession: id => post({ type: 'restoreSession', id }),
+    deleteSession: deletes.remove,
+    restoreSession: id => { deletes.restoring(id); post({ type: 'restoreSession', id }); },
     pinSession: (id, pinned) => post({ type: 'pinSession', id, pinned }),
     archiveSession: (id, archived) => post({ type: 'archiveSession', id, archived }),
     setSessionUnread: (id, unread) => post({ type: 'setSessionUnread', id, unread }),
@@ -919,7 +907,7 @@ export function App() {
       folderPick.current = resolve;
       post({ type: 'pickFolder' });
     }) : undefined,
-  }), [observeSubagent, unobserveSubagent, beginSwap, selectSession, detachBranch, init?.openDefaultApp]);
+  }), [observeSubagent, unobserveSubagent, beginSwap, selectSession, detachBranch, init?.openDefaultApp, deletes]);
 
   const [probedThisVisit] = useState(() => new Set<string>());
   const [probedLive] = useState(() => new Set<string>());
@@ -927,12 +915,7 @@ export function App() {
 
   const settingsOn = useMemo<SettingsHandlers>(() => ({
     setSetting: (key, value) => {
-      if (key === 'panelScope') panel.setScope(value as PanelScope);
-      if (key === 'panelFiles') panel.setModules({ files: value as boolean });
-      if (key === 'panelTerminal') panel.setModules({ terminal: value as boolean });
-      if (key === 'panelBrowser') panel.setModules({ browser: value as boolean });
-      if (key === 'keybindings') setActiveKeybindings(value as SettingsView['keybindings']);
-      if (key === 'imageRendering') syncImageRendering(value as SettingsView['imageRendering']);
+      syncSetting(key, value);
       setSettings(s => (s ? { ...s, [key]: value } : s));
       post({ type: 'setSetting', key, value });
     },

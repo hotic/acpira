@@ -96,12 +96,15 @@ export class SlashCommands {
     return undefined;
   }
 
-  /** mentionAt: the last `@` in the run before the caret, when it leads; the query holds no further `@` */
+  /**
+   * mentionAt: the last `@` in the run before the caret, when it leads; the query holds no further `@` and no sentence
+   * punctuation (Chinese prose has no spaces to end it)
+   */
   static mentionAt(text: string, caret: number): SigilSpan | undefined {
     const head = text.slice(0, Math.max(0, caret));
     const from = SlashCommands.tailFrom(head);
     const i = head.lastIndexOf('@');
-    if (i < from || (i > 0 && !leads(head.charAt(i - 1)))) {
+    if (i < from || (i > 0 && !leads(head.charAt(i - 1))) || /[，。！？；：、…]/.test(head.slice(i + 1))) {
       return undefined;
     }
     const span: SigilSpan = { start: i, query: head.slice(i + 1) };
@@ -117,8 +120,9 @@ export class SlashCommands {
   }
 
   /**
-   * matchCommands: name prefixes first, then names containing the query or descriptions with a word starting with it,
-   * each tier in the agent's order; case-insensitive. An empty query lists everything
+   * matchCommands, best tier first: the name starts with the query, the name without its CLI's skill prefix does (`git`
+   * finds Codex's `$git-commit`), the name contains it, only a description word starts with it. Each tier in the agent's
+   * order; case-insensitive. An empty query lists everything
    */
   static match(commands: SlashCommand[], query: string): SlashCommand[] {
     const q = query.toLowerCase();
@@ -126,10 +130,24 @@ export class SlashCommands {
       return SlashCommands.mergeSkillCopies(commands);
     }
     const wordStart = (s: string): boolean => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w: string) => w.startsWith(q));
-    const prefix = commands.filter((c: SlashCommand) => c.name.toLowerCase().startsWith(q));
-    const rest = commands.filter((c: SlashCommand) => !c.name.toLowerCase().startsWith(q) &&
-      (c.name.toLowerCase().includes(q) || wordStart(c.description)));
-    return SlashCommands.mergeSkillCopies(prefix.concat(rest));
+    const tier = (c: SlashCommand): number => {
+      const name = c.name.toLowerCase();
+      if (name.startsWith(q)) {
+        return 0;
+      }
+      if (name.replace(/^(?:\$|skill:|agents:|claude:)/, '').startsWith(q)) {
+        return 1;
+      }
+      if (name.includes(q)) {
+        return 2;
+      }
+      return wordStart(c.description) ? 3 : -1;
+    };
+    let ranked: SlashCommand[] = [];
+    for (let i = 0; i < 4; i++) {
+      ranked = ranked.concat(commands.filter((c: SlashCommand) => tier(c) === i));
+    }
+    return SlashCommands.mergeSkillCopies(ranked);
   }
 
   /**

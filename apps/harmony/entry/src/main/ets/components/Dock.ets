@@ -1,6 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { LengthMetrics } from '@kit.ArkUI';
-import { AgentBlock, Attachment, PlanEntry, Question, QuestionAnswer, QuestionOption, QueuedPrompt, SessionGoal, Turn } from '../wire/Wire';
+import { AgentBlock, Attachment, PlanEntry, Question, QuestionAnswer, QuestionOption, QueuedPrompt, SessionGoal, Turn, ViewNote } from '../wire/Wire';
 import { Cmp, Metrics, Type } from '../design/Tokens';
 import { firstLine, goalHeadMeta, goalStatusLabel, isContextLengthError } from '../logic/Composing';
 import { t } from '../store/L10n';
@@ -14,6 +14,69 @@ import { TextAttachmentChip } from './composer/Staged';
 // floats just above them, and queued prompts are faint bubbles at the thread's end.
 
 const KEYS: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/** An ordinary mirror can continue in a new session. A native lock can be retried without taking it over. */
+@ComponentV2
+export struct TakeOverCard {
+  @Param mirror: boolean = false;
+  @Param canTakeOver: boolean = false;
+  @Param error: string = '';
+  @Param note: ViewNote | undefined = undefined;
+  @Event onTakeOver: () => void = () => {};
+  @Event onRetry: () => void = () => {};
+  @Event onNewSession: () => void = () => {};
+
+  private explanation(): string {
+    if (!this.mirror) return t('notice.takeOver.text');
+    if (this.note !== undefined) {
+      const values = this.note.params;
+      const params = new Map<string, string>();
+      if (values !== undefined) Object.keys(values).forEach((key: string) => params.set(key, values[key]));
+      const text = t(this.note.key, params);
+      if (text !== this.note.key) return text;
+    }
+    return this.error || t('notice.readonly.text');
+  }
+
+  build() {
+    Column({ space: Metrics.s2 }) {
+      Row({ space: Metrics.s2 }) {
+        Lucide({ name: this.mirror ? 'eye' : 'triangleAlert', tint: $r('app.color.warn'), extent: Metrics.icon })
+        Text(t(this.mirror ? 'notice.readonly.title' : 'notice.takeOver.title'))
+          .fontSize(Type.text2)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.fg_strong'))
+          .layoutWeight(1)
+        if (!this.mirror) {
+          CardCorner({ icon: 'rotateCcw', label: t('common.retry'), onTap: () => this.onRetry() })
+            .id('notice.retry')
+        }
+      }
+      .width('100%')
+      Text(this.explanation())
+        .fontSize(Type.text3)
+        .lineHeight(Cmp.text3Line)
+        .fontColor($r('app.color.pop_fg2'))
+        .maxLines(6)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Flex({ justifyContent: FlexAlign.End, alignItems: ItemAlign.Center, wrap: FlexWrap.Wrap,
+        space: { main: LengthMetrics.vp(Metrics.s2), cross: LengthMetrics.vp(Metrics.s2) } }) {
+        if (this.mirror) {
+          CardButton({ label: t('notice.continueNew'), primary: !this.canTakeOver, onTap: () => this.onNewSession() })
+        }
+        if (this.canTakeOver) {
+          CardButton({ label: t('notice.takeOver'), primary: true, onTap: () => this.onTakeOver() })
+            .id('notice.primary')
+        }
+      }
+      .width('100%')
+    }
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: Metrics.pad, right: Metrics.pad, top: Cmp.s3, bottom: Cmp.s3 })
+    .attributeModifier(DOCK_CARD)
+    .id('notice')
+  }
+}
 
 /** One question's picks: chosen option ids, the Other field's state and its text */
 interface QPick {
@@ -723,49 +786,111 @@ export struct QueueBubble {
   @Event onEdit: () => void = () => {};
   @Event onRemove: () => void = () => {};
 
-  build() {
-    Column({ space: Metrics.s2 }) {
-      if ((this.item.attachments ?? []).length > 0) {
-        Flex({ justifyContent: FlexAlign.End, wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Metrics.s1), cross: LengthMetrics.vp(Metrics.s1) } }) {
-          ForEach(this.item.attachments ?? [], (a: Attachment) => {
-            if (a.kind === 'text') {
-              TextAttachmentChip({ blob: a.blob, name: a.name ?? t('attach.pastedText') })
-            } else {
-              Row({ space: Metrics.s1 }) {
-                Lucide({ name: a.kind === 'image' ? 'image' : 'fileText', tint: $r('app.color.fg3'), extent: Cmp.webIcon })
-                Text(a.kind === 'quote' ? t('quote.chipOne') : a.name ?? '')
-                  .fontSize(Type.text3)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.fg2'))
-                  .maxLines(1)
-              }
-              .height(Cmp.webCtlSm)
-              .padding({ left: Metrics.s2, right: Metrics.s2 })
-              .borderRadius(Metrics.rSm)
-              .backgroundColor($r('app.color.chip'))
-            }
-          }, (a: Attachment, i: number) => `${i}`)
-        }
+  private quotes(): Attachment[] {
+    return (this.item.attachments ?? []).filter((a: Attachment) => a.kind === 'quote');
+  }
+
+  private named(): Attachment[] {
+    return (this.item.attachments ?? []).filter((a: Attachment) => a.kind !== 'quote');
+  }
+
+  private hasAttachments(): boolean {
+    return (this.item.attachments ?? []).length > 0;
+  }
+
+  private hasText(): boolean {
+    return this.item.text.trim().length > 0;
+  }
+
+  private chipCount(): number {
+    return (this.quotes().length > 0 ? 1 : 0) + this.named().length;
+  }
+
+  @Builder
+  attachmentChips() {
+    if (this.quotes().length > 0) {
+      Row({ space: Metrics.s1 }) {
+        Lucide({ name: 'messageSquareText', tint: $r('app.color.fg3'), extent: Cmp.webIcon })
+        Text(this.quotes().length === 1 ? t('quote.chipOne') :
+          t('quote.chip', new Map<string, string>([['n', `${this.quotes().length}`]])))
+          .fontSize(Type.text3)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.fg2'))
+          .maxLines(1)
       }
-      if (this.item.text.trim().length > 0) {
-        Text(this.item.text.trim())
-          .fontSize(Type.body)
-          .lineHeight(Type.bodyLine)
-          .fontColor($r('app.color.fg_strong'))
-          .maxLines(Cmp.queuedLines)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ left: Cmp.queuedPadX, right: Cmp.queuedPadX, top: Cmp.s2_5, bottom: Cmp.s2_5 })
-          .backgroundColor($r('app.color.bubble_bg'))
-          .borderRadius(Metrics.rBubble)
-      }
+      .height(Cmp.webCtlSm)
+      .padding({ left: Metrics.s2, right: Metrics.s2 })
+      .borderRadius(Metrics.rMd)
+      .backgroundColor($r('app.color.active'))
     }
-    .alignItems(HorizontalAlign.End)
-    .opacity(Cmp.queuedBubble)
-    .padding({ left: Metrics.bubbleInset })
-    .width('100%')
-    .id('queue.bubble')
-    .enabled(this.item.sending !== true)
-    .bindMenu(this.menu())
+    ForEach(this.named(), (a: Attachment) => {
+      if (a.kind === 'text') {
+        TextAttachmentChip({ blob: a.blob, name: a.name ?? t('attach.pastedText'), inBubble: true })
+      } else {
+        Row({ space: Metrics.s1 }) {
+          Lucide({ name: a.kind === 'image' ? 'image' : 'fileText', tint: $r('app.color.fg3'), extent: Cmp.webIcon })
+          Text(a.name ?? t('common.image'))
+            .fontSize(Type.text3)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.fg2'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .ellipsisMode(EllipsisMode.CENTER)
+        }
+        .height(Cmp.webCtlSm)
+        .padding({ left: Metrics.s2, right: Metrics.s2 })
+        .borderRadius(Metrics.rMd)
+        .backgroundColor($r('app.color.active'))
+      }
+    }, (a: Attachment, i: number) => `${i}:${a.kind}:${a.name ?? ''}`)
+  }
+
+  build() {
+    if (this.hasAttachments() || this.hasText()) {
+      Column() {
+        Column({ space: Metrics.s2 }) {
+          if (this.hasAttachments()) {
+            if (this.chipCount() === 1) {
+              Row() {
+                this.attachmentChips()
+              }
+              .alignItems(VerticalAlign.Center)
+            } else {
+              Flex({
+                justifyContent: FlexAlign.Start, wrap: FlexWrap.Wrap,
+                space: { main: LengthMetrics.vp(Metrics.s2), cross: LengthMetrics.vp(Metrics.s2) }
+              }) {
+                this.attachmentChips()
+              }
+            }
+          }
+          if (this.hasText()) {
+            Text(this.item.text.trim())
+              .fontSize(Type.body)
+              .lineHeight(Type.bodyLine)
+              .fontColor($r('app.color.fg_strong'))
+              .maxLines(Cmp.queuedLines)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .padding({
+          left: this.hasText() ? Cmp.queuedPadX : Metrics.s3,
+          right: this.hasText() ? Cmp.queuedPadX : Metrics.s3,
+          top: this.hasAttachments() ? Metrics.s3 : Cmp.s2_5,
+          bottom: this.hasText() ? Cmp.s2_5 : Metrics.s3
+        })
+        .backgroundColor($r('app.color.bubble_bg'))
+        .borderRadius(Metrics.rBubble)
+      }
+      .alignItems(HorizontalAlign.End)
+      .opacity(Cmp.queuedBubble)
+      .padding({ left: Metrics.bubbleInset })
+      .width('100%')
+      .id('queue.bubble')
+      .enabled(this.item.sending !== true)
+      .bindMenu(this.menu())
+    }
   }
 
   @Builder

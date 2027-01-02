@@ -351,6 +351,7 @@ impl AcpSession {
             // Switched before the handoff lets the new session's own updates through, so they land on the root
             c.acp_session_id = r.get("sessionId").and_then(Value::as_str).map(str::to_owned);
             c.state.commands = vec![];
+            c.command_skill_paths.clear();
             self.touch(&mut c);
           }
           self.adopt_rebuilt_controls(&mut c, &r);

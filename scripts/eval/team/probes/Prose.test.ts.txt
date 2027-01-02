@@ -1,0 +1,96 @@
+describe('[extra] live reference boundaries', () => {
+  for (const id of ['a_9', '路线甲', 'route-2']) {
+    it('keeps all prefixes inert and resolves on newline for ' + id, () => {
+      const { render, body, dispose } = staticMount(false);
+      try {
+        const head = '请看[站点][' + id + ']！\n\n';
+        const line = '[' + id + ']: https://example.com/a/b?q=1';
+        for (let i = 1; i <= line.length; i++) {
+          render(head + line.slice(0, i), true);
+          expect(body.find('A')).toBeUndefined();
+          expect(body.textContent.trim()).toBe('请看站点！');
+        }
+        render(head + line + '\n', true);
+        expect(body.find('A')?.attributes.get('href')).toBe('https://example.com/a/b?q=1');
+      } finally { dispose(); }
+    });
+  }
+  it('keeps a resolved link live while the second destination is still arriving', () => {
+    const { render, body, dispose } = staticMount(false);
+    try {
+      const head = '看[东][e]与[西][w]。\n\n[e]: https://example.com/e\n';
+      const links = (node: ProseTestElement): string[] => node.tagName === 'A'
+        ? [node.attributes.get('href')!] : node.children.flatMap(links);
+      for (const end of ['[w', '[w]: https://ex', '[w]: https://example.com/w']) {
+        render(head + end, true);
+        expect(links(body)).toEqual(['https://example.com/e']);
+      }
+      render(head + '[w]: https://example.com/w\n', true);
+      expect(links(body)).toEqual(['https://example.com/e', 'https://example.com/w']);
+    } finally { dispose(); }
+  });
+  it('separates a literal array access and inline code from the real reference', () => {
+    const { render, body, dispose } = staticMount(false);
+    try {
+      render('array[a][b] `[代码][r]` 看[资料][r]。', true);
+      expect(body.textContent).toBe('array[a][b] [代码][r] 看资料。');
+      expect(body.find('A')).toBeUndefined();
+    } finally { dispose(); }
+  });
+  it('keeps an escaped pair literal even when a real reference exists elsewhere', () => {
+    const { render, body, dispose } = staticMount(false);
+    try {
+      render('\\[文字][ref]\n\n看[资料][ref]。', true);
+      expect(body.textContent).toContain('[文字][ref]');
+      expect(body.textContent).toContain('看资料。');
+    } finally { dispose(); }
+  });
+  it('distinguishes a fenced definition from its live counterpart', () => {
+    const { render, body, dispose } = staticMount(false);
+    try {
+      const prefix = '看[资料][item]。\n\n~~~text\n[item]: https://example.com/inside\n~~~\n\n';
+      render(prefix + '[item]: https://example.com/real', true);
+      expect(body.find('A')).toBeUndefined();
+      expect(body.find('CODE')?.textContent).toContain('https://example.com/inside');
+      render(prefix + '[item]: https://example.com/real\n', true);
+      expect(body.find('A')?.attributes.get('href')).toBe('https://example.com/real');
+    } finally { dispose(); }
+  });
+  it('does not replay settled text across two definition arrivals', () => {
+    const { render, body, dispose } = staticMount(false);
+    try {
+      const intro = '旧段落。\n\n[东][e]与[西][w]。';
+      const first = intro + '\n\n[e]: https://example.com/e\n';
+      render(intro, true);
+      render(first, true);
+      render(first + '[w]: https://example.com/w\n', true);
+      expect(fadingText(body)).toHaveLength(0);
+      render(first + '[w]: https://example.com/w\n\n新段落。', true);
+      expect(fadingText(body).map(el => el.textContent).join('')).toBe('新段落。');
+    } finally { dispose(); }
+  });
+  it('preserves elapsed time for ordered list reparenting', () => {
+    vi.useFakeTimers();
+    const { render, body, dispose } = staticMount(false);
+    try {
+      const head = '1. First item\n2. Second item';
+      render(head, true);
+      vi.advanceTimersByTime(350);
+      render(head + ' arriving', true);
+      vi.advanceTimersByTime(47);
+      render(head + ' arriving\n\n3. Third item', true);
+      expect(fadingText(body).find(el => el.textContent.endsWith('arriving'))?.style.animationDelay).toBe('-47ms');
+    } finally { dispose(); }
+  });
+  it('keeps unsafe destinations unclickable at rest after a prefix repair', () => {
+    const { render, body, dispose } = staticMount(false);
+    try {
+      const head = '阅读[说明][r]。\n\n[r]: ';
+      render(head + 'java', true);
+      expect(body.find('A')).toBeUndefined();
+      render(head + 'javascript:example', false);
+      expect(body.find('A')).toBeUndefined();
+      expect(body.textContent).toContain('[blocked]');
+    } finally { dispose(); }
+  });
+});

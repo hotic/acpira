@@ -80,13 +80,16 @@ data class SubagentPersona(
   val userRequest: Boolean? = null,
 )
 
+@Serializable
+data class GroupMemberSettings(val role: String, val limit: Int)
+
 /** Personas summoned together by one `@name` (subagents.ts SubagentGroup) */
 @Serializable
 data class SubagentGroup(
   val id: String,
   val name: String = "",
-  /** Persona ids, in the order their rounds start */
   val members: List<String> = emptyList(),
+  val memberSettings: Map<String, GroupMemberSettings>? = null,
   @SerialName("when") val summonWhen: String = "",
   val enabled: Boolean = true,
 )
@@ -119,6 +122,8 @@ data class SettingsView(
   val subagents: List<SubagentPersona> = emptyList(),
   val unavailableSubagents: List<String> = emptyList(),
   val subagentGroups: List<SubagentGroup> = emptyList(),
+  /** Custom vocabulary shared from the paired computer for speech recognition biasing */
+  val voiceWords: List<String> = emptyList(),
 )
 
 /** How an account action comes in: import the CLI's own login, log in a new one, `auto`, or unlock the credential store */
@@ -639,7 +644,7 @@ sealed interface WebviewMsg {
     val category: String? = null,
     val settings: TurnSettings? = null,
   ) : WebviewMsg
-  data class RenameSession(val id: String, val title: String) : WebviewMsg
+  data class RenameSession(val id: String, val title: String, val seq: Int? = null) : WebviewMsg
   /**
    * A title for the session from its conversation, written by the model; answered with suggestSessionTitleResult
    * echoing requestId. Only an engine whose helloOk.features has `suggestTitle` answers
@@ -909,7 +914,7 @@ sealed interface WebviewMsg {
         opt("agent", m.agent); opt("category", m.category); opt("cwd", m.cwd); m.chat?.let { put("chat", it) }
         m.settings?.let { put("settings", it.toJson()) }
       }
-      is RenameSession -> { put("id", m.id); put("title", m.title) }
+      is RenameSession -> { put("id", m.id); put("title", m.title); m.seq?.let { put("seq", it) } }
       is SuggestSessionTitle -> { put("requestId", m.requestId); put("id", m.id) }
       is DeleteSession -> { put("id", m.id); opt("requestId", m.requestId) }
       is RestoreSession -> put("id", m.id)

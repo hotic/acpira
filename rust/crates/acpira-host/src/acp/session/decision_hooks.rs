@@ -272,7 +272,7 @@ mod tests {
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("SKILL.md");
     std::fs::write(&path, format!("---\nname: {name}\ndescription: test {name}\n---\nbody\n")).unwrap();
-    Skill { name: name.into(), description: format!("test {name}"), routing: true, hint: None, path, body: "body".into() }
+    Skill { name: name.into(), description: format!("test {name}"), routing: true, disable_model_invocation: false, hint: None, path, body: "body".into() }
   }
 
   #[test]

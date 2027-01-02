@@ -448,96 +448,122 @@ impl AcpSession {
   /// Inject the selected entry into the running turn over `_session/steering` instead of cancelling that turn. The entry
   /// stays queued (marked sending, its flush held) until the peer answers: `injected` moves it into the turn as a steer
   /// block, `promptRequired` (the turn ended meanwhile) puts it first in line for the normal flush, a failure leaves it
-  /// where it was. Without a running turn or steering support this is the ordinary send-now
+  /// where it was. Without a running turn or steering support this is the ordinary send-now; on an agent that steers, an
+  /// entry that cannot join right now waits for the turn's end, as only Send now and Stop may cut a turn off
   pub async fn steer_queued(self: &Arc<Self>, id: &str) -> Result<()> {
     self.steer_entry(id, true).await
   }
 
-  /// send_now: a steer that cannot go out falls back to send-now (the queue row's button); without it the entry just
-  /// stays queued (a composer send, which must not cancel the running turn)
+  /// send_now: the queue row's button, which is send-now on a session without steering and says so when the entry has to
+  /// wait; without it the entry just stays queued (a composer send)
   async fn steer_entry(self: &Arc<Self>, id: &str, send_now: bool) -> Result<()> {
-    let claimed = {
-      let mut c = self.core.lock();
-      if c.queue.claimed() || c.status != SessionStatus::Ready {
-        return Ok(());
-      }
-      // A compaction under way: a steer would abort it (claude-agent-acp fails it `aborted` and starts over), and the
-      // send-now fallback would cancel it. A card waiting for an answer on an agent that refuses a prompt meanwhile: the
-      // steer would bounce. Either way the entry waits in the queue and steers in once nothing holds it
-      let compacting = c.compaction.completion.as_ref().is_some_and(CompactionCompletion::running);
-      if c.phase.running && (compacting || self.card_holds_steer(&c)) {
-        self.hold_steer(&mut c, id, if compacting { "compaction under way" } else { "a card waits for an answer" });
-        return Ok(());
-      }
-      // A Claude autonomous cycle is no turn of the adapter's, so `_session/steering` would answer `promptRequired`; a
-      // `session/prompt` joins the CLI's input all the same, like a message typed into Claude Code mid-cycle, and an
-      // adapter that books it to the cycle (`claude_autonomous::prompt_joins_cycle`) settles it. The cycle hands the
-      // session over and the entry goes out first in line, without a cancel; an older adapter keeps it queued
-      let takes_prompt = self.vendor.autonomous_cycles()
-        && c.peer.autonomous
-        && c.proc.as_ref().is_some_and(|p| claude_autonomous::prompt_joins_cycle(&p.init))
-        && c.phase.running
-        && !c.phase.staging
-        && c.pending_prompt.is_none()
-        && !c.switching;
-      if takes_prompt && let Some(i) = c.queue.entries.iter().position(|q| q.id == id) {
-        let entry = c.queue.entries.remove(i);
-        c.queue.entries.insert(0, entry);
-        self.hand_over_autonomous(&mut c);
-        drop(c);
-        self.flush_queue();
-        return Ok(());
-      }
-      // Staging, a pre-send compaction or an account switch own the wire: the steer would land in the wrong request
-      // A peer that already reported its thread idle has finished the turn: the steer would start a turn of its own
-      let steerable = c.phase.running
-        && !c.phase.staging
-        && c.pending_prompt.is_none()
-        && !c.switching
-        && !c.peer.idle
-        && !c.peer.detached
-        && self.can_steer_of(&c);
-      let entry = c.queue.entries.iter().find(|q| q.id == id);
-      // A plugin's command is expanded on its way to the agent (`plugin_command`), so it waits for the turn to end
-      // rather than being steered in as the literal `/name`
-      let steerable = steerable && entry.is_none_or(|e| !self.runs_plugin_command(&c.state.commands, &e.text));
-      // So is a host skill's `/name` in a stand-in session (`local_run::skills`)
-      let steerable = steerable
-        && entry.is_none_or(|e| !crate::acp::local_run::skills::leads_with(&e.text, &c.host_skills, |n| c.state.commands.iter().any(|x| x.name == n)));
-      // A native Droid compaction needs an idle session. Do not send its spelling to the running model.
-      let steerable = steerable && entry.is_none_or(|e| !super::compaction::is_compact_command(&e.text) || Self::droid_compact_launch(&c).is_none());
-      let steerable = steerable && entry.is_none_or(|e| self.vendor.steer_takes(&e.prepared.blocks));
-      match entry {
-        None => return Ok(()),
-        Some(_) if !steerable && !send_now => return Ok(()),
-        Some(_) if !steerable => None,
-        Some(entry) => {
-          if let Some(proc) = c.proc.as_ref().filter(|p| self.vendor.batches_prompts(&p.init)).cloned() {
-            // An opening, stopped or finishing batch leaves the message available as a follow-up.
-            self.send_droid_steer(&mut c, id, proc);
+    let is_side = id.starts_with("side:");
+    let mut pre_expanded: Option<(String, Vec<Value>, Vec<Value>)> = None;
+    let claimed = loop {
+      let expand_outside_lock = {
+        let mut c = self.core.lock();
+        if c.queue.claimed() || c.status != SessionStatus::Ready {
+          return Ok(());
+        }
+        // A compaction under way: a steer would abort it (claude-agent-acp fails it `aborted` and starts over), and the
+        // send-now fallback would cancel it. A card waiting for an answer on an agent that refuses a prompt meanwhile: the
+        // steer would bounce. Either way the entry waits in the queue and steers in once nothing holds it
+        let compacting = c.compaction.completion.as_ref().is_some_and(CompactionCompletion::running);
+        if c.phase.running && (compacting || self.card_holds_steer(&c)) {
+          self.hold_steer(&mut c, id, if compacting { "compaction under way" } else { "a card waits for an answer" });
+          return Ok(());
+        }
+        // A run the agent started on its own is no turn to steer (`_session/steering` would answer `promptRequired`); a
+        // `session/prompt` joins it all the same, like a message typed into the CLI meanwhile, and settles with it. The
+        // run hands the session over and the entry goes out first in line, without a cancel; where a prompt does not join
+        // (`prompt_joins_run`) the entry stays queued
+        let takes_prompt = c.phase.running && self.prompt_joins_run(&c) && !c.phase.staging && c.pending_prompt.is_none() && !c.switching;
+        if takes_prompt && let Some(i) = c.queue.entries.iter().position(|q| q.id == id) {
+          let entry = c.queue.entries.remove(i);
+          c.queue.entries.insert(0, entry);
+          self.hand_over_run(&mut c);
+          drop(c);
+          if !self.flush_queue() {
+            self.core.lock().phase.joins_run = false;
+          }
+          return Ok(());
+        }
+        // Staging, a pre-send compaction or an account switch own the wire: the steer would land in the wrong request
+        // A peer that already reported its thread idle has finished the turn: the steer would start a turn of its own
+        let steerable = c.phase.running
+          && !c.phase.staging
+          && c.pending_prompt.is_none()
+          && !c.switching
+          && !c.peer.idle
+          && !c.peer.detached
+          && self.can_steer_of(&c);
+        let entry = c.queue.entries.iter().find(|q| q.id == id);
+        // A plugin's command is expanded on its way to the agent (`plugin_command`), so it waits for the turn to end
+        // rather than being steered in as the literal `/name`
+        let steerable = steerable && entry.is_none_or(|e| !self.runs_plugin_command(&c.state.commands, &e.text));
+        // So is a host skill's `/name` in a stand-in session (`local_run::skills`)
+        let steerable = steerable
+          && entry.is_none_or(|e| !crate::acp::local_run::skills::leads_with(&e.text, &c.host_skills, |n| c.state.commands.iter().any(|x| x.name == n)));
+        // A native Droid compaction needs an idle session. Do not send its spelling to the running model.
+        let steerable = steerable && entry.is_none_or(|e| !super::compaction::is_compact_command(&e.text) || Self::droid_compact_launch(&c).is_none());
+        let steerable = steerable && entry.is_none_or(|e| self.vendor.steer_takes(&e.prepared.blocks));
+        match entry {
+          None => return Ok(()),
+          Some(_) if !steerable && !send_now => return Ok(()),
+          Some(_) if !steerable && c.phase.running && self.steers(&c) => {
+            drop(c);
+            self.notify(&t("queue.title"));
             return Ok(());
           }
-          let blocks = entry.prepared.blocks.clone();
-          c.queue.steering_id = Some(id.to_owned());
-          // Registered under the claim, so the running prompt's answer cannot slip past it unseen (`land_prompt_steer`)
-          let by_prompt = c.proc.as_ref().is_some_and(|p| !steering::supported(&p.init) && self.vendor.steers_by_prompt(&p.init));
-          let channels = by_prompt.then(|| {
-            let (answer_tx, answer) = oneshot::channel();
-            let (end, end_rx) = oneshot::channel();
-            c.queue.prompt_steer = Some(PromptSteer { id: id.to_owned(), answer, end });
-            (answer_tx, end_rx)
-          });
-          self.touch(&mut c);
-          Some((c.proc.clone(), c.acp_session_id.clone(), blocks, channels))
+          Some(_) if !steerable => break None,
+          Some(entry) => {
+            if let Some(proc) = c.proc.as_ref().filter(|p| self.vendor.batches_prompts(&p.init)).cloned() {
+              let stale = pre_expanded.as_ref().is_none_or(|(t, orig, _)| t != &entry.text || orig != &entry.prepared.blocks);
+              if !is_side && self.may_expand_steer_skills(&entry.text) && stale {
+                // Expand skills outside `core` lock so `send_droid_steer`'s synchronous `run_prefix` never re-enters it.
+                Some((entry.text.clone(), entry.prepared.blocks.clone()))
+              } else {
+                let expanded = pre_expanded
+                  .take()
+                  .filter(|(t, orig, _)| t == &entry.text && orig == &entry.prepared.blocks)
+                  .map(|(_, _, b)| b);
+                // An opening, stopped or finishing batch leaves the message available as a follow-up.
+                self.send_droid_steer(&mut c, id, proc, expanded);
+                return Ok(());
+              }
+            } else {
+              let blocks = entry.prepared.blocks.clone();
+              let steer_text = entry.text.clone();
+              c.queue.steering_id = Some(id.to_owned());
+              // Registered under the claim, so the running prompt's answer cannot slip past it unseen (`land_prompt_steer`)
+              let by_prompt = c.proc.as_ref().is_some_and(|p| !steering::supported(&p.init) && self.vendor.steers_by_prompt(&p.init));
+              let channels = by_prompt.then(|| {
+                let (answer_tx, answer) = oneshot::channel();
+                let (end, end_rx) = oneshot::channel();
+                c.queue.prompt_steer = Some(PromptSteer { id: id.to_owned(), answer, end });
+                (answer_tx, end_rx)
+              });
+              self.touch(&mut c);
+              break Some((c.proc.clone(), c.acp_session_id.clone(), steer_text, blocks, channels));
+            }
+          }
         }
+      };
+      if let Some((steer_text, orig_blocks)) = expand_outside_lock {
+        let mut expanded = orig_blocks.clone();
+        self.apply_inline_skills_to_blocks(&steer_text, &mut expanded);
+        pre_expanded = Some((steer_text, orig_blocks, expanded));
       }
     };
-    let Some((proc, acp_id, blocks, channels)) = claimed else { return self.send_queued(id).await };
+    let Some((proc, acp_id, steer_text, mut blocks, channels)) = claimed else { return self.send_queued(id).await };
     let (Some(proc), Some(acp_id)) = (proc, acp_id) else {
       self.core.lock().queue.prompt_steer = None;
       self.release_steer(id, false);
       return Ok(());
     };
+    if !is_side {
+      self.apply_inline_skills_to_blocks(&steer_text, &mut blocks);
+    }
     if let Some((answer, end)) = channels {
       return self.steer_by_prompt(id, proc, &acp_id, blocks, answer, end).await;
     }
@@ -771,10 +797,10 @@ impl AcpSession {
     }
   }
 
-  /// A user prompt takes the session from a running autonomous cycle (`steer_entry`): the cycle's turn ends here and what
-  /// the CLI still streams of it lands on the prompt's turn. It is not gated on its own: its snapshot stays open, so the
-  /// prompt's turn is gated over both
-  fn hand_over_autonomous(&self, c: &mut Core) {
+  /// A user prompt takes the session from a run the agent started on its own (`steer_entry`): the run's turn ends here and
+  /// what the CLI still streams of it lands on the prompt's turn. It is not gated on its own: its snapshot stays open, so
+  /// the prompt's turn is gated over both. A command still running keeps its row (`park_background_commands`)
+  fn hand_over_run(&self, c: &mut Core) {
     c.peer.detached = false;
     c.peer.detached_steer = None;
     c.peer.autonomous = false;
@@ -782,7 +808,8 @@ impl AcpSession {
       c.hooks.before = c.hooks.settled.take();
     }
     self.settle(c, TurnStop::EndTurn, None);
-    self.log("autonomous cycle handed over to a prompt");
+    c.phase.joins_run = true;
+    self.log("the agent's own run handed over to a prompt");
   }
 
   /// Turn content with nothing on the wire from a peer that runs cycles of its own (Claude's task-notification

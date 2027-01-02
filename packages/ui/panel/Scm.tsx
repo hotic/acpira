@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
-import type { GitMark, ProjectChange, ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmMark, ScmRepo, ScmStatus } from '@acpira/shared/protocol';
+import type { GitMark, ProjectChange, ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmMark, ScmRepo } from '@acpira/shared/protocol';
 import { formatRemoteFolder, parseRemoteFolder } from '@acpira/shared/remote';
 import { ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Download, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, FolderTree, GitBranch, GitCommitHorizontal, Layers, List, ListTree, Minus, Pencil, Plus, RefreshCw, RotateCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
 import { getLocale, t, useLocale } from '../i18n';
@@ -11,16 +11,17 @@ import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
 import { Popover } from '../ui/Popover';
 import { Row } from '../ui/Row';
-import { macOS, pushShellToast, windowsOS } from '../desktop';
+import { macOS, windowsOS } from '../desktop';
 import { clamp } from '../chat/subagents/InspectorSplitter';
 import { contextMenuCollision } from '../chat/SessionMenu';
 import { DiffStat } from '../chat/ToolCall';
 import { vscodeApi } from '../vscodeApi';
 import { lastRead, project, sameRead } from './api';
-import { commitClock, commitFullDate, commitSides, fetchForRefresh, graphOf, handoffToAgent, isDivergedError, isRepoDiverged, observeScmWidthTiers, readGraph, syncCountLabel, type GraphPage } from './scmHistory';
+import { commitClock, commitFullDate, commitSides, graphOf, handoffToAgent, isRepoDiverged, observeScmWidthTiers, syncCountLabel } from './scmHistory';
 import { CHANGE_END, CommitHistoryList, END_ALIGN } from './ScmGraph';
 import { ActionIcon, Counts, Spin, SyncIcon } from './ScmIndicators';
-import { DiscardDialog, DivergedDialog } from './ScmDialogs';
+import { DirtyTreeDialog, DiscardDialog, DivergedDialog, type DirtyTreeBlocked } from './ScmDialogs';
+import { repoKeyOf, scmStore, useScmVersion, type BusyOp, type DoneOp } from './scmStore';
 import { TREE_ROW, stylesAt } from './FileTree';
 import { useNearBlocks } from './nearBlocks';
 import { FileGlyph, MARK_DOT, MARK_TEXT, buildTree, dirOf, folderPaths, markIndex, nameOf, relPath, type TreeNode } from './files';
@@ -37,10 +38,6 @@ import { panel, usePanelValue, type CommitFileRef, type CommitReviewRef } from '
 const SIDES = 'pl-[var(--tree-lead,var(--spacing-gap))] pr-[max(var(--scrollbar-thin),var(--tree-trail,var(--spacing-gap)))]';
 // While a turn runs the agent is changing files: the lists follow it
 const POLL_MS = 4000;
-// Minimum spin duration for manual refresh so fast local git status still gives clear feedback
-const REFRESH_MIN_MS = 500;
-// Leave a full second to read the tick after its entrance. The return fade follows this hold.
-const DONE_FLASH_MS = 1250;
 
 // Empty state aligned directly on the tab's leading content line (used for inline status / loading / errors)
 const EmptyRow = ({ children }: { children: ReactNode }) => <div className="flex min-h-row items-center text-3 text-fg-3">{children}</div>;
@@ -50,15 +47,6 @@ const EmptyPane = ({ icon, children }: { icon: ReactNode; children: ReactNode })
     <span aria-hidden className="opacity-60 [&_svg]:size-5">{icon}</span><span>{children}</span>
   </div>
 );
-
-type BusyOp = ScmAsk['op'] | 'sync';
-type DoneOp = 'pull' | 'push' | 'sync' | 'fetch' | 'checkout';
-// Copy of a per-repository map with one key set (or dropped when value is undefined)
-function withKey<V>(map: ReadonlyMap<string, V>, key: string, value: V | undefined): ReadonlyMap<string, V> {
-  const next = new Map(map);
-  if (value === undefined) next.delete(key); else next.set(key, value);
-  return next;
-}
 
 type ScmMenuTarget =
   | { kind: 'change'; key: string; change: ScmChange; staged: boolean }
@@ -145,16 +133,8 @@ function PaneSash({ resizable, height, bounds, targetRef, onCommit, onReset }: {
 
 // R and C borrow the colours of the marks they are closest to: a rename is new under its name, a conflict needs a hand
 const tone = (mark: ScmMark): GitMark => (mark === 'R' ? 'A' : mark === 'C' ? 'D' : mark);
-
-// What a tab remembers across remounts (a session switch remounts the panel), per project root: the picked repository,
-// the last answers painted at once and refreshed behind, each repository's unsent message, and cached commit file lists
-interface Memory { picked?: string; repos?: ScmRepo[]; status: Map<string, ScmStatus>; drafts: Map<string, string>; commitFiles: Map<string, ScmChange[]> }
-const memories = new Map<string, Memory>();
-const memoryOf = (root: string) => {
-  let m = memories.get(root);
-  if (!m) memories.set(root, m = { status: new Map(), drafts: new Map(), commitFiles: new Map() });
-  return m;
-};
+const EMPTY_COMMIT_FILES: ReadonlyMap<string, ScmChange[]> = new Map();
+const EMPTY_LOADING_COMMITS: ReadonlySet<string> = new Set();
 
 const Chevron = ({ open, depth }: { open: boolean; depth: number }) => (
   <span aria-hidden className="absolute inset-y-0 -ml-0.5 flex w-tree-chevron items-center text-fg-3" style={stylesAt(depth).chevron}>
@@ -590,38 +570,33 @@ export interface ScmTabProps {
 
 export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown, running, explorer, onOpen, onOpenCommitFile, onOpenCommitReview, onMention, openEditor, onChanged, active, activeCommit, review }: ScmTabProps) {
   useLocale();
-  const memory = memoryOf(root);
+  useScmVersion();
+  const proj = scmStore.project(root);
   const tree = usePanelValue(s => s.scmTree);
   const graphH = usePanelValue(s => s.scmGraphH);
   const terminal = usePanelValue(s => s.terminal);
-  const [repos, setRepos] = useState(memory.repos);
-  const [picked, setPicked] = useState(memory.picked);
-  const cur = repos?.find(r => r.dir === picked) ?? repos?.[0];
-  const [status, setStatus] = useState(() => (cur ? memory.status.get(cur.dir) : undefined));
-  const [drawnGraph, setDrawnGraph] = useState<GraphPage>();
-  const [reposError, setReposError] = useState<string>();
+  const repos = proj.repos;
+  const reposError = proj.reposError;
+  const refreshing = proj.refreshing;
+  const cur = repos?.find(r => r.dir === proj.picked) ?? repos?.[0];
+  const curDir = cur?.dir;
+  const curKey = curDir ? repoKeyOf(root, curDir) : undefined;
+  const repoState = curKey ? scmStore.repo(curKey) : undefined;
+  const status = repoState?.status;
+  const text = repoState?.draft ?? '';
+  const busyOp = repoState?.busyOp;
+  const doneOp = repoState?.doneOp;
+  const busy = busyOp !== undefined;
+  const generating = repoState?.generating ?? false;
+  const diverged = repoState?.diverged;
+  const dirtyTree = repoState?.dirtyTree;
+  const commitFiles = repoState?.commitFiles ?? EMPTY_COMMIT_FILES;
+  const loadingCommits = repoState?.loadingCommits ?? EMPTY_LOADING_COMMITS;
   const [expandedCommits, setExpandedCommits] = useState<Set<string>>(() => new Set());
-  const [commitFiles, setCommitFiles] = useState<Map<string, ScmChange[]>>(() => new Map(memory.commitFiles));
-  const [loadingCommits, setLoadingCommits] = useState<Set<string>>(() => new Set());
   const [fold, setFold] = useState({ repos: true, work: true, conflicts: true, staged: true, changes: true, graph: true });
   const flip = (key: keyof typeof fold) => setFold(f => ({ ...f, [key]: !f[key] }));
-  const [text, setText] = useState(() => (cur ? memory.drafts.get(cur.dir) ?? '' : ''));
-  // Operations run side by side across repositories: each repository locks only its own controls (git serializes
-  // writes within one repository anyway). The commit message model is its own lane, so it never blocks a push.
-  const [busyOps, setBusyOps] = useState<ReadonlyMap<string, BusyOp>>(() => new Map());
-  const [doneOps, setDoneOps] = useState<ReadonlyMap<string, DoneOp>>(() => new Map());
-  const doneTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const [generatingIn, setGeneratingIn] = useState<ReadonlySet<string>>(() => new Set());
-  const [refreshing, setRefreshing] = useState(false);
-  const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const refreshReq = useRef(0);
-  useEffect(() => () => {
-    if (refreshTimer.current !== undefined) clearTimeout(refreshTimer.current);
-    for (const timer of doneTimers.current.values()) clearTimeout(timer);
-  }, []);
   const [mine, setMine] = useState<ProjectChange[]>(() => lastRead.changes.get(sessionId) ?? []);
   const [asking, setAsking] = useState<string[] | undefined>();
-  const [diverged, setDiverged] = useState<ScmRepo>();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scmElRef = useRef<HTMLDivElement | null>(null);
   const reposPaneRef = useRef<HTMLDivElement | null>(null);
@@ -638,40 +613,25 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
     const initial = clamp(Math.round(rootH * 0.36), min, max);
     return { min, max, initial };
   }, []);
-  const curDir = cur?.dir;
-  const busyOp = curDir ? busyOps.get(curDir) : undefined;
-  const doneOp = curDir ? doneOps.get(curDir) : undefined;
-  const busy = busyOp !== undefined;
-  // Read the cache in the opening render. Keep already drawn rows for the closing transition, but a
-  // prefetch in a folded graph need not mount any of the commit rows.
-  const graph = curDir && fold.graph ? graphOf(root, curDir).page : drawnGraph?.dir === curDir ? drawnGraph : undefined;
+  // Read the cache in the opening render. A folded graph need not mount any of the commit rows.
+  const graph = curDir && fold.graph ? graphOf(root, curDir).page : undefined;
   const commits = graph?.commits;
-  const live = useRef({ sessionId, curDir, graph: fold.graph, repos, busyOps });
-  live.current = { sessionId, curDir, graph: fold.graph, repos, busyOps };
+  const live = useRef({ sessionId, curDir, graph: fold.graph });
+  live.current = { sessionId, curDir, graph: fold.graph };
 
-  // A status answers for the repository's row too: its branch, its counts and its star
-  const take = useCallback((next: ScmStatus) => {
-    memory.status.set(next.repo.dir, next);
-    setStatus(now => (live.current.curDir !== next.repo.dir ? now : sameRead(now, next) ? now : next));
-    setRepos(list => {
-      const merged = list?.map(r => (r.dir === next.repo.dir ? { ...r, ...next.repo, name: r.name, worktree: r.worktree, parent: r.parent } : r));
-      const out = sameRead(list, merged) ? list : merged;
-      memory.repos = out;
-      return out;
-    });
-  }, [memory]);
-  const loadLog = useCallback(async (dir: string, afterWrite = false) => {
-    const id = live.current.sessionId;
-    const log = graphOf(root, dir);
-    await readGraph(log, id, dir, afterWrite);
-    if (live.current.sessionId === id && live.current.curDir === dir && live.current.graph) setDrawnGraph(log.page);
-  }, [root]);
-  const loadStatus = useCallback(async (id: string, dir: string) => {
-    const r = await project.scm(id, { op: 'status', repo: dir });
-    if (r.status && live.current.sessionId === id) take(r.status);
-  }, [take]);
-  // A slow scan from before a project edit must not replace the new list.
-  const scanReq = useRef(0);
+  useEffect(() => scmStore.bindProject(root, sessionId, onChanged), [root, sessionId, onChanged]);
+  useEffect(() => { setMine(lastRead.changes.get(sessionId) ?? []); }, [sessionId]);
+
+  const generatedSeq = repoState?.generatedSeq ?? 0;
+  const seenGenRef = useRef(generatedSeq);
+  useEffect(() => {
+    if (generatedSeq !== seenGenRef.current) {
+      seenGenRef.current = generatedSeq;
+      if (shown) inputRef.current?.focus();
+    }
+  }, [generatedSeq, shown]);
+
+  const loadLog = useCallback((dir: string, afterWrite = false) => scmStore.loadLog(root, live.current.sessionId, dir, afterWrite), [root]);
   const load = useCallback(async (list = false) => {
     const { sessionId: id, curDir: dir, graph: open } = live.current;
     const changes = project.changes(id).then(files => {
@@ -679,17 +639,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
       lastRead.changes.set(id, files);
       setMine(now => (sameRead(now, files) ? now : files));
     });
-    const scan = list || !dir ? ++scanReq.current : undefined;
-    const discover = scan !== undefined && project.scm(id, { op: 'repos' }).then(r => {
-      if (live.current.sessionId !== id || scan !== scanReq.current) return;
-      setReposError(r.repos ? undefined : r.error ?? 'timeout');
-      if (!r.repos) return;
-      memory.repos = r.repos;
-      setRepos(now => (sameRead(now, r.repos) ? now : r.repos));
-    });
-    // A known repo need not wait for rediscovery of every worktree. A newly discovered selection reads below.
-    await Promise.all([changes, discover, dir && loadStatus(id, dir), dir && open && loadLog(dir)]);
-  }, [memory, loadStatus, loadLog]);
+    await Promise.all([changes, scmStore.load(root, id, dir, { list, graph: open })]);
+  }, [root]);
 
   // Read when the tab comes on screen and the session changes, again when a turn ends and when the window takes the
   // focus back (a commit made in a terminal), and on a clock while a turn runs
@@ -707,131 +658,65 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
     }, POLL_MS) : undefined;
     return () => { window.removeEventListener('focus', onFocus); clearInterval(timer); };
   }, [shown, running, sessionId, load]);
-  // Another repository picked: its last answer at once, its own message, a fresh read behind them
-  const syncRepoState = (dir: string) => {
-    memory.picked = dir;
-    setStatus(memory.status.get(dir));
-    setText(memory.drafts.get(dir) ?? '');
-    setExpandedCommits(prev => (prev.size ? new Set() : prev));
-  };
   const previousDir = useRef(curDir);
   useEffect(() => {
     const changed = previousDir.current !== curDir;
     previousDir.current = curDir;
     if (!curDir) return;
-    syncRepoState(curDir);
-    if (shown && changed) void loadStatus(sessionId, curDir);
-  }, [curDir]);
+    if (changed) {
+      scmStore.pickRepo(root, curDir);
+      setExpandedCommits(prev => (prev.size ? new Set() : prev));
+      seenGenRef.current = scmStore.repo(repoKeyOf(root, curDir)).generatedSeq;
+    }
+    if (shown && changed) void scmStore.loadStatus(root, sessionId, curDir);
+  }, [curDir, root, sessionId, shown]);
   const pickRepo = (dir: string) => {
     if (dir === cur?.dir) return;
-    setPicked(dir);
-    syncRepoState(dir);
+    scmStore.pickRepo(root, dir);
+    setExpandedCommits(prev => (prev.size ? new Set() : prev));
   };
   useEffect(() => {
     if (shown && curDir && (fold.graph || !graphOf(root, curDir).page?.commits)) void loadLog(curDir);
   }, [shown, fold.graph, curDir, root, loadLog]);
 
   const refresh = useCallback(() => {
-    const req = ++refreshReq.current;
-    setRefreshing(true);
-    if (refreshTimer.current !== undefined) clearTimeout(refreshTimer.current);
-    const minSpin = new Promise<void>(resolve => { refreshTimer.current = setTimeout(resolve, REFRESH_MIN_MS); });
-    const loaded = load(true);
-    // Refresh the working-tree preview alongside the change list, including images added outside the app.
-    onChanged?.();
-    const { sessionId: id, curDir: dir, repos: list, busyOps: inFlight } = live.current;
-    // Fetch only on manual refresh (never inside load, which also runs on focus and turn end) so pull counts update.
-    const fetched = dir && !inFlight.has(dir) && list?.find(r => r.dir === dir)?.upstream
-      ? fetchForRefresh(id, dir, loaded, fr => {
-          if (live.current.sessionId !== id) return;
-          if (fr.error) pushShellToast({ type: 'toast', level: 'error', text: fr.error === 'timeout' ? t('scm.timeout') : fr.error });
-          else if (fr.status) {
-            take(fr.status);
-            if (live.current.curDir === dir) void loadLog(dir, true);
-          }
-        })
-      : undefined;
-    void Promise.all([loaded, fetched, minSpin]).finally(() => {
-      if (refreshReq.current !== req) return;
-      refreshTimer.current = undefined;
-      setRefreshing(false);
+    const { sessionId: id, curDir: dir, graph: open } = live.current;
+    void project.changes(id).then(files => {
+      if (live.current.sessionId !== id) return;
+      lastRead.changes.set(id, files);
+      setMine(now => (sameRead(now, files) ? now : files));
     });
-  }, [load, loadLog, take, onChanged]);
+    scmStore.refresh(root, id, dir, open);
+  }, [root]);
 
-  const act: Act = useCallback(async (ask, then) => {
-    const op = then ? 'sync' : ask.op;
-    const repo = 'repo' in ask ? ask.repo : undefined;
-    const key = repo ?? '';
-    // A second action supersedes the previous confirmation, including when the new action fails.
-    const timers = doneTimers.current;
-    if (timers.has(key)) {
-      clearTimeout(timers.get(key));
-      timers.delete(key);
-      setDoneOps(m => withKey(m, key, undefined));
-    }
-    setBusyOps(m => withKey(m, key, op));
-    try {
-      for (const one of then ? [ask, then] : [ask]) {
-        const r = await project.scm(live.current.sessionId, one);
-        if (r.error) {
-          if (repo && (one.op === 'pull' || one.op === 'push') && isDivergedError(r.error)) {
-            const match = live.current.repos?.find(x => x.dir === repo);
-            if (match) setDiverged(match);
-            void project.scm(live.current.sessionId, { op: 'fetch', repo }).then(fr => {
-              if (fr.status) {
-                take(fr.status);
-                setDiverged(d => (d?.dir === repo ? { ...d, ...fr.status!.repo } : d));
-              }
-              void load(true);
-            });
-            return false;
-          }
-          pushShellToast({ type: 'toast', level: 'error', text: r.error === 'timeout' ? t('scm.timeout') : r.error });
-          void load(true);
-          return false;
-        }
-        if (r.status) take(r.status);
-      }
-      if (repo && (op === 'pull' || op === 'push' || op === 'sync' || op === 'fetch' || op === 'checkout')) {
-        setDoneOps(m => withKey(m, repo, op));
-        clearTimeout(timers.get(repo));
-        timers.set(repo, setTimeout(() => { timers.delete(repo); setDoneOps(m => withKey(m, repo, undefined)); }, DONE_FLASH_MS));
-      }
-      if (repo && (op === 'commit' || op === 'pull' || op === 'push' || op === 'sync' || op === 'fetch' || op === 'checkout')) void loadLog(repo, true);
-      onChanged?.();
-      return true;
-    } finally {
-      setBusyOps(m => withKey(m, key, undefined));
-    }
-  }, [load, loadLog, take, onChanged]);
+  const act: Act = useCallback((ask, then) => scmStore.act(root, live.current.sessionId, ask, then), [root]);
 
   const staged = status?.staged ?? [], changes = status?.changes ?? [];
   const conflicts = useMemo(() => changes.filter(c => c.mark === 'C'), [changes]);
   const unstaged = useMemo(() => changes.filter(c => c.mark !== 'C'), [changes]);
-  const write = (value: string) => { setText(value); if (curDir) memory.drafts.set(curDir, value); };
-  const commit = async (mode: 'commit' | 'push' | 'sync' | 'amend') => {
+  const write = (value: string) => { if (curKey) scmStore.setDraft(curKey, value); };
+  const commit = (mode: 'commit' | 'push' | 'sync' | 'amend') => {
     if (!curDir || busy) return;
-    const at = { repo: curDir };
-    // Nothing staged: the commit takes everything, as an editor's does
-    const ask: ScmAsk = { op: 'commit', ...at, message: text.trim(), ...(mode === 'amend' ? { amend: true } : staged.length ? {} : { all: true }) };
-    if (!(await act(ask))) return;
-    write('');
-    if (mode === 'push') void act({ op: 'push', ...at });
-    else if (mode === 'sync') {
-      const latest = live.current.repos?.find(x => x.dir === at.repo);
-      if (isRepoDiverged(latest)) setDiverged(latest);
-      else void act({ op: 'pull', ...at }, { op: 'push', ...at });
-    }
+    void scmStore.commit(root, live.current.sessionId, curDir, mode);
   };
+  const setDiverged = useCallback((next: ScmRepo | undefined) => {
+    if (!next && curKey) scmStore.clearDiverged(curKey);
+  }, [curKey]);
   const pullRepo = useCallback((r: ScmRepo) => {
-    if (isRepoDiverged(r)) { setDiverged(r); return; }
+    if (isRepoDiverged(r)) {
+      scmStore.showDiverged(repoKeyOf(root, r.dir), r);
+      return;
+    }
     void act({ op: 'pull', repo: r.dir });
-  }, [act]);
+  }, [act, root]);
   const syncRepo = useCallback((r: ScmRepo) => {
-    if (isRepoDiverged(r)) { setDiverged(r); return; }
+    if (isRepoDiverged(r)) {
+      scmStore.showDiverged(repoKeyOf(root, r.dir), r);
+      return;
+    }
     if (r.behind > 0 && r.ahead === 0) void act({ op: 'pull', repo: r.dir });
     else void act({ op: 'pull', repo: r.dir }, { op: 'push', repo: r.dir });
-  }, [act]);
+  }, [act, root]);
   const repoLabel = (r: ScmRepo) => (r.dir === (parseRemoteFolder(root)?.path ?? root) ? r.name : `${r.name} (${r.dir})`);
   const askDiverged = (r: ScmRepo) => {
     setDiverged(undefined);
@@ -840,32 +725,24 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
     const counts = syncCountLabel(r.behind, r.ahead) || '↓ ↑';
     handoffToAgent(sessionId, t('scm.divergedPrompt', { repo: repoLabel(r), branch, upstream, counts }));
   };
+  const askDirtyTree = (blocked: DirtyTreeBlocked) => {
+    if (curKey) scmStore.clearDirtyTree(curKey);
+    const { repo: r, op, target } = blocked;
+    const branch = r.branch ?? r.head ?? 'HEAD';
+    const upstream = r.upstream ?? 'upstream';
+    const prompt = op === 'checkout'
+      ? t('scm.dirtyTreeCheckoutPrompt', { repo: repoLabel(r), branch, target: target ?? 'branch' })
+      : t('scm.dirtyTreePullPrompt', { repo: repoLabel(r), branch, upstream });
+    handoffToAgent(sessionId, prompt);
+  };
   const askConflicts = (r: ScmRepo, list: ScmChange[]) => {
     const files = list.slice(0, 8).map(f => f.path).join(', ') + (list.length > 8 ? ` (+${list.length - 8})` : '');
     handoffToAgent(sessionId, t('scm.resolveConflictsPrompt', { repo: repoLabel(r), files }));
   };
-  const generating = !!curDir && generatingIn.has(curDir);
   const committing = busyOp === 'commit';
-  const generateMessage = async () => {
+  const generateMessage = () => {
     if (!curDir || generating || committing) return;
-    const repo = curDir;
-    setGeneratingIn(s => new Set(s).add(repo));
-    try {
-      const r = await project.scm(live.current.sessionId, { op: 'commitMessage', repo });
-      if (r.error) {
-        pushShellToast({ type: 'toast', level: 'error', text: r.error === 'timeout' ? t('scm.timeout') : r.error });
-        return;
-      }
-      if (r.message) {
-        memory.drafts.set(repo, r.message);
-        if (live.current.curDir === repo) {
-          setText(r.message);
-          inputRef.current?.focus();
-        }
-      }
-    } finally {
-      setGeneratingIn(s => { const next = new Set(s); next.delete(repo); return next; });
-    }
+    void scmStore.generateMessage(root, live.current.sessionId, curDir);
   };
   const hasWork = staged.length + changes.length > 0;
   const curRepo = cur && status?.repo.dir === cur.dir ? { ...cur, ...status.repo } : cur;
@@ -883,28 +760,18 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
     if (!curDir) return;
     const hash = c.hash;
     const dir = curDir;
-    const cacheKey = `${dir}\0${hash}`;
     const opening = !expandedCommits.has(hash);
     setExpandedCommits(prev => {
       const next = new Set(prev);
       if (!next.delete(hash)) next.add(hash);
       return next;
     });
-    if (!opening || memory.commitFiles.has(cacheKey) || loadingCommits.has(cacheKey)) return;
-    setLoadingCommits(prev => { const next = new Set(prev); next.add(cacheKey); return next; });
-    void project.scm(live.current.sessionId, { op: 'commitFiles', repo: dir, hash }).then(r => {
-      setLoadingCommits(prev => { const next = new Set(prev); next.delete(cacheKey); return next; });
-      if (r.error) {
-        if (live.current.curDir !== dir) return;
-        pushShellToast({ type: 'toast', level: 'error', text: r.error === 'timeout' ? t('scm.timeout') : r.error });
+    if (opening) {
+      scmStore.loadCommitFiles(root, live.current.sessionId, dir, hash, () => {
         setExpandedCommits(prev => { const next = new Set(prev); next.delete(hash); return next; });
-        return;
-      }
-      const files = [...(r.files ?? [])].sort((a, b) => nameOf(a.path).localeCompare(nameOf(b.path)) || a.path.localeCompare(b.path));
-      memory.commitFiles.set(cacheKey, files);
-      setCommitFiles(prev => { const next = new Map(prev); next.set(cacheKey, files); return next; });
-    });
-  }, [curDir, expandedCommits, loadingCommits, memory]);
+      });
+    }
+  }, [curDir, expandedCommits, root]);
   const openCommitFile = useCallback((c: ScmCommit, f: ScmChange) => {
     if (!curDir) return;
     const path = repoFilePath(f.path);
@@ -948,7 +815,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
   }, []);
   const repoActs: RepoActs = { root, explorer, terminal, act, onPull: pullRepo, onSync: syncRepo };
   const renderCtxMenu = (target: ScmMenuTarget): ReactNode[] => {
-    if (target.kind === 'repo') return repoMenuItems(target.repo, busyOps.has(target.repo.dir), repoActs);
+    if (target.kind === 'repo') return repoMenuItems(target.repo, !!scmStore.repo(repoKeyOf(root, target.repo.dir)).busyOp, repoActs);
     if (target.kind === 'group') {
       return target.staged
         ? [ctxItem('unstage-all', Minus, t('scm.unstageAll'), () => acts.unstage([]))]
@@ -1021,10 +888,12 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
   const ago = useMemo(() => commitClock(locale), [locale]);
   const fullDate = useMemo(() => commitFullDate(locale), [locale]);
 
+  const anyBusy = repos?.some(r => !!scmStore.repo(repoKeyOf(root, r.dir)).busyOp) ?? busy;
+
   return (
     <ContextMenu.Root open={ctxOpen} onOpenChange={open => { if (!open) setCtxMenu(undefined); setCtxOpen(open); }}>
     <ContextMenu.Trigger ref={scmRoot} render={
-      <div data-files-tab={explorer ? undefined : ''} data-tree data-scm aria-busy={busyOps.size > 0 || undefined} onContextMenuCapture={onMenuCapture}
+      <div data-files-tab={explorer ? undefined : ''} data-tree data-scm aria-busy={anyBusy || undefined} onContextMenuCapture={onMenuCapture}
         className="group/scm scroll-thin absolute inset-0 flex select-none flex-col overflow-y-auto pt-[var(--tree-top,var(--gap))] text-2 text-fg-2 [--row:var(--row-dense)]" />
     }>
       {repos === undefined && <div className={SIDES}><EmptyRow>
@@ -1045,8 +914,11 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
       {!!repos?.length && (
         <Pane paneRef={reposPaneRef} label={t('scm.repos')} count={repos.length > 1 ? repos.length : undefined} open={fold.repos} onToggle={() => flip('repos')}>
           <div role="tree" aria-label={t('scm.repos')} className="pb-chip-gap">
-            {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} acts={repoActs}
-              menuOpen={ctxKey === `repo:${r.dir}`} onContextMenu={() => setCtxMenu({ kind: 'repo', key: `repo:${r.dir}`, repo: r })} here={busyOps.get(r.dir)} doneHere={doneOps.get(r.dir)} />)}
+            {repos.map(r => {
+              const rs = scmStore.repo(repoKeyOf(root, r.dir));
+              return <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} acts={repoActs}
+                menuOpen={ctxKey === `repo:${r.dir}`} onContextMenu={() => setCtxMenu({ kind: 'repo', key: `repo:${r.dir}`, repo: r })} here={rs.busyOp} doneHere={rs.doneOp} />;
+            })}
           </div>
         </Pane>
       )}
@@ -1147,7 +1019,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
                 side={side}
                 expandedCommits={expandedCommits}
                 commitFiles={commitFiles}
-                memoryCommitFiles={memory.commitFiles}
+                memoryCommitFiles={commitFiles}
                 loadingCommits={loadingCommits}
                 activeCommit={activeCommit}
                 ctxKey={ctxKey}
@@ -1171,6 +1043,9 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, foldersKey, shown,
       )}
       {diverged && (
         <DivergedDialog repo={diverged} onClose={() => setDiverged(undefined)} onAskAgent={() => askDiverged(diverged)} />
+      )}
+      {dirtyTree && (
+        <DirtyTreeDialog blocked={dirtyTree} onClose={() => { if (curKey) scmStore.clearDirtyTree(curKey); }} onAskAgent={() => askDirtyTree(dirtyTree)} />
       )}
     </ContextMenu.Trigger>
     <DropdownMenu.Portal><DropdownMenu.Positioner className="w-max min-w-pop-sm" collisionAvoidance={contextMenuCollision}><DropdownMenu.Popup finalFocus={false} onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()} onContextMenu={e => e.stopPropagation()}>

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ScmReply } from '@acpira/shared/protocol';
 import { project } from '../panel/api';
-import { commitClock, fetchForRefresh, graphOf, isDivergedError, isRepoDiverged, readGraph, syncCountLabel } from '../panel/scmHistory';
+import { commitClock, fetchForRefresh, graphOf, isDirtyTreeError, isDivergedError, isRepoDiverged, readGraph, syncCountLabel } from '../panel/scmHistory';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -16,6 +16,17 @@ it('detects diverged git errors and formats ahead/behind counts', () => {
   expect(syncCountLabel(1, 3)).toBe('↓1 ↑3');
   expect(syncCountLabel(0, 3)).toBe('↑3');
   expect(syncCountLabel(0, 0)).toBe('');
+});
+
+it('detects dirty working tree errors including truncated tails', () => {
+  expect(isDirtyTreeError('error: Your local changes to the following files would be overwritten by merge:\n\ta.md\nPlease commit your changes or stash them before you merge.\nAborting')).toBe(true);
+  expect(isDirtyTreeError('\tscripts/gateway/asgard-gateway.py\nPlease commit your changes or stash them before you merge.\nAborting')).toBe(true);
+  expect(isDirtyTreeError('error: The following untracked working tree files would be overwritten by merge:\n\tfoo.txt\nPlease move or remove them before you merge.\nAborting')).toBe(true);
+  expect(isDirtyTreeError('error: Your local changes to the following files would be overwritten by checkout:\n\ta.ts\nPlease commit your changes or stash them before you switch branches.\nAborting')).toBe(true);
+  expect(isDirtyTreeError('\tfoo.txt\nPlease move or remove them before you switch branches.\nAborting')).toBe(true);
+  expect(isDirtyTreeError('error: cannot pull with rebase: You have unstaged changes.\nerror: Please commit or stash them.')).toBe(true);
+  expect(isDirtyTreeError('fatal: Not possible to fast-forward, aborting.')).toBe(false);
+  expect(isDirtyTreeError('fatal: could not read Username for https://example.com')).toBe(false);
 });
 
 it('formats commit timestamps in fixed-width HH:mm, MM/DD and YY/MM/DD forms', () => {

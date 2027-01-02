@@ -73,6 +73,7 @@ import cc.hotic.acpira.store.Screen
 import cc.hotic.acpira.store.changeStarts
 import cc.hotic.acpira.store.fileName
 import cc.hotic.acpira.store.folderOf
+import cc.hotic.acpira.store.isHtmlPath
 import cc.hotic.acpira.store.isMarkdownPath
 import cc.hotic.acpira.store.isSvgPath
 import cc.hotic.acpira.store.joinPath
@@ -80,6 +81,8 @@ import cc.hotic.acpira.store.markdownPreviewText
 import cc.hotic.acpira.ui.DiffStatText
 import cc.hotic.acpira.ui.FileDownload
 import cc.hotic.acpira.ui.FileMediaActions
+import cc.hotic.acpira.ui.HtmlSource
+import cc.hotic.acpira.ui.InlineHtmlView
 import cc.hotic.acpira.ui.LocalDocumentPath
 import cc.hotic.acpira.ui.MediaLayer
 import cc.hotic.acpira.ui.Prose
@@ -174,9 +177,10 @@ private fun ChangeRow(change: ProjectChange, first: Boolean, last: Boolean, onCl
 private var previewMarkdown = true
 
 /**
- * One project file, read-only, its changes marked; opens at [line] or else at the first change. A Markdown file opens
- * rendered and an SVG drawn unless a link named its line, with a bar toggle back to the marked source. Media and PDFs
- * download and render inline directly inside the page; binaries and oversized files offer their download instead
+ * One project file, read-only, its changes marked; opens at [line] or else at the first change. Markdown, SVG and HTML
+ * files open rendered unless a link named their line, with a bar toggle back to the marked source; oversized HTML files
+ * download and render inline directly without a prompt. Media and PDFs download and render inline directly inside the
+ * page; binaries and other oversized files offer their download instead
  */
 @Composable
 fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
@@ -185,8 +189,9 @@ fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
   var readyFile by remember(session, path) { mutableStateOf<File?>(null) }
   // A linked line can only be placed in the source
   val svg = remember(path) { isSvgPath(path) }
-  // An SVG opens drawn, whatever Markdown was last left in
-  var preview by remember(path) { mutableStateOf(line == null && (svg || isMarkdownPath(path) && previewMarkdown)) }
+  val html = remember(path) { isHtmlPath(path) }
+  // An SVG or HTML file opens rendered, whatever Markdown was last left in
+  var preview by remember(path) { mutableStateOf(line == null && (svg || html || isMarkdownPath(path) && previewMarkdown)) }
   LaunchedEffect(session, path) { if (!direct) content = model.files.file(session, path) }
   val lines = (content as? FileContent.Lines)?.lines
   val starts = remember(lines) { lines?.let(::changeStarts).orEmpty() }
@@ -213,12 +218,12 @@ fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
             Lucide("chevronDown", Palette.fg1, size = Metrics.iconCtl, contentDescription = t("panel.nextChange"))
           }
         }
-        if (lines != null && (svg || isMarkdownPath(path))) {
-          IconButton(onClick = { preview = !preview; if (!svg) previewMarkdown = preview }, modifier = Modifier.testTag("file.preview")) {
+        if (lines != null && (svg || html || isMarkdownPath(path))) {
+          IconButton(onClick = { preview = !preview; if (!svg && !html) previewMarkdown = preview }, modifier = Modifier.testTag("file.preview")) {
             // The glyph names where the toggle goes: the source from the preview, the preview from the source
             Lucide(
-              if (preview) "code" else if (svg) "image" else "bookOpen", Palette.fg1, size = Metrics.iconCtl,
-              contentDescription = t(if (svg) "panel.imagePreview" else "panel.markdownPreview"),
+              if (preview) "code" else if (svg) "image" else if (html) "globe" else "bookOpen", Palette.fg1, size = Metrics.iconCtl,
+              contentDescription = t(if (svg) "panel.imagePreview" else if (html) "mobile.attach.preview" else "panel.markdownPreview"),
             )
           }
         }
@@ -230,9 +235,13 @@ fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
       val c = content
       when {
         direct -> FileDownload(model, session, path, reason = null, onReadyFile = { readyFile = it })
+        c is FileContent.Failed && c.error == ProjectError.TooLarge && html ->
+          FileDownload(model, session, path, reason = null, onReadyFile = { readyFile = it })
         c is FileContent.Failed && (c.error == ProjectError.Binary || c.error == ProjectError.TooLarge) ->
           FileDownload(model, session, path, reason = message(c.error), onReadyFile = { readyFile = it })
         c is FileContent.Lines && preview && svg -> SvgPreview(c.lines)
+        c is FileContent.Lines && preview && html ->
+          InlineHtmlView(HtmlSource.Text(remember(c.lines) { c.lines.filter { it.kind != DiffLine.Kind.del }.joinToString("\n") { it.code } }))
         c is FileContent.Lines && preview -> MarkdownPreview(model, session, path, c.lines)
         c is FileContent.Lines -> SourceRows(c.lines, path, line, starts, listState)
         c is FileContent.Failed -> Text(

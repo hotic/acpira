@@ -27,6 +27,12 @@ struct Composer: View {
   var onSetConfig: (String, String) -> Void = { _, _ in }
   /// The new-session screen's prompt: no run to stop, the first message starts the session
   var placeholder: String?
+  /// Whether sending a pure voice prompt launches the bubble flight into the thread (false when editing or revising a plan)
+  var canFlyVoice = true
+  /// True on the new-session screen: the bubble flies across the transition onto turn 0 of the newly created chat
+  var newSession = false
+  /// Next turn index in the live session, so voice flight matches only the newly added prompt
+  var flightFrom: Int?
   /// A compaction is running in this session: the context ring breathes on the compaction beat
   var compacting = false
   /// A new value focuses the field (a sent prompt taken in for editing, HistoryEditor's autoFocus)
@@ -71,6 +77,14 @@ struct Composer: View {
   @State private var leftEditor = false
   /// Keeps the card's glass out of the picker until its closing drops reach the chip.
   @State private var holdingPlate = false
+  /// A message being spoken (VoiceBar.swift), its insertion range in the draft, and the bar's global frame for its bubble & flight
+  @State private var voice = VoiceDraft()
+  @State private var voiceInsertRange: Range<Int>?
+  @AppStorage(Prefs.voiceInput) private var voiceSwitch = true
+  @State private var barFrame: CGRect = .zero
+  private var barWidth: CGFloat { barFrame.width }
+  @Environment(\.voiceWords) private var voiceWords
+  @Environment(\.scenePhase) private var scene
   @Environment(FileSearch.self) private var files: FileSearch?
   @Environment(\.mentionPersonas) private var personas
   @Environment(\.compactAt) private var compactAt
@@ -93,8 +107,8 @@ struct Composer: View {
 
   private var filled: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !staged.isEmpty }
 
-  /// The card form: opened for typing, or a draft waiting
-  private var expanded: Bool { card || filled || watch != nil }
+  /// The card form: opened for typing, or a draft waiting (collapsed while recording)
+  private var expanded: Bool { !voice.on && (card || filled || watch != nil) }
 
   /// The room the pill takes from the field at rest
   private var restPill: CGFloat { ComposerControls.workingMode(session.controls) == nil ? 0 : pillWidth }
@@ -163,7 +177,15 @@ struct Composer: View {
 
   private var lineCap: Int { room.composerLines(staged: !staged.isEmpty, lineHeight: TypeScale.field.lineHeight) }
   private var inline: Bool { expanded && room.inlineComposer && watch == nil }
-  private var trailingControls: CGFloat { Metrics.barCtl + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm) }
+  private var trailingControls: CGFloat {
+    Metrics.barCtl * (voiceBeside && !voice.on ? 2 : 1) + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm)
+  }
+  private var voiceInput: Bool { voiceSwitch && OfflineModels.shared.usable }
+  /// Send or stop holds the end slot whenever a run is active or a draft/attachment is waiting, so the waveform stands before it
+  private var voiceBeside: Bool { voiceInput && (session.running || filled) }
+
+  /// Pure voice prompts (including the first message of a new or empty session) fly to their landing card in the thread
+  private var voiceFlies: Bool { canFlyVoice && !session.running && !filled }
   /// lineLimit's bound, past anything FieldHeight lets through
   private static let growLines = 1000
   /// The lines from which the card offers the whole-screen editor (ChatGPT's expand corner)
@@ -172,7 +194,7 @@ struct Composer: View {
   /// The field's top inset in both forms: the text centred in the bar, or below the staged strip
   private var fieldTop: CGFloat {
     if inline { return 0 }
-    return staged.isEmpty ? (Metrics.barCtl - TypeScale.field.lineHeight) / 2 + Metrics.fieldInkDrop : Metrics.s2
+    return (voice.on || staged.isEmpty) ? (Metrics.barCtl - TypeScale.field.lineHeight) / 2 + Metrics.fieldInkDrop : Metrics.s2
   }
 
   /// A short viewport may never reach the usual three-line threshold.
@@ -201,8 +223,8 @@ struct Composer: View {
   /// Whether the draft goes as one message on the paired link: every attachment travels inside it as base64, and the
   /// link refuses a frame over `MAX_FRAME` (acpira-net) without a word. Several videos within their own budget each can
   /// still pass it together: then the draft stays and says so
-  private func fitsOneMessage() -> Bool {
-    var bytes = text.utf8.count
+  private func fitsOneMessage(text body: String? = nil) -> Bool {
+    var bytes = (body ?? text).utf8.count
     for a in staged {
       switch a {
       case let .image(blob?, _, _), let .text(blob?, _, _): bytes += blob.utf8.count
@@ -220,8 +242,13 @@ struct Composer: View {
   }
 
   private var send: some View {
-    SendButton(running: session.running, filled: filled, waiting: VideoJobs.shared.pending(staged)) {
-      if session.running && !filled {
+    SendButton(running: session.running && !voice.on, filled: voice.on ? !voice.said.isEmpty && voice.phase != .ending : filled,
+               waiting: VideoJobs.shared.pending(staged)) {
+      if voice.on {
+        Haptics.play(.send)
+        voice.flies = voiceFlies
+        voice.finish(.send)
+      } else if session.running && !filled {
         Haptics.play(.stop)
         onStop()
       } else if fitsOneMessage() {
@@ -230,6 +257,57 @@ struct Composer: View {
         text = ""
         staged = []
       }
+    }
+  }
+
+  private func startVoice() {
+    Haptics.play(.approve)
+    voiceInsertRange = selectionRange
+    focused = false
+    voice.motion = motion
+    withAnimation(motion ? Motion.voiceOpen : nil) {
+      card = false
+      voice.start(words: voiceWords + personas.map(\.name))
+    }
+  }
+
+  /// A take that ended: off as a message, or into the field (stop, bubble tap, a call, the recognizer's own end)
+  private func takeVoice(_ taken: VoiceDraft.Taken) {
+    let range = voiceInsertRange ?? (text.count..<text.count)
+    voiceInsertRange = nil
+    let merged = DictationText.insert(taken.text, into: text, range: range)
+    switch taken.end {
+    case .send:
+      guard !VideoJobs.shared.pending(staged), fitsOneMessage(text: merged.text) else {
+        voice.land()
+        apply(PromptEdit(text: merged.text, caret: merged.caret))
+        if scene == .active { focusField() }
+        return
+      }
+      if voice.phase == .sending {
+        let words = taken.words.isEmpty ? VoiceFlow.follow([], text: merged.text) : taken.words
+        let spoken = VoiceFlow.layout(words, room: VoiceBubble.room(barWidth))
+        let start = VoiceBubble(bar: barWidth, size: spoken.size).rest.offsetBy(dx: barFrame.minX, dy: barFrame.minY)
+        let prompt = VoiceFlight.Prompt(
+          text: merged.text,
+          from: newSession ? 0 : (flightFrom ?? (session.turnBase + session.turns.count)),
+          session: newSession ? nil : session.id
+        )
+        // Hand the flight over to the root overlay so it survives NewSessionScreen -> ChatScreen replacement.
+        VoiceFlight.shared.launch(prompt: prompt, start: start, words: spoken.words,
+                                  maxWaitMs: newSession ? 3000 : 600, motion: motion)
+        voice.land()
+        onSend(merged.text, [])
+      } else {
+        let attachments = staged
+        typed = ""
+        text = ""
+        staged = []
+        onSend(merged.text, attachments)
+      }
+    case .edit:
+      apply(PromptEdit(text: merged.text, caret: merged.caret))
+      if scene == .active { focusField() }
     }
   }
 
@@ -252,15 +330,22 @@ struct Composer: View {
     let fieldBottom = expanded ? Metrics.s1 + Metrics.barCtl + Metrics.s1 : line - Metrics.fieldInkDrop
     let fieldStart = expanded ? Metrics.s3 + Metrics.s1 * 2 : lead + restPill + Metrics.s1
     let room = chipTop - Metrics.s2
+    let recording = voice.on
+    let spoken = VoiceFlow.layout(voice.words, room: VoiceBubble.room(barWidth))
+    let bubble = VoiceBubble(bar: barWidth, size: spoken.size)
     return VStack(alignment: .leading, spacing: Metrics.s1_5) {
       suggestions
+      // The thread makes room for the bubble as it does for a growing draft
+      if recording, !voice.said.isEmpty {
+        Color.clear.frame(height: max(0, spoken.size.height + Metrics.gooGap - Metrics.s1_5)).allowsHitTesting(false)
+      }
       GlassGroup(spacing: Metrics.gooMerge) {
         ZStack(alignment: .bottomLeading) {
           // Keep the same text view (including the IME's marked text) when rotating with the keyboard open.
           let layout = inline ? AnyLayout(HStackLayout(spacing: Metrics.s2)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
           layout {
-            // The inline strip shows two tiles and scrolls to the rest.
-            if !staged.isEmpty {
+            // The inline strip shows two tiles and scrolls to the rest; hidden while recording so the bar stays compact.
+            if !recording, !staged.isEmpty {
               StagedAttachments(items: $staged, tileSide: inline ? Metrics.barCtl - Metrics.s2 : Metrics.thumb)
                 .frame(width: inline ? Metrics.thumb * 2 : nil)
                 .fixedSize(horizontal: false, vertical: true)
@@ -275,6 +360,7 @@ struct Composer: View {
               .padding(.leading, inline ? 0 : fieldStart)
               // In the card the text stops short of the expand corner's column
               .padding(.trailing, expanded ? Metrics.s3 + Metrics.icon + Metrics.s1 : trailingControls)
+              .modifier(TakeTurns(shown: !recording))
           }
           .frame(minHeight: inline ? Metrics.barCtl : nil)
           .padding(.leading, inline ? lead + restPill + Metrics.s2 : 0)
@@ -283,6 +369,7 @@ struct Composer: View {
           // While a picker is out the card's text and strip recede with the page, so only the picker reads. Under
           // beans lying on the draft they blur as well, or the lines read through between the beans
           .animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1).blur(radius: receded ? Metrics.s1 : 0) }
+          .allowsHitTesting(!recording)
           // Strip tiles scrolled to the side end at the card's rounded edge
           .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
           // In the same glass container, overlapping beans melt into the card. A dimmed plate keeps their circles
@@ -321,6 +408,7 @@ struct Composer: View {
               // behind the glyph until it ended. Bare glyphs only over the plate, where a circle would read as a button
               // (`GooChip`)
               .environment(\.gooBare, plate || bare)
+              .environment(\.gooHidden, recording)
               .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lead = $0 }
               .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(GooColumn.space)).minY } action: { chipTop = $0 }
               Spacer(minLength: 0)
@@ -328,9 +416,14 @@ struct Composer: View {
             // Inset from the card's corner as send is from its own: flush with the card's side, a pressed chip's glass
             // (the whole slot) crossed the card's rounded corner
             .padding([.leading, .bottom], expanded ? Metrics.s1 : 0)
+            .allowsHitTesting(!recording)
           }
+          VoiceGlass(draft: voice, bubble: bubble, words: spoken.words).frame(height: Metrics.barCtl)
         }
       }
+      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
+      .overlay(alignment: .bottomLeading) { RecorderFace(draft: voice) }
+      .overlay(alignment: .bottomLeading) { VoiceWords(draft: voice, bubble: bubble, words: spoken.words).frame(height: Metrics.barCtl) }
       // Send sits over the container, not in it: the container draws its glass over every plain view inside, so a
       // solid button there came out refracted into a soft blob
       .overlay(alignment: .bottomTrailing) {
@@ -338,8 +431,13 @@ struct Composer: View {
           watchToolbar(watch)
         } else {
           HStack(spacing: 0) {
-            ring
-            send
+            HStack(spacing: 0) {
+              ring
+              if voiceBeside { WaveButton(action: startVoice) }
+            }
+            .modifier(TakeTurns(shown: !recording))
+            .allowsHitTesting(!recording)
+            VoiceSendSlot(wave: voiceInput && !filled && !session.running && !recording, onVoice: startVoice) { send }
           }
           .padding([.trailing, .bottom], expanded ? Metrics.s1 : 0)
           .animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1) }
@@ -348,7 +446,7 @@ struct Composer: View {
       // The working mode in force beside a permission bean (Composer.tsx ModePill), after the chips. Over the
       // container for the same reason as send: inside it the pill's ink came out refracted into a blur
       .overlay(alignment: .bottomLeading) {
-        if watch == nil, let mode = ComposerControls.workingMode(session.controls), let rest = session.controls.modes.first {
+        if watch == nil, !recording, let mode = ComposerControls.workingMode(session.controls), let rest = session.controls.modes.first {
           ModePill(mode: mode) { onSetMode(rest.id) }
             .padding(.horizontal, Metrics.s1)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillWidth = $0 }
@@ -409,7 +507,15 @@ struct Composer: View {
       selection = TextSelection(insertionPoint: now.endIndex)
     }
     .onChange(of: watch != nil) { _, watching in
-      if watching { goo = nil; source = nil; fullEditor = false }
+      if watching { goo = nil; source = nil; fullEditor = false; voiceInsertRange = nil; voice.drop() }
+    }
+    .onChange(of: voice.taken) { _, taken in if let taken { takeVoice(taken) } }
+    .onChange(of: voice.failure) { _, failure in if let failure { actions.toast(failure.text, .mic) } }
+    .onChange(of: scene) { _, now in if now == .background { voice.finish(.edit) } }
+    .onDisappear {
+      voiceInsertRange = nil
+      voice.drop()
+      if voice.phase == .sending { voice.land() }
     }
     .onChange(of: focusKey) { _, key in if key != nil { focusField() } }
     // A photo preview ends typing; closing it must not request the keyboard again after the chat has reappeared.
@@ -516,6 +622,13 @@ struct Composer: View {
 
   // MARK: Commands and mentions
 
+  /// The selected character range in `text` (falling back to the end when unset), so dictation inserts at the caret
+  private var selectionRange: Range<Int> {
+    guard let selection = ComposerSelection.clamp(selection, to: text, typed: typed),
+          case .selection(let range) = selection.indices else { return text.count..<text.count }
+    return text.distance(from: text.startIndex, to: range.lowerBound)..<text.distance(from: text.startIndex, to: range.upperBound)
+  }
+
   /// The caret as a character offset (the end until the field reports a selection), and whether nothing is selected
   private var caret: (at: Int, collapsed: Bool) {
     guard let selection = ComposerSelection.clamp(selection, to: text, typed: typed),
@@ -551,7 +664,7 @@ struct Composer: View {
   /// The input hint of the command the text names, while the list is not showing it
   private var commandHint: String? { watch == nil && slashHits.isEmpty ? SlashCommands.hint(session.commands, text: text) : nil }
 
-  /// The `/` list, else the `@` list (the personas, then the files the engine found for the query)
+  /// The `/` list, else the `@` list (the personas, then the files the engine found for the query), each only with hits
   @ViewBuilder private var suggestions: some View {
     let commands = slashHits
     if !commands.isEmpty {
@@ -563,9 +676,8 @@ struct Composer: View {
       }
     } else if let span = mentionSpan {
       let hits = MentionPersona.hits(personas, query: span.query) + (files?.hits ?? [])
-      let answered = files?.answered == span.query
-      if !hits.isEmpty || (answered && !span.query.isEmpty) {
-        SuggestionList(items: hits, empty: t("mention.noFiles"), key: \.uri, pick: pickMention) { hit in
+      if !hits.isEmpty {
+        SuggestionList(items: hits, key: \.uri, pick: pickMention) { hit in
           MentionRow(hit: hit, persona: MentionPersona.of(hit, in: personas))
         }
       }
@@ -631,12 +743,21 @@ struct Composer: View {
   /// offers the paste bean whatever the pasteboard holds) for screenshots; a `focus.` prefix
   /// (`-popup focus`, `-popup focus.model`) raises the keyboard first. With motion on both wait a moment after launch,
   /// so a recording shows them change. `-popup demo` plays every liquid transition in turn, for a recording read
-  /// frame by frame
+  /// frame by frame; `-popup voice` speaks a message (`voice.edit` into the field, `voice.hold` leaves it open)
   private func startPopup() {
     guard !popupStarted, var popup = initialPopup else { return }
     popupStarted = true
     // A `.staged` suffix only has the chat seed the strip (`demo.staged`, `focus.model.staged`)
     if popup.hasSuffix(".staged") { popup = String(popup.dropLast(".staged".count)) }
+    if popup.hasPrefix("voice") {
+      Task {
+        if motion { try? await Task.sleep(for: .seconds(1)) }
+        voice.motion = motion
+        voice.flies = voiceFlies
+        await VoiceDemo.play(voice, then: popup == "voice.hold" ? nil : popup == "voice.edit" ? .edit : .send)
+      }
+      return
+    }
     if popup == "demo" {
       Task { await demo() }
       return

@@ -109,11 +109,13 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
   val others = (agents.map { it.id } + personaAgents).distinct().filter { it != agent }
   LaunchedEffect(model, model.connection, others, cwd) { model.prefetchControls(others, cwd) }
   // Preserve the first prompt while newSession is in flight so a wire drop or model swap restores it instead of losing it
+  val voiceFlight = LocalVoiceFlight.current
   var pendingStart by remember { mutableStateOf<Triple<AppModel, String, List<Staged>>?>(null) }
   LaunchedEffect(model, model.connection) {
     val pending = pendingStart ?: return@LaunchedEffect
     if (pending.first !== model || !model.live || model.connection is Connection.Closed) {
       pendingStart = null
+      voiceFlight.cancel()
       if (composer.text.isEmpty()) composer.text = pending.second
       if (composer.staged.isEmpty()) composer.staged = pending.third
     }
@@ -163,6 +165,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
             val staged = composer.staged
             val attachments = staged.map { it.draft }
             if (model.live && model.connection is Connection.Closed) {
+              voiceFlight.cancel()
               model.showToast(t("mobile.engineNeeded"))
             } else {
               if (model.live) pendingStart = Triple(model, text, staged)
@@ -179,6 +182,9 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
         // The agent's newest session's commands give the draft its `/` list, since the CLI only starts with the first
         // prompt; `@` summons the personas, but there is no session yet to search files in
         assist = ComposerAssist(commands = model.commands(agent, cwd), personas = personas),
+        sessionKey = draft,
+        voicePopup = model.voicePopup,
+        isNewSession = true,
       )
       }
     },

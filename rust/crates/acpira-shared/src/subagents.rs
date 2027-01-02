@@ -1,5 +1,7 @@
 //! First-class subagent nodes shared by host and webview (mirror of packages/shared/subagents.ts)
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::num::Num;
@@ -395,8 +397,14 @@ pub fn sanitize_personas(v: &serde_json::Value) -> Vec<SubagentPersona> {
   out
 }
 
-/// Personas summoned together (`subagents.json` `groups`): one `ask_agent` call naming the group starts a round for
-/// each enabled member, with the same task and the same handoff pack, each on its own; their replies come back together
+/// Per-group overrides. Absent entries mean no additional role and one concurrent round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMemberSettings {
+  pub role: String,
+  pub limit: usize,
+}
+
+/// The caller chooses which members to assign on each task board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentGroup {
@@ -405,9 +413,11 @@ pub struct SubagentGroup {
   pub id: String,
   #[serde(default)]
   pub name: String,
-  /// Persona ids, in the order their rounds start
+  /// Persona ids in display order, readable by clients predating group settings
   #[serde(default)]
   pub members: Vec<String>,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub member_settings: BTreeMap<String, GroupMemberSettings>,
   /// Tells the model when to summon the group
   #[serde(default)]
   pub when: String,
@@ -452,7 +462,13 @@ pub fn sanitize_groups(v: &serde_json::Value, personas: &[SubagentPersona]) -> V
         members.push(m.to_owned());
       }
     }
-    out.push(SubagentGroup { id, name, members, when: text("when", TEXT_MAX), enabled: o.get("enabled") != Some(&serde_json::Value::Bool(false)) });
+    let member_settings = members.iter().filter_map(|id| {
+      let entry = o.get("memberSettings")?.as_object()?.get(id)?;
+      let role = clip(entry.get("role").and_then(|v| v.as_str()).unwrap_or_default(), TEXT_MAX);
+      let limit = entry.get("limit").and_then(|v| v.as_f64()).filter(|n| n.fract() == 0.0).unwrap_or(1.0).clamp(1.0, GROUP_MEMBERS_MAX as f64) as usize;
+      (!role.is_empty() || limit > 1).then(|| (id.clone(), GroupMemberSettings { role, limit }))
+    }).collect();
+    out.push(SubagentGroup { id, name, members, member_settings, when: text("when", TEXT_MAX), enabled: o.get("enabled") != Some(&serde_json::Value::Bool(false)) });
   }
   out
 }

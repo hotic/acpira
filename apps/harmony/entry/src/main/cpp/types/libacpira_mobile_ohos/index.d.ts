@@ -2,7 +2,7 @@
 // `libacpira_mobile_ohos.so` from apps/harmony/scripts/build-net.sh, loaded at run time by ets/remote/Net.ets. Every
 // failure rejects (or throws) an Error whose message is `Kind` or `Kind: detail` (src/bridge.rs): link failures are
 // Offline / Revoked / Incompatible / Behind / Engine / Other, pairing failures Closed / Expired / Used / Wrong /
-// InvalidLink / Unreachable / Impostor / Other, node failures BadKey / Other.
+// InvalidLink / Unreachable / Impostor / Other, node failures BadKey / Other, the recognizer's Voice.
 
 /** Who to dial: a computer's EndpointId and where it was last seen (`ip:port` hints; the handshake proves the id) */
 export interface Computer {
@@ -100,6 +100,66 @@ export interface Node {
   close(): Promise<void>;
 }
 
+/** A language pack of the offline recognizer (rust/crates/acpira-voice) */
+export interface VoicePack {
+  id: string;
+  /** The languages it is chosen for, as two-letter codes */
+  langs: string[];
+  /** Languages it hears in between without being asked */
+  also: string[];
+  /** What a first download fetches */
+  bytes: number;
+  installed: boolean;
+}
+
+/** One file a pack still needs */
+export interface VoiceFile {
+  name: string;
+  bytes: number;
+  /** Where it can be fetched, the first source first */
+  urls: string[];
+}
+
+export interface VoiceOptions {
+  pack: string;
+  /** One of the pack's languages */
+  lang: string;
+  /** Chinese comes out in Simplified characters */
+  simplified: boolean;
+  /** The microphone's sample rate */
+  rate: number;
+  /** Names and terms to lean towards */
+  words: string[];
+}
+
+/** `text` (everything said so far), `done` (after `stop`) or `failed` (why, in `text`) */
+export interface VoiceHeard {
+  kind: string;
+  text: string;
+}
+
+/** One recording becoming text */
+export interface VoiceTake {
+  /** 16-bit little-endian mono samples at the take's rate; copied before this returns */
+  push(pcm: Uint8Array): void;
+  /** No more audio: the last words follow, then `done` */
+  stop(): void;
+  /** Ends without another word */
+  cancel(): void;
+  /** What was heard next; null once the take is over */
+  next(): Promise<VoiceHeard | null>;
+}
+
+/** The packs in one folder of the app */
+export interface VoicePacks {
+  list(): VoicePack[];
+  missing(id: string): VoiceFile[];
+  /** Checks the download at `path` and unpacks it into the folder; the download is gone afterwards either way */
+  accept(name: string, path: string): Promise<void>;
+  remove(id: string): void;
+  listen(options: VoiceOptions): VoiceTake;
+}
+
 /** The module's default export */
 export interface Module {
   /** A fresh identity key, hex */
@@ -113,4 +173,5 @@ export interface Module {
    * the ArkTS thread, the frame copied before this returns
    */
   decodeQr(grey: Uint8Array, width: number, height: number, stride: number): Promise<string | null>;
+  voicePacks(dir: string): VoicePacks;
 }

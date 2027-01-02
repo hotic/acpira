@@ -1,6 +1,6 @@
 {
   "name": "acpira-workspace",
-  "version": "2.2.9",
+  "version": "2.3.0",
   "description": "The Acpira repository: the Rust engine, the shared packages and every shell (apps/)",
   "license": "MIT",
   "private": true,
@@ -17,6 +17,7 @@
     "dev": "pnpm build && (pnpm watch:host & pnpm watch:picker & pnpm watch:webview & wait)",
     "typecheck": "node scripts/typecheck.mjs",
     "check": "node scripts/check-changed.mjs",
+    "check:session-control": "cargo test --locked --manifest-path rust/Cargo.toml -p acpira-host --test engine -- remote_feed:: --include-ignored --nocapture",
     "check:source-units": "node scripts/check-source-units.mjs",
     "test": "vitest run",
     "probe": "tsx scripts/probe/acp.ts",

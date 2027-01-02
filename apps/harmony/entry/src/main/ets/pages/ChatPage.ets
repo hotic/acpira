@@ -10,6 +10,7 @@ import { hasLiveBranchRoot } from '../store/SessionLogic';
 import { t } from '../store/L10n';
 import { canEditPrompts, dockPlan, goalHeadActions, openQuestion, pendingPlanReview, shortStop } from '../logic/Composing';
 import { ModelChoices } from '../logic/ModelChoices';
+import { lockNotice, sharedDevice, watchDraft, WatchDraft } from '../logic/RunLocation';
 import { MentionPersona, SlashCommands } from '../logic/SlashCommands';
 import { Lucide } from '../components/Glyphs';
 import { MenuBack, MenuCard, MenuCaption, MenuGap, MenuRow, menuOptions } from '../components/Menu';
@@ -17,12 +18,13 @@ import {
   AgentHeadItem, AgentMessage, AgentReplyPieceItem, AgentTailItem, buildThreadRows, ThreadRow, UserBubble
 } from '../components/TurnViews';
 import { LazyDataSource } from '../store/LazyDataSource';
+import { ThreadContext } from '../store/Thread';
 import { heldStage } from '../store/Outgoing';
 import { AcpRow, RowSpec } from '../components/Rows';
-import { processLook } from '../store/Prefs';
+import { processLook, voicePrefs } from '../store/Prefs';
 import { CodexSplit } from '../logic/Folding';
 import { Composer } from '../components/Composer';
-import { AlertCard, EditingBar, PlanDock, QuestionCard, QueueBubble } from '../components/Dock';
+import { AlertCard, EditingBar, PlanDock, QuestionCard, QueueBubble, TakeOverCard } from '../components/Dock';
 import { attachBeans, Bean, modelBeans } from '../components/composer/Beans';
 import { GooLayer } from '../components/composer/GooLayer';
 import { ProseFiles } from '../components/Copy';
@@ -31,6 +33,7 @@ import { ChatBar, ChatBarActions } from '../components/ChatBar';
 import { CardButton } from '../components/Cards';
 import { GlassButton, topFade } from '../components/Chrome';
 import { AccountQuotaSection } from './Settings';
+import { voiceFlight } from '../store/VoiceFlight';
 
 // The chat (apps/ios Chat/ChatView.swift): the bar with back and the title, the thread in the reading column, the
 // dock under it (Chat/Dock.swift: question, alert, the prompt being edited, the composer), the to-do card floating over
@@ -80,6 +83,7 @@ export struct ChatPage {
     quote: (label: string): void => this.model.composer.quote(label)
   };
   @Provider('chatImages') chatImages: ChatImages = this.model.images;
+  @Provider('chatThread') chatThread: ThreadContext = this.model.thread;
   @Provider('attachmentBytes') attachmentBytes: (blob: string) => Promise<Uint8Array> =
     (blob: string): Promise<Uint8Array> => this.model.attachmentBytes(blob);
   /** False at the detail column's root beside an open sidebar: nothing to go back to */
@@ -122,6 +126,16 @@ export struct ChatPage {
     this.windows = this.model.windows;
     this.fill = Metrics.earlierFill;
     this.syncRows(view);
+  }
+
+  @Computed
+  get watch(): WatchDraft | undefined {
+    return watchDraft(this.model.view);
+  }
+
+  @Computed
+  get locked(): boolean {
+    return lockNotice(this.model.view);
   }
 
   @Computed
@@ -293,6 +307,7 @@ export struct ChatPage {
 
   /** The open chip's beans, for the screen's layer; a closing picker keeps the beans it goes home with */
   private beans(): Bean[] {
+    if (this.watch !== undefined || this.locked) return [];
     const goo = this.model.composer.goo;
     if (goo.last === 'attach') {
       return attachBeans(goo, false, this.model.composer.personas(this.model.view?.cwd), (p: MentionPersona) => this.summon(p));
@@ -364,6 +379,7 @@ export struct ChatPage {
 
   private accountAgent(): AgentInfo | undefined {
     const view = this.model.view;
+    if (sharedDevice(view) !== undefined) return undefined;
     const agent = view?.remoteAuth?.agent ?? this.model.agents.find((a: AgentInfo) => a.id === view?.agent);
     return agent?.accounts === true || agent?.localAccount !== undefined ? agent : undefined;
   }
@@ -452,7 +468,8 @@ export struct ChatPage {
           PlanDock({
             entries: dockPlan(this.model.view.turns, this.model.view.running), running: this.model.view.running,
             goal: this.model.view.goal,
-            goalActions: this.model.view.goal !== undefined ? goalHeadActions(this.model.view.goal, this.model.view.goalActions) : [],
+            goalActions: this.watch === undefined && !this.locked && this.model.view.goal !== undefined ?
+              goalHeadActions(this.model.view.goal, this.model.view.goalActions) : [],
             onGoal: (action: string) => this.model.chat.goal(action)
           })
             .padding({ left: Metrics.pad, right: Metrics.pad, bottom: Cmp.dockGap })
@@ -466,13 +483,18 @@ export struct ChatPage {
         .layoutWeight(1)
         .blur(this.receded() ? Cmp.gooBlur : 0)
 
-        this.dockCards()
+        if (this.watch === undefined) {
+          this.dockCards()
+        }
 
         Row() {
           Composer({
             draft: this.model.composer.draftFor(this.model.view.id),
             sessionTitle: (id: string): string => this.model.summary(id)?.title || id,
             pageHeight: this.pageHeight,
+            watch: this.watch,
+            locked: this.locked,
+            onTakeOver: () => this.model.chat.takeOver(),
             placeholder: this.placeholder(),
             running: this.model.view.running,
             controls: this.controls(),
@@ -481,10 +503,17 @@ export struct ChatPage {
             usage: this.model.view.usage,
             compactAt: this.model.composer.compactAt,
             commands: this.model.view.commands ?? [],
-            personas: this.model.composer.personas(this.model.view.cwd),
+            personas: this.watch === undefined && !this.locked ? this.model.composer.personas(this.model.view.cwd) : [],
             files: this.model.composer.files,
             goo: this.model.composer.goo,
             popup: this.popup,
+            voiceInput: voicePrefs.enabled,
+            voiceWords: this.model.settings.voiceWords ?? [],
+            voiceScope: this.model.view.id,
+            flightFrom: this.model.composer.draftFor(this.model.view.id).edit === undefined && this.placeholder().length === 0 ? earlierTurns(this.model.view) + this.model.view.turns.length : -1,
+            motion: voicePrefs.effectiveMotion(this.model.motion),
+            away: this.model.away,
+            onToast: (message: string) => this.model.showToast(message),
             onSend: (text: string, staged: Attachment[]) => {
               this.atEnd = true;
               this.model.composer.send(text, staged);
@@ -493,6 +522,7 @@ export struct ChatPage {
             onCompact: () => this.model.chat.compact(),
             onSetMode: (mode: string) => this.model.composer.setMode(mode)
           })
+            .enabled(!this.locked)
         }
         .justifyContent(FlexAlign.Center)
         .padding({ left: Metrics.pad, right: Metrics.pad, top: Cmp.dockGap, bottom: Metrics.s2 })
@@ -556,16 +586,16 @@ export struct ChatPage {
         } else if (row.kind === 'held' && row.turn !== undefined) {
           ListItem() {
             if (row.turn.role === 'user') {
-              UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread })
+              UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread, turnIndex: row.turnAt, sessionId: this.model.view?.id ?? '' })
             } else {
-              AcpRow({ spec: this.heldRow() })
+              AcpRow({ spec: this.heldRow() }).opacity(voiceFlight.agentOpacity(this.model.view?.id ?? '', row.turnAt)).animation({ duration: voiceFlight.agentRevealMs(this.model.view?.id ?? '', row.turnAt), curve: Curve.EaseOut })
             }
           }
           .constraintSize({ maxWidth: Metrics.contentW })
           .width('100%')
         } else if (row.kind === 'user' && row.turn !== undefined) {
           ListItem() {
-            UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread })
+            UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread, turnIndex: row.turnAt, sessionId: this.model.view?.id ?? '' })
               .bindContextMenu(this.promptMenu(row.turnAt, row.turn), ResponseType.LongPress)
           }
           .constraintSize({ maxWidth: Metrics.contentW })
@@ -645,7 +675,7 @@ export struct ChatPage {
                   onSend: () => this.model.composer.sendQueued(item.id),
                   onEdit: () => this.model.composer.editQueued(item.id),
                   onRemove: () => this.model.composer.removeQueued(item.id)
-                }).enabled(!this.model.live || this.model.synced)
+                }).enabled(!this.model.thread.readOnly && (!this.model.live || this.model.synced))
               }, (item: QueuedPrompt) => `${item.id}:${item.sending === true}`)
             }
           }
@@ -700,7 +730,14 @@ export struct ChatPage {
   @Builder
   dockCards() {
     Column({ space: Cmp.dockGap }) {
-      if (this.question() !== undefined) {
+      if (this.locked && this.model.view !== undefined) {
+        TakeOverCard({
+          mirror: this.model.view.status === 'readonly', error: this.model.view.error ?? '', note: this.model.view.errorNote,
+          canTakeOver: this.model.view.canTakeOver === true,
+          onTakeOver: () => this.model.chat.takeOver(), onRetry: () => this.model.chat.restart(),
+          onNewSession: () => this.model.continueNew()
+        })
+      } else if (this.question() !== undefined) {
         QuestionCard({
           block: this.question() as AgentBlock,
           onAnswer: (answers: Record<string, QuestionAnswer>, skipped: boolean) =>
@@ -708,7 +745,7 @@ export struct ChatPage {
         })
           .id(`question:${this.question()?.id ?? ''}`)
       }
-      if (this.model.view !== undefined && this.alertTurn() !== undefined &&
+      if (!this.locked && this.model.view !== undefined && this.alertTurn() !== undefined &&
         this.dismissedAlert !== this.alertKey(this.alertTurn() as Turn)) {
         AlertCard({
           turn: this.alertTurn() as Turn,
@@ -723,7 +760,7 @@ export struct ChatPage {
           onNewSession: () => this.model.continueNew()
         })
       }
-      if (this.model.view !== undefined && this.model.composer.draftFor(this.model.view.id).edit !== undefined) {
+      if (!this.locked && this.model.view !== undefined && this.model.composer.draftFor(this.model.view.id).edit !== undefined) {
         EditingBar({
           original: this.model.composer.draftFor(this.model.view.id).edit?.original.text ?? '',
           onCancel: () => this.model.composer.cancelEdit()
@@ -884,12 +921,13 @@ struct AccountBar {
 
   @Computed
   get limited(): boolean {
-    return !this.agent.localAccount && this.saved.length > 0 && this.saved.every((a: AccountInfo) => a.quotaIssue === 'rate_limited');
+    return !this.agent.localAccount && this.saved.length > 0 && this.saved.every((a: AccountInfo) => a.quotaIssue === 'rate_limited' || !!a.quotaRetryAt);
   }
 
   @Computed
   get answer(): string {
-    return `${this.agent.id}:${this.timestamps.join('|')}:${this.limited}`;
+    const retries = this.saved.map((a: AccountInfo) => a.quotaRetryAt ?? '');
+    return `${this.agent.id}:${this.timestamps.join('|')}:${retries.join('|')}:${this.limited}`;
   }
 
   private cooldown(): number {
@@ -914,8 +952,11 @@ struct AccountBar {
 
   private updateCooldown(): void {
     clearTimeout(this.cooldownTimer);
-    const dates = this.timestamps.map((s: string) => Date.parse(s));
-    const dataUntil = dates.length > 0 && dates.every((d: number) => Number.isFinite(d)) ? Math.min(...dates) + this.cooldown() : 0;
+    const dates = this.timestamps.map((s: string, index: number) => {
+      const retry = this.agent.localAccount ? 0 : Date.parse(this.saved[index]?.quotaRetryAt ?? '');
+      return Math.max((Date.parse(s) || 0) + this.cooldown(), retry || 0);
+    });
+    const dataUntil = dates.length > 0 ? Math.min(...dates) : 0;
     const delay = Math.max(this.tappedUntil, dataUntil) - Date.now();
     this.cooling = delay > 0;
     if (this.cooling) {

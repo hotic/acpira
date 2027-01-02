@@ -96,6 +96,7 @@ export struct Lucide {
 
   build() {
     Stack() {
+      // A kept path would still draw the previous icon after a state change (e.g. eye to unplug).
       ForEach(pathsAt(LUCIDE, this.name, this.extent), (d: string) => {
         Path()
           .commands(d)
@@ -108,7 +109,7 @@ export struct Lucide {
           .width(this.extent)
           .height(this.extent)
           .position({ x: 0, y: 0 })
-      }, (d: string, i: number) => `${i}`)
+      }, (d: string, i: number) => `${this.name}@${this.extent}:${i}`)
     }
     .width(this.extent)
     .height(this.extent)

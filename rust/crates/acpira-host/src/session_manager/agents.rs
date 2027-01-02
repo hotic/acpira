@@ -17,7 +17,7 @@ use crate::acp::probe::probe_controls::probe_agent_controls;
 use crate::acp::agents::registry::{AgentRegistry, SELF_AGENT_ID};
 use crate::acp::session::AcpSession;
 use crate::acp::transport::rpc::BoxFuture;
-use crate::acp::vendors::Vendor;
+use crate::acp::vendors::{Vendor, dollar_skills};
 use crate::util::now_iso;
 
 /// Applied immediately in memory and in the same order to the shared copy under its file lock.
@@ -636,7 +636,7 @@ impl SessionManager {
         None => self.deps.store.load_commands(&id).await.unwrap_or_default(),
       };
       if !commands.is_empty() {
-        return commands;
+        return dollar_skills::shown(&commands).unwrap_or(commands);
       }
     }
     vec![]

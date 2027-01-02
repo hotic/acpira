@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<!-- Hardened runtime with no exceptions: WKWebView's content process carries WebKit's own entitlements, and the engine and
-     the agents run as executables of their own -->
-<dict/>
+<!-- Hardened runtime with the microphone (voice input, docs/dev/voice.md) as its one exception: WKWebView's content process
+     carries WebKit's own entitlements, and the agents run as executables of their own. The bundle signs the engine with
+     this file too, and so does scripts/release/sign-mac.mjs for the engine the editors ship -->
+<dict>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+</dict>
 </plist>

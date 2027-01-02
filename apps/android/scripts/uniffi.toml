@@ -7,6 +7,7 @@
 "LinkFailure.Other.message" = "detail"
 "NodeFailure.Other.message" = "detail"
 "PairFailure.Other.message" = "detail"
+"VoiceError.Failed.message" = "detail"
 "Link.close" = "end"
 "Node.close" = "shutdown"
 "Tunnel.close" = "end"

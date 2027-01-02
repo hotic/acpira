@@ -81,7 +81,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   /// category: file it under that category from the start; cwd: the project folder to start in
   /// `chat`: a session in a fresh folder of its own under InitState.chats (project shells), `cwd` ignored
   case newSession(agent: AgentId? = nil, category: String? = nil, cwd: String? = nil, chat: Bool? = nil, settings: TurnSettings? = nil)
-  case renameSession(id: String, title: String)
+  case renameSession(id: String, title: String, seq: Int? = nil)
   /// A title for the session from its conversation, written by the model; answered with suggestSessionTitleResult
   /// echoing `requestId`. Only an engine whose helloOk.features has `suggestTitle` answers
   case suggestSessionTitle(requestId: String, id: String)
@@ -339,7 +339,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case "deselectSession": self = .deselectSession(id: try str(.id))
     case "newSession": self = .newSession(agent: try opt(.agent), category: try opt(.category), cwd: try opt(.cwd), chat: try c.decodeIfPresent(Bool.self, forKey: .chat),
                                            settings: try c.decodeIfPresent(TurnSettings.self, forKey: .settings))
-    case "renameSession": self = .renameSession(id: try str(.id), title: try str(.title))
+    case "renameSession": self = .renameSession(id: try str(.id), title: try str(.title), seq: try c.decodeIfPresent(Int.self, forKey: .seq))
     case "suggestSessionTitle": self = .suggestSessionTitle(requestId: try str(.requestId), id: try str(.id))
     case "deleteSession": self = .deleteSession(id: try str(.id), requestId: try opt(.requestId))
     case "restoreSession": self = .restoreSession(id: try str(.id))
@@ -490,9 +490,10 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
       try c.encodeIfPresent(category, forKey: .category)
       try c.encodeIfPresent(cwd, forKey: .cwd)
       try c.encodeIfPresent(chat, forKey: .chat)
-    case let .renameSession(id, title):
+    case let .renameSession(id, title, seq):
       try c.encode(id, forKey: .id)
       try c.encode(title, forKey: .title)
+      try c.encodeIfPresent(seq, forKey: .seq)
     case let .pinSession(id, pinned):
       try c.encode(id, forKey: .id)
       try c.encode(pinned, forKey: .pinned)

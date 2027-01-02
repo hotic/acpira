@@ -75,17 +75,16 @@ fun ComposerColumn(modifier: Modifier, inline: Boolean, suggestions: @Composable
   }
 }
 
-/** One card of suggestions: a row per item, scrolling past `gooPanelRows`; [empty] stands in for no rows */
+/** One card of suggestions: a row per item, scrolling past `gooPanelRows` */
 @Composable
 fun <T> SuggestionList(
   items: List<T>,
   key: (T) -> String,
   pick: (T) -> Unit,
-  empty: String? = null,
   label: @Composable RowScope.(T) -> Unit,
 ) {
   val shape = RoundedCornerShape(Metrics.rGooPanel)
-  val rows = maxOf(1, items.size).toFloat()
+  val rows = items.size.toFloat()
   Column(
     Modifier.fillMaxWidth()
       .height(Metrics.gooRow * minOf(rows, Metrics.gooPanelRows) + Metrics.s1_5 * 2)
@@ -94,11 +93,6 @@ fun <T> SuggestionList(
       .padding(vertical = Metrics.s1_5)
       .testTag("composer.suggestions"),
   ) {
-    if (items.isEmpty() && empty != null) {
-      Box(Modifier.fillMaxWidth().heightIn(min = Metrics.gooRow).padding(horizontal = Metrics.gooPadX), contentAlignment = Alignment.CenterStart) {
-        Text(empty, color = Palette.fg3, fontSize = Type.text3, maxLines = 1)
-      }
-    }
     for (item in items) {
       Row(
         verticalAlignment = Alignment.CenterVertically,

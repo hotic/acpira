@@ -53,11 +53,14 @@ impl SessionManager {
     if !is_session_id(id) {
       return Ok(());
     }
-    let hold = self.hold_record(id).await?;
     let t = clip(title.trim(), RENAME_MAX);
     if t.is_empty() {
       return Ok(());
     }
+    if self.live(id).is_none() && let Some(result) = self.rename_on_feed(id, &t).await {
+      return result;
+    }
+    let hold = self.hold_record(id).await?;
     self.plugin_event("session.renamed", || serde_json::json!({ "session": id, "title": t }));
     if let Some(live) = self.live(id) {
       live.rename(&t);

@@ -80,7 +80,7 @@ impl Remote {
   pub async fn run(&self, conn: &acpira_rpc::rpc::Connection, session: &str, action: Action, ctx: Ctx) -> Output {
     let call = ctx.call_id.clone();
     self.progress.lock().insert(call.clone(), ctx.progress.clone());
-    let params = json!({ "sessionId": session, "phase": "run", "cwd": ctx.cwd, "callId": call, "action": action });
+    let params = json!({ "sessionId": session, "phase": "run", "cwd": ctx.cwd, "callId": call, "action": action, "companions": ctx.companions });
     let reply = conn.request_cancellable(TOOL, params).await;
     self.progress.lock().remove(&call);
     let reply = match reply {

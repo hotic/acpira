@@ -11,6 +11,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.3.0] - 2027-01-02
+
+### Added
+
+- Offline and system voice input across desktop, IDE, and mobile: dictate into the composer on the desktop app, VS Code, Cursor, IntelliJ, iOS, Android, and HarmonyOS with an offline TinyASR speech model running locally in low-CPU mode across all nine interface languages (audio stays on the device). On desktop and IDE, Settings → General → Input holds the voice switch and Manage dialog (microphone, language pack selection and download, chat-context biasing, and custom voice dictionary), while `Cmd/Ctrl+Shift+Space` lives under Shortcuts; an empty composer leads with the microphone, streams words in smoothly with flicker-free corrections and Simplified Chinese normalization, and falls back to macOS system dictation on the desktop app when no pack is downloaded. On iOS, Android, and HarmonyOS, voice dictation uses the offline TinyASR model once a pack is downloaded in the phone's voice settings and the system recognizer (Apple Speech, Android speech recognizer, or Core Speech Kit) until then, with iOS showing a floating draft bubble that flies into the thread on send.
+- Shared task boards for agent groups: coordinate group work across summoned subagents through shared task boards with per-member assignments and per-worker limits while preserving direct summon threads.
+- TeX math delimiters across all shells: renders `\(...\)` inline and `\[...\]` display TeX math expressions in Markdown across desktop, IDE, iOS, Android, and HarmonyOS.
+- Explicit `/skill` mention inlining and Codex bare skill names: inlines non-leading `/skill` references for external ACP agents while respecting `disable-model-invocation` opt-out, and displays Codex skills without a leading `$` in menus while restoring `$` on the wire.
+- Mobile inline HTML previews and 50 MB videos: preview HTML files inline with guarded navigation on iOS and Android, and send video attachments up to 50 MB within the paired link limit on iOS, Android, and HarmonyOS.
+- Merged live Claude quota snapshots: combines live Claude account quota snapshots with retry cooldowns across desktop, IDE, iOS, Android, and HarmonyOS.
+
+### Changed
+
+- Mobile settings categories (iOS, Android, and HarmonyOS): reorganizes mobile Settings into a two-level hub with category pages (General, Appearance, Agents, Voice, Usage, Connections, Notifications, and About) matching desktop navigation.
+- Computer use with Antigravity takes fewer steps: its tools load up front, long window outlines are shortened to fit one reply, and on macOS a window's picture usually comes back in the reply for Gemini models instead of as a file to open.
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Built-in agent tool profiles and turn steering: honors withheld tool profiles throughout a turn (filtering MCP notes and rider schemas for omitted tools and keeping budget wrap-up turns and goal chains on the same tool set), and exposes steering capability while delaying automatic compaction during autonomous and late replies so queued prompts can join in without losing direct summon threads on busy-session handbacks.
+- Shared session control, remote renames, and deletion rollback: enforces shared-session takeover controls, routes remote renames (with mobile contract acknowledgements and localized recovery copy across all nine locales), and hides deleted session rows optimistically only on the requesting page so refused deletes restore the latest host list.
+- Shared image staging and previews across shells: lets desktop, IDE, iOS, Android, and HarmonyOS open image previews during staging, share pending loads with the lightbox, and retry failed reads; HarmonyOS streams GIF frames and isolates image cache entries across session or wire changes.
+- Composer, mentions, and desktop/IDE UI: holds the send control steady through IME commits, closes empty mention lists and ranks skill names first, keeps the composer toolbar still when returning from Settings, updates scroll fades and inspector limits in WebKit, and aligns embedded diff borders with their cards.
+- Mobile UI (iOS): floats photo picker controls over the system grid, restores red swipe-to-remove actions, and centers session state rotation in list previews.
+
 ## [2.2.9] - 2026-12-31
 
 ### Added

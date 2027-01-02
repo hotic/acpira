@@ -2,9 +2,9 @@ package cc.hotic.acpira.logic
 
 // Markdown → block AST, ported from apps/ios AcpiraMarkdown/AcpiraMarkdown.swift: the subset the webview's streamdown
 // pipeline renders for agent prose. GFM blocks (headings, paragraphs, nested lists, quotes, fenced code, tables,
-// rules), `$$` display math and the inline set (code, strong, emphasis, strike, links, images, autolinks, breaks). It
+// rules), display math and the inline set (code, strong, emphasis, strike, links, images, autolinks, breaks). It
 // is safe against half-streamed syntax: an unclosed fence runs to the end, an unclosed delimiter stays literal text.
-// Single-dollar math stays off, like the webview ("$5 and $10").
+// Single-dollar math stays off ("$5 and $10").
 
 /** Inline Markdown content */
 sealed interface MdInline {
@@ -321,7 +321,15 @@ internal class BlockParser(
       return i
     }
 
-    private fun isMath(line: String) = line.startsWith("$$", firstContent(line, tabs = true))
+    // A TeX display starts on its own line or takes up one complete line.
+    fun mathCloser(line: String, lead: Int = firstContent(line, tabs = true), end: Int = line.length): String? {
+      if (lead + 2 > end) return null
+      if (line.startsWith("$$", lead)) return "$$"
+      if (!line.startsWith("\\[", lead)) return null
+      var tail = end
+      while (tail > lead + 2 && (line[tail - 1] == ' ' || line[tail - 1] == '\t')) tail--
+      return if (tail == lead + 2 || line.startsWith("\\]", tail - 2)) "\\]" else null
+    }
     private fun isQuote(line: String) = line.getOrNull(firstContent(line)) == '>'
 
     fun heading(line: String): Pair<Int, String>? {
@@ -390,7 +398,7 @@ internal class BlockParser(
       '`', '~' -> MarkdownFence.open(line) != null
       '#' -> heading(line) != null
       '>' -> isQuote(line)
-      '$' -> isMath(line)
+      '$', '\\' -> mathCloser(line) != null
       '_' -> isRule(line)
       '*', '-' -> isRule(line) || startsList(line)
       '+', in '0'..'9' -> startsList(line)
@@ -427,7 +435,8 @@ internal class BlockParser(
       if (!partial) {
         val f = MarkdownFence.open(line)
         if (f != null) { out += fencedCode(f); continue }
-        if (isMath(line)) { out += math(); continue }
+        val close = mathCloser(line)
+        if (close != null) { out += math(close); continue }
         val h = heading(line)
         if (h != null) { out += MdBlock.Heading(h.first, Inline.parse(h.second)); i++; continue }
         if (isRule(line)) { out += MdBlock.Rule; i++; continue }
@@ -454,10 +463,10 @@ internal class BlockParser(
     return code
   }
 
-  private fun math(): MdBlock {
+  private fun math(close: String): MdBlock {
+    val start = i
     var first = lines[i].trim(' ', '\t').drop(2)
-    // `$$ x $$` on one line
-    if (first.endsWith("$$") && first.length >= 2) {
+    if (first.endsWith(close)) {
       first = first.dropLast(2)
       i++
       return MdBlock.Math(first.trim(' ', '\t'))
@@ -466,9 +475,16 @@ internal class BlockParser(
     i++
     while (i < lines.size) {
       val t = lines[i].trim(' ', '\t')
-      if (t.endsWith("$$")) { val rest = t.dropLast(2); if (rest.isNotEmpty()) body += rest; i++; break }
+      if (close == "\\]" && (t.isEmpty() || t.startsWith("\\[") || MarkdownFence.open(lines[i]) != null)) break
+      if (t.endsWith(close)) {
+        val rest = t.dropLast(2)
+        if (rest.isNotEmpty()) body += rest
+        i++
+        return MdBlock.Math(body.joinToString("\n").trim())
+      }
       body += lines[i]; i++
     }
+    if (close == "\\]") { i = start; return paragraph() }
     return MdBlock.Math(body.joinToString("\n").trim())
   }
 

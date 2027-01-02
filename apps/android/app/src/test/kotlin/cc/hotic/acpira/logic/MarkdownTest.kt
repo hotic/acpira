@@ -75,6 +75,14 @@ class MarkdownTest {
     assertEquals(listOf(MdBlock.Math("x^2")), Markdown.parse("\$\$\nx^2\n\$\$"))
   }
 
+  @Test fun texDisplayDelimiters() {
+    val tex = """\operatorname{softmax}\left(\frac{QK^\top}{\sqrt{d_k}}\right)V"""
+    assertEquals(listOf(p(t("前言")), MdBlock.Math(tex), p(t("结尾"))), Markdown.parse("前言\n\\[\n$tex\n\\]\n结尾"))
+    assertEquals(listOf(MdBlock.Math("x_t")), Markdown.parse("\\[x_t\\]"))
+    assertEquals(listOf(MdBlock.Code(null, "\\[x_t\\]")), Markdown.parse("```\n\\[x_t\\]\n```"))
+    assertEquals(p(t("结尾")), Markdown.parse("\\[\n\n结尾").last())
+  }
+
   @Test fun nestedList() {
     val inner = MdBlock.ListBlock(false, 1, listOf(listOf(p(t("b")))))
     assertEquals(
@@ -95,6 +103,7 @@ class MarkdownTest {
   /** The streamed parse equals a whole parse at every length of a growing text, and after a rewrite */
   @Test fun streamMatchesWholeParse() {
     val docs = listOf(
+      "开头\n\\[\n\\frac{a}{b}\n\\]\n结尾\n\n\\[x^2\\]",
       "## 标题\n\n段落一，`code` 和 **粗体**。\n第二行\n| a | b |\n|---|---|\n| 1 | 2 |\n\n结尾段落",
       "- 一\n- 二\n\n- 三，空行后仍是同一个列表\n  续行\n\n1. 新列表\n2. 第二项\n\n---\n\n> 引用\n惰性续行\n\n收尾",
       "前言\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\n\$\$\nx^2\n\$\$\n\n- a\n  - b\n- c\n\n| x |\n|:-:|\n| y |",

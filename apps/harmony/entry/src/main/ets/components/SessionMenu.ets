@@ -3,7 +3,7 @@ import { AppModel } from '../store/AppModel';
 import { forkTargetsOf, lastForkableTurn } from '../store/ChatActions';
 import { ExportFormat, SessionCopy, TitleDone } from '../store/SessionLists';
 import { folderSubtitle, folderSubtitleWithHost, hasLiveBranchRoot, isUnread, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
-import { connectedComputer, resolveRunLocation, RunLocation } from '../logic/RunLocation';
+import { connectedComputer, resolveRunLocation, RunLocation, sharedDevice } from '../logic/RunLocation';
 import { t } from '../store/L10n';
 import { MenuBack, MenuCard, MenuGap, MenuRow } from './Menu';
 import { confirmDestructive, openTextPrompt, PromptArgs } from './Dialogs';
@@ -111,7 +111,7 @@ export struct SessionMenu {
     if (!remoteRun) {
       return undefined;
     }
-    const loc = resolveRunLocation(this.cwd(), true, this.forkAgent(), this.model.agents, connectedComputer(this.model));
+    const loc = resolveRunLocation(this.cwd(), true, this.forkAgent(), this.model.agents, connectedComputer(this.model), sharedDevice(view));
     return loc !== undefined && loc.canTakeOverLocal ? loc : undefined;
   }
 

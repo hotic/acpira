@@ -42,7 +42,7 @@ stale() {
     [ "$built_profile" = "mobile" ] || return 0
   fi
   for abi in "${abis[@]}"; do [ -f "$out/$abi/libacpira_mobile_ohos.so" ] || return 0; done
-  [ -n "$(find "$rust/crates/acpira-mobile-ohos" "$rust/crates/acpira-mobile" "$rust/crates/acpira-net" \
+  [ -n "$(find "$rust/crates/acpira-mobile-ohos" "$rust/crates/acpira-mobile" "$rust/crates/acpira-net" "$rust/crates/acpira-voice" \
     "$rust/crates/acpira-shared/Cargo.toml" "$rust/crates/acpira-shared/src/devices.rs" "$rust/crates/acpira-shared/src/sidecar.rs" \
     "$rust/patches" "$rust/Cargo.toml" "$rust/Cargo.lock" "$0" -newer "$out/stamp" -type f \
     -not -path '*/target/*' -print -quit)" ]

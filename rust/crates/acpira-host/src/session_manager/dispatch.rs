@@ -273,6 +273,22 @@ impl SessionManager {
   }
 
   pub async fn handle_for(self: &Arc<Self>, v: &Arc<Viewer>, m: WebviewMsg) {
+    // The requesting page owns the preview and the error. Never toast an intermediate SSH hop as well.
+    if let WebviewMsg::RenameSession { seq: Some(seq), .. } = &m {
+      let seq = *seq;
+      let result = match self.host_action(v, &m).await {
+        // A host with acknowledgements replies on the list view. Older hosts only push the updated list.
+        Some(Ok(())) => return,
+        Some(Err(e)) => Err(e),
+        None => self.dispatch(v, m).await,
+      };
+      let error = result.err().map(|e| error_text(&e));
+      if let Some(text) = &error {
+        self.log(&format!("handle renameSession failed: {text}"));
+      }
+      v.emit(HostMsg::RenameSessionResult { seq, error });
+      return;
+    }
     let kind = format!("{m:?}").split([' ', '{', '(']).next().unwrap_or("").to_owned();
     let delete_request = match &m {
       WebviewMsg::DeleteSession { request_id, .. } => request_id.clone(),
@@ -566,7 +582,7 @@ impl SessionManager {
         self.start_session_for(v, agent, None, None, Some(dir), settings).await?
       }
       W::NewSession { agent, category, cwd, settings, .. } => self.start_session_for(v, agent, None, category, cwd, settings).await?,
-      W::RenameSession { id, title } => self.rename_session(&id, &title).await?,
+      W::RenameSession { id, title, .. } => self.rename_session(&id, &title).await?,
       W::SuggestSessionTitle { request_id, id } => {
         let m = self.clone();
         let v = v.clone();

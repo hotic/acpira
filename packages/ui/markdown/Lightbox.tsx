@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { LoaderCircle } from 'lucide-react';
+import { Button } from '../ui/Button';
 import { t, useLocale } from '../i18n';
 import { cn } from '../ui/cn';
 import { Dialog } from '../ui/Dialog';
@@ -712,8 +714,10 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
 // room around the scrim; wheel or pinch zooms smoothly on the GPU and commits the settled size into layout so
 // WebView2 and WebKit re-rasterize sharp (and honour nearest-neighbor pixel-art display). Right-click opens the shell's
 // image menu (Copy image, Display mode: Linear / Nearest, plus file actions when available).
-export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClose }: {
-  src: string;
+export function Lightbox({ src, retry, name, mimeType, path, line, openInEditor, onClose }: {
+  // A path-only image can open before the host has a URL. Its card owns the request and any retry.
+  src: string | undefined;
+  retry?: () => void;
   name?: string;
   mimeType?: string;
   path?: string;
@@ -726,6 +730,9 @@ export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClos
   const rendering = useImageRendering();
   const detail = useSharpOverlay(COMMIT_SETTLE_MS);
   const zoom = useImageZoom(src, { commitScale: true, maxScale: LIGHTBOX_MAX_SCALE, onViewChange: detail.schedule, onPan: detail.move });
+  const [result, setResult] = useState<{ src: string; failed: boolean }>();
+  const current = result?.src === src ? result : undefined;
+  const failed = current?.failed || !!retry;
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const popupRef = useCallback((el: HTMLDivElement | null) => {
     setPopup(el);
@@ -754,7 +761,15 @@ export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClos
         onScrimClick={zoom.onBackdropClick(onClose)}
         className="absolute inset-0 z-40 flex touch-none items-center justify-center overflow-hidden bg-scrim p-page"
       >
-        <ImageMenu
+        {failed ? (
+          // The card and viewer can both fail on the same URL. Clear both errors with a single retry.
+          <Button className="bg-bg-0" onClick={() => { setResult(undefined); retry?.(); }}>{t('common.retry')}</Button>
+        ) : !current && (
+          <span role="status" aria-label={t('attach.loading')} className="pointer-events-none absolute">
+            <LoaderCircle className="size-icon-ctl animate-spin live-spin text-fg-3" />
+          </span>
+        )}
+        {src && !failed && <ImageMenu
           src={src}
           mimeType={mimeType}
           path={path}
@@ -773,7 +788,8 @@ export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClos
             data-image-rendering={rendering}
             onClick={e => e.stopPropagation()}
             onDoubleClick={e => { e.stopPropagation(); zoom.reset(); }}
-            onLoad={detail.schedule}
+            onLoad={() => { setResult({ src, failed: false }); detail.schedule(); }}
+            onError={() => setResult({ src, failed: true })}
             onPointerDown={zoom.onPointerDown}
             className={cn(
               'max-h-(--lightbox-max-h) max-w-(--lightbox-max-w) rounded-md object-contain shadow-pop select-none',
@@ -781,7 +797,7 @@ export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClos
               zoom.canPan && (zoom.dragging ? 'cursor-grabbing' : 'cursor-grab'),
             )}
           />
-        </ImageMenu>
+        </ImageMenu>}
         <canvas ref={detail.detailRef} aria-hidden className="pointer-events-none absolute hidden" />
       </Dialog.Popup>
     </Dialog.Portal>

@@ -90,6 +90,7 @@ impl AcpSession {
     if let Some(comp) = &mut c.compaction.completion { comp.native_stop.take(); }
     c.proc_gen += 1;
     c.perms.epoch += 1;
+    c.command_skill_paths.clear();
     c.peer = PeerTurn::default();
     self.disconnect_tasks(c);
     let session_id = c.acp_session_id.clone();
@@ -253,7 +254,7 @@ impl AcpSession {
     }
     self.load_host_sidekick().await;
     let account = self.replace_removed_account(account).await;
-    let handlers: Arc<dyn ClientHandlers> = Arc::new(SessionHandlers { session: self.me.clone(), gen_id });
+    let handlers: Arc<dyn ClientHandlers> = Arc::new(SessionHandlers::for_process(self, gen_id, account.as_deref(), def.env.as_ref()));
     let account_note = account.as_ref().map(|a| format!(" account {}", a.chars().take(8).collect::<String>())).unwrap_or_default();
     // An account its source does not offer now has no variables to start with: no process, warm or new, runs without them
     if let (Some(a), Some(h)) = (&account, &self.deps.accounts)
@@ -625,7 +626,11 @@ impl AcpSession {
   async fn new_native_session(self: &Arc<Self>, proc: &AgentProcess, fork: Option<fork::NativeFork>) -> Result<(Value, Handoff, bool)> {
     // A fresh native session starts with no command inventory; cleared before the request because peers advertise
     // commands while session/new is still in flight
-    self.core.lock().state.commands = vec![];
+    {
+      let mut c = self.core.lock();
+      c.state.commands = vec![];
+      c.command_skill_paths.clear();
+    }
     // Ordered: pi-acp re-sends the startup banner as a chunk right after this response, which must meet the recorded banner
     let req = self.session_request(proc, None).await;
     let native = match fork {

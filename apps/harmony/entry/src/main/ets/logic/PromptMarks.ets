@@ -54,7 +54,9 @@ export function commandMarks(names: string[], text: string): PromptMark[] {
         while (j < text.length && (nameChar(text.charAt(j)) || '_.:-'.includes(text.charAt(j)))) {
           j++;
         }
-        if ((j === text.length || /\s/.test(text.charAt(j))) && known.has(text.slice(i + 1, j))) {
+        const name = text.slice(i + 1, j);
+        // Older messages spell a Codex skill with its `$`
+        if ((j === text.length || /\s/.test(text.charAt(j))) && (known.has(name) || known.has(name.replace(/^\$/, '')))) {
           marks.push(mark(i, j - i, false));
           i = j;
           continue;

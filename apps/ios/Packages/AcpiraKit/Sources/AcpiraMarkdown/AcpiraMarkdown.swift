@@ -1,9 +1,9 @@
 import Foundation
 
 // Markdown → block AST, the subset the webview's streamdown pipeline renders for agent prose: GFM blocks (headings,
-// paragraphs, nested lists, quotes, fenced code, tables, rules), `$$` display math and the inline set (code, strong,
+// paragraphs, nested lists, quotes, fenced code, tables, rules), display math and the inline set (code, strong,
 // emphasis, strike, links, images, autolinks, breaks). It is safe against half-streamed syntax: an unclosed fence runs
-// to the end, an unclosed delimiter stays literal text. Single-dollar math stays off, like the webview ("$5 and $10").
+// to the end, an unclosed delimiter stays literal text. Single-dollar math stays off ("$5 and $10").
 
 public indirect enum MDInline: Hashable, Sendable {
   case text(String)
@@ -36,6 +36,15 @@ public indirect enum MDBlock: Hashable, Sendable {
 }
 
 public enum Markdown {
+  /// Only a standalone opener or a complete line can start a TeX display. Leave escaped prose to Inline.
+  package static func mathCloser(_ line: Substring) -> String? {
+    let head = line.drop { $0 == " " || $0 == "\t" }
+    if head.hasPrefix("$$") { return "$$" }
+    guard head.hasPrefix("\\[") else { return nil }
+    let rest = head.dropFirst(2).trimmingCharacters(in: .whitespaces)
+    return rest.isEmpty || rest.hasSuffix("\\]") ? "\\]" : nil
+  }
+
   public static func parse(_ source: String) -> [MDBlock] {
     var parser = BlockParser(lines: lines(source))
     return parser.blocks()
@@ -213,7 +222,7 @@ struct BlockParser {
   /// Whether a line can interrupt a paragraph
   static func startsBlock(_ line: String) -> Bool {
     MarkdownFence(line[...]) != nil || BlockParser.heading(line) != nil || BlockParser.isRule(line)
-      || line.drop { $0 == " " }.hasPrefix(">") || line.trimmingCharacters(in: .whitespaces).hasPrefix("$$")
+      || line.drop { $0 == " " }.hasPrefix(">") || Markdown.mathCloser(line[...]) != nil
       || (BlockParser.listMarker(line).map { m in
         // An ordered list interrupts a paragraph only from 1; an empty item never does
         (!m.ordered || m.number == 1) && !BlockParser.isBlank(String(line.dropFirst(min(m.content, line.count))))
@@ -230,7 +239,7 @@ struct BlockParser {
       // Every branch below adds exactly one block; one that adds none takes its start back
       starts.append(i)
       if let f = MarkdownFence(line[...]) { out.append(fencedCode(f)); ends.append(i); continue }
-      if line.trimmingCharacters(in: .whitespaces).hasPrefix("$$") { out.append(math()); ends.append(i); continue }
+      if let close = Markdown.mathCloser(line[...]) { out.append(math(close)); ends.append(i); continue }
       if let (level, text) = BlockParser.heading(line) { out.append(.heading(level: level, Inline.parse(text))); i += 1; ends.append(i); continue }
       if BlockParser.isRule(line) { out.append(.rule); i += 1; ends.append(i); continue }
       if line.drop(while: { $0 == " " }).hasPrefix(">") { out.append(quote()); ends.append(i); continue }
@@ -265,10 +274,10 @@ struct BlockParser {
     return fence.code(body)
   }
 
-  mutating func math() -> MDBlock {
+  mutating func math(_ close: String) -> MDBlock {
+    let start = i
     var first = lines[i].trimmingCharacters(in: .whitespaces).dropFirst(2)
-    // `$$ x $$` on one line
-    if first.hasSuffix("$$") && first.count >= 2 {
+    if first.hasSuffix(close) {
       first = first.dropLast(2)
       i += 1
       return .math(first.trimmingCharacters(in: .whitespaces))
@@ -277,9 +286,16 @@ struct BlockParser {
     i += 1
     while i < lines.count {
       let t = lines[i].trimmingCharacters(in: .whitespaces)
-      if t.hasSuffix("$$") { let rest = t.dropLast(2); if !rest.isEmpty { body.append(String(rest)) }; i += 1; break }
+      if close == "\\]" && (t.isEmpty || t.hasPrefix("\\[") || MarkdownFence(lines[i][...]) != nil) { break }
+      if t.hasSuffix(close) {
+        let rest = t.dropLast(2)
+        if !rest.isEmpty { body.append(String(rest)) }
+        i += 1
+        return .math(body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
+      }
       body.append(lines[i]); i += 1
     }
+    if close == "\\]" { i = start; return paragraph() }
     return .math(body.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
   }
 

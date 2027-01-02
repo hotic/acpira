@@ -130,6 +130,7 @@ function menuOrder(options: DisplayOption[]): DisplayOption[] {
  */
 @ComponentV2
 export struct PermissionCard {
+  @Consumer('chatThread') thread: ThreadContext | undefined = undefined;
   @Param block: Block = { type: 'permission' };
   @Event onPick: (optionId: string) => void = (optionId: string) => {};
 
@@ -197,13 +198,13 @@ export struct PermissionCard {
           .lineHeight(WebType.text3Line)
           .fontColor($r('app.color.fg2'))
       }
-      if (this.flat()) {
+      if (!this.thread?.readOnly && this.flat()) {
         Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Metrics.gap), cross: LengthMetrics.vp(Metrics.gap) } }) {
           ForEach(this.options(), (o: DisplayOption) => {
             CardButton({ label: o.label, onTap: () => this.onPick(o.id) })
           }, (o: DisplayOption) => o.id)
         }
-      } else {
+      } else if (!this.thread?.readOnly) {
         // The extra grants left at their whole width, the answers pushed right; answers that do not fit side by side
         // wrap as whole buttons (iOS FlowLayout), so no label is cut
         Row({ space: Metrics.gap }) {
@@ -290,6 +291,7 @@ export function planExecutor(controls: Object | undefined, picked: string): Plan
  */
 @ComponentV2
 export struct PlanDocumentCard {
+  @Consumer('chatThread') thread: ThreadContext | undefined = undefined;
   @Param block: Block = { type: 'plan_document' };
   /** The approval the agent waits on for this plan, when it asks for one */
   @Param permission: Block | undefined = undefined;
@@ -455,7 +457,7 @@ export struct PlanDocumentCard {
           }
         })
       }
-      if (this.block.status !== 'approved' && this.block.status !== 'executing') {
+      if (!this.thread?.readOnly && this.block.status !== 'approved' && this.block.status !== 'executing') {
         Row({ space: Metrics.gap }) {
           if (this.executor() !== undefined || this.extra().length > 0) {
             CardButton({

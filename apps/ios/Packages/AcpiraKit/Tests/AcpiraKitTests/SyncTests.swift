@@ -706,6 +706,22 @@ struct EngineClientTests {
     c.stop()
   }
 
+  /// The link drops a frame over 64 MiB (`MAX_FRAME`, acpira-net) without a word, so the largest message the composer
+  /// lets go must fit in one. Slashes throughout are base64's worst case: JSON may escape them
+  @Test func theLargestMessageFitsOneFrame() async throws {
+    #expect((VideoCompressor.maxBytes + 2) / 3 * 4 <= AttachmentFile.messageBytes)
+    let wire = FakeTransport()
+    let c = client(wire)
+    await c.start()
+    wire.feed.yield(Self.helloOk)
+    c.post(.send(sessionId: "s", text: "", attachments: [
+      .file(uri: "file:///tmp/video.mp4", name: "video.mp4", data: String(repeating: "/", count: AttachmentFile.messageBytes)),
+    ]))
+    for _ in 0..<2000 where wire.sent.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(try #require(wire.sent.dropFirst(2).first).utf8.count < 64 << 20)
+    c.stop()
+  }
+
   @Test func handsOnTheViewsPushesAndAnswersUnknownRequests() async throws {
     let wire = FakeTransport()
     let c = client(wire)

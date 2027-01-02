@@ -438,6 +438,20 @@ private let claudeOptions: [PermissionOption] = decode("""
     #expect(QuotaRefresh(agent: agent, accounts: []) == nil)
   }
 
+  @Test func aPausedClaudeLoginKeepsItsPlanAndDoesNotEnableAnEarlyRefresh() throws {
+    let agent = AgentInfo(id: "claude", name: "Claude Code")
+    let accounts: [AccountInfo] = decode(#"""
+    [
+      {"id":"a","agent":"claude","label":"A","quotaRetryAt":"2026-10-09T09:05:00Z","quota":{"windows":[],"fetchedAt":"2026-10-09T08:59:00Z"}},
+      {"id":"b","agent":"claude","label":"B","quota":{"windows":[],"fetchedAt":"2026-10-09T09:00:00Z"}}
+    ]
+    """#)
+    let refresh = try #require(QuotaRefresh(agent: agent, accounts: accounts))
+    #expect(refresh.dataUntil == QuotaTime.parse("2026-10-09T09:00:15Z"))
+    #expect(!refresh.rateLimited)
+    #expect(savedAccountIssue(agent: agent, account: accounts[0]) == nil)
+  }
+
   @Test func labelPairsGroupsMatchingConsecutiveLabels() throws {
     let antigravity = [
       window("5hGemini", 0.84), window("weeklyGemini", 0.78),
@@ -471,5 +485,7 @@ private let claudeOptions: [PermissionOption] = decode("""
     #expect(QuotaTime.resetText(pending, now: now, bare: true, wide: false) == QuotaTime.noReset)
     #expect(QuotaTime.resetText(idle, now: now, bare: true, wide: false) == QuotaTime.noReset)
     #expect(QuotaTime.resetText(pending, now: now, bare: false, wide: false) == t("quota.resetPending"))
+    #expect(!QuotaTime.accessibilityLabel(pending, now: now).contains("56%"))
+    #expect(QuotaTime.percentage(idle, now: now) == 100)
   }
 }

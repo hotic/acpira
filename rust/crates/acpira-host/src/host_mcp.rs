@@ -78,6 +78,9 @@ impl HostMcp {
     let mut entry = self.entry_for(agent)?;
     if let Some(hub) = &self.hub {
       entry["env"] = hub.env(session, thread, depth);
+      if session.deps.registry.protocol_id(agent) == "antigravity" && hub.antigravity_eager(session, thread, depth) {
+        acpira_shared::host_tools::load_eagerly(&mut entry);
+      }
     }
     Some(entry)
   }
@@ -425,7 +428,13 @@ fn run_io<R: BufRead, W: Write + Send + 'static>(input: R, output: W, version: &
         let plugins = relay.plugins();
         let features = relay.features();
         relay.served(listing_print(roster.as_ref(), plugins.as_ref(), features.browser));
-        tools.extend(roster.and_then(|(personas, groups)| (!personas.is_empty()).then(|| ask_tool_def(&personas, &groups, !features.summoned))));
+        if let Some((personas, groups)) = roster {
+          if !personas.is_empty() {
+            tools.push(ask_tool_def(&personas, &groups, !features.summoned));
+          } else if features.summoned {
+            tools.push(tools::board_only_def());
+          }
+        }
         if features.summoned {
           tools.push(caller_tool_def());
         }

@@ -148,30 +148,29 @@
   --inspector-fit-min: min(var(--subagent-pane-min), calc(var(--shell-w) * .22));
   --session-fit-min: min(var(--session-pane-min), calc(var(--shell-w) * .15));
   --tool-fit-min: min(var(--tool-panel-min), calc(var(--shell-w) * .30));
-  --inspector-sessions: 0px;
-  --inspector-tools: 0px;
-  /* Resolved on the shell so --shell-w stays non-inherited (registerProperties.ts). */
-  --inspector-max: calc(var(--shell-w) - var(--chat-fit-min) - var(--inspector-sessions) - var(--inspector-tools) - 2 * var(--sheet-inset));
 }
-.acp-shell[data-desktop][data-subagent-docked][data-column] { --inspector-sessions: var(--session-fit-min); }
-.acp-shell[data-desktop][data-subagent-docked]:not([data-layout="files"]):has(> [data-tool-panel-wrap][data-shown]) { --inspector-tools: var(--tool-fit-min); }
 .acp-shell[data-desktop][data-subagent-docked][data-layout="files"] {
   --chat-fit-min: min(var(--files-chat-min), calc(var(--shell-w) * .26));
   --inspector-fit-min: min(var(--subagent-pane-min), calc(var(--shell-w) * .20));
   --explorer-fit-min: min(var(--explorer-min), calc(var(--shell-w) * .13));
   --stage-fit-min: min(var(--stage-min), calc(var(--shell-w) * .24));
-  --inspector-tools: var(--stage-fit-min);
 }
-.acp-shell[data-desktop][data-subagent-docked][data-layout="files"]:has(> [data-explorer]:not([data-hidden])) { --inspector-tools: calc(var(--stage-fit-min) + var(--explorer-fit-min)); }
 
 @layer components {
   .acp-shell[data-desktop] { background: var(--canvas); }
-  /* Only this pane consumes the shell's changing width limit. Keep sidebar toggles out of both transcripts. */
+  /* Compute the inspector's width limit directly on the pane (which receives non-inherited --shell-w from
+     useShellLayout): sidebar toggles stay out of both transcripts, and WKWebView updates max-width without
+     relying on `--inspector-max: inherit` across elements. */
   .acp-shell[data-desktop][data-subagent-docked] > [data-subagent-panel="docked"] {
-    --inspector-max: inherit;
+    --inspector-sessions: 0px;
+    --inspector-tools: 0px;
     min-width: var(--inspector-fit-min);
-    max-width: var(--inspector-max);
+    max-width: calc(var(--shell-w) - var(--chat-fit-min) - var(--inspector-sessions) - var(--inspector-tools) - 2 * var(--sheet-inset));
   }
+  .acp-shell[data-desktop][data-subagent-docked][data-column] > [data-subagent-panel="docked"] { --inspector-sessions: var(--session-fit-min); }
+  .acp-shell[data-desktop][data-subagent-docked]:not([data-layout="files"]):has(> [data-tool-panel-wrap][data-shown]) > [data-subagent-panel="docked"] { --inspector-tools: var(--tool-fit-min); }
+  .acp-shell[data-desktop][data-subagent-docked][data-layout="files"] > [data-subagent-panel="docked"] { --inspector-tools: var(--stage-fit-min); }
+  .acp-shell[data-desktop][data-subagent-docked][data-layout="files"]:has(> [data-explorer]:not([data-hidden])) > [data-subagent-panel="docked"] { --inspector-tools: calc(var(--stage-fit-min) + var(--explorer-fit-min)); }
   .acp-shell[data-desktop][data-subagent-docked] > [data-session-panel]:not([data-column-hidden], [data-moving]) { min-width: var(--session-fit-min); }
   .acp-shell[data-desktop] [data-sheet] {
     margin: var(--title-top) var(--sheet-inset) var(--sheet-inset) 0;
@@ -307,6 +306,11 @@
     content: ""; position: absolute; inset: var(--hdr) 0 0; z-index: -1; pointer-events: none;
     border-radius: var(--r-lg); background: var(--bg-0);
     box-shadow: 0 0 0 1px var(--line-strong), 0 2px 10px rgb(0 0 0 / 0.18);
+  }
+  /* The transcript fade meets the card below the caption. Clip the body, leaving the sheet's shadow outside
+     and its joined edge square when the inspector is docked. */
+  .acp-shell[data-desktop][data-caption]:not([data-layout="files"]) > [data-sheet] > [data-sheet-body] {
+    border-radius: inherit; overflow: clip;
   }
   .acp-shell[data-desktop][data-caption] [data-stage-body] { clip-path: inset(0 round var(--r-lg)); }
   /* A sheet without a header (the wide settings page, SettingsShell data-drag-top) starts its content under the title bar */

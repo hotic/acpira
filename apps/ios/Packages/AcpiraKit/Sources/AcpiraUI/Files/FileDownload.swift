@@ -52,6 +52,7 @@ struct FileDownload: View {
     case pdf(PDFDocument)
     case video(URL)
     case audio(URL)
+    case html(URL)
     case document(URL)
   }
 
@@ -146,6 +147,8 @@ struct FileDownload: View {
       VideoPage(url: url)
     case .audio(let url):
       AudioPage(url: url).id(url)
+    case .html(let url):
+      HtmlPage(source: .file(url)).ignoresSafeArea(edges: .bottom)
     case .document(let url):
       QuickLookPage(url: url).ignoresSafeArea(edges: .bottom)
     }
@@ -225,7 +228,8 @@ struct FileDownload: View {
     }
   }
 
-  /// Prepares an inline viewer for directly openable types; only non-inlineable files fall back to modal Quick Look
+  /// Prepares an inline viewer for directly openable types, HTML, and any file Quick Look can render inline; only
+  /// unpreviewable binaries fall back to modal Quick Look
   private func present(_ url: URL) async {
     if let content = await Self.prepareInline(url: url, path: path) {
       guard !Task.isCancelled else { return }
@@ -238,24 +242,26 @@ struct FileDownload: View {
   }
 
   private static func prepareInline(url: URL, path: String) async -> InlineContent? {
-    guard let kind = Self.kind(path) else { return nil }
-    switch kind {
-    case .image:
-      let decoded = await Task.detached(priority: .userInitiated) { () -> DecodedImage? in
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return MediaLoader.decodeNow(data)
-      }.value
-      if let decoded { return .image(decoded) }
-    case .video:
-      if (try? await AVURLAsset(url: url).load(.isPlayable)) == true { return .video(url) }
-    case .audio:
-      if (try? await AVURLAsset(url: url).load(.isPlayable)) == true { return .audio(url) }
-    case .document:
-      if Self.isPDF(path), let doc = PDFDocument(url: url) { return .pdf(doc) }
-      #if canImport(UIKit)
-      if QLPreviewController.canPreview(url as NSURL) { return .document(url) }
-      #endif
-      return nil
+    if isHtmlPath(path) { return .html(url) }
+    if let kind = Self.kind(path) {
+      switch kind {
+      case .image:
+        let decoded = await Task.detached(priority: .userInitiated) { () -> DecodedImage? in
+          guard let data = try? Data(contentsOf: url) else { return nil }
+          return MediaLoader.decodeNow(data)
+        }.value
+        if let decoded { return .image(decoded) }
+      case .video:
+        if (try? await AVURLAsset(url: url).load(.isPlayable)) == true { return .video(url) }
+      case .audio:
+        if (try? await AVURLAsset(url: url).load(.isPlayable)) == true { return .audio(url) }
+      case .document:
+        if Self.isPDF(path), let doc = PDFDocument(url: url) { return .pdf(doc) }
+        #if canImport(UIKit)
+        if QLPreviewController.canPreview(url as NSURL) { return .document(url) }
+        #endif
+        return nil
+      }
     }
     #if canImport(UIKit)
     if QLPreviewController.canPreview(url as NSURL) { return .document(url) }

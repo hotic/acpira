@@ -91,6 +91,89 @@ pub struct Relays {
   pub token: Option<String>,
 }
 
+/// A language pack of the offline recognizer (acpira-mobile `VoicePackInfo`)
+#[cfg_attr(target_env = "ohos", napi_derive_ohos::napi(object))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoicePack {
+  pub id: String,
+  pub langs: Vec<String>,
+  pub also: Vec<String>,
+  pub bytes: i64,
+  pub installed: bool,
+}
+
+/// One file a pack still needs, with its sources in order (acpira-mobile `VoiceFile`)
+#[cfg_attr(target_env = "ohos", napi_derive_ohos::napi(object))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceFile {
+  pub name: String,
+  pub bytes: i64,
+  pub urls: Vec<String>,
+}
+
+/// What a take hears with (acpira-mobile `VoiceOptions`)
+#[cfg_attr(target_env = "ohos", napi_derive_ohos::napi(object))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceOptions {
+  pub pack: String,
+  pub lang: String,
+  pub simplified: bool,
+  pub rate: u32,
+  pub words: Vec<String>,
+}
+
+/// What a take heard (acpira-mobile `VoiceHeard`): `kind` is `text` (everything said so far), `done` or `failed` (why),
+/// the words in `text`
+#[cfg_attr(target_env = "ohos", napi_derive_ohos::napi(object))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceHeard {
+  pub kind: String,
+  pub text: String,
+}
+
+impl From<m::VoicePackInfo> for VoicePack {
+  fn from(p: m::VoicePackInfo) -> Self {
+    VoicePack { id: p.id, langs: p.langs, also: p.also, bytes: whole(p.bytes), installed: p.installed }
+  }
+}
+
+impl From<m::VoiceFile> for VoiceFile {
+  fn from(f: m::VoiceFile) -> Self {
+    VoiceFile { name: f.name, bytes: whole(f.bytes), urls: f.urls }
+  }
+}
+
+impl From<VoiceOptions> for m::VoiceOptions {
+  fn from(o: VoiceOptions) -> Self {
+    m::VoiceOptions { pack: o.pack, lang: o.lang, simplified: o.simplified, rate: o.rate, words: o.words }
+  }
+}
+
+impl From<m::VoiceHeard> for VoiceHeard {
+  fn from(h: m::VoiceHeard) -> Self {
+    let (kind, text) = match h {
+      m::VoiceHeard::Text { text } => ("text", text),
+      m::VoiceHeard::Done => ("done", String::new()),
+      m::VoiceHeard::Failed { message } => ("failed", message),
+    };
+    VoiceHeard { kind: kind.to_owned(), text }
+  }
+}
+
+/// A size as ArkTS counts
+fn whole(n: u64) -> i64 {
+  i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+pub fn voice_failure(e: &m::VoiceError) -> String {
+  told("Voice", Some(&e.to_string()))
+}
+
+/// The microphone's 16-bit little-endian samples as the recognizer takes them; half a sample at the end is dropped
+pub fn samples(pcm: &[u8]) -> Vec<f32> {
+  pcm.as_chunks::<2>().0.iter().map(|s| f32::from(i16::from_le_bytes(*s)) / 32_768.0).collect()
+}
+
 /// An unknown mode is n0's public relays, the app's default
 pub fn relay_choice(r: Relays) -> m::RelayChoice {
   match r.mode.as_str() {
@@ -297,7 +380,7 @@ pub mod call {
 
   pub async fn fetch_blob_to(link: Arc<m::Link>, session_id: String, name: String, path: String, idle_ms: u32) -> Result<i64, String> {
     let size = link.fetch_blob_to(session_id, name, path, idle_ms.into(), Arc::new(Silent)).await.map_err(|e| link_failure(&e))?;
-    Ok(i64::try_from(size).unwrap_or(i64::MAX))
+    Ok(whole(size))
   }
 
   pub async fn ping(link: Arc<m::Link>, within_ms: u32) -> Result<u32, String> {
@@ -430,6 +513,19 @@ mod tests {
       let (grey, width, height, stride) = card_frame(&link, 5, light);
       assert_eq!(decode_qr(&grey, width, height, stride).as_deref(), Some(link.as_str()), "light on dark: {light}");
     }
+  }
+
+  #[test]
+  fn voice_crosses_as_plain_values() {
+    assert_eq!(samples(&[0, 0, 0, 0x80, 0xff, 0x7f, 7]), [0.0, -1.0, 32_767.0 / 32_768.0]);
+    let heard = VoiceHeard::from(m::VoiceHeard::Text { text: "你好".into() });
+    assert_eq!((heard.kind.as_str(), heard.text.as_str()), ("text", "你好"));
+    assert_eq!(VoiceHeard::from(m::VoiceHeard::Done).kind, "done");
+    let dir = tempfile::tempdir().unwrap();
+    let packs = m::VoicePacks::new(dir.path().to_string_lossy().into());
+    let pack = VoicePack::from(packs.list().remove(0));
+    assert!(pack.id == "zh" && pack.bytes > 30_000_000 && !pack.installed);
+    assert!(voice_failure(&packs.missing("xx".into()).unwrap_err()).starts_with("Voice: "));
   }
 
   #[test]

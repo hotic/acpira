@@ -37,6 +37,7 @@ use crate::acp::transport::rpc::{BoxFuture, RpcError};
 use crate::handoff::{Pack, PackFile, Recipe, Scope};
 use crate::relay_wire::{HubReply, MAX_RUNNING};
 
+mod board;
 mod calls;
 mod controls;
 mod hooks;
@@ -155,8 +156,20 @@ pub(crate) struct RelayProc {
   pub(crate) host: HostRun,
 }
 
+impl AcpSession {
+  /// The model behind an MCP call: the session's pick, or the one a summoned thread's persona names
+  pub(crate) fn caller_model(&self, thread: Option<&str>) -> Option<String> {
+    let c = self.core.lock();
+    match thread {
+      Some(thread) => c.relays.procs.get(thread)?.applied.0.clone(),
+      None => c.state.controls.options.iter().find(|o| acpira_shared::model_shapes::is_model_control(o))?.value.clone(),
+    }
+  }
+}
+
 /// Per-session relay state (in `Core`)
 pub(crate) struct Relays {
+  boards: Vec<board::Board>,
   pub procs: HashMap<String, RelayProc>,
   /// Rounds in flight, by thread: the call waiting on one watches its end
   pub rounds: HashMap<String, watch::Receiver<RoundEnd>>,
@@ -306,6 +319,7 @@ impl Relays {
 impl Default for Relays {
   fn default() -> Self {
     Relays {
+      boards: vec![],
       procs: HashMap::new(),
       rounds: HashMap::new(),
       inputs: HashMap::new(),
@@ -561,15 +575,6 @@ struct Round {
   review_frame: bool,
   /// Fired when this round is cancelled or the session closes, aborting pre-prompt work and waits immediately
   cancel: Cancel,
-}
-
-/// A round one group call started among others: the group's id goes on the node, and the pack / user-request snapshot
-/// built once for every member that needs them
-#[derive(Clone)]
-struct Via {
-  group: String,
-  pack: Option<Arc<Option<Pack>>>,
-  user_request: Option<Arc<Option<texts::UserRequestContext>>>,
 }
 
 // A whole group can always run at once in an idle session

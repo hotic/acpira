@@ -176,6 +176,7 @@ data class AccountInfo(
   val quota: AccountQuota? = null,
   /** Absent while `quota` is set */
   val quotaIssue: AccountQuotaIssue? = null,
+  val quotaRetryAt: String? = null,
   /** The plugin listing this account (`accounts/set`), by its display name */
   val plugin: String? = null,
   /** The plugin's short tag for it, shown in the source colour */

@@ -6,10 +6,77 @@ import SwiftUI
 import AVKit
 import QuickLook
 import UIKit
+import WebKit
 #endif
 
-// Inline viewers embedded directly inside FileScreen so images, videos, audio, PDFs and documents open in one page
-// without pushing a placeholder sheet underneath a modal presentation.
+// Inline viewers embedded directly inside FileScreen so images, videos, audio, PDFs, HTML pages and documents open
+// in one page without pushing a placeholder sheet underneath a modal presentation.
+
+/// What an inline HTML preview loads: source text (within the text limit) or a downloaded local file
+nonisolated enum HtmlSource: Equatable, Sendable {
+  case text(String)
+  case file(URL)
+}
+
+/// How the inline HTML viewer handles a navigation action (pure logic, tested on macOS)
+nonisolated enum HtmlNavDecision: Equatable, Sendable {
+  case allow
+  case openInBrowser(URL)
+  case cancel
+}
+
+nonisolated enum HtmlNavigationPolicy {
+  /// Synthetic RFC 2606 origin used as baseURL for text-loaded HTML so localStorage/history work in non-persistent memory
+  static let localOriginHost = "acpira-local.invalid"
+  static let localBaseURL = URL(string: "https://\(localOriginHost)/")!
+
+  /// Drops query and fragment and resolves symlinks on file URLs so `/var` vs `/private/var` compare equal
+  static func normalizedDocumentURL(_ url: URL) -> URL {
+    if url.isFileURL {
+      var components = URLComponents(url: url.resolvingSymlinksInPath().standardizedFileURL, resolvingAgainstBaseURL: false)
+      components?.query = nil
+      components?.fragment = nil
+      return components?.url ?? url.resolvingSymlinksInPath().standardizedFileURL
+    }
+    var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    components?.query = nil
+    components?.fragment = nil
+    return components?.url ?? url
+  }
+
+  /// Decides whether the inline HTML web view should allow, hand to the in-app browser, or block a navigation
+  static func decide(
+    url: URL?,
+    isMainFrame: Bool,
+    isLinkActivated: Bool,
+    started: Bool,
+    allowedFileURL: URL?
+  ) -> HtmlNavDecision {
+    guard let url else { return .cancel }
+    let scheme = url.scheme?.lowercased() ?? ""
+    if scheme == "acpira" { return .cancel }
+    let normalized = normalizedDocumentURL(url)
+    let isLocalHost = url.host?.lowercased() == localOriginHost
+    let isSameDocument: Bool = if let allowedFileURL {
+      url.isFileURL && normalized == allowedFileURL
+    } else {
+      normalized.absoluteString == "about:blank" || normalized == localBaseURL
+    }
+    if isMainFrame {
+      if !started {
+        return isSameDocument ? .allow : .cancel
+      }
+      if isSameDocument { return .allow }
+      if isLinkActivated, !isLocalHost, ["http", "https"].contains(scheme) { return .openInBrowser(url) }
+      return .cancel
+    }
+    if url.isFileURL {
+      return isSameDocument ? .allow : .cancel
+    }
+    if isLocalHost { return .cancel }
+    return ["http", "https", "about", "data", "blob"].contains(scheme) ? .allow : .cancel
+  }
+}
 
 /// Formats a media duration in seconds as `m:ss` or `h:mm:ss`
 nonisolated func formatMediaTime(_ seconds: Double) -> String {
@@ -244,8 +311,136 @@ struct AudioPage: View {
   }
 }
 
-/// Embeds QLPreviewController as a child controller inside a neutral host controller so office documents and RTF files
-/// render directly inside FileScreen without pushing a modal sheet or taking over the navigation bar
+/// Renders an HTML page inline inside FileScreen with a persistent navigation bar and interactive edge-swipe back.
+/// Local files are loaded with read access confined to their single-file folder and external links open in WebPage.
+struct HtmlPage: UIViewControllerRepresentable {
+  let source: HtmlSource
+
+  func makeUIViewController(context: Context) -> HtmlViewController {
+    let controller = HtmlViewController()
+    controller.load(source)
+    return controller
+  }
+
+  func updateUIViewController(_ controller: HtmlViewController, context: Context) {
+    controller.load(source)
+  }
+
+  static func dismantleUIViewController(_ controller: HtmlViewController, coordinator: ()) {
+    controller.teardown()
+  }
+}
+
+final class HtmlViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+  private let webView: WKWebView
+  private var loadedSource: HtmlSource?
+  private var allowedFileURL: URL?
+  private var started = false
+
+  init() {
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.allowsInlineMediaPlayback = true
+    config.defaultWebpagePreferences.allowsContentJavaScript = true
+    webView = WKWebView(frame: .zero, configuration: config)
+    super.init(nibName: nil, bundle: nil)
+    webView.allowsBackForwardNavigationGestures = false
+    webView.backgroundColor = UIColor(Palette.bg0)
+    webView.underPageBackgroundColor = UIColor(Palette.bg0)
+    webView.navigationDelegate = self
+    webView.uiDelegate = self
+    #if DEBUG
+    webView.isInspectable = true
+    #endif
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func loadView() {
+    let container = UIView()
+    container.backgroundColor = UIColor(Palette.bg0)
+    webView.frame = container.bounds
+    webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    container.addSubview(webView)
+    view = container
+  }
+
+  override func didMove(toParent parent: UIViewController?) {
+    super.didMove(toParent: parent)
+    bindPopGesture()
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    bindPopGesture()
+  }
+
+  /// Ensures edge-swipe back wins over wide horizontally scrollable HTML content
+  private func bindPopGesture() {
+    guard let pop = navigationController?.interactivePopGestureRecognizer else { return }
+    webView.scrollView.panGestureRecognizer.require(toFail: pop)
+  }
+
+  func load(_ source: HtmlSource) {
+    guard loadedSource != source else { return }
+    loadedSource = source
+    started = false
+    switch source {
+    case .text(let html):
+      allowedFileURL = nil
+      webView.loadHTMLString(html, baseURL: HtmlNavigationPolicy.localBaseURL)
+    case .file(let url):
+      allowedFileURL = HtmlNavigationPolicy.normalizedDocumentURL(url)
+      webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    }
+  }
+
+  func teardown() {
+    webView.navigationDelegate = nil
+    webView.uiDelegate = nil
+    webView.stopLoading()
+    webView.loadHTMLString("", baseURL: nil)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+    let isMain = action.targetFrame?.isMainFrame ?? true
+    let decision = HtmlNavigationPolicy.decide(
+      url: action.request.url,
+      isMainFrame: isMain,
+      isLinkActivated: action.navigationType == .linkActivated,
+      started: started,
+      allowedFileURL: allowedFileURL
+    )
+    switch decision {
+    case .allow:
+      if isMain { started = true }
+      return .allow
+    case .openInBrowser(let url):
+      WebPage.open(url)
+      return .cancel
+    case .cancel:
+      return .cancel
+    }
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    createWebViewWith configuration: WKWebViewConfiguration,
+    for navigationAction: WKNavigationAction,
+    windowFeatures: WKWindowFeatures
+  ) -> WKWebView? {
+    if let url = navigationAction.request.url, url.isWebPage,
+       url.host?.lowercased() != HtmlNavigationPolicy.localOriginHost {
+      WebPage.open(url)
+    }
+    return nil
+  }
+}
+
+/// Embeds QLPreviewController as a child controller inside a neutral host controller so office documents, RTF and
+/// large previewable files render directly inside FileScreen without pushing a modal sheet or taking over the
+/// navigation bar. A transparent leading-edge strip keeps edge swipes inside the app process so the navigation
+/// controller's interactive pop gesture still works over Quick Look's out-of-process remote view.
 struct QuickLookPage: UIViewControllerRepresentable {
   let url: URL
 
@@ -263,24 +458,76 @@ struct QuickLookPage: UIViewControllerRepresentable {
 
   func makeCoordinator() -> Coordinator { Coordinator(url: url) }
 
-  func makeUIViewController(context: Context) -> UIViewController {
-    let host = UIViewController()
-    host.view.backgroundColor = .clear
+  func makeUIViewController(context: Context) -> QuickLookHostController {
+    let host = QuickLookHostController()
     let ql = QLPreviewController()
     ql.dataSource = context.coordinator
     context.coordinator.preview = ql
-    host.addChild(ql)
-    ql.view.frame = host.view.bounds
-    ql.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    host.view.addSubview(ql.view)
-    ql.didMove(toParent: host)
+    host.embed(ql)
     return host
   }
 
-  func updateUIViewController(_ host: UIViewController, context: Context) {
+  func updateUIViewController(_ host: QuickLookHostController, context: Context) {
     guard context.coordinator.url != url else { return }
     context.coordinator.url = url
     context.coordinator.preview?.reloadData()
+  }
+}
+
+final class QuickLookHostController: UIViewController {
+  private weak var preview: QLPreviewController?
+  private let edgeStrip = UIView()
+
+  override func loadView() {
+    let container = UIView()
+    container.backgroundColor = .clear
+    // A non-zero alpha keeps BackBoard's cross-process hit-testing in the app process instead of piercing through to
+    // Quick Look's remote CALayerHost, so the navigation bar's edge-swipe back gesture receives touches along the edge.
+    edgeStrip.backgroundColor = UIColor.black.withAlphaComponent(0.01)
+    edgeStrip.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(edgeStrip)
+    NSLayoutConstraint.activate([
+      edgeStrip.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      edgeStrip.topAnchor.constraint(equalTo: container.topAnchor),
+      edgeStrip.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+      edgeStrip.widthAnchor.constraint(equalToConstant: Metrics.pad),
+    ])
+    view = container
+  }
+
+  func embed(_ ql: QLPreviewController) {
+    preview = ql
+    addChild(ql)
+    ql.view.frame = view.bounds
+    ql.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    view.insertSubview(ql.view, belowSubview: edgeStrip)
+    ql.didMove(toParent: self)
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    view.bringSubviewToFront(edgeStrip)
+  }
+
+  override func didMove(toParent parent: UIViewController?) {
+    super.didMove(toParent: parent)
+    bindPopGesture()
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    bindPopGesture()
+  }
+
+  private func bindPopGesture() {
+    guard let pop = navigationController?.interactivePopGestureRecognizer, let root = preview?.view else { return }
+    func attach(_ view: UIView) {
+      if let scroll = view as? UIScrollView {
+        scroll.panGestureRecognizer.require(toFail: pop)
+      }
+      for sub in view.subviews { attach(sub) }
+    }
+    attach(root)
   }
 }
 #else
@@ -303,6 +550,11 @@ struct VideoPage: View {
 
 struct AudioPage: View {
   let url: URL
+  var body: some View { EmptyView() }
+}
+
+struct HtmlPage: View {
+  let source: HtmlSource
   var body: some View { EmptyView() }
 }
 

@@ -198,7 +198,7 @@ export function MoreRow({ group, open, rest, offset = 0, nameOf, onToggle, inden
   }
   const state = !open && hiddenCount > 0 ? aggregate(rest, offset) : undefined;
   return (
-    <button type="button" data-more={group} aria-expanded={open} onClick={onToggle}
+    <button type="button" data-more={group} data-next-session={rest[offset]?.id} aria-expanded={open} onClick={onToggle}
       className={cn('group flex min-h-row w-full shrink-0 items-center gap-gap rounded-md pr-2 text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1', branchChild ? 'fork-tree-child-row' : indent ? ROW_INDENT_CLASS[indent] : 'pl-2')}>
       <span className="-mr-gap-half flex size-lead shrink-0 items-center justify-center">
         <ChevronDown strokeWidth={1.5} className={cn('size-icon transition-transform duration-(--dur-open) ease-out', open && 'rotate-180')} />

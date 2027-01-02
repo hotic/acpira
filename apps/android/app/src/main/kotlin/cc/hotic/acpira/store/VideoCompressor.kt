@@ -47,8 +47,8 @@ object VideoCompressor {
     class Unreadable : Failure("unreadable")
   }
 
-  /** The largest copy that goes (VideoCompressor.maxBytes): where chat apps put theirs, the relay uploads slowly */
-  const val MAX_BYTES = 35 shl 20
+  /** The largest copy that goes (VideoCompressor.maxBytes): what one message on the paired link holds as base64 */
+  const val MAX_BYTES = 50_000_000
 
   /** Long side and its full bitrate, best first; a step is taken while the budget affords its bitrate */
   private val LADDER = listOf(1280 to 2_500_000, 960 to 1_500_000, 640 to 800_000)

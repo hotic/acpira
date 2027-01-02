@@ -125,6 +125,7 @@ export function useShellLayout(p: LayoutProps, hasInspector: boolean) {
       if (needShellWRef.current && writtenShellWRef.current !== w) {
         writtenShellWRef.current = w;
         element.style.setProperty('--shell-w', `${w}px`);
+        inspectorPane.current?.style.setProperty('--shell-w', `${w}px`);
       }
       setCanDock(w >= minWidth);
       setCanFiles(w >= filesMin);
@@ -251,13 +252,18 @@ export function useShellLayout(p: LayoutProps, hasInspector: boolean) {
     if (!element) return;
     if (needShellW) {
       const w = shellWidthRef.current || element.clientWidth;
-      if (w > 0 && writtenShellWRef.current !== w) {
-        writtenShellWRef.current = w;
-        element.style.setProperty('--shell-w', `${w}px`);
+      if (w > 0) {
+        if (writtenShellWRef.current !== w) {
+          writtenShellWRef.current = w;
+          element.style.setProperty('--shell-w', `${w}px`);
+        }
+        // Mirror onto the freshly mounted docked pane so desktop.css resolves max-width locally without --inspector-max: inherit.
+        inspectorPane.current?.style.setProperty('--shell-w', `${w}px`);
       }
     } else if (writtenShellWRef.current !== -1) {
       writtenShellWRef.current = -1;
       element.style.removeProperty('--shell-w');
+      inspectorPane.current?.style.removeProperty('--shell-w');
     }
   }, [needShellW]);
   return {

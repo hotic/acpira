@@ -115,6 +115,7 @@ export const photoAccessHelper = {};
 export const componentSnapshot = {};
 export const promptAction = {};
 export const media = {};
+export const audio = {};
 export const avSession = {};
 export const window = {};
 export const display = {};
@@ -122,6 +123,7 @@ export const deviceInfo = { sdkApiVersion: 26 };
 export const bundleManager = {};
 export const abilityAccessCtrl = {};
 export const camera = {};
+export const http = {};
 export const cameraPicker = {};
 export const webview = {};
 export const buffer = { from(s) { return Buffer.from(s); } };
@@ -203,6 +205,12 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     export * as Wire from ${JSON.stringify(join(etsRoot, 'wire/Wire.ets'))};
     export * as EngineClientMod from ${JSON.stringify(join(etsRoot, 'wire/EngineClient.ets'))};
     export * as AppModelMod from ${JSON.stringify(join(etsRoot, 'store/AppModel.ets'))};
+    export * as PrefsMod from ${JSON.stringify(join(etsRoot, 'store/Prefs.ets'))};
+    ${existsSync(join(etsRoot, 'store/VoiceDraft.ets')) ? `
+    export * as VoiceLogic from ${JSON.stringify(join(etsRoot, 'logic/VoiceLogic.ets'))};
+    export * as VoiceDraftMod from ${JSON.stringify(join(etsRoot, 'store/VoiceDraft.ets'))};
+    export * as DictationMod from ${JSON.stringify(join(etsRoot, 'store/Dictation.ets'))};
+    export * as OfflineModelsMod from ${JSON.stringify(join(etsRoot, 'store/OfflineModels.ets'))};` : ''}
     export { pickPhotos, pickFiles } from ${JSON.stringify(join(etsRoot, 'store/AttachPickers.ets'))};
     export { photoAccessHelper } from '@kit.MediaLibraryKit';
     export { fileIo, picker } from '@kit.CoreFileKit';
@@ -213,6 +221,8 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     export * as ThreadMod from ${JSON.stringify(join(etsRoot, 'store/Thread.ets'))};
     export * as LazyMod from ${JSON.stringify(join(etsRoot, 'store/LazyDataSource.ets'))};
     export * as TurnViewsMod from ${JSON.stringify(join(etsRoot, 'components/TurnViews.ets'))};
+    export { LoadedPhoto, Photo } from ${JSON.stringify(join(etsRoot, 'store/ChatImages.ets'))};
+    export * as ChatImageMod from ${JSON.stringify(join(etsRoot, 'components/ChatImage.ets'))};
     export * as FoldingMod from ${JSON.stringify(join(etsRoot, 'logic/Folding.ets'))};
     export * as L10nMod from ${JSON.stringify(join(etsRoot, 'store/L10n.ets'))};
     export * as TurnStatsMod from ${JSON.stringify(join(etsRoot, 'logic/TurnStats.ets'))};
@@ -222,6 +232,7 @@ export async function buildHarmonyBundle(repoRoot = REPO) {
     export * as SyntaxMod from ${JSON.stringify(join(etsRoot, 'logic/Syntax.ets'))};
     export * as SessionListMod from ${JSON.stringify(join(etsRoot, 'pages/SessionList.ets'))};
     export * as SessionLogicMod from ${JSON.stringify(join(etsRoot, 'store/SessionLogic.ets'))};
+    export * as RunLocationMod from ${JSON.stringify(join(etsRoot, 'logic/RunLocation.ets'))};
   `);
 
       const tmpOut = join(work, 'bundle.mjs');

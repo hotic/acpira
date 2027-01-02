@@ -14,7 +14,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::acp::vendors::antigravity_subagents::first_plain_line;
+use crate::acp::vendors::antigravity_subagents::{ROOT_LOG_TAIL_BYTES, first_plain_line, read_tail};
 
 /// Maximum bytes read from `transcript.jsonl` across the session's lifetime
 const TASK_LOG_MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -24,6 +24,30 @@ const MAX_TASK_RESULTS: usize = 256;
 const MAX_COMMAND_TARGET_CHARS: usize = 1000;
 /// Tolerance for second-precision `created_at` timestamps in `transcript.jsonl`
 const CLOCK_SKEW_MS: i64 = 2_000;
+
+/// Whether the `/compact` sent at `since` has finished: agy writes one `SYSTEM / CHECKPOINT` row once it has compacted,
+/// behind the command's own input. The newest input must be that command, so an earlier checkpoint never counts
+pub(crate) fn compact_checkpointed(brain: &Path, sid: &str, since: i64) -> bool {
+  if !safe_id(sid) {
+    return false;
+  }
+  let path = brain.join(sid).join(".system_generated/logs/transcript.jsonl");
+  let Some(log) = read_tail(&path, ROOT_LOG_TAIL_BYTES) else { return false };
+  let mut done = false;
+  for row in log.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    match row["type"].as_str() {
+      Some("CHECKPOINT") => done |= row["source"] == "SYSTEM" && row["status"] == "DONE",
+      Some("USER_INPUT") => {
+        let sent = row["created_at"].as_str().and_then(acpira_shared::time::ms_of_iso);
+        return done
+          && sent.is_some_and(|ms| ms + CLOCK_SKEW_MS >= since)
+          && row["content"].as_str().is_some_and(|t| t.starts_with("<USER_REQUEST>\n/compact"));
+      }
+      _ => {}
+    }
+  }
+  false
+}
 
 /// Human-readable label for a background task created in an Antigravity session
 #[derive(Debug, Clone, PartialEq, Eq)]

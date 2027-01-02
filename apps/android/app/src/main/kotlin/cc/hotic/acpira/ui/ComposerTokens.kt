@@ -141,14 +141,12 @@ fun rememberTokens(
   return tokens
 }
 
-/** The `/` list, else the `@` list (the personas, then the files the engine found for the query) */
+/** The `/` list, else the `@` list (the personas, then the files the engine found for the query), each only with hits */
 @Composable
 fun ColumnScope.Suggestions(tokens: ComposerTokens, assist: ComposerAssist, motion: Boolean) {
   val commands = tokens.slashHits
   val span = tokens.mentionSpan
   val mentions = span?.let { MentionPersona.hits(assist.personas, it.query) + assist.files?.hits.orEmpty() }.orEmpty()
-  val answered = span != null && assist.files?.answered == span.query
-  val showMentions = span != null && (mentions.isNotEmpty() || (answered && span.query.isNotEmpty()))
   // The last list shown stays while it leaves, so it does not empty out under its fade
   // (a plain holder, not state: writing it here must not ask for another composition)
   val last = remember { arrayOfNulls<@Composable () -> Unit>(1) }
@@ -163,9 +161,9 @@ fun ColumnScope.Suggestions(tokens: ComposerTokens, assist: ComposerAssist, moti
         }
       }
     }
-    showMentions -> {
+    mentions.isNotEmpty() -> {
       {
-        SuggestionList(mentions, key = { it.uri }, pick = tokens::pickMention, empty = t("mention.noFiles")) { hit ->
+        SuggestionList(mentions, key = { it.uri }, pick = tokens::pickMention) { hit ->
           MentionRow(hit, MentionPersona.of(hit, assist.personas))
         }
       }

@@ -56,12 +56,17 @@ class MediaCache<K : Any, V : Any>(
   }
 
   /** The kept value, else the load already under way for [key], else a new one from [make] */
-  suspend fun load(key: K, make: suspend () -> V): V {
+  suspend fun load(key: K, retain: Boolean = true, make: suspend () -> V): V {
     val running = synchronized(lock) {
-      entries[key]?.let { it.used = ++clock; return it.value }
+      if (retain) entries[key]?.let { it.used = ++clock; return it.value }
       loading[key] ?: scope.async {
         try {
-          make().also { v -> synchronized(lock) { loading.remove(key) }; keep(key, v) }
+          make().also { value ->
+            synchronized(lock) {
+              if (retain) keep(key, value)
+              loading.remove(key)
+            }
+          }
         } catch (e: Throwable) {
           synchronized(lock) { loading.remove(key) }
           throw e

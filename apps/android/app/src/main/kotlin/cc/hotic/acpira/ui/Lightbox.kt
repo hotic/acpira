@@ -175,7 +175,7 @@ fun Lightbox(item: LightboxItem, loader: MediaLoader, session: () -> SessionView
   val (pages, start) = remember(item) { gallery(item, session()) }
   val pager = rememberPagerState(start) { pages.size }
   /** The pixels each built page has, for the share and save buttons */
-  val images = remember(item) { mutableStateMapOf<Int, DecodedImage>().apply { item.image.let { put(start, it) } } }
+  val images = remember(item) { mutableStateMapOf<Int, DecodedImage>().apply { item.image?.let { put(start, it) } } }
   val originals = remember(item) { mutableStateMapOf<Int, Boolean>() }
   var shown by remember { mutableStateOf(false) }
   var closing by remember { mutableStateOf(false) }
@@ -288,7 +288,8 @@ private fun LightboxPageView(
 ) {
   var image by remember(page) { mutableStateOf(page.image ?: page.source?.let(loader::peek)) }
   var failed by remember(page) { mutableStateOf(page.source == null && page.image == null) }
-  LaunchedEffect(page) {
+  LaunchedEffect(page, failed) {
+    if (failed) return@LaunchedEffect
     if (image == null && page.source != null) {
       image = runCatching { loader.image(page.source) }.getOrNull()
       if (image == null) failed = true
@@ -303,8 +304,11 @@ private fun LightboxPageView(
         .semantics { if (failed) contentDescription = t("attach.loadFailed", "name" to (page.name ?: t("common.image"))) },
       contentAlignment = Alignment.Center,
     ) {
-      if (failed) Lucide("image", Palette.fg3, size = Metrics.iconCtl)
-      else CircularProgressIndicator(color = Palette.fg3, strokeWidth = Metrics.s0_5, modifier = Modifier.padding(Metrics.s1))
+      when {
+        failed && page.source != null -> PillButton(t("common.retry"), onClick = { failed = false }, primary = true)
+        failed -> Lucide("image", Palette.fg3, size = Metrics.iconCtl)
+        else -> CircularProgressIndicator(color = Palette.fg3, strokeWidth = Metrics.s0_5, modifier = Modifier.padding(Metrics.s1))
+      }
     }
   }
 }

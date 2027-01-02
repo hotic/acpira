@@ -63,6 +63,14 @@ A retry keeps the assets already attached, like the other jobs; a changed app ne
 
 The `mirror` job runs after `release-sums` and `desktop-update` (`scripts/release/mirror-r2.mjs`): it copies the version's VSIXes, update packages and deltas from `packages`, then its `SHA256SUMS`, manifest and their signatures, then, when the version is the latest Release, the manifest to `releases/latest/download/`, and finally drops every version outside the newest stable Releases, as `release-sums` does. It never fails the release, and without its secrets it only notes the skip. Copying an earlier release is `node scripts/release/mirror-r2.mjs sync <tag>` with the same environment.
 
+### Voice packs
+
+The language packs of voice input (`docs/dev/voice.md`) belong to no version: they sit in a prerelease of their own, `voice-models-<n>`, and under the same path on the mirror, and pruning leaves both alone. `scripts/release/voice-models.mjs` takes every file from the model author's repository at the commit pinned in `rust/crates/acpira-voice/src/packs.rs` and checks it against the digest compiled there.
+
+- The `mirror` job copies the set to the mirror when it is missing there, so a release that brings new packs needs no step of its own.
+- `GH_REPO=hotic/acpira node scripts/release/voice-models.mjs publish` puts the set on GitHub, by hand, once per set. Until then the apps fall back from the mirror to the author's repository.
+- New packs: update `REVISION`, the table and `RELEASE` (the next number) in `packs.rs`, then `voice-models.mjs check`. Files under a published number never change, since older versions keep fetching them.
+
 | Secret | Source |
 |---|---|
 | `R2_ACCOUNT_ID` | The Cloudflare account ID (R2 → Overview); the S3 endpoint is `https://<id>.r2.cloudflarestorage.com`. |

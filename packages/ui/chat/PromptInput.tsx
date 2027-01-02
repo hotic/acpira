@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
 import { useMergedRefs } from '../ui/mergeRefs';
 import { cn } from '../ui/cn';
 import { markRoom, type CommandMark } from './slashCommands';
 import type { TextSpan, UnifiedMark } from './inlineRefs';
 import { createSelectionTracker, extendSelectionToSpan, normalizeAtomicSelection, type SelectionDir, type SelectionTrackerState, type TextSelection } from './inlineAtomic';
 import { dropCaretFromPoint, endRefDrag, getActiveRefDrag, setInlineDragPreview, useActiveRefDrag, type ActiveRefDrag, type DropCaret } from './inlineDrag';
+import { still } from '../ui/Fold';
+import { followWords, splitMark, wordPieces, type Live, type Spoken } from './voiceText';
 
 // The pill's horizontal overhang comes from `.prompt-mark` (--mark-room, see markRoom)
 export const COMMAND_MARK = 'prompt-mark rounded-sm py-0.5 bg-command/15 text-command [box-decoration-break:clone]';
@@ -114,6 +116,50 @@ export function commandSegments(value: string, marks: readonly AnyMark[], opts?:
   return segments;
 }
 
+// Words that settled long ago need no element of their own
+const LIVE_WORDS = 80;
+
+const GLIDE = { duration: 260, easing: 'cubic-bezier(.4, 0, .3, 1)', composite: 'add' } as const;
+
+// One word of a dictation (voice.css), the mark after it coming and going by itself
+const SpokenWord = memo(function SpokenWord({ word }: { word: Live }) {
+  const [text, mark] = splitMark(word.text);
+  return <span className="voice-word" data-how={word.how} style={word.delay ? { animationDelay: `${word.delay}ms` } : undefined}>
+    {word.was && <span key={`was:${text}`} className="voice-was">{word.was}</span>}
+    <span key={text} className={word.was && 'voice-now'}>{text}</span>{mark && <span key={mark} className="voice-mark">{mark}</span>}
+  </span>;
+});
+
+// The draft while it is dictated into. The recognizer goes back on its words, so only what really changed shows it: new
+// words rise, one heard differently turns into the other where it stands, and the rest holds still or glides along the line
+function SpokenText({ value, spoken, marks, opts }: { value: string; spoken: Spoken; marks: readonly AnyMark[]; opts?: SegmentOptions }) {
+  const shown = useRef<Live[]>([]);
+  const words = useMemo(() => followWords(shown.current, wordPieces(spoken.text)), [spoken.text]);
+  const settled = Math.max(0, words.length - LIVE_WORDS);
+  const end = spoken.at + spoken.text.length;
+  const line = useRef<HTMLSpanElement>(null);
+  const places = useRef(new Map<number, { x: number; y: number }>());
+  useLayoutEffect(() => {
+    shown.current = words;
+    const el = line.current;
+    if (!el) return;
+    const next = new Map<number, { x: number; y: number }>();
+    const spans = [...el.children] as HTMLElement[];
+    words.slice(settled).forEach((w, i) => next.set(w.id, { x: spans[i]!.offsetLeft, y: spans[i]!.offsetTop }));
+    if (!still(el)) words.slice(settled).forEach((w, i) => {
+      const from = places.current.get(w.id), to = next.get(w.id)!;
+      if (from && from.y === to.y && Math.abs(from.x - to.x) > .5) spans[i]!.animate([{ transform: `translateX(${from.x - to.x}px)` }, { transform: 'translateX(0)' }], GLIDE);
+    });
+    places.current = next;
+  }, [words, settled]);
+  return <>
+    {commandSegments(value.slice(0, spoken.at), marks.filter(m => m.start + m.name.length < spoken.at), opts)}
+    {words.slice(0, settled).map(w => w.text).join('')}
+    <span ref={line}>{words.slice(settled).map(w => <SpokenWord key={w.id} word={w} />)}</span>
+    {value.slice(end)}
+  </>;
+}
+
 // Transparent hit overlay rendered above the textarea for inline reference and `/skill` pills (click -> popover, drag -> tray / reorder)
 function refHitSegments(
   value: string,
@@ -176,6 +222,8 @@ export interface PromptInputProps extends TextareaHTMLAttributes<HTMLTextAreaEle
   ref?: Ref<HTMLTextAreaElement>;
   marks?: readonly AnyMark[];
   value: string;
+  // What a dictation has put into the field so far
+  spoken?: Spoken;
   refThumb?: (mark: UnifiedMark) => string | undefined;
   onRefHover?: (mark: UnifiedMark | undefined, anchor?: HTMLElement) => void;
   onRefClick?: (mark: UnifiedMark, anchor: HTMLElement) => void;
@@ -184,9 +232,10 @@ export interface PromptInputProps extends TextareaHTMLAttributes<HTMLTextAreaEle
 }
 
 // Keep the native textarea for selection, IME, undo, paste, and accessibility.
-// Its mirror paints command, summon, and inline reference pills without changing any character's geometry.
+// Its mirror paints command, summon, inline reference pills, and live dictation words without changing any character's geometry.
+// Pinyin commits with syllable spaces are fixed page-wide (ui/ime.ts fixSpacedPinyinCommits, installed in main.tsx).
 // When inline references exist, a synchronized transparent hit overlay enables click-to-inspect and drag-to-tray/reorder.
-export function PromptInput({ ref, marks, className, value, onScroll, onPointerDown, onSelect, onBlur, refThumb, onRefHover, onRefClick, onRefDragStart, onRefDrop, ...props }: PromptInputProps) {
+export function PromptInput({ ref, marks, spoken, className, value, onScroll, onPointerDown, onSelect, onBlur, refThumb, onRefHover, onRefClick, onRefDragStart, onRefDrop, ...props }: PromptInputProps) {
   const input = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const hitLayer = useRef<HTMLDivElement>(null);
@@ -201,6 +250,7 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
   const activeDrag = useActiveRefDrag();
 
   const hasMarks = !!marks?.length;
+  const mirrored = hasMarks || !!spoken;
   const interactiveSpans = useMemo<TextSpan[]>(
     () => (marks ?? []).filter(isInteractiveMark).map(m => ({ start: m.start, end: m.start + m.name.length + 1 })),
     [marks],
@@ -208,7 +258,7 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
   const interactiveSpansRef = useRef(interactiveSpans);
   interactiveSpansRef.current = interactiveSpans;
   const hasRefMarks = interactiveSpans.length > 0 && !!onRefClick && !!onRefDragStart;
-  const needMirror = hasMarks || (!!activeDrag && !!onRefDrop);
+  const needMirror = mirrored || (!!activeDrag && !!onRefDrop);
   const draggingStart = activeDrag && (activeDrag.from === 'inline' || activeDrag.from === 'inlineSkill') ? activeDrag.span.start : undefined;
 
   const updateSelectedRange = useCallback((start: number, end: number) => {
@@ -342,7 +392,8 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
     if (hitLayer.current) hitLayer.current.style.width = w;
     syncScroll();
   }, [syncScroll]);
-
+  // Sync mirror geometry once when the mirror mounts and on textarea resizes (including scrollbar appearance) instead of reading
+  // layout properties on every keystroke; scrolled drafts re-sync scroll offset on edits as well.
   useLayoutEffect(() => {
     if (!needMirror || !input.current) {
       scrolled.current = false;
@@ -435,10 +486,14 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
           className={cn(
             className,
             'pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word]',
-            !hasMarks && 'invisible',
+            !mirrored && 'invisible',
           )}
         >
-          {hasMarks ? commandSegments(value, marks!, { hoveredStart, draggingStart, selectedRange, refThumb }) : value}
+          {spoken
+            ? <SpokenText value={value} spoken={spoken} marks={marks ?? []} opts={{ hoveredStart, draggingStart, selectedRange, refThumb }} />
+            : hasMarks
+              ? commandSegments(value, marks!, { hoveredStart, draggingStart, selectedRange, refThumb })
+              : value}
           {value.endsWith('\n') ? '\u200b' : null}
         </div>
       ) : null}
@@ -463,9 +518,14 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
           onBlur?.(e);
         }}
         onScroll={e => { sync(); onScroll?.(e); }}
-        className={cn(className, 'relative block w-full', hasMarks && 'prompt-input-marked text-transparent caret-fg-strong')}
+        className={cn(
+          className,
+          'relative block w-full',
+          mirrored && 'prompt-input-marked text-transparent',
+          mirrored && (spoken ? 'caret-transparent' : 'caret-fg-strong'),
+        )}
       />
-      {hasRefMarks && !props.disabled ? (
+      {hasRefMarks && !props.disabled && !spoken ? (
         <div
           ref={hitLayer}
           aria-hidden="true"

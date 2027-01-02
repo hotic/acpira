@@ -304,6 +304,7 @@ impl ChatWindow {
     self.recovery.store(false, Ordering::SeqCst);
     self.transport.detach();
     self.close_tabs();
+    crate::app::app().voice_page_gone(&self.view_id);
   }
 
   pub fn load(&self) {
@@ -363,6 +364,7 @@ impl ChatWindow {
           });
         });
       }
+      "voice" => app.on_voice(self, &message),
       // macOS: where the traffic lights' left edge goes, the line of whatever the page has under them
       "windowLights" => {
         #[cfg(target_os = "macos")]
@@ -588,6 +590,11 @@ impl ChatWindow {
     self.transport.send(m.to_string());
   }
 
+  /// `post_now` of a message that is JSON already
+  pub fn post_raw(&self, json: String) {
+    self.transport.send(json);
+  }
+
   /// Focused and on this session: the user is looking at it
   pub fn watching(&self, session_id: &str) -> bool {
     self.window.is_focused().unwrap_or(false) && self.session_id().as_deref() == Some(session_id)
@@ -617,6 +624,7 @@ impl ChatWindow {
   pub fn dispose(&self) {
     self.close_tabs();
     self.transport.detach();
+    crate::app::app().voice_page_gone(&self.view_id);
   }
 }
 

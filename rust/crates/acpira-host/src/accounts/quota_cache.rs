@@ -55,10 +55,11 @@ impl QuotaCache {
   }
 
   /// Replace (Some) or drop (None) one account's entry; the rest of the file is re-read inside the lock and kept
-  pub async fn set(&self, id: &str, entry: Option<QuotaEntry>) -> Result<()> {
+  pub async fn set(&self, id: &str, current: impl FnOnce(Option<&QuotaEntry>) -> Option<QuotaEntry>) -> Result<()> {
     with_file_lock(&self.file, || async {
       let mut all = self.read_all().await;
-      let changed = match entry {
+      // A single ACP event can push twice (rounded, then precise). Take the latest state under the file lock.
+      let changed = match current(all.get(id)) {
         Some(e) => all.insert(id.to_owned(), e.clone()).as_ref() != Some(&e),
         None => all.remove(id).is_some(),
       };

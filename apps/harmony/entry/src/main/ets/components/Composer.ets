@@ -1,19 +1,27 @@
+import { common } from '@kit.AbilityKit';
 import { Attachment, FileHit, SessionControls, SessionOption, SlashCommand, Usage } from '../wire/Wire';
 import { Cmp, Metrics, Type } from '../design/Tokens';
 import { draftBytes, MESSAGE_BYTES, PastedText } from '../logic/Composing';
 import { pastedSessionFiles } from '../logic/SessionLinks';
+import { WatchDraft } from '../logic/RunLocation';
 import { ComposerControls } from '../logic/ModelCatalog';
 import { ModelChoices } from '../logic/ModelChoices';
 import { modeIcon, modeName } from '../logic/Modes';
 import { MentionPersona, PromptEdit, SigilSpan, SlashCommands } from '../logic/SlashCommands';
+import { insertDictated } from '../logic/VoiceLogic';
 import { AttachSource, ComposerDraft, FileSearch, Goo } from '../store/Composing';
 import { attachmentsTooBig, pickFiles, pickPhotos, takePhoto } from '../store/AttachPickers';
+import { dictationFailureText } from '../store/Dictation';
+import { offlineModels } from '../store/OfflineModels';
 import { t } from '../store/L10n';
+import { VoiceDraft, VoiceEnd, VoicePhase } from '../store/VoiceDraft';
+import { FlightRect, voiceFlight } from '../store/VoiceFlight';
 import { AgentMark, Lucide } from './Glyphs';
-import { ContextRing, FastGlyph, SendButton } from './composer/ComposerBits';
+import { CardButton, ContextRing, FastGlyph, SendButton } from './composer/ComposerBits';
 import { PhotoAttachmentPicker, PhotoPickerSession } from './composer/PhotoAttachmentPicker';
 import { StagedStrip } from './composer/Staged';
 import { CommandList, MentionList } from './composer/Suggestions';
+import { RecorderFace, VoiceBubbleView, VoiceSendSlot, WaveButton } from './composer/VoiceBar';
 
 // The phone composer (apps/ios Chat/Composer.swift, apps/android ui/Composer.kt). At rest one bar: `+` and the model's
 // mark at its start, the field, the context ring and send at its end (dim with nothing to send, stop while a turn runs).
@@ -33,6 +41,9 @@ export struct Composer {
   @Local cardWidth: number = 0;
   /** A hint of the screen's own; empty for the chat's (new / follow-up while idle, queue while a turn runs) */
   @Param placeholder: string = '';
+  @Param watch: WatchDraft | undefined = undefined;
+  @Param locked: boolean = false;
+  @Event onTakeOver: () => void = () => {};
   @Param running: boolean = false;
   @Param agentId: string = '';
   @Param controls: SessionControls | undefined = undefined;
@@ -46,8 +57,17 @@ export struct Composer {
   @Param files: FileSearch | undefined = undefined;
   /** The screen's liquid picker, whose beans the screen's GooLayer draws */
   @Param goo: Goo = new Goo();
-  /** Screenshots (`-popup` on iOS): focus, context, quotes, expand */
+  /** Screenshots (`-popup` on iOS): focus, context, quotes, expand, voice, voice.hold */
   @Param popup: string = '';
+  /** Local voice input toggle, vocabulary hints, session scope, motion and foreground state */
+  @Param voiceInput: boolean = true;
+  @Param voiceWords: string[] = [];
+  @Param voiceScope: string = '';
+  /** Next turn index for voice flight landing match; -1 disables flight (edit or plan revision) */
+  @Param flightFrom: number = 0;
+  @Param motion: boolean = true;
+  @Param away: boolean = false;
+  @Event onToast: ((message: string) => void) | undefined = undefined;
   @Event onSend: (text: string, staged: Attachment[]) => void = () => {};
   @Event sessionTitle: (id: string) => string = (id: string): string => id;
   @Event onStop: () => void = () => {};
@@ -67,15 +87,113 @@ export struct Composer {
   @Local photos: PhotoPickerSession | undefined = undefined;
   /** The pill's width with its margins, so the field at rest starts after it */
   @Local pillWidth: number = 0;
+  @Local voice: VoiceDraft = new VoiceDraft();
   private controller: TextAreaController = new TextAreaController();
   private fullController: TextAreaController = new TextAreaController();
   private mentionTimer: number = -1;
   /** The text as the field last wrote it; any other change puts the caret at the end */
   private typed: string = '';
+  private lastTakenId: number = 0;
+  private voiceStart: number = -1;
+  private voiceEnd: number = -1;
+  private voiceRect: FlightRect | undefined = undefined;
 
   aboutToAppear(): void {
     this.card = this.popup === 'focus' || this.popup === 'edit';
-    this.fullEditor = this.popup === 'expand';
+    this.fullEditor = !this.watching && this.popup === 'expand';
+    this.voice.motion = this.motion;
+    this.closePickers();
+    if (!this.watching && !this.locked && (this.popup === 'voice' || this.popup === 'voice.hold')) {
+      this.voice.seedDemo(this.voiceScope, '帮我看一下登录页为什么在平板上会闪一下，然后把那个加载动画改成骨架屏，改完跑一遍测试。');
+    }
+  }
+
+  aboutToDisappear(): void {
+    clearTimeout(this.mentionTimer);
+    this.voice.dispose();
+  }
+
+  @Computed
+  get watching(): boolean {
+    return this.watch !== undefined;
+  }
+
+  @Monitor('watching', 'locked')
+  closePickers(): void {
+    if (!this.watching && !this.locked) return;
+    this.goo.close();
+    this.goo.source = undefined;
+    this.fullEditor = false;
+    this.photos = undefined;
+    this.voiceStart = -1; this.voiceEnd = -1;
+    this.voice.drop(true);
+    clearTimeout(this.mentionTimer);
+    this.files?.close();
+  }
+
+  @Monitor('voiceScope')
+  onScopeChange(): void {
+    // Switching sessions immediately cancels any active or dropping dictation so partial words can never cross chats.
+    if (this.voice.on || this.voice.phase === VoicePhase.Dropping) {
+      this.voiceStart = -1; this.voiceEnd = -1;
+      this.voice.drop(true);
+    }
+  }
+
+  @Monitor('voiceInput')
+  onVoiceToggle(): void {
+    if (!this.voiceInput && this.voice.on) this.voice.drop();
+  }
+
+  @Monitor('motion')
+  onMotionChange(): void {
+    this.voice.motion = this.motion;
+  }
+
+  @Monitor('away')
+  onAwayChange(): void {
+    // App backgrounded mid-dictation: stop listening and keep words in the draft field instead of auto-sending.
+    if (this.away && this.voice.on) this.voice.finish(VoiceEnd.Edit);
+  }
+
+  @Monitor('voice.taken')
+  onVoiceTaken(): void {
+    const taken = this.voice.taken;
+    if (taken === undefined || taken.id === this.lastTakenId) return;
+    this.lastTakenId = taken.id;
+    const len = this.d().text.length;
+    const start = this.voiceStart >= 0 ? this.voiceStart : len;
+    const end = this.voiceEnd >= 0 ? this.voiceEnd : len;
+    this.voiceStart = -1; this.voiceEnd = -1;
+    if (taken.scope !== this.voiceScope || this.watching || this.locked) return;
+    const merged = insertDictated(this.d().text, start, end, taken.text);
+    if (taken.end === VoiceEnd.Send) {
+      if (draftBytes(merged.text, this.d().staged) <= MESSAGE_BYTES) {
+        const staged = this.d().staged;
+        const isNew = this.voiceScope === '__new__';
+        if (this.voiceRect !== undefined && !this.running && !this.filled() && (isNew || this.flightFrom >= 0)) {
+          voiceFlight.launch(merged.text, this.flightFrom, this.voiceScope, isNew, this.voiceRect, this.motion);
+        }
+        this.voiceRect = undefined;
+        this.typed = ''; this.d().text = ''; this.d().staged = [];
+        this.onSend(merged.text, staged);
+        return;
+      }
+      this.toast(attachmentsTooBig());
+    }
+    this.typed = merged.text; this.d().text = merged.text;
+    this.selStart = merged.caret; this.selEnd = merged.caret;
+    if (!this.away) {
+      this.focusField();
+      setTimeout(() => this.controller.caretPosition(merged.caret), 0);
+    }
+  }
+
+  @Monitor('voice.failureSeq')
+  onVoiceFailure(): void {
+    if (this.voice.failure !== undefined) {
+      this.toast(dictationFailureText(this.voice.failure));
+    }
   }
 
   private d(): ComposerDraft {
@@ -87,11 +205,59 @@ export struct Composer {
   }
 
   private expanded(): boolean {
-    return this.card || this.filled();
+    return !this.voice.on && (this.watching || this.card || this.filled());
+  }
+
+  private voiceEnabled(): boolean {
+    return offlineModels.usable && this.voiceInput && !this.watching && !this.locked;
+  }
+
+  private voiceBeside(): boolean {
+    return this.voiceEnabled() && (this.running || this.filled());
+  }
+
+  private voiceSlot(): boolean {
+    return this.voiceEnabled() && !this.filled() && !this.running && !this.voice.on;
+  }
+
+  private voiceCanSend(): boolean {
+    return this.voice.phase === VoicePhase.Listening && this.voice.said.trim().length > 0;
+  }
+
+  private voiceBubbleRoom(): number {
+    return this.cardWidth > 0 ? Math.max(Cmp.bar * 3, this.cardWidth - Metrics.bubbleInset) : 0;
+  }
+
+  private startVoice(): void {
+    if (!this.voiceEnabled() || this.voice.on) {
+      return;
+    }
+    const len = this.d().text.length;
+    this.voiceStart = this.selStart >= 0 && this.selEnd >= 0 ? Math.min(this.selStart, this.selEnd) : len;
+    this.voiceEnd = this.selStart >= 0 && this.selEnd >= 0 ? Math.max(this.selStart, this.selEnd) : len;
+    this.goo.close();
+    this.card = false;
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (e) {
+      // Focus controller unavailable in Previewer
+    }
+    this.voice.motion = this.motion;
+    const words = this.voiceWords.concat(this.personas.map((p: MentionPersona): string => p.name));
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    this.voice.start(this.voiceScope, words, context);
+  }
+
+  private sendVoice(): void {
+    if (!this.voiceCanSend()) {
+      return;
+    }
+    this.voice.finish(VoiceEnd.Send);
   }
 
   /** The hint as drawn: its first sentence, cut before the `@` tip, on one line */
   private hint(): string {
+    if (this.watch !== undefined) return t(this.watch.canTakeOver ? 'composer.placeholder.takeOver' : 'composer.placeholder.draft');
     const hint = this.placeholder.length > 0 ? this.placeholder :
       this.running ? t('composer.placeholder.queue') : t('composer.placeholder');
     return (hint.split('@')[0] ?? hint).trim();
@@ -153,6 +319,10 @@ export struct Composer {
   }
 
   private toast(message: string): void {
+    if (this.onToast !== undefined) {
+      this.onToast(message);
+      return;
+    }
     try {
       this.getUIContext().getPromptAction().showToast({ message: message });
     } catch (e) {
@@ -169,6 +339,7 @@ export struct Composer {
   }
 
   private send(): void {
+    if (this.watching || this.locked) return;
     const d = this.d();
     if (this.running && !this.filled()) {
       this.onStop();
@@ -199,11 +370,11 @@ export struct Composer {
   }
 
   private slashSpan(): SigilSpan | undefined {
-    return this.collapsed() ? SlashCommands.commandAt(this.d().text, this.caret()) : undefined;
+    return !this.watching && !this.voice.on && this.collapsed() ? SlashCommands.commandAt(this.d().text, this.caret()) : undefined;
   }
 
   private mentionSpan(): SigilSpan | undefined {
-    if (!this.collapsed() || (this.files === undefined && this.personas.length === 0)) {
+    if (this.watching || this.voice.on || !this.collapsed() || (this.files === undefined && this.personas.length === 0)) {
       return undefined;
     }
     return SlashCommands.mentionAt(this.d().text, this.caret());
@@ -234,15 +405,9 @@ export struct Composer {
     return SlashCommands.personaHits(this.personas, span.query).concat(this.files?.hits ?? []);
   }
 
-  private showsMentions(): boolean {
-    const span = this.mentionSpan();
-    return span !== undefined &&
-      (this.mentionHits().length > 0 || (this.files?.answered === span.query && span.query.length > 0));
-  }
-
   /** The input hint of the command the text names, while the list is not showing it */
   private commandHint(): string | undefined {
-    return this.slashHits().length === 0 && this.modeHits().length === 0 ? SlashCommands.hint(this.commands, this.d().text) :
+    return !this.watching && this.slashHits().length === 0 && this.modeHits().length === 0 ? SlashCommands.hint(this.commands, this.d().text) :
       undefined;
   }
 
@@ -339,22 +504,34 @@ export struct Composer {
 
   build() {
     Column({ space: Cmp.s1_5 }) {
-      // The `/` list, else the `@` list
+      // Floating recognized words bubble over the bar (tapping moves them into the field for editing)
+      if (this.voice.phase !== VoicePhase.Off && this.voice.words.length > 0) {
+        VoiceBubbleView({
+          draft: this.voice,
+          room: this.voiceBubbleRoom(),
+          motion: this.motion,
+          instant: this.popup === 'voice' || this.popup === 'voice.hold',
+          onEdit: () => this.voice.finish(VoiceEnd.Edit),
+          onBubbleBounds: (x: number, y: number, w: number, h: number) => { this.voiceRect = { x: x, y: y, w: w, h: h }; }
+        })
+          .margin({ bottom: Cmp.gooGap - Cmp.s1_5 })
+      }
+      // The `/` list, else the `@` list, each only with hits
       if (this.slashHits().length > 0 || this.modeHits().length > 0) {
         CommandList({
           modes: this.modeHits(), items: this.slashHits(), pick: (c: SlashCommand) => this.pickCommand(c),
           pickMode: (m: SessionOption) => this.pickMode(m)
         })
-      } else if (this.showsMentions()) {
+      } else if (this.mentionHits().length > 0) {
         MentionList({
-          items: this.mentionHits(), personas: this.personas, empty: t('mention.noFiles'),
+          items: this.mentionHits(), personas: this.personas,
           pick: (hit: FileHit) => this.pickMention(hit)
         })
       }
       Stack({ alignContent: Alignment.BottomStart }) {
         Column() {
-          // Staged attachments ride inside the card over the text; anything staged keeps the card open
-          if (!this.inlineBar() && this.d().staged.length > 0) {
+          // Staged attachments ride inside the card over the text; hidden while recording so the bar stays compact
+          if (!this.voice.on && !this.inlineBar() && this.d().staged.length > 0) {
             StagedStrip({ draft: this.d(), popup: this.popup })
               .padding({ left: Cmp.s3 + Metrics.s1, top: Metrics.s1 })
               .onAreaChange((_: Area, now: Area) => {
@@ -362,48 +539,82 @@ export struct Composer {
               })
           }
           this.field()
+          this.watchToolbar()
         }
         .width('100%')
-        // While a picker is out the card's text and strip recede with the page
-        .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
+        // While a picker is out the card's text and strip recede with the page; recording hides them in place
+        .opacity(this.voice.on ? 0 : this.goo.open !== undefined ? Cmp.gooRecede : 1)
+        .accessibilityLevel(this.voice.on ? 'no-hide-descendants' : 'auto')
         .blur(this.goo.open !== undefined && this.expanded() ? Metrics.s1 : 0)
-        .animation({ duration: Cmp.quickMs })
-        if (this.inlineBar() && this.d().staged.length > 0) {
+        .hitTestBehavior(this.voice.on ? HitTestMode.None : HitTestMode.Default)
+        .animation({ duration: this.motion ? Cmp.quickMs : 0 })
+        if (!this.voice.on && this.inlineBar() && this.d().staged.length > 0) {
           StagedStrip({ draft: this.d(), popup: this.popup, tileSide: Cmp.bar - Metrics.s2 })
             .width(Cmp.stagedTile * 2)
             .position({ left: this.leadingControls() + Metrics.s1, top: Metrics.s1 })
-            .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
+            .opacity(this.voice.on ? 0 : this.goo.open !== undefined ? Cmp.gooRecede : 1)
+            .hitTestBehavior(this.voice.on ? HitTestMode.None : HitTestMode.Default)
         }
-        // The chips' row at the start, inset from the card's corner as send is from its own
-        Row() {
-          this.attachChip()
-          if (this.showsModel()) {
-            this.modelChip()
+        if (!this.watching) {
+          Row() {
+            this.attachChip()
+            if (this.showsModel()) {
+              this.modelChip()
+            }
+            if (this.pill() !== undefined) {
+              this.modePill()
+            }
           }
-          if (this.pill() !== undefined) {
-            this.modePill()
-          }
-        }
-        .margin({ left: this.expanded() ? Metrics.s1 : 0, bottom: this.expanded() ? Metrics.s1 : 0 })
-        .onAreaChange((_: Area, now: Area) => {
-          this.goo.attachLeft = now.globalPosition.x as number;
-          this.goo.modelLeft = (now.globalPosition.x as number) + Cmp.bar;
-          this.goo.modelChip = this.showsModel();
-          this.goo.chipTop = now.globalPosition.y as number;
-        })
-        // Ring and send at the end
-        Row() {
-          if (this.usage !== undefined && this.usage.size > 0) {
-            ContextRing({
-              usage: this.usage, canCompact: this.commands.some((c: SlashCommand) => c.name === 'compact'),
-              compactAt: this.compactAt, running: this.running, startOpen: this.popup === 'context',
-              onCompact: () => this.onCompact()
+          .margin({ left: this.expanded() ? Metrics.s1 : 0, bottom: this.expanded() ? Metrics.s1 : 0 })
+          .opacity(this.voice.on ? 0 : 1)
+          .accessibilityLevel(this.voice.on ? 'no-hide-descendants' : 'auto')
+          .hitTestBehavior(this.voice.on ? HitTestMode.None : HitTestMode.Default)
+          .animation({ duration: this.motion ? Cmp.quickMs : 0 })
+          .onAreaChange((_: Area, now: Area) => {
+            this.goo.attachLeft = now.globalPosition.x as number;
+            this.goo.modelLeft = (now.globalPosition.x as number) + Cmp.bar;
+            this.goo.modelChip = this.showsModel();
+            this.goo.chipTop = now.globalPosition.y as number;
+          })
+          // ArkUI hit-tests the custom component wrapper separately from its inner Row.
+          RecorderFace({
+            draft: this.voice, motion: this.motion,
+            onCancel: () => { this.voiceStart = -1; this.voiceEnd = -1; this.voice.drop(); },
+            onStop: () => this.voice.finish(VoiceEnd.Edit)
+          })
+            .hitTestBehavior(this.voice.on ? HitTestMode.Default : HitTestMode.None)
+            .accessibilityLevel(this.voice.on ? 'auto' : 'no-hide-descendants')
+          Row() {
+            if (!this.voice.on) {
+              if (this.usage !== undefined && this.usage.size > 0) {
+                ContextRing({
+                  usage: this.usage, canCompact: this.commands.some((c: SlashCommand) => c.name === 'compact'),
+                  compactAt: this.compactAt, running: this.running, startOpen: this.popup === 'context',
+                  onCompact: () => this.onCompact()
+                })
+              }
+              if (this.voiceBeside()) {
+                WaveButton({ tag: 'composer.voiceBeside', onTap: () => this.startVoice() })
+              }
+            }
+            VoiceSendSlot({
+              wave: this.voiceSlot(),
+              running: this.running && !this.voice.on,
+              filled: this.voice.on ? this.voiceCanSend() : this.filled(),
+              motion: this.motion,
+              onVoice: () => this.startVoice(),
+              onSend: () => {
+                if (this.voice.on) {
+                  this.sendVoice();
+                } else {
+                  this.send();
+                }
+              }
             })
           }
-          SendButton({ running: this.running, filled: this.filled(), action: () => this.send() })
+          .position({ right: this.expanded() ? Metrics.s1 : 0, bottom: this.expanded() ? Metrics.s1 : 0 })
+          .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
         }
-        .position({ right: this.expanded() ? Metrics.s1 : 0, bottom: this.expanded() ? Metrics.s1 : 0 })
-        .opacity(this.goo.open !== undefined ? Cmp.gooRecede : 1)
         // The expand corner at the card's top trailing side, on the first line under the strip
         if (this.offersExpand()) {
           Stack() {
@@ -436,8 +647,12 @@ export struct Composer {
       .borderRadius(this.expanded() ? Metrics.rComposer : Cmp.bar / 2)
       .border({ width: Metrics.hairline, color: $r('app.color.line') })
       .shadow({ radius: Cmp.shadow, color: $r('app.color.line'), offsetY: Cmp.s0_5 })
-      .animation({ curve: Curve.Friction, duration: Cmp.quickMs * 2 })
-      .onClick(() => this.focusField())
+      .animation({ curve: Curve.Friction, duration: this.motion ? Cmp.quickMs * 2 : 0 })
+      .onClick(() => {
+        if (!this.voice.on) {
+          this.focusField();
+        }
+      })
     }
     .constraintSize({ maxWidth: Metrics.contentW })
     .width('100%')
@@ -449,6 +664,41 @@ export struct Composer {
         this.fullEditor = false;
       }
     })
+  }
+
+  @Builder
+  watchToolbar() {
+    // Keep the draft field mounted across live, snapshot and disconnected updates.
+    if (this.watch !== undefined) {
+      Row({ space: Metrics.s2 }) {
+        Lucide({ name: this.watch.state === 'disconnected' ? 'unplug' : 'eye', tint: $r('app.color.cmp_fg2'), extent: Metrics.icon })
+        Column() {
+          Text(t(`session.follow.${this.watch.state}`))
+            .fontSize(Type.text3)
+            .minFontSize(Type.text4)
+            .maxFontSize(Type.text3)
+            .fontColor($r('app.color.cmp_fg2'))
+            .maxLines(this.watch.state === 'disconnected' ? 2 : 1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.watch.machine)
+            .fontSize(Type.text4)
+            .fontColor($r('app.color.fg3'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        if (this.watch.canTakeOver) {
+          CardButton({ label: t('notice.takeOver'), primary: true, onTap: () => this.onTakeOver() })
+            .id('composer.takeOver')
+        }
+      }
+      .id('composer.watch')
+      .width('100%')
+      .constraintSize({ minHeight: Cmp.bar })
+      .padding({ left: Cmp.s3 + Metrics.s1 * 2, right: Metrics.s2 })
+      .margin({ bottom: Metrics.s1 })
+    }
   }
 
   @Builder
@@ -466,7 +716,7 @@ export struct Composer {
   }
 
   private inlineBar(): boolean {
-    return this.expanded() && this.pageHeight > 0 && this.pageHeight < Cmp.bar * 5 && this.cardWidth >= Cmp.bar * 10;
+    return !this.watching && this.expanded() && this.pageHeight > 0 && this.pageHeight < Cmp.bar * 5 && this.cardWidth >= Cmp.bar * 10;
   }
 
   private lineCap(): number {
@@ -482,11 +732,11 @@ export struct Composer {
   /** The field's top inset: the text centred in the bar, or below the staged strip */
   private fieldTop(): number {
     if (this.inlineBar()) return Metrics.s1;
-    return this.d().staged.length > 0 ? Metrics.s2 : (Cmp.bar - Cmp.fieldLine) / 2;
+    return (!this.voice.on && this.d().staged.length > 0) ? Metrics.s2 : (Cmp.bar - Cmp.fieldLine) / 2;
   }
 
   private offersExpand(): boolean {
-    return this.expanded() && this.d().text.length > 0 &&
+    return !this.watching && !this.voice.on && this.expanded() && this.d().text.length > 0 &&
       this.fieldHeight >= Cmp.fieldLine * Math.min(Cmp.expandLines, this.lineCap()) - Metrics.hairline;
   }
 
@@ -495,7 +745,7 @@ export struct Composer {
   }
 
   private trailingControls(): number {
-    return Cmp.bar + Metrics.s1 + (this.usage !== undefined && this.usage.size > 0 ? Cmp.ctlSm : 0);
+    return Cmp.bar * (this.voiceBeside() && !this.voice.on ? 2 : 1) + Metrics.s1 + (this.usage !== undefined && this.usage.size > 0 ? Cmp.ctlSm : 0);
   }
 
   private padStart(): number {
@@ -579,7 +829,7 @@ export struct Composer {
     .alignItems(HorizontalAlign.Start)
     .padding({
       left: this.padStart(), right: this.padEnd(), top: this.fieldTop(),
-      bottom: this.inlineBar() ? Metrics.s1 : this.expanded() ? Metrics.s1 + Cmp.bar + Metrics.s1 : (Cmp.bar - Cmp.fieldLine) / 2
+      bottom: this.watching || this.inlineBar() ? Metrics.s1 : this.expanded() ? Metrics.s1 + Cmp.bar + Metrics.s1 : (Cmp.bar - Cmp.fieldLine) / 2
     })
     .width('100%')
   }
@@ -709,7 +959,7 @@ export struct Composer {
         })
         .onPaste((value: string, event: PasteEvent) => this.paste(value, event))
       Row() {
-        if (this.inlineBar() && this.d().staged.length > 0) {
+        if (!this.voice.on && this.inlineBar() && this.d().staged.length > 0) {
           StagedStrip({ draft: this.d(), tileSide: Cmp.bar - Metrics.s2 })
             .layoutWeight(1)
         } else {

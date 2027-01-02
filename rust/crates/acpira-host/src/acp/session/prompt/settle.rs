@@ -532,7 +532,7 @@ impl AcpSession {
   /// Agents whose usage is polled get a fresh read right after this, so they are left alone. A silent compaction
   /// (`mark_silent_compaction`) is marked whatever came in during it: agy's usage then is the size the compaction
   /// request itself sent, from before it
-  fn mark_compacted_usage(&self, c: &mut Core, turn: &OpenTurn, compact: bool, counted: bool, silent: bool) {
+  pub(super) fn mark_compacted_usage(&self, c: &mut Core, turn: &OpenTurn, compact: bool, counted: bool, silent: bool) {
     if !compact || counted || (!silent && (c.usage.revision != turn.usage_before || self.polls_usage(c))) {
       return;
     }
@@ -546,7 +546,7 @@ impl AcpSession {
   /// A `/compact` that ended on its own with nothing on the wire (`Vendor::compacted_silently`): the turn gets the
   /// completed compaction row the CLI never sent. Errors and stops never reach here (only an `end_turn` does). Empty
   /// text placeholders drop; real blocks from an overlapping detached run stay before the compaction row
-  fn mark_silent_compaction(&self, c: &mut Core, turn: &OpenTurn) -> bool {
+  pub(super) fn mark_silent_compaction(&self, c: &mut Core, turn: &OpenTurn) -> bool {
     let vendor = self.vendor;
     let Some(t) = agent_turn_mut(c, turn.agent_idx, turn.started_at) else { return false };
     if t.error.is_some() || !vendor.compacted_silently(&t.blocks) {

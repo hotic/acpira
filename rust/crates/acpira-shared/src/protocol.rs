@@ -502,6 +502,11 @@ pub enum HostMsg {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
   },
+  RenameSessionResult {
+    seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+  },
   DeleteSessionResult {
     request_id: String,
     /// Only the engine holding this deletion's undo may offer Restore.
@@ -932,6 +937,7 @@ impl HostMsg {
   pub fn batch_key(&self) -> String {
     match self {
       HostMsg::Subagent { session_id, subagent_id, .. } => format!("subagent:{session_id}:{subagent_id}"),
+      HostMsg::RenameSessionResult { seq, .. } => format!("renameSessionResult:{seq}"),
       HostMsg::DeleteSessionResult { request_id, .. } => format!("deleteSessionResult:{request_id}"),
       HostMsg::SuggestSessionTitleResult { request_id, .. } => format!("suggestSessionTitleResult:{request_id}"),
       HostMsg::SessionUnavailable { id, .. } => format!("sessionUnavailable:{id}"),
@@ -942,6 +948,7 @@ impl HostMsg {
   pub fn type_name(&self) -> &'static str {
     match self {
       HostMsg::EditTurnResult { .. } => "editTurnResult",
+      HostMsg::RenameSessionResult { .. } => "renameSessionResult",
       HostMsg::DeleteSessionResult { .. } => "deleteSessionResult",
       HostMsg::SuggestSessionTitleResult { .. } => "suggestSessionTitleResult",
       HostMsg::Init { .. } => "init",
@@ -1468,6 +1475,8 @@ pub enum WebviewMsg {
   RenameSession {
     id: String,
     title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seq: Option<u64>,
   },
   SuggestSessionTitle {
     request_id: String,

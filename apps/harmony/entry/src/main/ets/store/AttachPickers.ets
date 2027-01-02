@@ -17,7 +17,7 @@ type PickMode = 'jpeg' | 'original' | 'file';
 
 export function attachmentsTooBig(): string {
   return t('attach.tooBigFile', new Map<string, string>([
-    ['name', t('export.label.attachments')], ['mb', `${Math.floor(MESSAGE_BYTES / 4 * 3 / 1048576)}`]
+    ['name', t('export.label.attachments')], ['mb', `${Math.floor(MESSAGE_BYTES / 4 * 3 / 1000000)}`]
   ]));
 }
 

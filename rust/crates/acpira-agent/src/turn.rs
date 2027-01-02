@@ -44,7 +44,7 @@ mod request;
 mod riders;
 mod setup;
 
-use self::calls::{Flow, call_title, hidden, mcp_meta, run_tools};
+use self::calls::{Flow, RoundState, ToolPolicy, call_title, hidden, mcp_meta, run_tools};
 use self::repeat::RepeatGuard;
 use self::request::{
   EMPTY_REPLY, MAX_ATTEMPTS, Unfinished, approx, describe, empty_reply, log_request, log_view, max_tokens, request_event, retriable,
@@ -421,11 +421,12 @@ async fn body(
       }
     }
     // The MCP servers' instructions (and the ones that failed) the same way, when they changed since the model heard.
-    // Raw mode offers no MCP tools; the note waits for the first turn of a mode that does
-    let digest = offer.note.as_deref().map(crate::prompt::digest);
+    // Raw mode offers no MCP tools; servers whose tools a profile or hook excluded are omitted too
+    let mcp_note = offer.note_for(&s.specs, server.profile.as_deref());
+    let digest = mcp_note.as_deref().map(crate::prompt::digest);
     if !s.raw && digest != st.mcp_note {
       st.mcp_note = digest;
-      if let Some(note) = &offer.note {
+      if let Some(note) = &mcp_note {
         match parts.first_mut() {
           Some(Part::Text(t)) => *t = format!("<mcp>\n{note}\n</mcp>\n\n{t}"),
           _ => parts.insert(0, Part::Text(format!("<mcp>\n{note}\n</mcp>"))),
@@ -456,6 +457,7 @@ async fn body(
   let mut corrections = 0u32;
   let mut repeat = RepeatGuard::default();
   let mut step = 0u32;
+  let mut wrap_up_refusals = 0u32;
   loop {
     if s.model.max_steps.is_some_and(|max| step >= max) {
       return Ok(Stop::MaxTurnRequests);
@@ -483,6 +485,19 @@ async fn body(
       // The goal's budget ran out in this turn: the model is told to wrap up (`goal::account`)
       goal::take_note(session);
     }
+    let final_step = s.model.max_steps.is_some_and(|max| max > 1 && step == max);
+    let goal_wrap = goal::wrapping_up(session);
+    let tool_policy = if final_step || goal_wrap { ToolPolicy::WrapUp } else { ToolPolicy::Normal };
+    let step_items = || {
+      let mut items = session.state.lock().items.clone();
+      if final_step && !goal_wrap {
+        items.push(Item::User(vec![Part::Text(format!(
+          "{}Step budget reached ({step} of {step} steps). Do not call any more tools; summarize what you found or completed so far, and state anything left unfinished.\n</steer>",
+          crate::llm::STEER_OPEN
+        ))]));
+      }
+      items
+    };
     {
       let mut st = stats.lock();
       st.pick = Some(s.pick.clone());
@@ -492,7 +507,7 @@ async fn body(
     let mut request = Request {
       model: s.model.id.clone(),
       system: s.system.clone(),
-      items: session.state.lock().items.clone(),
+      items: step_items(),
       tools: s.specs.clone(),
       max_tokens: max_tokens(&s.model),
       output_limit: s.model.output,
@@ -634,7 +649,7 @@ async fn body(
             && input_estimate.saturating_sub(plan.freed_tokens) < window * 9 / 10
             && compact::apply_mid_turn_prune(session, &plan) > 0
           {
-            request.items = session.state.lock().items.clone();
+            request.items = step_items();
             input_estimate = approx(&request.system, &request.items, &request.tools);
             report_usage(server, session, &s);
             continue;
@@ -650,7 +665,7 @@ async fn body(
         match compacted {
           Ok(Some(chunked)) => {
             summarized_overflow = !chunked;
-            request.items = session.state.lock().items.clone();
+            request.items = step_items();
             input_estimate = approx(&request.system, &request.items, &request.tools);
             report_usage(server, session, &s);
             continue;
@@ -730,8 +745,17 @@ async fn body(
           tools::names::Resolved::Exact(n) | tools::names::Resolved::Corrected(n) => n != tools::TODO && !goal::is_tool(n),
           tools::names::Resolved::Unknown(_) => false,
         }).count();
-        stats.lock().tools += work as u64;
-        let flow = run_tools(server, session, &s, &reply.tool_calls, &mut ids, &mut corrections, &mut repeat).await;
+        if tool_policy == ToolPolicy::Normal {
+          stats.lock().tools += work as u64;
+        }
+        let flow = run_tools(server, session, &s, &reply.tool_calls, RoundState { ids: &mut ids, corrections: &mut corrections, repeat: &mut repeat, policy: tool_policy }).await;
+        if tool_policy == ToolPolicy::WrapUp && work > 0 {
+          wrap_up_refusals += 1;
+          // One refusal lets a budget-limited goal turn write its summary; a second straight attempt ends the turn
+          if wrap_up_refusals >= 2 {
+            return Ok(Stop::MaxTurnRequests);
+          }
+        }
         let stopped = matches!(flow, Flow::Stop);
         (flow, stopped)
       }
@@ -741,20 +765,35 @@ async fn body(
     };
     if over {
       let threshold = s.policy.threshold(context, s.model.output);
-      // Try deterministic mid-turn head/tail pruning only when it drops projected usage safely below 90% of the
-      // threshold; otherwise leave history untouched so fork-prefix compaction hits the warm KV cache
-      let pruned_enough = !session.config().chunked() && !s.raw && {
-        let items = session.state.lock().items.clone();
-        let plan = compact::prune_mid_turn_plan(&items);
-        let now_est = approx(&s.system, &items, &s.specs);
-        let added = now_est.saturating_sub(input_estimate);
-        let projected = step_used.saturating_add(added).saturating_sub(plan.freed_tokens).max(now_est.saturating_sub(plan.freed_tokens));
-        !plan.indices.is_empty() && projected < threshold * 9 / 10 && compact::apply_mid_turn_prune(session, &plan) > 0
+      // An explicit `_meta` threshold drives compaction directly; only a threshold derived from the model window waits
+      // for enough fresh history that a summary + tail can actually shrink the request
+      let (items_now, uncompacted_start) = {
+        let st = session.state.lock();
+        (st.items.clone(), usize::from(st.summarized) + st.folded)
       };
-      if pruned_enough {
-        report_usage(server, session, &s);
-      } else if let Ok(Some(_)) = compact_history(server, session, &s, Reason::Threshold, measured).await {
-        report_usage(server, session, &s);
+      let fixed_est = approx(&s.system, &[], &s.specs);
+      let uncompacted_est = approx("", items_now.get(uncompacted_start..).unwrap_or_default(), &[]);
+      // An explicit `_meta` threshold and the chunk strategy's test rigs drive compaction directly; only a derived
+      // summary threshold waits for enough fresh history that a summary + tail can actually shrink the request
+      if s.policy.at_tokens.is_some()
+        || session.config().chunked()
+        || fixed_est < threshold
+        || uncompacted_est >= compact::MIN_HISTORY_FOR_THRESHOLD
+      {
+        let now_est = approx(&s.system, &items_now, &s.specs);
+        // Try deterministic mid-turn head/tail pruning only when it drops projected usage safely below 90% of the
+        // threshold; otherwise leave history untouched so fork-prefix compaction hits the warm KV cache
+        let pruned_enough = !session.config().chunked() && !s.raw && {
+          let plan = compact::prune_mid_turn_plan(&items_now);
+          let added = now_est.saturating_sub(input_estimate);
+          let projected = step_used.saturating_add(added).saturating_sub(plan.freed_tokens).max(now_est.saturating_sub(plan.freed_tokens));
+          !plan.indices.is_empty() && projected < threshold * 9 / 10 && compact::apply_mid_turn_prune(session, &plan) > 0
+        };
+        if pruned_enough {
+          report_usage(server, session, &s);
+        } else if let Ok(Some(_)) = compact_history(server, session, &s, Reason::Threshold, measured).await {
+          report_usage(server, session, &s);
+        }
       }
     }
     match flow {

@@ -696,6 +696,7 @@ impl Engine {
         crate::session_manager::hosts::HANDOVER_FEATURE.into(),
         crate::session_manager::hosts::HANDOVER_ACK_FEATURE.into(),
         crate::session_manager::hosts::FEED_FEATURE.into(),
+        crate::session_manager::hosts::RENAME_RESULT_FEATURE.into(),
         crate::session_manager::hosts::FIND_FEATURE.into(),
         // `forkSession` accepts an omitted `turnIndex` and forks from the session's last forkable agent turn
         crate::session_manager::hosts::FORK_LATEST_FEATURE.into(),

@@ -44,7 +44,9 @@ import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.Type
+import cc.hotic.acpira.design.WebMetrics
 import cc.hotic.acpira.i18n.t
+import cc.hotic.acpira.model.Attachment
 import cc.hotic.acpira.model.Draft
 
 // Ported from apps/ios Chat/Quotes.swift (Quotes.tsx): text selected in a reply and quoted with "Add to chat" waits in
@@ -141,6 +143,50 @@ private fun QuoteCard(staged: List<Staged>, onStaged: (List<Staged>) -> Unit, on
           Modifier.size(Metrics.ctlSm).clip(CircleShape).clickable { onStaged(staged.filterIndexed { i, _ -> i != at }) },
           contentAlignment = Alignment.Center,
         ) { Lucide("trash2", Palette.fg2, size = Metrics.icon, contentDescription = t("quote.remove")) }
+      }
+    }
+  }
+}
+
+/** Read-only annotations chip on a sent or queued prompt (Quotes.swift QuoteChip readOnly) */
+@Composable
+fun SentQuoteChip(quotes: List<Attachment.Quote>) {
+  if (quotes.isEmpty()) return
+  var open by remember { mutableStateOf(false) }
+  val label = if (quotes.size == 1) t("quote.chipOne") else t("quote.chip", "n" to quotes.size)
+  Box {
+    AttachmentPill(label, "messageSquareText", modifier = Modifier.testTag("prompt.quotes"), onOpen = { open = true })
+    if (open) {
+      Popup(
+        alignment = Alignment.TopEnd,
+        offset = with(LocalDensity.current) { IntOffset(0, (WebMetrics.ctlSm + Metrics.s1).roundToPx()) },
+        onDismissRequest = { open = false },
+        properties = PopupProperties(focusable = true),
+      ) {
+        val shape = RoundedCornerShape(Metrics.rGooPanel)
+        Column(
+          Modifier.width(Metrics.popLg).heightIn(max = Metrics.popLg)
+            .background(Palette.menuBg, shape).border(Metrics.hairline, Palette.menuLine, shape).clip(shape)
+            .verticalScroll(rememberScrollState()).padding(Metrics.s3)
+            .semantics { testTagsAsResourceId = true }
+            .testTag("quotes.card"),
+          verticalArrangement = Arrangement.spacedBy(Metrics.s3),
+        ) {
+          quotes.forEachIndexed { n, quote ->
+            Row(horizontalArrangement = Arrangement.spacedBy(Metrics.gapHalf)) {
+              Text("${n + 1}.", color = Palette.fg3, fontSize = Type.text3, lineHeight = Type.text3Line, style = TextStyle(fontFeatureSettings = "tnum"))
+              Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Metrics.s0_5)) {
+                Text(t("quote.selected"), color = Palette.fg3, fontSize = Type.text3, lineHeight = Type.text3Line)
+                Text(quote.text, color = Palette.fg1, fontSize = Type.text2, lineHeight = Type.text2Line, maxLines = QUOTE_LINES, overflow = TextOverflow.Ellipsis)
+                val comment = quote.comment
+                if (!comment.isNullOrEmpty()) {
+                  Text(t("quote.comment"), modifier = Modifier.padding(top = Metrics.s2), color = Palette.fg3, fontSize = Type.text3, lineHeight = Type.text3Line)
+                  Text(comment, color = Palette.fg1, fontSize = Type.text2, lineHeight = Type.text2Line)
+                }
+              }
+            }
+          }
+        }
       }
     }
   }

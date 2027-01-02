@@ -11,7 +11,7 @@ const LIMIT = 1200;
 
 const SOURCE = /\.(rs|ts|tsx|swift|kt|ets|mjs|js)$/;
 // Translation dictionaries and vendored bundles are not hand-written source (golden output is JSON, never scanned)
-const SKIP = [/\/i18n\/[a-z]{2}(-[A-Z]{2})?\.ts$/, /\.min\.js$/, /\/Resources\/web\//];
+const SKIP = [/\/i18n\/[a-z]{2}(-[A-Z]{2})?\.ts$/, /\.min\.js$/, /\/Resources\/web\//, /^rust\/patches\//];
 
 // Files allowed past the limit, each with the reason it stays whole. A stale entry (file gone or back under the limit)
 // fails, so a split takes its entry out; a new entry is a decision for review, never a way around the gate

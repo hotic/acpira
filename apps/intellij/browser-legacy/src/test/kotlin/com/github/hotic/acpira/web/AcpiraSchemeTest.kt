@@ -10,7 +10,7 @@ import org.junit.Test
 class AcpiraSchemeTest {
     @Before
     fun setUp() {
-        AcpiraScheme.register("tok", ViewPage("sidebar", "/* bridge */", "n0nce", ThemeVars(true, "#ccc", "#181818", "#1f1f1f", "#333", "#07d", "Menlo"), "en"))
+        AcpiraScheme.register("tok", ViewPage("sidebar", "/* bridge */", "n0nce", ThemeVars(true, "#ccc", "#181818", "#1f1f1f", "#333", "#07d", "Menlo"), "en", voice = true))
     }
 
     @After
@@ -70,7 +70,7 @@ class AcpiraSchemeTest {
         assertTrue(html.contains("/* bridge */"))
         assertTrue(html.contains("nonce-n0nce"))
         assertTrue(html.contains("class=\"vscode-dark\""))
-        assertTrue(html.contains("window.__acpira={host:\"sidebar\"}"))
+        assertTrue(html.contains("window.__acpira={host:\"sidebar\",voice:{}}"))
     }
 
     @Test fun `other hosts and unknown paths are not served`() {

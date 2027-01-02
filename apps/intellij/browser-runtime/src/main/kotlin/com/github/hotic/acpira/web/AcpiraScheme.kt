@@ -29,6 +29,7 @@ class ViewPage(
     val theme: ThemeVars,
     val locale: String,
     val connection: AcpiraConnection? = null,
+    val voice: Boolean = false,
 )
 
 // Serves https://acpira.local: the generated page (per view token), the webview bundle from plugin resources, and attachment blobs from

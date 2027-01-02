@@ -90,21 +90,11 @@ export struct CommandList {
 export struct MentionList {
   @Param items: FileHit[] = [];
   @Param personas: MentionPersona[] = [];
-  /** Stands in for no rows once the search answered */
-  @Param empty: string = '';
   @Event pick: (hit: FileHit) => void = () => {};
 
   build() {
     Scroll() {
       Column() {
-        if (this.items.length === 0) {
-          Text(this.empty)
-            .fontSize(Type.text3)
-            .fontColor($r('app.color.fg3'))
-            .padding({ left: Cmp.gooPadX, right: Cmp.gooPadX })
-            .height(Cmp.gooRow)
-            .width('100%')
-        }
         ForEach(this.items, (hit: FileHit) => {
           Row({ space: Metrics.s2 }) {
             if (SlashCommands.personaOf(hit, this.personas) !== undefined) {
@@ -119,7 +109,7 @@ export struct MentionList {
       }
       .padding({ top: Cmp.s1_5, bottom: Cmp.s1_5 })
     }
-    .suggestionCard(Math.max(1, this.items.length))
+    .suggestionCard(this.items.length)
   }
 
   @Builder

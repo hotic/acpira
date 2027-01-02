@@ -363,7 +363,7 @@ impl Platform for Win {
     }
   }
 
-  fn picture(&mut self, window: &Window<Elem>) -> Result<Shot, String> {
+  fn picture(&mut self, window: &Window<Elem>, _limit: Option<usize>) -> Result<Shot, String> {
     if window.minimized {
       return Err("the window is minimized: it draws nothing until it is restored".into());
     }

@@ -32,7 +32,8 @@ pub fn of_host(host_cwd: &str, places: Option<&Value>, local_home: Option<&Path>
 
 /// The remote note's section on the host's skills: what each is for and where its SKILL.md is there; None without any
 pub fn note(stand: &Stand, skills: &[Skill]) -> Option<String> {
-  if skills.is_empty() {
+  let visible: Vec<&Skill> = skills.iter().filter(|s| !s.disable_model_invocation).collect();
+  if visible.is_empty() {
     return None;
   }
   let mut out = format!(
@@ -43,7 +44,7 @@ pub fn note(stand: &Stand, skills: &[Skill]) -> Option<String> {
     prefix = stand.profile.prefix,
   );
   let mut left = 0;
-  for s in skills {
+  for s in visible {
     let description = s.description.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = format!("\n- {}: {} ({})", s.name, acpira_agent::budget::cut(&description, DESCRIPTION_MAX), s.path.display());
     if out.len() + line.len() > LIST_MAX {
@@ -82,32 +83,41 @@ pub fn with_commands(merged: Option<Vec<SlashCommand>>, own: &[SlashCommand], sk
 /// What a prompt that calls up host skills goes out as
 #[derive(Debug, PartialEq)]
 pub struct Expanded {
-  /// The text the agent reads in place of the user's, when the prompt led with a skill's `/name`
+  /// The text the agent reads in place of the user's, when the prompt led with a skill's `/name` or appended inline
+  /// behind another leading slash command (so the command stays the prompt's only text block)
   pub text: Option<String>,
-  /// The skills' instructions, behind the prompt
-  pub block: Value,
+  /// The skills' instructions, behind the prompt when it does not lead with another slash command
+  pub block: Option<Value>,
+  /// Names of the host skills expanded here, so later inline-skill resolution skips them
+  pub names: Vec<String>,
 }
 
 /// The host skills `text` calls up as `/name` (`skills::mentioned`, as the built-in agent reads them), leaving out names
 /// the agent or a plugin answers itself (`taken`). A leading `/name` would reach the CLI as a command it does not know,
-/// so the agent reads a request instead. None when no skill is called up, or the prompt is another command, which must
-/// stay its only text
+/// so the agent reads a request instead. Behind another leading slash command (except `/compact`), the expansion rides
+/// at the end of the text block so CLIs that read only the last text block for slash commands still see the command.
 pub fn expand(text: &str, skills: &[Skill], taken: impl Fn(&str) -> bool, alias: &str) -> Option<Expanded> {
+  if skills::is_compact(text) {
+    return None;
+  }
   let free: Vec<Skill> = skills.iter().filter(|s| !taken(&s.name)).cloned().collect();
   let mentions = skills::mentioned(text, &free);
   if mentions.is_empty() {
     return None;
   }
-  let rewritten = match command_name(text) {
+  let names: Vec<String> = mentions.iter().map(|(s, _)| s.name.clone()).collect();
+  let body = skills::expansion(&mentions);
+  let body = body.trim_start();
+  match command_name(text) {
     Some(name) if mentions.iter().any(|(s, _)| s.name == name) => {
       let rest = text.get(name.len() + 1..).unwrap_or_default().trim();
       let lead = format!("Use the {name} skill below (its folder is on {alias}).");
-      Some(if rest.is_empty() { lead } else { format!("{lead}\n\n{rest}") })
+      let rewritten = if rest.is_empty() { lead } else { format!("{lead}\n\n{rest}") };
+      Some(Expanded { text: Some(rewritten), block: Some(json!({ "type": "text", "text": body })), names })
     }
-    Some(_) => return None,
-    None => None,
-  };
-  Some(Expanded { text: rewritten, block: json!({ "type": "text", "text": skills::expansion(&mentions).trim_start() }) })
+    Some(_) => Some(Expanded { text: Some(format!("{text}\n\n{body}")), block: None, names }),
+    None => Some(Expanded { text: None, block: Some(json!({ "type": "text", "text": body })), names }),
+  }
 }
 
 /// Whether `text` leads with a host skill's `/name` (not `taken`): only the engine's rewrite makes it a prompt the CLI
@@ -123,7 +133,7 @@ mod tests {
   use std::path::PathBuf;
 
   fn skill(name: &str, path: &str, body: &str) -> Skill {
-    Skill { routing: true, name: name.into(), description: format!("{name} things"), hint: None, path: PathBuf::from(path), body: body.into() }
+    Skill { routing: true, disable_model_invocation: false, name: name.into(), description: format!("{name} things"), hint: None, path: PathBuf::from(path), body: body.into() }
   }
 
   #[test]
@@ -150,9 +160,12 @@ mod tests {
   fn the_note_lists_each_skill_with_its_host_path() {
     let stand = Stand::new(builtin("antigravity").and_then(|l| l.stand().cloned()).unwrap(), "example-host", "/home/u/proj", Path::new("/Users/dev/.acpira"));
     assert!(note(&stand, &[]).is_none());
-    let text = note(&stand, &[skill("release", "/home/u/proj/.agents/skills/release/SKILL.md", "")]).unwrap();
+    let hidden = Skill { disable_model_invocation: true, routing: false, ..skill("poteto", "/home/u/proj/.agents/skills/poteto/SKILL.md", "") };
+    assert!(note(&stand, std::slice::from_ref(&hidden)).is_none());
+    let text = note(&stand, &[skill("release", "/home/u/proj/.agents/skills/release/SKILL.md", ""), hidden]).unwrap();
     assert!(text.contains("## Skills on example-host") && text.contains("mcp_acpira_Read"), "{text}");
     assert!(text.contains("\n- release: release things (/home/u/proj/.agents/skills/release/SKILL.md)"), "{text}");
+    assert!(!text.contains("poteto"), "{text}");
     let many: Vec<Skill> = (0..400).map(|i| skill(&format!("s{i}"), &format!("/home/u/proj/.agents/skills/s{i}/SKILL.md"), "")).collect();
     let text = note(&stand, &many).unwrap();
     assert!(text.len() <= LIST_MAX + 100 && text.contains("more, not listed"), "{}", text.len());
@@ -177,13 +190,20 @@ mod tests {
     let none = |_: &str| false;
     let x = expand("/release 1.2\nthen push", &skills, none, "example-host").unwrap();
     assert_eq!(x.text.as_deref(), Some("Use the release skill below (its folder is on example-host).\n\n1.2\nthen push"));
-    let block = x.block["text"].as_str().unwrap();
+    let block = x.block.as_ref().unwrap()["text"].as_str().unwrap();
     assert!(block.starts_with("<skill name=\"release\" path=\"/h/release/SKILL.md\">\nTag 1.2.\n</skill>"), "{block}");
+    assert_eq!(x.names, ["release"]);
     // Mid-sentence: the text stays as typed
     let x = expand("然后/dig 一下", &skills, none, "example-host").unwrap();
-    assert!(x.text.is_none() && x.block["text"].as_str().unwrap().contains("Dig."));
-    // The agent's own name, another command, or none at all
+    assert!(x.text.is_none() && x.block.as_ref().unwrap()["text"].as_str().unwrap().contains("Dig."));
+    // Behind another non-compact leading command: appended to the single text block so the leading command stays intact
+    let x = expand("/swarm refactor /dig", &skills, none, "example-host").unwrap();
+    assert!(x.block.is_none());
+    let rewritten = x.text.as_deref().unwrap();
+    assert!(rewritten.starts_with("/swarm refactor /dig\n\n<skill name=\"dig\""), "{rewritten}");
+    // The agent's own name, /compact, namespaced CLI commands sharing a prefix, or none at all
     assert!(expand("/dig", &skills, |n| n == "dig", "example-host").is_none());
+    assert!(expand("/dig:sub Fix this", &skills, none, "example-host").is_none());
     assert!(expand("/compact then /dig", &skills, none, "example-host").is_none());
     assert!(expand("plain text /tmp/release", &skills, none, "example-host").is_none());
     assert!(leads_with("/release 1", &skills, none) && !leads_with("/release 1", &skills, |n| n == "release") && !leads_with("go /release", &skills, none));

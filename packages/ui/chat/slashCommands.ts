@@ -45,6 +45,22 @@ export function commandAt(text: string, caret: number): SlashSpan | undefined {
   return m ? { start: caret - m[2]!.length - 1, query: m[2]! } : undefined;
 }
 
+// An @ token under the caret: where it starts in the text and what has been typed after it
+export interface MentionSpan {
+  start: number;
+  query: string;
+}
+
+// The @ needs the same lead as a `/` (`SIGIL_LEAD`); anything else is a plain @ (emails, decorators). The query runs up to
+// the caret without whitespace or sentence punctuation: Chinese prose has no spaces, so `只需要@一个小组就行了，对吧` would
+// otherwise stay one open query to the end of the message
+const MENTION_TOKEN = new RegExp(String.raw`${SIGIL_LEAD}@([^\s@，。！？；：、…]*)$`, 'u');
+
+export function mentionAt(text: string, caret: number): MentionSpan | undefined {
+  const m = MENTION_TOKEN.exec(text.slice(0, caret));
+  return m ? { start: caret - m[2]!.length - 1, query: m[2]! } : undefined;
+}
+
 // The prompt after picking `name` for the span under the caret: the token becomes `/name ` (whatever follows the caret inside
 // it goes too) and the text after it is kept as the arguments
 export function completeCommand(text: string, span: SlashSpan, caret: number, name: string): { text: string; caret: number } {
@@ -60,16 +76,22 @@ export function removeCommand(text: string, span: SlashSpan, caret: number): str
   return head + (!head || /\s$/.test(head) ? tail.replace(/^ /, '') : tail);
 }
 
-// Commands matching the typed query: name prefixes first, then names containing it or descriptions with a word starting with it; each tier keeps
-// the agent's order. Case-insensitive so `/Comp` still finds `compact`. Descriptions match by word start, not substring, so a path typed at the
+// Commands matching the typed query, best tier first: the name starts with it, the name without its CLI's skill prefix does (`git` finds
+// Codex's `$git-commit`), the name contains it, only a description word starts with it. Each tier keeps the agent's order. Case-insensitive so `/Comp` still finds `compact`. Descriptions match by word start, not substring, so a path typed at the
 // start of a prompt (`/tmp/…`) does not keep hitting the middle of unrelated words
 export function matchCommands(commands: readonly SlashCommand[], query: string, locale: Locale = 'en'): SlashCommand[] {
   const q = query.toLowerCase();
   if (!q) return mergeSkillCopies([...commands]);
-  const prefix = commands.filter(c => c.name.toLowerCase().startsWith(q));
   const wordStart = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).some(w => w.startsWith(q));
-  const rest = commands.filter(c => !prefix.includes(c) && (c.name.toLowerCase().includes(q) || wordStart(c.description) || wordStart(presentCommand(c, locale).description)));
-  return mergeSkillCopies([...prefix, ...rest]);
+  const tiers: SlashCommand[][] = [[], [], [], []];
+  for (const c of commands) {
+    const name = c.name.toLowerCase();
+    if (name.startsWith(q)) tiers[0]!.push(c);
+    else if (name.replace(SKILL_SPELLING, '').startsWith(q)) tiers[1]!.push(c);
+    else if (name.includes(q)) tiers[2]!.push(c);
+    else if (wordStart(c.description) || wordStart(presentCommand(c, locale).description)) tiers[3]!.push(c);
+  }
+  return mergeSkillCopies(tiers.flat());
 }
 
 // Devin lists a skill found in both `~/.agents/skills` and `~/.claude/skills` twice (`agents:dig`, `claude:dig`). The list keeps
@@ -77,7 +99,7 @@ export function matchCommands(commands: readonly SlashCommand[], query: string, 
 const SKILL_SCOPE = /^(?:agents|claude):/;
 
 // A skill's command under each CLI's spelling (Codex `$dig`, Kimi `skill:dig`, Devin `agents:dig` / `claude:dig`) → its
-// description, for the rows that load a skill by its bare name
+// description, for the rows that load a skill by its bare name; the / list ranks by the bare name too
 const SKILL_SPELLING = /^(?:\$|skill:|agents:|claude:)/;
 
 export function skillDescriptions(commands: readonly SlashCommand[] | undefined): (name: string) => string | undefined {
@@ -115,14 +137,14 @@ export interface CommandMark {
 
 // Every token in the text that names an advertised command, for the composer mirror to paint: `/` at the start or after
 // whitespace / CJK text (`SIGIL_LEAD`), the name running to whitespace or the end — the same boundary rules as `commandName`,
-// so `a/b`, `/tmp/x` and partial names stay plain. A mid-sentence command gets the same pill as a leading one, like Cursor's composer
+// so `a/b`, `/tmp/x` and partial names stay plain. A Codex skill also counts under the `$` older messages spell it with (`/$dig`). A mid-sentence command gets the same pill as a leading one, like Cursor's composer
 const COMMAND_TOKEN = new RegExp(String.raw`${SIGIL_LEAD}\/(\$?[\p{L}\p{N}][\p{L}\p{N}_.:-]*)(?=\s|$)`, 'gu');
 
 export function commandMarks(commands: readonly SlashCommand[], text: string): CommandMark[] {
   if (!commands.length || !text.includes('/')) return [];
   const marks: CommandMark[] = [];
   for (const m of text.matchAll(COMMAND_TOKEN))
-    if (commands.some(c => c.name === m[2])) marks.push({ start: m.index + m[1]!.length, name: m[2]! });
+    if (commands.some(c => c.name === m[2] || `$${c.name}` === m[2])) marks.push({ start: m.index + m[1]!.length, name: m[2]! });
   return marks;
 }
 

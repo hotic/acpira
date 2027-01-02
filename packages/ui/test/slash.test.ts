@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SlashCommand, Turn } from '@acpira/shared/transcript';
-import { commandAt, commandHint, commandMarks, completeCommand, composerCommands, markRoom, matchCommands, promptCommand, promptMarks, removeCommand, summonMarks } from '../chat/slashCommands';
+import { commandAt, commandHint, commandMarks, completeCommand, composerCommands, markRoom, matchCommands, mentionAt, promptCommand, promptMarks, removeCommand, summonMarks } from '../chat/slashCommands';
 
 import { presentCommand } from '@acpira/shared/commandPresentation';
 import { commandName, namedCommand, restoreCommandReceipts } from '@acpira/shared/slashCommands';
@@ -43,6 +43,16 @@ describe('commandAt', () => {
     // A mid-text path still yields a span; the list simply has no hit for it and stays closed
     expect(commandAt('look at /tmp/file.ts', 20)).toEqual({ start: 8, query: 'tmp/file.ts' });
     expect(matchCommands(COMMANDS, 'tmp/file.ts')).toEqual([]);
+  });
+});
+
+describe('mentionAt', () => {
+  it('ends the query at sentence punctuation, which CJK prose has instead of spaces', () => {
+    const at = (text: string) => mentionAt(text, text.length);
+    expect(at('只需要@一个小组')).toEqual({ start: 3, query: '一个小组' });
+    expect(at('只需要@一个小组，对吧')).toBeUndefined();
+    expect(at('对吧，@GPT')).toEqual({ start: 3, query: 'GPT' });
+    expect(at('a@b.com')).toBeUndefined();
   });
 });
 
@@ -98,6 +108,18 @@ describe('matchCommands', () => {
     expect(matchCommands(COMMANDS, 'zzz')).toEqual([]);
   });
 
+  it('ranks a skill by its bare name under every CLI spelling, and any name match above a description match', () => {
+    for (const prefix of ['$', 'skill:', 'agents:']) {
+      const skills: SlashCommand[] = [
+        { name: `${prefix}mobius`, description: 'Plugins, Git commits and PRs' },
+        { name: `${prefix}git-commit`, description: 'Split the changes' },
+      ];
+      expect(matchCommands(skills, 'git').map(c => c.name)).toEqual([`${prefix}git-commit`, `${prefix}mobius`]);
+      expect(matchCommands(skills, 'commit').map(c => c.name)).toEqual([`${prefix}git-commit`, `${prefix}mobius`]);
+      expect(matchCommands(skills, `${prefix}git`).map(c => c.name)).toEqual([`${prefix}git-commit`]);
+    }
+  });
+
   it('merges the agents: / claude: copies of one skill into the first-ranked row', () => {
     const skills: SlashCommand[] = [
       { name: 'agents:dig', description: 'Dig sessions' },
@@ -131,6 +153,8 @@ describe('commandMarks', () => {
     expect(commandMarks(skills, '/agents:dig x')).toEqual([{ start: 0, name: 'agents:dig' }]);
     expect(commandMarks(skills, '/$git-commit 分批')).toEqual([{ start: 0, name: '$git-commit' }]);
     expect(commandMarks(skills, 'a /$ b /$$x')).toEqual([]);
+    // An older message's `$` still finds the skill the list now names bare
+    expect(commandMarks([{ name: 'dig', description: '' }], 'x /$dig')).toEqual([{ start: 2, name: '$dig' }]);
   });
 
   it('leaves partial names, paths, in-word slashes and punctuated tails plain', () => {

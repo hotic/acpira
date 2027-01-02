@@ -27,16 +27,18 @@ pub async fn run(server: &str, tool: &str, args: Value, images: bool, ctx: &Ctx)
     Ok(r) => r,
     Err(e) => return Output::error(format!("The MCP server {server} failed to run {tool}: {e}")),
   };
-  output(&crate::mcp::read_result(&result), images, ctx)
+  // `ask_agent` places stop notes and the continuation thread id at the end of a summoned reply
+  let keep = if server == acpira_shared::host_tools::SERVER && tool == acpira_shared::host_tools::ASK_AGENT { Keep::HeadTail } else { Keep::Head };
+  output(&crate::mcp::read_result(&result), images, keep, ctx)
 }
 
 /// The result as the model's copy and the card's content
-fn output(r: &crate::mcp::CallResult, images: bool, ctx: &Ctx) -> Output {
+fn output(r: &crate::mcp::CallResult, images: bool, keep: Keep, ctx: &Ctx) -> Output {
   let mut content = vec![];
   if !r.text.trim().is_empty() {
     content.push(text_content(&r.text));
   }
-  let mut model = if r.text.trim().is_empty() { String::new() } else { budgeted(&r.text, Keep::Head, ctx) };
+  let mut model = if r.text.trim().is_empty() { String::new() } else { budgeted(&r.text, keep, ctx) };
   let mut omitted = 0usize;
   for (i, (mime, data)) in r.images.iter().enumerate() {
     // The card shows every image; the model gets the first few that fit
@@ -82,6 +84,7 @@ mod tests {
       history: Default::default(),
       scratch: None,
       path: None,
+      companions: Default::default(),
     }
   }
 
@@ -89,15 +92,19 @@ mod tests {
   fn images_reach_the_model_only_when_it_takes_them() {
     let dir = tempfile::tempdir().unwrap();
     let r = crate::mcp::CallResult { text: "shot taken".into(), images: vec![("image/png".into(), "AAA".into())], is_error: false };
-    let with = output(&r, true, &ctx(dir.path()));
+    let with = output(&r, true, Keep::Head, &ctx(dir.path()));
     assert_eq!(with.model, "shot taken");
     assert_eq!(model_images(&with.content), vec![crate::llm::Image { mime: "image/png".into(), data: "AAA".into() }]);
-    let without = output(&r, false, &ctx(dir.path()));
+    let without = output(&r, false, Keep::Head, &ctx(dir.path()));
     assert!(without.model.contains("does not accept images"), "{}", without.model);
     assert!(model_images(&without.content).is_empty());
     // The card shows it either way
     assert_eq!(without.content.len(), 2);
-    let empty = output(&crate::mcp::CallResult { text: String::new(), images: vec![], is_error: true }, true, &ctx(dir.path()));
+    let empty = output(&crate::mcp::CallResult { text: String::new(), images: vec![], is_error: true }, true, Keep::Head, &ctx(dir.path()));
     assert!(empty.is_error && empty.model == "(no output)");
+    // HeadTail preserves trailing stop notes and thread handles on oversized summoned replies
+    let body: String = (1..=3000).map(|n| format!("line {n}\n")).collect::<String>() + "(Acpira: stopped at the output token limit.)\n\n---\nthread: t-123";
+    let tail_kept = output(&crate::mcp::CallResult { text: body, images: vec![], is_error: false }, false, Keep::HeadTail, &ctx(dir.path()));
+    assert!(tail_kept.model.contains("stopped at the output token limit") && tail_kept.model.contains("thread: t-123"), "{}", tail_kept.model);
   }
 }

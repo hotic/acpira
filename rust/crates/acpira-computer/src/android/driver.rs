@@ -403,7 +403,7 @@ impl Platform for Phone {
     self.ask(request).map(|_| ())
   }
 
-  fn picture(&mut self, window: &Window<Elem>) -> Result<Shot, String> {
+  fn picture(&mut self, window: &Window<Elem>, _limit: Option<usize>) -> Result<Shot, String> {
     // A picture is of the screen: with something else in front it would be a picture of that
     let owner = self.shown.iter().find(|shown| shown.id as u64 == window.key).map(|shown| shown.package.clone()).ok_or("that window is gone from the screen: observe the app again")?;
     self.reachable(&owner)?;
@@ -414,7 +414,7 @@ impl Platform for Phone {
     if jpeg.is_empty() {
       return Err("the screen gave no picture".into());
     }
-    Ok(Shot { jpeg, width, height, scale })
+    Ok(Shot { bytes: jpeg, mime: "image/jpeg", width, height, scale, reduced: false })
   }
 }
 

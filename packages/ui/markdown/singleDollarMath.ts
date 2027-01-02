@@ -1,4 +1,5 @@
 import { createMathPlugin } from '@streamdown/math';
+import type { BlockProps } from 'streamdown';
 
 // Micromark character codes: negative values represent virtual spaces (-1), tabs (-2) and line endings (-5..-3).
 const isAsciiAlnum = (code: number | null): boolean =>
@@ -121,11 +122,107 @@ export function hasSingleDollarMath(content: string): boolean {
   return false;
 }
 
+// Recognize TeX delimiters before CommonMark consumes the backslashes as punctuation escapes.
+// Flow keeps line-leading operators out of Markdown lists. The text construct handles formulas
+// mixed with prose. Code, link destinations and escaped backslashes stay with Markdown.
+function texMath(flow: boolean) {
+  function tokenize(this: { interrupt?: boolean }, effects: MicromarkEffects, ok: MicromarkState, nok: MicromarkState): MicromarkState {
+    let open: number;
+    let close: number;
+    let body = false;
+    let blankLine = false;
+    const start: MicromarkState = code => {
+      if (code !== 92) return nok(code);
+      effects.enter('texMath');
+      effects.enter('texMathLine');
+      effects.consume(code);
+      return delimiter;
+    };
+    const delimiter: MicromarkState = code => {
+      if (code !== 91 && (flow || code !== 40)) return nok(code);
+      open = code;
+      close = open === 40 ? 41 : 93;
+      effects.consume(code);
+      return inside;
+    };
+    const inside: MicromarkState = code => {
+      if (code === null || code === 96 || (open === 40 && endsMathBody(code))) return nok(code);
+      if (flow && this.interrupt && code < -2) return ok(code);
+      if (blankLine && code < -2) return nok(code);
+      effects.consume(code);
+      // Micromark joins multiline text by the leaf tokens containing each line ending.
+      if (code < -2) {
+        blankLine = true;
+        effects.exit('texMathLine');
+        effects.enter('texMathLine');
+        return inside;
+      }
+      if (isHorizontalSpace(code)) return inside;
+      blankLine = false;
+      if (code === 92) return escape;
+      body = true;
+      return inside;
+    };
+    const escape: MicromarkState = code => {
+      // Restart at another opener instead of scanning the same unfinished suffix repeatedly.
+      if (code === null || code === open || endsMathBody(code)) return nok(code);
+      if (code === close) {
+        if (!body) return nok(code);
+        effects.consume(code);
+        effects.exit('texMathLine');
+        effects.exit('texMath');
+        return flow ? after : ok;
+      }
+      effects.consume(code);
+      body = true;
+      return inside;
+    };
+    const after: MicromarkState = code => {
+      if (code === null || code < -2) return ok(code);
+      if (!isHorizontalSpace(code)) return nok(code);
+      effects.enter('whitespace');
+      effects.consume(code);
+      effects.exit('whitespace');
+      return after;
+    };
+    return start;
+  }
+  return { name: flow ? 'texMathFlow' : 'texMathText', concrete: flow, tokenize };
+}
+
+interface MathCompiler {
+  sliceSerialize(token: unknown): string;
+  enter(node: unknown, token: unknown): void;
+  exit(token: unknown): void;
+}
+
+// Keep the exact TeX (including \\ in matrices). The existing rehype-katex pass typesets the code node.
+function enterTexMath(this: MathCompiler, token: unknown) {
+  const raw = this.sliceSerialize(token);
+  const value = raw.slice(2, -2).trim();
+  const mode = raw[1] === '[' ? 'math-display' : 'math-inline';
+  this.enter({ type: 'inlineMath', value, data: {
+    hName: 'code', hProperties: { className: ['language-math', mode] }, hChildren: [{ type: 'text', value }],
+  } }, token);
+}
+
+type Pluggable = NonNullable<BlockProps['rehypePlugins']>[number];
+
+// A display formula can occur inside a paragraph where a pre would break the HTML tree.
+// Keep just KaTeX's display flag on code alongside Streamdown's language-* classes.
+export function withDisplayMath(sanitize: Pluggable): Pluggable {
+  if (!Array.isArray(sanitize)) throw new Error('streamdown sanitize plugin has no schema');
+  const [plugin, schema] = sanitize as [unknown, { attributes: { code: unknown[] } }];
+  const code = schema.attributes.code.map(rule =>
+    Array.isArray(rule) && rule[0] === 'className' ? [...rule, 'math-display'] : rule);
+  return [plugin, { ...schema, attributes: { ...schema.attributes, code } }] as Pluggable;
+}
+
 export function createProseMathPlugin(): ReturnType<typeof createMathPlugin> {
   const base = createMathPlugin();
   const baseRemark = base.remarkPlugin;
   // Named function so Streamdown's unified processor cache hits by plugin name across blocks.
-  function remarkProseMath(this: { data: () => { micromarkExtensions?: unknown[] } }) {
+  function remarkProseMath(this: { data: () => { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } }) {
     if (Array.isArray(baseRemark)) {
       const [fn, ...opts] = baseRemark as [(this: unknown, ...args: unknown[]) => void, ...unknown[]];
       fn.apply(this, opts);
@@ -133,7 +230,11 @@ export function createProseMathPlugin(): ReturnType<typeof createMathPlugin> {
       (baseRemark as (this: unknown) => void).call(this);
     }
     const data = this.data();
-    (data.micromarkExtensions ??= []).push({ text: { 36: singleDollarMathText } });
+    (data.micromarkExtensions ??= []).push({ text: { 36: singleDollarMathText, 92: texMath(false) }, flow: { 92: texMath(true) } });
+    (data.fromMarkdownExtensions ??= []).push({
+      enter: { texMath: enterTexMath },
+      exit: { texMath(this: MathCompiler, token: unknown) { this.exit(token); } },
+    });
   }
   return { ...base, remarkPlugin: remarkProseMath as typeof base.remarkPlugin };
 }

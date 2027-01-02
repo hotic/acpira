@@ -4,9 +4,9 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
-import { createProseMathPlugin, hasSingleDollarMath } from './singleDollarMath';
+import { createProseMathPlugin, hasSingleDollarMath, withDisplayMath } from './singleDollarMath';
 import { describe, expect, it, vi } from 'vitest';
-import { Prose, StaticProseScrollContext, acquireGlyphSlot, glyphSlotPoolSize, releaseGlyphSlot } from './Prose';
+import { DocumentProse, Prose, StaticProseScrollContext, acquireGlyphSlot, glyphSlotPoolSize, releaseGlyphSlot } from './Prose';
 import { captureSliceScroll, landSlice } from '../chat/sliceScroll';
 import { carveTailSlice, STATIC_SLICE_THRESHOLD } from './oversizedStatic';
 import { CodeBlock } from './CodeBlock';
@@ -296,6 +296,20 @@ it('shows the hidden backlog immediately, then paces and fades only new text', (
     act(() => { vi.advanceTimersByTime(700); });
     expect(body.textContent).toBe('First and second. Live.');
     expect(fadingText(body).map(el => el.textContent).join('').trim()).toBe('Live.');
+  } finally { dispose(); }
+});
+
+it('typesets a split TeX closer during a stream and keeps the result when it settles', () => {
+  const { body, render, dispose } = staticMount(false);
+  try {
+    const head = '开头\n\n\\[\n\\frac{a}{b}\n+ c\n';
+    render(head, true);
+    render(head + '\\', true);
+    render(head + '\\]', true);
+    expect(body.find('MFRAC')).toBeDefined();
+    render(head + '\\]\n\n结尾', false);
+    expect(body.find('MFRAC')).toBeDefined();
+    expect(body.textContent).toContain('结尾');
   } finally { dispose(); }
 });
 
@@ -622,7 +636,7 @@ describe('Prose fast-path plugin parity & glyph slot pooling', () => {
     defaultRehypePlugins.raw!,
     rewriteFileHrefs,
     rewriteTaskNotes,
-    withTaskNotes(defaultRehypePlugins.sanitize!),
+    withTaskNotes(withDisplayMath(defaultRehypePlugins.sanitize!)),
     defaultRehypePlugins.harden!,
   ];
 
@@ -647,12 +661,72 @@ describe('Prose fast-path plugin parity & glyph slot pooling', () => {
     ['single dollar prose', 'Costs $5 and $10 total, not math.'],
     ['currency ranges and shell vars', 'Ranges $5-$10 or $100/$200 and $HOME/$USER or ^foo$ and ^bar$ stay plain.'],
     ['single dollar inline math', 'Noise $x_t = \\sqrt{\\bar{\\alpha}_t}x_0$ and CJK 步数$T=4$到$T=64$ after $5 fee.'],
-    ['backslash paren/bracket', 'Keep \\(x^2\\) and \\[y^2\\] literal.'],
+    ['backslash paren/bracket', 'Compute \\(x^2\\) and \\[y^2\\].'],
     ['double dollar math', 'Display math:\n\n$$\nx^2 + y^2 = z^2\n$$'],
     ['fenced math block (backticks)', '```math\nx^2 + y^2\n```'],
     ['fenced math block (tildes)', '~~~math\na + b\n~~~'],
   ])('matches full-plugin Streamdown output for %s', (_label, md) => {
     expect(prose(md)).toBe(refStatic(md));
+  });
+
+  it.each([['static', prose], ['streaming', streamingProse],
+    ['document', (text: string) => renderToStaticMarkup(createElement(DocumentProse, { text }))]] as const)(
+    'renders TeX delimiters in %s prose without changing the formula body', (_mode, render) => {
+      const text = String.raw`注意力 \(Q\) 与 \(K\)
+
+\[
+\operatorname{Attention}(Q,K,V)
+=\operatorname{softmax}
+\left(\frac{QK^\top}{\sqrt{d_k}}\right)V
+\]
+
+\[P(x_t\mid x_1,x_2,\ldots,x_{t-1})\]`;
+      const html = render(text);
+      expect(html.match(/class="katex-display"/g)).toHaveLength(2);
+      expect(html.match(/class="katex"/g)).toHaveLength(4);
+      expect(html).toContain('<mfrac>');
+      expect(html).toContain('<msqrt>');
+      expect(html).not.toContain('katex-error');
+    });
+
+  it('leaves literal delimiters, code, incomplete expressions and dollar prose alone', () => {
+    const text = [
+      String.raw`\\(literal\\) and \\[literal\\] cost $5 or $10.`, '`\\(inline code\\)`',
+      '```text\n\\[\ncode\n\\]\n```', String.raw`\[unclosed`, String.raw`\(unfinished`,
+    ].join('\n\n');
+    for (const html of [prose(text), streamingProse(text)]) {
+      expect(html).not.toContain('class="katex"');
+      expect(html).toContain('\\(inline code\\)');
+      expect(html).toContain('\\[');
+      expect(html).toContain('unfinished');
+    }
+  });
+
+  it('keeps multiline TeX operators and matrix row breaks inside the display', () => {
+    const text = String.raw`前言
+\[
+\begin{bmatrix}a & b \\ c & d\end{bmatrix}
++ I
+\]
+结尾`;
+    for (const render of [prose, streamingProse]) {
+      const html = render(text + '\n\n' + text);
+      expect(html.match(/class="katex-display"/g), render.name).toHaveLength(2);
+      expect(html).toContain('<mtable');
+      expect(html).not.toContain('<ul');
+      expect(html).toContain('结尾');
+    }
+  });
+
+  it('preserves Markdown around unclosed TeX and leaves the next valid formula available', () => {
+    const source = 'before\n\\[\nunfinished\n\n- item\n\n```ts\nconst x = 1;\n```\n\n\\[x^2\\]\n\nafter';
+    for (const render of [prose, streamingProse]) {
+      const html = render(source);
+      expect(html).toContain('<ul');
+      expect(html).toContain('code-fence');
+      expect(html).toContain('unfinished');
+      expect(html.match(/class="katex-display"/g)).toHaveLength(1);
+    }
   });
 
   it('keeps a backslash-heavy path with dollar prose out of KaTeX and picks up a later formula', () => {
@@ -711,7 +785,7 @@ describe('Prose fast-path plugin parity & glyph slot pooling', () => {
       expect(html).not.toContain('code-fence');
     }
 
-    const nonMath = 'Price is $5 or $10 and \\(a+b\\).';
+    const nonMath = 'Price is $5 or $10 and \\\\(a+b\\\\).';
     for (const html of [prose(nonMath), streamingProse(nonMath)]) {
       expect(html).not.toContain('katex');
       expect(html).toContain('$5');

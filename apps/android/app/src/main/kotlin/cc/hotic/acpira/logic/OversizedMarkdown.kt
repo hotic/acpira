@@ -164,15 +164,16 @@ private class StaticSlices(private val text: String) {
 
   fun build(): List<MdBlock> {
     var line = 0
-    var math = false
+    var math: String? = null
     var afterBlank = true
     while (line < text.length) {
       val next = nextLine(line)
       val end = markdownLineEnd(text, line, if (text[next - 1] == '\n') next - 1 else next)
       var lead = line
       while (lead < end && (text[lead] == ' ' || text[lead] == '\t')) lead++
-      if (math) {
-        math = !endsMath(line, end)
+      if (math == "\\]" && (lead == end || text.startsWith("\\[", lead) || MarkdownFence.open(text, line, end) != null)) math = null
+      if (math != null) {
+        if (endsMath(line, end, math)) math = null
       } else {
         val fence = MarkdownFence.open(text, line, end)
         if (fence != null) {
@@ -180,8 +181,9 @@ private class StaticSlices(private val text: String) {
           afterBlank = true
           continue
         }
-        if (lead + 1 < end && text[lead] == '$' && text[lead + 1] == '$') {
-          math = !endsMath(lead + 2, end)
+        val close = BlockParser.mathCloser(text, lead, end)
+        if (close != null) {
+          if (!endsMath(lead + 2, end, close)) math = close
         } else {
           if (lead == line && text[line] in '0'..'9') {
             val number = orderedNumber(line, end)
@@ -330,10 +332,10 @@ private class StaticSlices(private val text: String) {
   private fun beforeBreak(from: Int, end: Int): Int =
     if (end > from && text[end - 1] == '\n') markdownLineEnd(text, from, end - 1) else end
 
-  private fun endsMath(from: Int, end: Int): Boolean {
+  private fun endsMath(from: Int, end: Int, close: String): Boolean {
     var i = end
     while (i > from && (text[i - 1] == ' ' || text[i - 1] == '\t')) i--
-    return i - from >= 2 && text[i - 1] == '$' && text[i - 2] == '$'
+    return i - from >= 2 && text.startsWith(close, i - 2)
   }
 
   private fun crossesCut(from: Int, until: Int): Boolean {
@@ -403,8 +405,8 @@ private fun mathDelimiter(text: String, from: Int, end: Int): Boolean {
   var last = end - 1
   while (last >= from && (text[last] == ' ' || text[last] == '\t' || text[last] == '\n' || text[last] == '\r')) last--
   if (last <= from) return false
-  val opens = text[from] == '$' && text[from + 1] == '$'
-  val closes = text[last] == '$' && text[last - 1] == '$'
+  val opens = text.startsWith("$$", from) || text.startsWith("\\[", from)
+  val closes = text.startsWith("$$", last - 1) || text.startsWith("\\]", last - 1)
   // A single `$$` is an opener or closer; two non-overlapping pairs fit one formula on a line.
   return opens != closes || (opens && last - from < 3)
 }

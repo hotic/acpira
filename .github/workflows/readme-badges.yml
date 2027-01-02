@@ -1,12 +1,18 @@
 name: Refresh README badges
 
 on:
-  release:
-    types: [published]
+  workflow_run:
+    workflows: ['Publish extension']
+    types: [completed]
   schedule:
-    # The Marketplace can approve a version after the GitHub release.
-    - cron: '23 5 * * *'
+    # Marketplaces can approve a version after the release workflow finishes.
+    - cron: '23 */6 * * *'
   workflow_dispatch:
+    inputs:
+      allow_partial:
+        description: Commit badges even when GitHub Release and marketplaces are not on the same version yet
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -25,11 +31,15 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
       - name: Render published versions
+        env:
+          ALLOW_PARTIAL: ${{ inputs.allow_partial == true }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y librsvg2-bin
           npm install --prefix "$RUNNER_TEMP/badges" --ignore-scripts --no-audit --no-fund badge-maker@6.0.0
-          PATH="$RUNNER_TEMP/badges/node_modules/.bin:$PATH" python3 scripts/release/refresh-readme-badges.py
+          args=()
+          if [ "$ALLOW_PARTIAL" = 'true' ]; then args+=(--allow-partial); fi
+          PATH="$RUNNER_TEMP/badges/node_modules/.bin:$PATH" python3 scripts/release/refresh-readme-badges.py "${args[@]}"
       - name: Save changed badges
         run: |
           git add -- media/readme/badges/{release,vscode,jetbrains}.{svg,png}

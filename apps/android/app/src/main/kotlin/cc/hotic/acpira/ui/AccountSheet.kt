@@ -192,15 +192,16 @@ private fun QuotaRefreshButton(agent: AgentInfo, accounts: List<AccountInfo>, no
   if (local != null) {
     if (local.status in listOf("loading", "login_required", "expired")) return
   } else if (agent.credentialsLocked == true || saved.isEmpty()) return
-  val limited = local == null && saved.all { it.quotaIssue == AccountQuotaIssue.rate_limited }
+  val limited = local == null && saved.all { it.quotaIssue == AccountQuotaIssue.rate_limited || it.quotaRetryAt != null }
   val timestamps = if (local != null) listOf(local.quota?.fetchedAt) else saved.map { it.quota?.fetchedAt }
+  val retries = if (local != null) emptyList() else saved.map { it.quotaRetryAt }
   val cooldown = ((agent.quotaCooldown ?: DEFAULT_COOLDOWN_SECONDS) * 1000).toLong()
-  val dataUntil = remember(timestamps, cooldown) {
-    val dates = timestamps.filterNotNull().mapNotNull { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
-    if (dates.size == timestamps.size) dates.min() + cooldown else 0L
+  val dataUntil = remember(timestamps, retries, cooldown) {
+    fun millis(iso: String?) = iso?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+    timestamps.indices.minOf { maxOf(millis(timestamps[it]) + cooldown, millis(retries.getOrNull(it))) }
   }
   var tappedUntil by remember(agent.id) { mutableLongStateOf(0L) }
-  var refreshing by remember(agent.id, timestamps, limited) { mutableStateOf(false) }
+  var refreshing by remember(agent.id, timestamps, retries, limited) { mutableStateOf(false) }
   val until = maxOf(tappedUntil, dataUntil)
   var cooling by remember(until) { mutableStateOf(until > now().toEpochMilli()) }
   LaunchedEffect(until) {
@@ -430,7 +431,7 @@ private fun QuotaBar(
   pctInk: Color,
   modifier: Modifier = Modifier,
 ) {
-  val pct = (window.remaining * 100).roundToInt().coerceIn(0, 100)
+  val pct = QuotaTime.percentage(window, now)
   val reset = QuotaTime.resetText(window, now, bare = bare, wide = wide)
   val fill = when {
     stale -> Palette.quotaStale
@@ -459,10 +460,10 @@ private fun QuotaBar(
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f),
       )
-      Text("$pct%", color = pctInk, fontSize = size, lineHeight = lineHeight, maxLines = 1, softWrap = false, textAlign = TextAlign.End)
+      Text(pct?.let { "$it%" } ?: QuotaTime.NO_RESET, color = pctInk, fontSize = size, lineHeight = lineHeight, maxLines = 1, softWrap = false, textAlign = TextAlign.End)
     }
     Box(Modifier.fillMaxWidth().height(Metrics.quotaTrack).clip(CircleShape).background(Palette.popActive)) {
-      Box(Modifier.fillMaxWidth(pct / 100f).height(Metrics.quotaTrack).clip(CircleShape).background(fill))
+      Box(Modifier.fillMaxWidth((pct ?: 0) / 100f).height(Metrics.quotaTrack).clip(CircleShape).background(fill))
     }
   }
 }
@@ -516,8 +517,14 @@ object QuotaTime {
     return if (ahead) until(resets, now, compact = true) else resetLabel(window, now)
   }
 
+  fun percentage(window: QuotaWindow, now: Instant): Int? {
+    val resets = window.resetsAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+    if (resets != null && !resets.isAfter(now)) return null
+    return (window.remaining * 100).roundToInt().coerceIn(0, 100)
+  }
+
   fun accessibilityLabel(window: QuotaWindow, now: Instant): String {
-    val pct = (window.remaining * 100).roundToInt().coerceIn(0, 100)
+    val pct = percentage(window, now) ?: return "${windowLabel(window.id)}${t("common.metaSep")}${t("quota.resetPending")}"
     return "${t("quota.aria", "window" to windowLabel(window.id), "pct" to pct)}${t("common.metaSep")}${resetLabel(window, now)}"
   }
 }

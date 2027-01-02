@@ -1,0 +1,55 @@
+/* In the utilities layer: these beat a call site's class by specificity, never by standing outside the layers */
+@layer utilities {
+  /* Voice input (chat/VoiceBar.tsx). The recorder stands in for the toolbar's controls: they leave at once, it comes in after
+     them, and the row keeps its height and its send button */
+  /* The model chip has 6px of padding of its own, send is a filled square with none. The microphone stands --mic-shift, half of
+     that, towards the chip, so its glyph is midway between the chip's caret and send; the row is no wider for it */
+  .voice-row { position: relative; --mic-shift: 3px; }
+  .voice-row > :not(.voice-face, :last-child) { transition: opacity .14s ease .1s, visibility 0s .1s; }
+  .voice-row[data-recording] > :not(.voice-face, :last-child) { opacity: 0; visibility: hidden; transition: opacity .09s ease, visibility 0s .09s; }
+  .voice-face {
+    position: absolute; inset-block: 0; left: 0; right: calc(var(--composer-end) + var(--send-size)); display: flex; align-items: center; gap: 4px;
+    padding: 4px calc(4px + var(--mic-shift)) var(--spacing-corner-b) 8px; opacity: 0; visibility: hidden; transition: opacity .09s ease, visibility 0s .09s;
+  }
+  .voice-row[data-recording] > .voice-face { opacity: 1; visibility: visible; transition: opacity .18s ease .08s; }
+  .voice-wave { flex: 1; min-width: 0; height: 20px; transform-origin: 100% 50%; transform: scaleX(.15); transition: transform .12s ease; }
+  .voice-row[data-recording] .voice-wave { transform: none; transition: transform .5s cubic-bezier(.2, 1.15, .35, 1); }
+  .voice-x svg { transform: rotate(-90deg) scale(.5); transition: transform .12s ease; }
+  .voice-row[data-recording] .voice-x svg { transform: none; transition: transform .42s cubic-bezier(.3, 1.5, .5, 1) .05s; }
+
+  /* The microphone in send's place, on a square like send's; with something to send it steps left and goes quiet, and send is
+     lit on the same spot. The row's own width stays what it is with the small microphone, so the model chip never refits */
+  .voice-mic { position: relative; flex-shrink: 0; width: var(--ctl-sm); height: var(--ctl-sm); }
+  .voice-mic > button { position: absolute; inset: 0 0 auto auto; transform: translateX(calc(-1 * var(--mic-shift))); transition: transform .2s cubic-bezier(.2, 0, 0, 1), color .12s ease; }
+  .voice-mic[data-lead] { width: 0; margin-left: -4px; }
+  .voice-row[data-voice-lead] > fieldset:last-of-type { margin-left: calc(var(--ctl-sm) + 4px); }
+  .voice-mic[data-lead]::before {
+    content: ''; position: absolute; left: calc(100% + 4px); top: calc((100% - var(--send-size)) / 2); width: var(--send-size); height: var(--send-size);
+    border-radius: var(--radius-md); background: var(--send-bg-on);
+  }
+  .voice-mic[data-lead] > button { transform: translateX(calc((var(--ctl-sm) + var(--send-size)) / 2 + 4px)); color: var(--send-ink-on); background: none; }
+  .voice-mic[data-lead]:hover::before, .voice-mic[data-lead]:focus-within::before { filter: brightness(1.08); }
+  .voice-mic[data-lead]:has(> button:disabled)::before { background: var(--send-bg); box-shadow: var(--send-ring); }
+  .voice-mic[data-lead] > button:disabled { color: var(--send-ink); opacity: 1; }
+  /* One lit square at any moment: send's while it shows, the microphone's otherwise, neither fading */
+  .voice-row:has(> .voice-mic) > .send-btn { transition: none; }
+  .voice-row[data-voice-lead]:not([data-recording]) > :last-child { visibility: hidden; }
+  .voice-row[data-voice-lead] > .voice-mic { opacity: 1; visibility: visible; transition: none; }
+  .voice-row[data-voice-lead][data-recording] > .voice-mic::before { content: none; }
+  .voice-row[data-voice-lead] > .voice-mic svg { transition: opacity .14s ease .06s; }
+  .voice-row[data-voice-lead][data-recording] > .voice-mic > button { visibility: hidden; }
+  .voice-row[data-voice-lead][data-recording] > .voice-mic svg { opacity: 0; }
+
+  /* The words float up into their place in the draft. Opacity and a short way only: both run on the compositor, and from further
+     down the field's own edge would cut the word in half */
+  .voice-word { position: relative; display: inline-block; white-space: pre-wrap; }
+  .voice-word[data-how=rise] { animation: voice-word .42s cubic-bezier(.25, .6, .3, 1) both; }
+  /* A word heard differently turns into the other in its place */
+  .voice-now, .voice-mark { animation: voice-in .2s ease-out; }
+  /* One put in between waits for the words after it to glide out of its place */
+  .voice-word[data-how=fade] { animation: voice-in .2s ease-out .14s backwards; }
+  .voice-was { position: absolute; top: 0; left: 0; white-space: pre; opacity: 0; animation: voice-out .2s ease-in; }
+}
+@keyframes voice-word { from { opacity: 0; transform: translateY(10px); } }
+@keyframes voice-in { from { opacity: 0; } }
+@keyframes voice-out { from { opacity: 1; } }

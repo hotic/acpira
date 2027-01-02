@@ -190,6 +190,8 @@ object Metrics {
   val rCardRound = 20.dp
   /** A bare agent mark leading a session row */
   val rowMark = 18.dp
+  /** A voice pack's download in its settings row */
+  val packBar = 96.dp
   // A settings row (the system Form row on iOS)
   val formRowHeight = 52.dp
   /** A session in the phone's list: two lines beside the agent's mark */

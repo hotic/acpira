@@ -424,6 +424,12 @@ pub fn take_note(session: &Session) {
   }
 }
 
+/// Whether the turn has already consumed the goal's budget-limit note and is now in its wrap-up phase
+pub fn wrapping_up(session: &Session) -> bool {
+  let st = session.state.lock();
+  st.goal_wrapping && st.goal_note.is_none() && st.goal.as_ref().is_some_and(|g| g.status == Status::BudgetLimited)
+}
+
 /// How a turn ended, for the goal
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {

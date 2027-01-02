@@ -13,6 +13,7 @@ use crate::os::{Log, TitleDoubleClick};
 
 mod handoff;
 mod notifications;
+pub mod speech;
 pub use handoff::{cancel_dock_glide, flush_webview_paint, hide_window_now, prepare_hidden_handoff, reveal_handoff_window, start_dock_glide};
 pub use notifications::Notifier;
 

@@ -29,12 +29,10 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   { name: '--thread-dock-height', syntax: '<length>', inherits: false, initialValue: '0px' },
   { name: '--thread-tail-room', syntax: '<length>', inherits: false, initialValue: '0px' },
 
-  // Sidebar folds change the inspector's limit on the shell. Inheriting the inputs or the result by default
-  // makes WebKit restyle every row in the window before the first frame of the transition.
+  // Sidebar folds change the inspector's limit on its own pane. Keeping these non-inherited avoids restyling rows.
   { name: '--shell-w', syntax: '<length>', inherits: false, initialValue: '0px' },
   { name: '--inspector-sessions', syntax: '<length>', inherits: false, initialValue: '0px' },
   { name: '--inspector-tools', syntax: '<length>', inherits: false, initialValue: '0px' },
-  { name: '--inspector-max', syntax: '<length>', inherits: false, initialValue: '0px' },
 
   // Composer focus beam (styles/beam.css): keyframe-animated custom properties registered once
   { name: '--bb-fade', syntax: '<number>', inherits: true, initialValue: '0' },

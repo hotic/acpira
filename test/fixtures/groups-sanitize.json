@@ -56,6 +56,12 @@
         "ghost",
         "opus"
       ],
+      "memberSettings": {
+        "astra": { "role": "  Design ", "limit": 12 },
+        "argon": { "limit": 2.5 },
+        "opus": { "role": "Review", "limit": 0 },
+        "ghost": { "limit": 3 }
+      },
       "when": "  two reviews  "
     },
     {
@@ -128,6 +134,10 @@
         "argon",
         "opus"
       ],
+      "memberSettings": {
+        "astra": { "role": "Design", "limit": 6 },
+        "opus": { "role": "Review", "limit": 1 }
+      },
       "when": "two reviews",
       "enabled": true
     },

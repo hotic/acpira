@@ -8,9 +8,10 @@ import SwiftUI
 
 // MARK: - User message
 
-/// A sent prompt: a right-aligned bubble on the chip fill, no outline; attachments above it, also right-aligned. The
-/// bubble's right edge meets the prose's (the agent turn's --pad). A long press opens message actions; Select text
-/// hands the same bubble to native range selection without hiding Edit or Set as goal (Goal.tsx).
+/// A sent prompt: a right-aligned bubble on the chip fill, no outline; attachments sit above the text inside the same
+/// bubble so attachment-only prompts (images, annotations, files) keep a bubble too. The bubble's right edge meets the
+/// prose's (the agent turn's --pad). A long press opens message actions; Select text hands the text to native range
+/// selection without hiding Edit or Set as goal (Goal.tsx).
 struct UserMessageCard: View {
   let turn: UserTurn
   /// The prompt's place in the transcript; nil for a prompt steered into a turn, which is not rewritten on its own
@@ -25,6 +26,7 @@ struct UserMessageCard: View {
   @Environment(\.sessionActions) private var actions
   @Environment(\.promptCommands) private var commands
   @Environment(\.mentionPersonas) private var personas
+  @Environment(\.media) private var media
 
   /// The names whose tokens get pills, as the composer painted them; a recorded command keeps its pill even after the
   /// agent stops advertising it
@@ -36,89 +38,99 @@ struct UserMessageCard: View {
     if turn.auto != true {
       let shown = turn.text.trimmingTrailingWhitespace()
       let attachments = turn.attachments ?? []
-      let shape = RoundedRectangle(cornerRadius: Metrics.rBubble)
-      let edit = editable ? index : nil
-      VStack(alignment: .trailing, spacing: Metrics.s2) {
-        // Packed to the bubble's right edge and never wider than the column: long names truncate, pills wrap
-        if !attachments.isEmpty { TurnAttachments(attachments: attachments) }
-        if !shown.isEmpty {
-          #if canImport(UIKit)
-          let hasPromptMarks = hasMarks(shown)
-          let mountSelection = !deferSelection || selectRequested || hasPromptMarks
-          #endif
-          // Keep native text drawing: a custom TextRenderer can leave multi-screen prompts blank in a live scroll view.
-          // The font, line boxes and CJK wrapping still match the selection surface.
-          Text(markedPrompt(shown, names: marks))
-            .font(WebType.text1.font())
-            .lineBox(WebType.text1)
-            .tracking(WebType.text1.tracking)
-            .foregroundStyle(Palette.fgStrong)
-            .fixedSize(horizontal: false, vertical: true)
+      let hasAttachments = attachments.contains { if case .unknown = $0 { false } else { true } }
+      let hasText = !shown.isEmpty
+      if hasAttachments || hasText {
+        let shape = RoundedRectangle(cornerRadius: Metrics.rBubble)
+        let edit = editable ? index : nil
+        VStack(alignment: .leading, spacing: Metrics.s2) {
+          if hasAttachments {
+            TurnAttachments(attachments: attachments)
+              .environment(\.inMessageBubble, true)
+          }
+          if hasText {
             #if canImport(UIKit)
-            .accessibilityHidden(mountSelection)
-            .overlay {
-              if mountSelection {
-                // Only a prompt holding a pill or actively selecting mounts the native UITextView in hosted threads
-                TextSelectionSurface(text: selectionContent(shown, style: WebType.text1), actions: promptActions(edit: edit),
-                                     marks: hasPromptMarks ? marks : nil)
-                  .environment(\.textSelectionScope, selection)
-              }
-            }
-            #else
-            .textSelection(.enabled)
+            let hasPromptMarks = hasMarks(shown)
+            let mountSelection = !deferSelection || selectRequested || hasPromptMarks
             #endif
-            .padding(.horizontal, Metrics.s3 + Metrics.s0_5)
-            .padding(.vertical, Metrics.s2_5)
-            .background(shape.fill(Palette.bg0).overlay(shape.fill(Palette.bubbleBg)))
-        }
-      }
-      .modifier(PromptMenu(show: edit != nil || !shown.isEmpty, shape: shape) {
-        if let edit {
-          Button { actions.editPrompt(edit) } label: { MenuLabel(t("history.edit"), symbol: "pencil") }
-        }
-        if !shown.isEmpty {
-          Button {
-            UIPasteboardBridge.copy(shown)
-            actions.toast(t("code.copied"), .copy)
-          } label: {
-            MenuLabel(t("common.copy"), symbol: "doc.on.doc")
+            // Keep native text drawing: a custom TextRenderer can leave multi-screen prompts blank in a live scroll view.
+            // The font, line boxes and CJK wrapping still match the selection surface.
+            Text(markedPrompt(shown, names: marks))
+              .font(WebType.text1.font())
+              .lineBox(WebType.text1)
+              .tracking(WebType.text1.tracking)
+              .foregroundStyle(Palette.fgStrong)
+              .fixedSize(horizontal: false, vertical: true)
+              #if canImport(UIKit)
+              .accessibilityHidden(mountSelection)
+              .overlay {
+                if mountSelection {
+                  // Only a prompt holding a pill or actively selecting mounts the native UITextView in hosted threads
+                  TextSelectionSurface(text: selectionContent(shown, style: WebType.text1), actions: promptActions(edit: edit),
+                                       marks: hasPromptMarks ? marks : nil)
+                    .environment(\.textSelectionScope, selection)
+                }
+              }
+              #else
+              .textSelection(.enabled)
+              #endif
           }
         }
-        if goal {
-          Button {
-            actions.goal(.set, turn.text.trimmingCharacters(in: .whitespacesAndNewlines))
-          } label: {
-            MenuLabel(t("goal.setFromPrompt"), symbol: "flag")
+        // Uniform s3 around attachments keeps concentric corners (rBubble - s3 == rMd); text-only keeps its tighter inset.
+        .padding(.leading, hasText ? Metrics.s3 + Metrics.s0_5 : Metrics.s3)
+        .padding(.trailing, hasText ? Metrics.s3 + Metrics.s0_5 : Metrics.s3)
+        .padding(.top, hasAttachments ? Metrics.s3 : Metrics.s2_5)
+        .padding(.bottom, hasText ? Metrics.s2_5 : Metrics.s3)
+        .background(shape.fill(Palette.bg0).overlay(shape.fill(Palette.bubbleBg)))
+        .modifier(VoiceLanding(text: shown, index: index, session: media.session))
+        .modifier(PromptMenu(show: edit != nil || hasText, shape: shape) {
+          if let edit {
+            Button { actions.editPrompt(edit) } label: { MenuLabel(t("history.edit"), symbol: "pencil") }
           }
-        }
-        #if canImport(UIKit)
-        if !shown.isEmpty {
-          Button {
-            if selection.target != nil {
-              selection.select()
-            } else {
-              selection.pendingSelect = true
-              selectRequested = true
+          if hasText {
+            Button {
+              UIPasteboardBridge.copy(shown)
+              actions.toast(t("code.copied"), .copy)
+            } label: {
+              MenuLabel(t("common.copy"), symbol: "doc.on.doc")
             }
-          } label: {
-            MenuLabel(t("history.selectText"), symbol: "text.cursor")
           }
+          if goal {
+            Button {
+              actions.goal(.set, turn.text.trimmingCharacters(in: .whitespacesAndNewlines))
+            } label: {
+              MenuLabel(t("goal.setFromPrompt"), symbol: "flag")
+            }
+          }
+          #if canImport(UIKit)
+          if hasText {
+            Button {
+              if selection.target != nil {
+                selection.select()
+              } else {
+                selection.pendingSelect = true
+                selectRequested = true
+              }
+            } label: {
+              MenuLabel(t("history.selectText"), symbol: "text.cursor")
+            }
+          }
+          #endif
+        })
+        #if canImport(UIKit)
+        .onChange(of: index) { _, _ in
+          selectRequested = false
+          selection.pendingSelect = false
         }
+        .onChange(of: selection.active) { was, now in
+          if was && !now { selectRequested = false }
+        }
+        .environment(\.textSelectionScope, selection)
         #endif
-      })
-      #if canImport(UIKit)
-      .onChange(of: index) { _, _ in
-        selectRequested = false
-        selection.pendingSelect = false
+        .padding(.leading, Metrics.bubbleInset)
+        .padding(.horizontal, Metrics.pad)
+        .frame(maxWidth: .infinity, alignment: .trailing)
       }
-      .onChange(of: selection.active) { was, now in
-        if was && !now { selectRequested = false }
-      }
-      .environment(\.textSelectionScope, selection)
-      #endif
-      .padding(.leading, Metrics.bubbleInset)
-      .padding(.horizontal, Metrics.pad)
-      .frame(maxWidth: .infinity, alignment: .trailing)
     }
   }
 
@@ -178,16 +190,22 @@ struct SteeredMessage: View {
   }
 }
 
+extension EnvironmentValues {
+  /// Attachments rendered inside a user prompt bubble adapt their fill and corner radius to sit concentrically on `bubbleBg`
+  @Entry var inMessageBubble = false
+}
+
 /// Attachment pills and image tiles, wrapping; quotes ride one annotations chip ahead of them
 struct TurnAttachments: View {
   let attachments: [Attachment]
   @State private var preview: URL?
   @Environment(\.media) private var media
+  @Environment(\.inMessageBubble) private var inBubble
   @Environment(AppModel.self) private var model: AppModel?
 
   var body: some View {
     let opener = FileOpener(model: model, session: media.session) { preview = $0 }
-    FlowLayout(spacing: Metrics.gap, alignment: .trailing) {
+    FlowLayout(spacing: inBubble ? Metrics.s2 : Metrics.gap, alignment: inBubble ? .leading : .trailing, shrink: inBubble) {
       // The prompt's quotes lead as one read-only annotations chip (Attachments.tsx TurnAttachments)
       if attachments.contains(where: { if case .quote = $0 { true } else { false } }) {
         QuoteChip(items: .constant(attachments), readOnly: true)
@@ -229,6 +247,7 @@ struct AttachmentPill: View {
   var onOpen: (() -> Void)? = nil
   /// A staged pill's ✕, after the name
   var onRemove: (() -> Void)? = nil
+  @Environment(\.inMessageBubble) private var inBubble
   var body: some View {
     HStack(spacing: Metrics.s1) {
       let label = HStack(spacing: Metrics.s1) {
@@ -259,22 +278,23 @@ struct AttachmentPill: View {
     .foregroundStyle(Palette.fg2)
     .padding(.horizontal, Metrics.s2)
     .frame(height: WebMetrics.ctlSm)
-    .background(Palette.chip, in: RoundedRectangle(cornerRadius: Metrics.rSm))
+    .background(inBubble ? Palette.active : Palette.chip, in: RoundedRectangle(cornerRadius: inBubble ? Metrics.rMd : Metrics.rSm))
   }
 }
 
 /// flex-wrap: items left to right, wrapping at the proposed width, rows aligned to their tops. An item wider than a row
-/// is offered the row's width (a pill truncates its name instead of running off the screen). `.trailing` packs rows
-/// against the right edge and takes only the widest row's width (justify-end), for the prompt's attachments
+/// is offered the row's width (a pill truncates its name instead of running off the screen). `.trailing` or `shrink`
+/// takes only the widest row's width so bubbles hug their attachments instead of stretching across the column
 struct FlowLayout: Layout {
   var spacing: CGFloat
   var alignment: HorizontalAlignment = .leading
+  var shrink = false
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
     let width = rows.map { $0.width }.max() ?? 0
     let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
-    return CGSize(width: alignment == .trailing ? width : proposal.width ?? width, height: height)
+    return CGSize(width: alignment == .trailing || shrink ? width : proposal.width ?? width, height: height)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

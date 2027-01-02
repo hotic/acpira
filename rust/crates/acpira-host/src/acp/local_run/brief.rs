@@ -72,7 +72,7 @@ pub fn with_stand(mut req: Value, stand: &Stand, note: &str) -> Value {
       if let Some(servers) = req.get_mut("mcpServers").and_then(Value::as_array_mut) {
         for entry in servers.iter_mut() {
           if acpira_shared::host_tools::is_host_entry(entry) {
-            entry["_meta"]["forceAllToolsEager"] = json!(true);
+            acpira_shared::host_tools::load_eagerly(entry);
           }
         }
       }
@@ -145,6 +145,7 @@ mod tests {
     assert!(agy_out["_meta"].get("claudeCode").is_none());
     assert!(agy_out["mcpServers"][0].get("_meta").is_none());
     assert_eq!(agy_out["mcpServers"][1]["_meta"]["forceAllToolsEager"], json!(true));
+    assert_eq!(agy_out["mcpServers"][1]["_meta"]["antigravity"]["forceAllToolsEager"], json!(true));
     let agy_text = agy_out["_meta"]["antigravity"]["systemPrompt"]["append"].as_str().unwrap();
     assert!(agy_text.contains("mcp_acpira_Read"));
     assert!(agy_text.contains("source_local_path"));

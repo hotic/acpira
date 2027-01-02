@@ -5,6 +5,19 @@ import AcpiraSync
 // A phone drives an engine on a paired computer (or a dev engine), which may itself reach an SSH host whose folder
 // runs either locally on that computer (tools on the SSH host) or remotely on the SSH host's own engine.
 
+extension SessionView {
+  // Older engines identify a shared copy by the standby flag or the read-only notice alone.
+  var isSharedCopy: Bool {
+    runDevice != nil || standbyCopy == true || (status == .readonly && errorNote?.key == "host.sessionCopy")
+  }
+
+  /// Match the header for shared copies. An ordinary session lock belongs to the engine that holds it.
+  func shouldTakeOverLocally(agents: [AgentInfo]) -> Bool {
+    isSharedCopy && RunLocation.resolve(cwd: cwd, remoteRun: remoteAuth != nil, agent: agent, agents: agents,
+                                        computer: nil, runDevice: runDevice)?.canTakeOverLocal == true
+  }
+}
+
 /// The draft-only toolbar, matching the webview's `sessionAccess`. A ready disk copy can promote on send,
 /// but a refresh of that copy between live frames has not transferred ownership.
 struct WatchDraft: Equatable {
@@ -14,8 +27,7 @@ struct WatchDraft: Equatable {
 
   init?(_ session: SessionView) {
     let idleCopy = session.status == .ready && session.standbyCopy == true && session.runDevice?.state == "snapshot"
-    let copyNote = session.errorNote?.key == "host.sessionCopy"
-    guard idleCopy || (session.status == .readonly && (session.runDevice != nil || session.standbyCopy == true || copyNote)) else { return nil }
+    guard idleCopy || (session.status == .readonly && session.isSharedCopy) else { return nil }
     state = session.runDevice?.state ?? "snapshot"
     let name = session.runDevice?.name ?? session.errorNote?.params?["machine"] ?? ""
     machine = name.isEmpty ? t("host.sessionCopyAnother") : name
