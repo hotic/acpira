@@ -9,6 +9,7 @@ import { imeKey } from '../ui/ime';
 import { Removable } from '../ui/Removable';
 import { Lightbox } from '../markdown/Lightbox';
 import { collectDrafts, collectImageSources, hiddenText, imageSources, pastedText, typeInto } from './drafts';
+import { useActiveRefDrag } from './inlineDrag';
 
 type ImageDraft = Extract<Draft, { kind: 'image' }>;
 
@@ -30,6 +31,8 @@ export function QuoteChip({ quotes, onEdit, onRemove, onInsertInline }: {
   const [open, setOpen] = useState(false);
   // An edit in progress keeps the card open even when the pointer wanders off it
   const [editing, setEditing] = useState<number>();
+  const activeDrag = useActiveRefDrag();
+  if (activeDrag && open) setOpen(false);
   const label = useContext(SideQuoteContext) ? t('sideChat.selected', { n: quotes.length }) : quotes.length === 1 ? t('quote.chipOne') : t('quote.chip', { n: quotes.length });
   return (
     <Popover.Root open={open || editing !== undefined} onOpenChange={next => { setOpen(next); if (!next) setEditing(undefined); }}>
@@ -84,7 +87,7 @@ function QuoteEntry({ index, quote, editing, onInsertInline, onStartEdit, onSave
       </div>
       {(onInsertInline || onStartEdit || onRemove) && !editing && (
         <div className="flex shrink-0 items-start gap-0.5 opacity-0 transition-opacity group-hover/quote:opacity-100 group-focus-within/quote:opacity-100">
-          {onInsertInline && <IconButton size="sm" title={t('mention.insertInline')} aria-label={t('mention.insertInline')} onClick={onInsertInline}><ArrowDownToLine /></IconButton>}
+          {onInsertInline && <IconButton size="sm" title={t('mention.insertInline')} aria-label={t('mention.insertInline')} onMouseDown={e => e.preventDefault()} onClick={onInsertInline}><ArrowDownToLine /></IconButton>}
           {onStartEdit && <IconButton size="sm" title={t('quote.edit')} aria-label={t('quote.edit')} onClick={onStartEdit}><Pencil /></IconButton>}
           {onRemove && <IconButton size="sm" title={t('quote.remove')} aria-label={t('quote.remove')} onClick={onRemove}><Trash2 /></IconButton>}
         </div>

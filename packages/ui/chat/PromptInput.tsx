@@ -195,6 +195,7 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
   const [hoveredStart, setHoveredStart] = useState<number>();
   const [selecting, setSelecting] = useState(false);
   const [dropCaret, setDropCaret] = useState<DropCaret>();
+  const dropCaretRef = useRef<DropCaret>(undefined);
   const [selectedRange, setSelectedRange] = useState<{ start: number; end: number }>();
   const trackerRef = useRef<SelectionTrackerState>(createSelectionTracker());
   const activeDrag = useActiveRefDrag();
@@ -292,7 +293,10 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
     }
   }, [hasRefMarks, onRefHover]);
   useEffect(() => {
-    if (!activeDrag) setDropCaret(undefined);
+    if (!activeDrag) {
+      dropCaretRef.current = undefined;
+      setDropCaret(undefined);
+    }
   }, [activeDrag]);
 
   const handleHover = useCallback((mark?: UnifiedMark, anchor?: HTMLElement) => {
@@ -355,23 +359,42 @@ export function PromptInput({ ref, marks, className, value, onScroll, onPointerD
     syncScroll();
   }, [needMirror, value, syncScroll]);
 
+  const syncMirrorForDrag = () => {
+    if (!input.current || !mirror.current) return;
+    const w = `${input.current.clientWidth}px`;
+    if (mirror.current.style.width !== w) mirror.current.style.width = w;
+    if (mirror.current.scrollTop !== input.current.scrollTop) mirror.current.scrollTop = input.current.scrollTop;
+    if (mirror.current.scrollLeft !== input.current.scrollLeft) mirror.current.scrollLeft = input.current.scrollLeft;
+  };
   const onDragOver = (e: DragEvent<HTMLDivElement>) => {
     const drag = getActiveRefDrag();
-    if (!drag || !onRefDrop || !mirror.current) return;
+    if (!drag || !onRefDrop) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
-    setDropCaret(dropCaretFromPoint(mirror.current, e.clientX, e.clientY, value.length));
+    if (!mirror.current) return;
+    syncMirrorForDrag();
+    const next = dropCaretFromPoint(mirror.current, e.clientX, e.clientY, value.length, interactiveSpansRef.current);
+    dropCaretRef.current = next;
+    setDropCaret(cur => (cur && cur.offset === next.offset && cur.left === next.left && cur.top === next.top && cur.height === next.height ? cur : next));
   };
   const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropCaret(undefined);
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      dropCaretRef.current = undefined;
+      setDropCaret(undefined);
+    }
   };
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
     const drag = getActiveRefDrag();
     if (!drag || !onRefDrop) return;
     e.preventDefault();
     e.stopPropagation();
-    const target = mirror.current ? dropCaretFromPoint(mirror.current, e.clientX, e.clientY, value.length) : dropCaret;
+    syncMirrorForDrag();
+    const hasPoint = e.clientX !== 0 || e.clientY !== 0;
+    const target = mirror.current && (hasPoint || !dropCaretRef.current)
+      ? dropCaretFromPoint(mirror.current, e.clientX, e.clientY, value.length, interactiveSpansRef.current)
+      : dropCaretRef.current;
+    dropCaretRef.current = undefined;
     setDropCaret(undefined);
     endRefDrag();
     onRefDrop(drag, target?.offset ?? value.length);
