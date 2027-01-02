@@ -47,6 +47,8 @@ export function useFitStage<I extends HTMLElement, B extends HTMLElement>(enable
     if (!el || !forms || !row) return;
     const bar = row.parentElement;
     const update = () => {
+      // Under the settings page nothing has a width: measured there, the item came back in its last form for a frame
+      if (!row.clientWidth) return;
       const style = getComputedStyle(row);
       let used = 0, count = 0;
       for (const child of row.children) {
