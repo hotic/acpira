@@ -176,7 +176,7 @@ function driveCli(cli: NonNullable<HarnessSetup['cli']>, o: { runId: string; dir
 
 // Every permission is allowed once, the root's and the summoned children's alike; a question is skipped (the prompt
 // asks for autonomous work). A card leaves its turn once answered, so each id is clicked only once
-function approve(view: View) {
+export function approve(view: View) {
   const clicked = new Set<string>();
   const n = { cards: 0, questions: 0 };
   const allow = (sessionId: string, p: PermissionBlock) => {

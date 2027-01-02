@@ -78,3 +78,29 @@ export function verifiedCodex(traces: NativeTrace[], model: string) {
   return leads.length === 1 && traces.every(t => t.provider === 'openai' && t.plan === 'pro') &&
     !leads[0]!.child && leads[0]!.models.join() === model && leads[0]!.efforts.join() === 'high' && leads[0]!.output > 0;
 }
+
+// Retain only usage fields before removing the disposable native home and imported account.
+export function recordPlanner(dir: string, home: string) {
+  // An imported native login can move the log into this run's private profile home.
+  const profiles = join(dirname(home), 'acpira/accounts/antigravity');
+  const homes = [home, ...(!existsSync(profiles) ? [] : readdirSync(profiles, { withFileTypes: true })
+    .filter(entry => entry.isDirectory()).map(entry => join(profiles, entry.name)))];
+  const sessions = new Map<string, string>();
+  for (const base of homes) {
+    const brain = join(base, '.gemini/antigravity-cli/brain');
+    if (!existsSync(brain)) continue;
+    for (const id of readdirSync(brain)) {
+      const path = join(brain, id, '.system_generated/logs/transcript.jsonl');
+      if (existsSync(path)) sessions.set(id, path);
+    }
+  }
+  const usage = [...sessions.values()].flatMap(path => {
+    return readFileSync(path, 'utf8').split('\n').flatMap(line => {
+      if (!line) return [];
+      const { type, model, input_tokens, cache_read_tokens, output_tokens } = JSON.parse(line);
+      return type === 'PLANNER_RESPONSE' && model ? [{ model, input_tokens, cache_read_tokens, output_tokens }] : [];
+    });
+  });
+  writeFileSync(join(dir, 'planner.json'), JSON.stringify(usage, null, 2));
+  return usage;
+}

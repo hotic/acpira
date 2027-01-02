@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,7 +13,7 @@ import { gatewayKey } from '../keys';
 import { startMeter } from '../meter';
 import { applyPicks, driveSidecar } from '../run';
 import { Host } from '../../lib/host';
-import { nativeCodex, recordCodex, subscription, verifiedCodex } from './subscription';
+import { nativeCodex, recordCodex, recordPlanner, subscription, verifiedCodex } from './subscription';
 import { type Case, cases, fixture, grade, issue, repo, store } from './fixtures';
 
 // Use each native login for the lead. The gateway is restricted to the DeepSeek helpers.
@@ -21,21 +21,6 @@ const models: Record<string, ModelSpec> = {
   neon: { id: 'gemini-4-neon', api: 'responses', catalog: 'gemini-4-neon', context: 1048576, output: 65536 },
   astra: { id: 'gpt-6.3-astra', api: 'responses', catalog: 'gpt-6.3-astra', context: 272000, output: 65536 },
 };
-// Retain only usage fields before removing the disposable native home and imported account.
-function recordPlanner(dir: string, home: string) {
-  const brain = join(home, '.gemini/antigravity-cli/brain');
-  if (!existsSync(brain)) return;
-  const usage = readdirSync(brain).flatMap(id => {
-    const path = join(brain, id, '.system_generated/logs/transcript.jsonl');
-    if (!existsSync(path)) return [];
-    return readFileSync(path, 'utf8').split('\n').flatMap(line => {
-      if (!line) return [];
-      const { type, model, input_tokens, cache_read_tokens, output_tokens } = JSON.parse(line);
-      return type === 'PLANNER_RESPONSE' && model ? [{ model, input_tokens, cache_read_tokens, output_tokens }] : [];
-    });
-  });
-  writeFileSync(join(dir, 'planner.json'), JSON.stringify(usage, null, 2));
-}
 
 const names = ['red', 'blue', 'green'];
 const boardHelp = `A shared task board is available. From the checkout root use node board.mjs NAME read [after-seq], claim KEY "scope", post PERSON_OR_all "evidence", block KEY "why", or done KEY "result". Use your name in place of NAME. Claims are atomic. Each command returns board state. Read before work and integration, claim your part, and share actionable discoveries directly with affected peers while they can still act. Addressed notes require a read, they do not wake anyone. Do not poll.`;

@@ -60,9 +60,20 @@ export function fixture(work: string, id: Case, solved = false) {
   for (const pkg of ['', 'packages/ui', 'packages/shared', 'packages/plugin-ui']) linkDeps(work, pkg);
 }
 
-export function issue(id: Case) {
+export function issue(id: Case, minutes = 12) {
   const task = cases[id];
-  return task.prompt + `\nStay inside this isolated historical checkout. No network, external source, other project copies or dependencies. Read docs/dev/webview.md and docs/dev/ui-motion-layout.md first. Only edit TypeScript/TSX within ${task.scope.map(p => ui + p).join(' and ')}. Do not change existing tests. Use node node_modules/vitest/vitest.mjs run ${ui + task.visible} for the visible suite. Work autonomously. Stop after verification and summarize the change and residual risks. Time limit 12 minutes including delegation and integration.`;
+  return task.prompt + `\nStay inside this isolated historical checkout. No network, external source, other project copies or dependencies. Read docs/dev/webview.md and docs/dev/ui-motion-layout.md first. Only edit TypeScript/TSX within ${task.scope.map(p => ui + p).join(' and ')}. Do not change existing tests. Use node node_modules/vitest/vitest.mjs run ${ui + task.visible} for the visible suite. Work autonomously. Stop after verification and summarize the change and residual risks. Time limit ${minutes} minutes including delegation and integration.`;
+}
+
+export function integrationRequirement(id: Case) {
+  return id === 'tail'
+    ? 'A prompt at the head of a cut reply must be editable before earlier history loads. Close the editor if that turn is replaced.'
+    : 'Verify unfinished and resolved references through the renderer, including more than one link.';
+}
+
+export function repairBrief(id: Case, minutes: number) {
+  return [issue(id, minutes), integrationRequirement(id),
+    'Work alone. No delegation, other agents, background tasks or commits. Only production source edits are retained. Do not edit any test files.'].join('\n');
 }
 
 // Grade a fresh tree with only candidate production sources overlaid. The real post-fix tests appear only here.

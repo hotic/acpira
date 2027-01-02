@@ -74,3 +74,43 @@ pnpm exec tsx scripts/eval/team/deep.ts --timeline team-paired-a team-paired-b
 The historical fake DOM stores style as a plain object. A CSS custom property may fail with `style.setProperty is not a function` even when the real animation works. Preserve this raw verdict, then independently check both list transitions in a browser using the historical motion CSS and computed animation timings. The editor probe is exploratory for the original pilot, whose prompt did not spell out that requirement.
 
 Keep three outcomes separate. Record the original suite, the extended suite and whether the lead and all three workers delivered on time. Report incomplete or misconfigured teams explicitly. Verify timeouts against stored patches and record same-condition flips across repetitions. Time and output tokens are descriptive, particularly when a pair includes a timeout or a driver reports incomplete usage.
+
+## Paired handoff experiment
+
+`relay.ts` tests one handoff at a fixed boundary. One block spends up to **four real prompts** at six minutes each. It runs without a roster, other models or a gateway. Check the native profile and obtain approval for the total number of prompts before using `--live`. As in the pilot the original account and keychain remain outside the disposable homes. The program refuses to overwrite a started block.
+
+```sh
+pnpm exec tsx scripts/eval/team/relay.ts team-dry stream astra a --dry
+pnpm exec tsx scripts/eval/team/relayReport.ts team-dry
+pnpm exec tsx scripts/eval/team/relay.ts team-ready tail neon a --preflight
+```
+
+Use a different folder for real runs. Use the same folder for both tasks, both models and both repetitions. The first pass requests an early HANDOFF.md. On completion or timeout, capture the production diff and up to 800 characters of notes, falling back to the last visible response. Missing notes leave the two fresh prompts identical. Separate missing notes and empty first patches in the analysis.
+
+- Rebuild the historical checkout for all three branches. Verify equal starting Git trees and production diff hashes. The original live conversation continues with the same prompt as the clean code-only session. The third session adds the unverified notes. Two clean sessions have separate homes and sidecars. No scores or extra test files pass between legs.
+- The three follow-ups start together, in reversed launch order on repetition b. The six-minute clock starts on send, excluding startup and fixture restoration. Cold-session setup is not included in reported times. Timeout patches are retained for a separate quality check.
+- A block is one observation. Compare code only against continuing, then notes against code only. Distinguish recovery from regression, incomplete starts from genuine handoffs, and on-time delivery from a passing saved patch. The initial leg is counted once. The continued session's output subtracts its first-pass counter.
+- This does not test a plateau detector, best-of-N selection, a shared board, or changes of model. The dry writer replies to a trivial prompt and the driver injects a sentinel diff and note to exercise transfer. Dry usage cannot establish a real route.
+
+```sh
+pnpm exec tsx scripts/eval/team/deep.ts --relay=a team-EXPERIMENT
+pnpm exec tsx scripts/eval/team/deep.ts --relay=b team-EXPERIMENT
+pnpm exec tsx scripts/eval/team/relayReport.ts team-EXPERIMENT team-deep-RESULTA team-deep-RESULTB
+```
+
+The two result folders are printed by the grading commands. This report audits session IDs, content, prompt, note, native model and usage evidence, and returns the **raw** scores for all available blocks. Check the planned block count and inspect any ungraded probes. Browser adjudication and targeted type checking are separate from the raw score.
+
+### Fixed starting patches and evidence
+
+Each `--evidence-live` invocation sends **one** real prompt. A complete one-pass comparison needs four independent critiques and sixteen fresh repairs. Check the quota and confirm the total first. Both models get the same production patch for each task, including any new files. Use isolated output folders for fake and real sessions.
+
+Under `output/team-FOLDER/inputs/{stream,tail}/`, prepare `input.diff` (the full production patch against the historical parent), `note.txt` (the contemporaneous handoff) and a self-contained `reproduce.mjs` (run with Node from the checkout root). Calibrate the script on the failed patch and the historical fix. Freeze SHA-256 digests in `output/team-FOLDER/frozen.json` keyed by relative path, e.g. `inputs/tail/input.diff`. Do not put hidden tests or reference implementation code in the reproducer.
+
+```sh
+pnpm exec tsx scripts/eval/team/relay.ts team-FOLDER stream astra a --evidence-dry critique
+pnpm exec tsx scripts/eval/team/relay.ts team-FOLDER stream neon a --evidence-dry review
+```
+
+For each task run `critique` on each model first (four minutes, no note or reproducer). The four repair conditions (eight minutes each) are `bare`, `note`, `test` and `review`. Only the last two receive the reproducer. The last also receives the opposite model's critique for the same task and repetition. A reviewer timeout with a saved draft is visible in the audit. If the reviewer times out without a draft, the assigned repair receives the test-only prompt. Report this separately and exclude it from comparisons conditional on an actual critique.
+
+Use `pnpm exec tsx scripts/eval/team/evidenceReport.ts team-FOLDER a` for a complete live repetition. It checks the frozen inputs, startup prompts, native traces, per-task trees, direction of review, session uniqueness and output patch digests. Use `deep.ts --relay=a team-FOLDER` for separate offline grading. Keep timing, reviewer overhead, mock DOM errors, integration probe failures and targeted type diagnostics visible.

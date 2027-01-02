@@ -8,7 +8,9 @@ import { type Case, cases, fixture, grade, repo, store, test } from './fixtures'
 // These are additional behavioural probes, not a retroactive replacement for the pilot's grading rule.
 // Append them to the historical suites in the grader only, to reuse the same React mount and timer controls.
 const timeline = process.argv.includes('--timeline');
-const folders = process.argv.slice(2).filter(f => f !== '--timeline');
+const relay = process.argv.slice(2).find(f => /^--relay=[ab]$/.test(f));
+const folders = process.argv.slice(2).filter(f => f !== '--timeline' && f !== relay);
+if (relay && (timeline || folders.length !== 1)) throw new Error('Use --relay=a or --relay=b with one experiment folder');
 if (folders.some(f => !/^[a-zA-Z0-9-]+$/.test(f))) throw new Error('Expected output folder names');
 const base = join(repo, 'output');
 mkdirSync(base, { recursive: true });
@@ -34,7 +36,7 @@ function editorProbe(check: string) {
   ].map(re => shell.match(re)?.[0]);
   if (segments.some(s => !s)) throw new Error('Shell editor probe needs manual review');
   const template = readFileSync(join(import.meta.dirname, 'probes/editor.ts.txt'), 'utf8');
-  const imports = shell.split('\n').filter(s => /^import .* from ['"](?:\.\.\/chat\/promptStuck|@acpira\/shared\/reuse)['"]/.test(s));
+  const imports = shell.split('\n').filter(s => /^import .* from ['"](?:\.\.\/chat\/promptStuck|@acpira\/shared\/(?:reuse|planExecution))['"]/.test(s));
   // Include local helpers when a submission factors selection or identity checks out of the hook.
   const logic = segments.join('\n');
   const helpers = [...shell.matchAll(/^function (\w+)\([\s\S]*?^\}/gm)].filter(m => logic.includes(m[1]!)).map(m => m[0]);
@@ -129,7 +131,26 @@ for (const id of Object.keys(cases) as Case[]) {
     for (const cell of readdirSync(runs).sort()) {
       const file = join(runs, cell, 'result.json');
       if (!cell.startsWith(id + '.') || !existsSync(file) || JSON.parse(readFileSync(file, 'utf8')).dry) continue;
-      const result = replay(id, folder + '.' + cell, join(runs, cell, 'answer.diff'));
+      // Relay arms are graded only after both passes, so there is no live score to reconcile.
+      const patch = join(runs, cell, 'answer.diff');
+      if (relay) {
+        const meta = JSON.parse(readFileSync(file, 'utf8'));
+        if (!meta.block?.endsWith('.' + relay.at(-1))) continue;
+        if (meta.block + '.' + meta.arm !== cell || createHash('sha256').update(readFileSync(patch)).digest('hex') !== meta.patch) {
+          throw new Error('Inconsistent relay artifact ' + cell);
+        }
+      }
+      let result;
+      try {
+        result = replay(id, folder + '.' + cell, patch, !!relay);
+      } catch (error) {
+        if (!relay) throw error;
+        // Keep the failed build or incompatible integration probe visible for adjudication.
+        results.push({ name: folder + '.' + cell, ungraded: String(error).slice(0, 240) });
+        console.warn('Needs inspection', cell, String(error).slice(0, 240));
+        process.exitCode = 1;
+        continue;
+      }
       if (result.extra.total !== reference.extra.total) throw new Error('Unexpected test count ' + cell);
       const snapshots = timeline ? replayTimeline(id, join(runs, cell), result, parent) : undefined;
       results.push({ ...result, snapshots });
