@@ -26,6 +26,7 @@ struct UserMessageCard: View {
   @Environment(\.sessionActions) private var actions
   @Environment(\.promptCommands) private var commands
   @Environment(\.mentionPersonas) private var personas
+  @Environment(\.media) private var media
 
   /// The names whose tokens get pills, as the composer painted them; a recorded command keeps its pill even after the
   /// agent stops advertising it
@@ -81,7 +82,7 @@ struct UserMessageCard: View {
         .padding(.top, hasAttachments ? Metrics.s3 : Metrics.s2_5)
         .padding(.bottom, hasText ? Metrics.s2_5 : Metrics.s3)
         .background(shape.fill(Palette.bg0).overlay(shape.fill(Palette.bubbleBg)))
-        .modifier(VoiceLanding(text: shown, index: index))
+        .modifier(VoiceLanding(text: shown, index: index, session: media.session))
         .modifier(PromptMenu(show: edit != nil || hasText, shape: shape) {
           if let edit {
             Button { actions.editPrompt(edit) } label: { MenuLabel(t("history.edit"), symbol: "pencil") }

@@ -48,8 +48,8 @@ struct Dock: View {
       // While a plan waits, a send revises it. While a sent prompt is being rewritten, the same composer (so focus
       // holds) edits it: its pickers act on the edit's own selections and send rewrites the turn
       if let editing { EditingBar(original: editing.original, onCancel: actions.cancelEdit) }
-      let placeholder = editing == nil && pendingPlanReview(session.turns).flatMap(reviseOption) != nil
-        ? t("composer.placeholder.revisePlan") : nil
+      let revising = editing == nil && pendingPlanReview(session.turns).flatMap(reviseOption) != nil
+      let placeholder = revising ? t("composer.placeholder.revisePlan") : nil
       Composer(session: editing.map { editingView(session, $0) } ?? session, text: $draft, staged: $staged,
                onSend: editing == nil ? actions.send : actions.sendEdit, onStop: actions.stop,
                onSetMode: editing == nil ? actions.setMode : { edit.wrappedValue?.controls.modeId = $0 },
@@ -59,6 +59,8 @@ struct Dock: View {
                                                               shapes: session.modelShapes)
                },
                placeholder: placeholder,
+               canFlyVoice: editing == nil && !revising,
+               flightFrom: turnCount,
                compacting: compacting,
                focusKey: editing?.turnIndex)
       // Under the stand-in while the chat comes from the list or goes back to it (leaf observer avoids Dock rebuilds)

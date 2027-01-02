@@ -33,6 +33,17 @@ import Testing
     #expect(DictationText.languages(preferred: ["en-US", "zh-Hans-US"], supported: supported) == ["en-US", "zh-CN"])
     #expect(DictationText.languages(preferred: ["zh-Hant-HK", "zh-Hant-TW", "fr-CA", "en-SG"], supported: supported) == ["zh-HK", "zh-TW", "fr-CA", "en-US"])
   }
+
+  @Test func insertsDictationAtCaretAcrossScriptsAndSelections() {
+    let cjk = DictationText.insert("登录页的", into: "帮我看看这个问题", range: 4..<4)
+    #expect(cjk.text == "帮我看看登录页的这个问题" && cjk.caret == 8)
+    let enMid = DictationText.insert("the", into: "fix bug", range: 4..<4)
+    #expect(enMid.text == "fix the bug" && enMid.caret == 7)
+    let enPunct = DictationText.insert("there", into: "hello, world", range: 5..<5)
+    #expect(enPunct.text == "hello there, world" && enPunct.caret == 11)
+    let replace = DictationText.insert("新的", into: "把旧的改掉", range: 1..<3)
+    #expect(replace.text == "把新的改掉" && replace.caret == 3)
+  }
 }
 
 /// What a take hands the composer, driven by the events a recognizer sends
@@ -65,10 +76,17 @@ import Testing
     #expect(draft.phase == .off && draft.said.isEmpty)
 
     let flight = VoiceFlight()
-    flight.start(.init(text: "Go on", from: 4))
-    #expect(flight.carries("Go on", at: 4) && !flight.carries("Go on", at: 2) && !flight.carries("Go on", at: nil))
+    flight.start(.init(text: "Go on", from: 4, session: "s1"))
+    #expect(flight.carries("Go on", at: 4, session: "s1") && !flight.carries("Go on", at: 2, session: "s1")
+            && !flight.carries("Go on", at: 4, session: "s2") && !flight.carries("Go on", at: nil))
+    #expect(flight.holdsAgent(at: 5, session: "s1") && !flight.holdsAgent(at: 3, session: "s1")
+            && !flight.holdsAgent(at: 5, session: "s2"))
+    // New-session flight matches only turn 0 of the incoming chat and holds turn 1+ until landed.
+    flight.start(.init(text: "First", from: 0, session: nil))
+    #expect(flight.carries("First", at: 0, session: "new-1") && !flight.carries("First", at: 1, session: "new-1"))
+    #expect(flight.holdsAgent(at: 1, session: "new-1") && !flight.holdsAgent(at: 0, session: "new-1"))
     flight.land()
-    #expect(!flight.carries("Go on", at: 4))
+    #expect(!flight.carries("First", at: 0, session: "new-1") && !flight.holdsAgent(at: 1, session: "new-1"))
   }
 
   @Test func anEndNobodyAskedForKeepsTheWordsAsADraft() {
@@ -186,6 +204,21 @@ import Testing
     m.download("fr-de")
     while m.progress["fr-de"] != nil { await Task.yield() }
     #expect(m.failed == ["fr-de"] && m.engine == .system)
+  }
+
+  @Test func choosingAMissingLanguageDownloadsAndRevertsOnCancel() async {
+    let m = models(["zh"])
+    #expect(m.selected?.lang == "zh")
+    m.chooseLanguage("ru")
+    #expect(m.selected?.pack.id == "en-ru-uk" && m.selected?.lang == "ru")
+    #expect(m.spoken?.pack.id == "zh")
+    m.cancelDownload("en-ru-uk")
+    #expect(m.progress["en-ru-uk"] == nil && m.selected?.lang == "zh")
+    m.chooseLanguage("fr")
+    while m.progress["fr-de"] != nil { await Task.yield() }
+    #expect(m.failed == ["fr-de"] && m.selected?.lang == "fr" && m.spoken?.lang == "zh")
+    m.chooseLanguage("zh")
+    #expect(m.selected?.lang == "zh")
   }
 
   @Test func chineseIsWrittenAsTheAppIs() {

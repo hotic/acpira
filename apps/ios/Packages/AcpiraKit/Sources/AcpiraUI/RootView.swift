@@ -366,6 +366,7 @@ public struct RootView: View {
     shell
     // Over the whole stack, so it stays put while the pages slide under it
     .overlay { BarHandoffLayer() }
+    .overlay { VoiceFlightLayer() }
     // A language or text size switch redraws every screen with the new table / type scale
     .id("\(locale)|\(options.textSize ?? textSize)")
     .applyTextSize(options.textSize ?? textSize)

@@ -27,6 +27,12 @@ struct Composer: View {
   var onSetConfig: (String, String) -> Void = { _, _ in }
   /// The new-session screen's prompt: no run to stop, the first message starts the session
   var placeholder: String?
+  /// Whether sending a pure voice prompt launches the bubble flight into the thread (false when editing or revising a plan)
+  var canFlyVoice = true
+  /// True on the new-session screen: the bubble flies across the transition onto turn 0 of the newly created chat
+  var newSession = false
+  /// Next turn index in the live session, so voice flight matches only the newly added prompt
+  var flightFrom: Int?
   /// A compaction is running in this session: the context ring breathes on the compaction beat
   var compacting = false
   /// A new value focuses the field (a sent prompt taken in for editing, HistoryEditor's autoFocus)
@@ -71,10 +77,12 @@ struct Composer: View {
   @State private var leftEditor = false
   /// Keeps the card's glass out of the picker until its closing drops reach the chip.
   @State private var holdingPlate = false
-  /// A message being spoken (VoiceBar.swift), and the bar's width for its bubble
+  /// A message being spoken (VoiceBar.swift), its insertion range in the draft, and the bar's global frame for its bubble & flight
   @State private var voice = VoiceDraft()
+  @State private var voiceInsertRange: Range<Int>?
   @AppStorage(Prefs.voiceInput) private var voiceSwitch = true
-  @State private var barWidth: CGFloat = 0
+  @State private var barFrame: CGRect = .zero
+  private var barWidth: CGFloat { barFrame.width }
   @Environment(\.voiceWords) private var voiceWords
   @Environment(\.scenePhase) private var scene
   @Environment(FileSearch.self) private var files: FileSearch?
@@ -99,8 +107,8 @@ struct Composer: View {
 
   private var filled: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !staged.isEmpty }
 
-  /// The card form: opened for typing, or a draft waiting
-  private var expanded: Bool { card || filled || watch != nil }
+  /// The card form: opened for typing, or a draft waiting (collapsed while recording)
+  private var expanded: Bool { !voice.on && (card || filled || watch != nil) }
 
   /// The room the pill takes from the field at rest
   private var restPill: CGFloat { ComposerControls.workingMode(session.controls) == nil ? 0 : pillWidth }
@@ -170,14 +178,14 @@ struct Composer: View {
   private var lineCap: Int { room.composerLines(staged: !staged.isEmpty, lineHeight: TypeScale.field.lineHeight) }
   private var inline: Bool { expanded && room.inlineComposer && watch == nil }
   private var trailingControls: CGFloat {
-    Metrics.barCtl * (voiceBesideStop ? 2 : 1) + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm)
+    Metrics.barCtl * (voiceBeside && !voice.on ? 2 : 1) + Metrics.s1 + (session.usage == nil ? 0 : Metrics.ctlSm)
   }
   private var voiceInput: Bool { voiceSwitch && OfflineModels.shared.usable }
-  /// A run holds the end slot with its stop, so the waveform stands before it
-  private var voiceBesideStop: Bool { voiceInput && session.running && !filled }
+  /// Send or stop holds the end slot whenever a run is active or a draft/attachment is waiting, so the waveform stands before it
+  private var voiceBeside: Bool { voiceInput && (session.running || filled) }
 
-  /// Queued, or starting a session, a spoken message gets no card in this thread to fly to
-  private var voiceFlies: Bool { placeholder == nil && !session.running && !session.turns.isEmpty }
+  /// Pure voice prompts (including the first message of a new or empty session) fly to their landing card in the thread
+  private var voiceFlies: Bool { canFlyVoice && !session.running && !filled }
   /// lineLimit's bound, past anything FieldHeight lets through
   private static let growLines = 1000
   /// The lines from which the card offers the whole-screen editor (ChatGPT's expand corner)
@@ -186,7 +194,7 @@ struct Composer: View {
   /// The field's top inset in both forms: the text centred in the bar, or below the staged strip
   private var fieldTop: CGFloat {
     if inline { return 0 }
-    return staged.isEmpty ? (Metrics.barCtl - TypeScale.field.lineHeight) / 2 + Metrics.fieldInkDrop : Metrics.s2
+    return (voice.on || staged.isEmpty) ? (Metrics.barCtl - TypeScale.field.lineHeight) / 2 + Metrics.fieldInkDrop : Metrics.s2
   }
 
   /// A short viewport may never reach the usual three-line threshold.
@@ -215,8 +223,8 @@ struct Composer: View {
   /// Whether the draft goes as one message on the paired link: every attachment travels inside it as base64, and the
   /// link refuses a frame over `MAX_FRAME` (acpira-net) without a word. Several videos within their own budget each can
   /// still pass it together: then the draft stays and says so
-  private func fitsOneMessage() -> Bool {
-    var bytes = text.utf8.count
+  private func fitsOneMessage(text body: String? = nil) -> Bool {
+    var bytes = (body ?? text).utf8.count
     for a in staged {
       switch a {
       case let .image(blob?, _, _), let .text(blob?, _, _): bytes += blob.utf8.count
@@ -254,6 +262,7 @@ struct Composer: View {
 
   private func startVoice() {
     Haptics.play(.approve)
+    voiceInsertRange = selectionRange
     focused = false
     voice.motion = motion
     withAnimation(motion ? Motion.voiceOpen : nil) {
@@ -262,20 +271,42 @@ struct Composer: View {
     }
   }
 
-  /// A take that ended: off as a message, or into the field (a tap on its bubble, a call, the recognizer's own end)
+  /// A take that ended: off as a message, or into the field (stop, bubble tap, a call, the recognizer's own end)
   private func takeVoice(_ taken: VoiceDraft.Taken) {
+    let range = voiceInsertRange ?? (text.count..<text.count)
+    voiceInsertRange = nil
+    let merged = DictationText.insert(taken.text, into: text, range: range)
     switch taken.end {
     case .send:
+      guard !VideoJobs.shared.pending(staged), fitsOneMessage(text: merged.text) else {
+        voice.land()
+        apply(PromptEdit(text: merged.text, caret: merged.caret))
+        if scene == .active { focusField() }
+        return
+      }
       if voice.phase == .sending {
-        let prompt = VoiceFlight.Prompt(text: taken.text, from: session.turnBase + session.turns.count)
-        VoiceFlight.shared.start(prompt)
-        onSend(taken.text, [])
-        Task { await voice.fly(prompt) }
+        let words = taken.words.isEmpty ? VoiceFlow.follow([], text: merged.text) : taken.words
+        let spoken = VoiceFlow.layout(words, room: VoiceBubble.room(barWidth))
+        let start = VoiceBubble(bar: barWidth, size: spoken.size).rest.offsetBy(dx: barFrame.minX, dy: barFrame.minY)
+        let prompt = VoiceFlight.Prompt(
+          text: merged.text,
+          from: newSession ? 0 : (flightFrom ?? (session.turnBase + session.turns.count)),
+          session: newSession ? nil : session.id
+        )
+        // Hand the flight over to the root overlay so it survives NewSessionScreen -> ChatScreen replacement.
+        VoiceFlight.shared.launch(prompt: prompt, start: start, words: spoken.words,
+                                  maxWaitMs: newSession ? 3000 : 600, motion: motion)
+        voice.land()
+        onSend(merged.text, [])
       } else {
-        onSend(taken.text, [])
+        let attachments = staged
+        typed = ""
+        text = ""
+        staged = []
+        onSend(merged.text, attachments)
       }
     case .edit:
-      text += DictationText.leadIn(before: text, taken.text)
+      apply(PromptEdit(text: merged.text, caret: merged.caret))
       if scene == .active { focusField() }
     }
   }
@@ -313,8 +344,8 @@ struct Composer: View {
           // Keep the same text view (including the IME's marked text) when rotating with the keyboard open.
           let layout = inline ? AnyLayout(HStackLayout(spacing: Metrics.s2)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
           layout {
-            // The inline strip shows two tiles and scrolls to the rest.
-            if !staged.isEmpty {
+            // The inline strip shows two tiles and scrolls to the rest; hidden while recording so the bar stays compact.
+            if !recording, !staged.isEmpty {
               StagedAttachments(items: $staged, tileSide: inline ? Metrics.barCtl - Metrics.s2 : Metrics.thumb)
                 .frame(width: inline ? Metrics.thumb * 2 : nil)
                 .fixedSize(horizontal: false, vertical: true)
@@ -390,7 +421,7 @@ struct Composer: View {
           VoiceGlass(draft: voice, bubble: bubble, words: spoken.words).frame(height: Metrics.barCtl)
         }
       }
-      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { barFrame = $0 }
       .overlay(alignment: .bottomLeading) { RecorderFace(draft: voice) }
       .overlay(alignment: .bottomLeading) { VoiceWords(draft: voice, bubble: bubble, words: spoken.words).frame(height: Metrics.barCtl) }
       // Send sits over the container, not in it: the container draws its glass over every plain view inside, so a
@@ -402,7 +433,7 @@ struct Composer: View {
           HStack(spacing: 0) {
             HStack(spacing: 0) {
               ring
-              if voiceBesideStop { WaveButton(action: startVoice) }
+              if voiceBeside { WaveButton(action: startVoice) }
             }
             .modifier(TakeTurns(shown: !recording))
             .allowsHitTesting(!recording)
@@ -476,14 +507,15 @@ struct Composer: View {
       selection = TextSelection(insertionPoint: now.endIndex)
     }
     .onChange(of: watch != nil) { _, watching in
-      if watching { goo = nil; source = nil; fullEditor = false; voice.drop() }
+      if watching { goo = nil; source = nil; fullEditor = false; voiceInsertRange = nil; voice.drop() }
     }
     .onChange(of: voice.taken) { _, taken in if let taken { takeVoice(taken) } }
     .onChange(of: voice.failure) { _, failure in if let failure { actions.toast(failure.text, .mic) } }
     .onChange(of: scene) { _, now in if now == .background { voice.finish(.edit) } }
     .onDisappear {
+      voiceInsertRange = nil
       voice.drop()
-      if voice.phase == .sending { VoiceFlight.shared.land(); voice.land() }
+      if voice.phase == .sending { voice.land() }
     }
     .onChange(of: focusKey) { _, key in if key != nil { focusField() } }
     // A photo preview ends typing; closing it must not request the keyboard again after the chat has reappeared.
@@ -589,6 +621,13 @@ struct Composer: View {
   private static let debounce = Duration.milliseconds(60)
 
   // MARK: Commands and mentions
+
+  /// The selected character range in `text` (falling back to the end when unset), so dictation inserts at the caret
+  private var selectionRange: Range<Int> {
+    guard let selection = ComposerSelection.clamp(selection, to: text, typed: typed),
+          case .selection(let range) = selection.indices else { return text.count..<text.count }
+    return text.distance(from: text.startIndex, to: range.lowerBound)..<text.distance(from: text.startIndex, to: range.upperBound)
+  }
 
   /// The caret as a character offset (the end until the field reports a selection), and whether nothing is selected
   private var caret: (at: Int, collapsed: Bool) {

@@ -27,6 +27,28 @@ nonisolated struct DictationText {
     return " " + text
   }
 
+  /// Inserts dictated `spoken` into `draft` at character-offset `range`, adding spaces only across spaced scripts.
+  static func insert(_ spoken: String, into draft: String, range: Range<Int>) -> (text: String, caret: Int) {
+    let count = draft.count
+    let start = max(0, min(range.lowerBound, count))
+    let end = max(start, min(range.upperBound, count))
+    let from = draft.index(draft.startIndex, offsetBy: start)
+    let to = draft.index(draft.startIndex, offsetBy: end)
+    let before = String(draft[..<from])
+    let after = String(draft[to...])
+    let piece = leadIn(before: before, spoken)
+    let trail: String
+    if let firstAfter = after.first, !firstAfter.isWhitespace, !trailingPunct.contains(firstAfter),
+       let lastSpoken = piece.last, !lastSpoken.isWhitespace, !unspaced(lastSpoken), !unspaced(firstAfter) {
+      trail = " "
+    } else {
+      trail = ""
+    }
+    return (before + piece + trail + after, start + piece.count)
+  }
+
+  private static let trailingPunct: Set<Character> = Set(",.?!:;)]}\"'，。、？！：；…》」』）】”’")
+
   private static func unspaced(_ c: Character) -> Bool {
     switch c.unicodeScalars.first?.value ?? 0 {
     case 0x2E80...0x9FFF, 0xF900...0xFAFF, 0xFF00...0xFFEF, 0x20000...0x3FFFF: true

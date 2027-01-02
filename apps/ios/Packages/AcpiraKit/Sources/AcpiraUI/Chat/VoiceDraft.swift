@@ -13,6 +13,7 @@ import SwiftUI
     let id = UUID()
     var text: String
     var end: End
+    var words: [VoiceWord] = []
   }
 
   private(set) var phase = Phase.off
@@ -129,7 +130,7 @@ import SwiftUI
     guard on else { return }
     let text = said.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.isEmpty { return drop() }
-    taken = Taken(text: text, end: end)
+    taken = Taken(text: text, end: end, words: words)
     if end == .send, flies, motion {
       phase = .sending
       return

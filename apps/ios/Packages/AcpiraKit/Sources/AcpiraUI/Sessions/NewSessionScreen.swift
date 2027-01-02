@@ -59,10 +59,10 @@ struct NewSessionScreen: View {
                          // An empty folder is a chat (AppModel.startsChat); offered where the engine keeps chats
                          onChat: model.chatRoot == nil ? nil : { form.session.cwd = "" }, ring: $ring, aside: picking)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heroHeight = $0 }
-            .opacity(covered || picking ? 0 : 1)
-            .allowsHitTesting(!covered && !picking)
-            .accessibilityHidden(covered || picking)
-            .animation(motion ? .easeOut(duration: Motion.durOpen) : nil, value: covered)
+            .opacity(covered || picking || pendingStart != nil ? 0 : 1)
+            .allowsHitTesting(!covered && !picking && pendingStart == nil)
+            .accessibilityHidden(covered || picking || pendingStart != nil)
+            .animation(motion ? .easeOut(duration: Motion.durOpen) : nil, value: covered || pendingStart != nil)
             // Gone as the beans leave the chip, back only as they get home (the dim's own timing)
             .animation(motion ? picking ? .easeOut(duration: Motion.durOpen) : Motion.gooDimOut : nil, value: picking)
             .position(x: page.size.width / 2, y: min(page.size.height * Metrics.heroRise, composerTop / 2))
@@ -79,7 +79,8 @@ struct NewSessionScreen: View {
         DockSeat(homeInset: homeInset) {
           Composer(session: draft, text: $composer.text, staged: $composer.staged, onSend: start,
                    onSetMode: form.pickMode, onSetConfig: setConfig,
-                   placeholder: t("mobile.new.placeholder"))
+                   placeholder: t("mobile.new.placeholder"),
+                   newSession: true)
             .modifier(HandoffHidden(id: draft.id))
             #if os(iOS)
             .background { BarHandoffProbe(session: draft, placeholder: t("mobile.new.placeholder")) }
@@ -202,6 +203,7 @@ struct NewSessionScreen: View {
   private func restorePendingStart() {
     guard let pending = pendingStart else { return }
     pendingStart = nil
+    VoiceFlight.shared.cancel()
     if form.composer.text.isEmpty { form.composer.text = pending.text }
     if form.composer.staged.isEmpty { form.composer.staged = pending.attachments }
   }
@@ -213,6 +215,7 @@ struct NewSessionScreen: View {
     guard pendingStart == nil else { return }
     if model.live {
       if model.ended {
+        VoiceFlight.shared.cancel()
         model.show(t("mobile.engineNeeded"), icon: .triangleAlert)
         // Composer clears its bindings synchronously right after `onSend` returns; restore on the next turn.
         Task { @MainActor in

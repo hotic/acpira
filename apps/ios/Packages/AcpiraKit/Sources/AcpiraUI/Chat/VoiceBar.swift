@@ -1,10 +1,10 @@
 import AcpiraDesign
 import SwiftUI
 
-// Voice input in the composer's bar. An empty field's trailing slot is a waveform, a draft turns it into send
-// (Messages). A tap on the waveform turns the bar into the recorder: ×, the live wave, the time, send.
-// What is recognized leaves the bar as drops of its own glass, each carrying a word up into a bubble over it; a tap on
-// the bubble puts the words in the field to correct them.
+// Voice input in the composer's bar. An empty idle field's trailing slot is a waveform; with a draft, attachments or a
+// running turn it stands beside send/stop. A tap on the waveform turns the bar into the recorder: ×, the live wave,
+// the time, stop (keep text in field), send. What is recognized leaves the bar as drops of its own glass, each carrying
+// a word up into a bubble over it; tapping stop or the bubble puts the words in the field to edit them.
 
 // MARK: - The slot
 
@@ -109,13 +109,14 @@ private struct LiveWave: View {
   private static let silence: CGFloat = 0.02
 }
 
-/// ×, the wave, the time: laid over the bar, whose chips it stands in for. Send keeps its place at the end
+/// ×, the wave, the time, stop: laid over the bar, whose chips it stands in for. Send keeps its place at the end
 struct RecorderFace: View {
   var draft: VoiceDraft
   @Environment(\.motionEnabled) private var motion
 
   var body: some View {
     let on = draft.on
+    let ending = draft.phase == .ending
     HStack(spacing: Metrics.s2) {
       Button {
         Haptics.play(.stop)
@@ -132,18 +133,35 @@ struct RecorderFace: View {
       LiveWave(draft: draft)
         // Drawn out of the slot's own waveform
         .scaleEffect(x: on ? 1 : 0.12, y: on ? 1 : 0.5, anchor: .trailing)
-      TimelineView(.periodic(from: draft.started ?? .now, by: 0.25)) { time in
-        let s = Int(draft.seconds(time.date))
-        Text(verbatim: String(format: "%d:%02d", s / 60, s % 60))
-          .textStyle(TypeScale.text3)
-          .monospacedDigit()
-          .foregroundStyle(Palette.cmpFg2)
-          .fixedSize()
-          .contentTransition(.identity)
-          .transaction { $0.animation = nil }
+      HStack(spacing: 0) {
+        TimelineView(.periodic(from: draft.started ?? .now, by: 0.25)) { time in
+          let s = Int(draft.seconds(time.date))
+          Text(verbatim: String(format: "%d:%02d", s / 60, s % 60))
+            .textStyle(TypeScale.text3)
+            .monospacedDigit()
+            .foregroundStyle(Palette.cmpFg2)
+            .fixedSize()
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
+        }
+        Button {
+          Haptics.play(.stop)
+          draft.finish(.edit)
+        } label: {
+          RoundedRectangle(cornerRadius: Metrics.s0_5)
+            .fill(Palette.cmpFg2)
+            .frame(width: Metrics.barIcon / 2, height: Metrics.barIcon / 2)
+            .opacity(ending ? 0.4 : 1)
+            .frame(width: Metrics.barCtl, height: Metrics.barCtl)
+            .contentShape(Circle())
+        }
+        .buttonStyle(PressButtonStyle())
+        .disabled(ending)
+        .accessibilityLabel(Text(web: t("voice.stop")))
+        .scaleEffect(on ? 1 : 0.4)
       }
     }
-    .padding(.trailing, Metrics.barCtl + Metrics.s1)
+    .padding(.trailing, Metrics.barCtl)
     .frame(height: Metrics.barCtl)
     .animation(motion ? Motion.voiceOpen : nil, value: on)
     .modifier(TakeTurns(shown: on))
@@ -269,12 +287,7 @@ struct VoiceWords: View {
 
   var body: some View {
     ZStack(alignment: .topLeading) {
-      if draft.phase == .sending {
-        GeometryReader { bar in
-          FlyingBubble(t: draft.flight, start: bubble.rest, origin: bar.frame(in: .global).origin, words: words)
-        }
-        .transition(.identity)
-      } else if draft.phase != .off {
+      if draft.phase != .off, draft.phase != .sending {
         ForEach(words) { RisingWord(word: $0, bubble: bubble, home: draft.phase == .dropping).transition(.identity) }
         if draft.on, !words.isEmpty {
           Button { draft.finish(.edit) } label: { Color.clear.contentShape(Rectangle()) }
