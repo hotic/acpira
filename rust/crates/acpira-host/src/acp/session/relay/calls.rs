@@ -21,7 +21,7 @@ use super::personas::{
 };
 use super::steer::SteerDelivery;
 use super::texts::{
-  answer_text, busy, caller_answers, clip, dispatched_text, final_reply, group_dispatched_text, latest_user_request, norm, question_text, round_result,
+  answer_text, busy, caller_answers, clip, dispatched_text, final_reply, group_dispatched_text, latest_user_request, norm, question_text, round_result, stop_note,
 };
 use super::{
   DEFAULT_WAIT, Handoff, MAX_WAIT, Owed, Owing, PROGRESS_EVERY, Round, RoundEnd, STOP_WAIT, Start, Starting, TITLE_MAX, Waiting, caller_scope,
@@ -698,6 +698,14 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         match &end {
           Ok(stop) => {
             let cancelled = stop == "cancelled" || c.tree.relay_cancel_requested(&round.node);
+            if !cancelled {
+              if let Some(note) = stop_note(stop) {
+                c.relays.notes.entry(round.node.clone()).or_default().push(note);
+              }
+              if let Some(ts) = acpira_shared::transcript::TurnStop::parse(stop).filter(|ts| *ts != acpira_shared::transcript::TurnStop::EndTurn) {
+                c.tree.relay_seal_turn(&round.node, ts);
+              }
+            }
             c.tree.relay_end(&round.node, if cancelled { SubagentState::Cancelled } else { SubagentState::Completed }, None);
           }
           Err(e) => {

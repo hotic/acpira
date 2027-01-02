@@ -165,7 +165,11 @@ async fn a_steer_during_an_autonomous_cycle_stays_queued_on_an_older_adapter() {
   prompt(&s, "autonomous").await;
   until(|| s.is_running() && agent_text(&view(&s)["turns"][1]).contains("followup"), 5000).await;
   s.steer_prompt("next".into(), vec![]).await.unwrap();
-  expect_match(&view(&s)["queued"], json!([{ "text": "next" }]));
+  let vw = view(&s);
+  expect_match(&vw["queued"], json!([{ "text": "next" }]));
+  // The row does not offer Steer, and one that still comes in does not stop the cycle
+  expect_absent(&vw, "canSteer");
+  s.steer_queued(vw["queued"][0]["id"].as_str().unwrap()).await.unwrap();
   until(|| !s.is_running() && view(&s)["queued"].is_null(), 5000).await;
   expect_match(&view(&s)["turns"][1], json!({ "stop": "end_turn" }));
 }

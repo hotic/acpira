@@ -38,7 +38,7 @@ async fn priority_fixture() {
       let dir = tempfile::tempdir().unwrap();
       let ctx = acpira_agent::tools::Ctx {
         cwd: dir.path().into(), outputs: dir.path().into(), call_id: "nice".into(), progress: Arc::new(|_| {}),
-        jobs: Default::default(), search: Default::default(), mcp: Default::default(), history: Default::default(), scratch: None, path: None,
+        jobs: Default::default(), search: Default::default(), mcp: Default::default(), history: Default::default(), scratch: None, path: None, companions: Default::default(),
       };
       let command = format!(r#"{ROLE}=leaf "$ACPIRA_PRIORITY_TEST_EXE" --ignored --exact {FIXTURE} --nocapture"#);
       let result = acpira_agent::tools::bash::run(&command, dir.path(), 10000, &ctx).await;

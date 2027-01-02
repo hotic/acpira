@@ -452,7 +452,8 @@ pub struct SessionView {
   pub queued: Option<Vec<QueuedPrompt>>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub side_handoffs: Vec<String>,
-  /// The agent takes `_session/steering` and honours its idle fallback: a queued prompt can join the running turn
+  /// A queued prompt can join what runs now; false on an agent that takes no steers, and during a turn it started on its
+  /// own that a prompt cannot join
   #[serde(default, skip_serializing_if = "is_false")]
   pub can_steer: bool,
   /// A running command row can be stopped on its own (`stopCommand`): its process under the agent's on macOS / Linux,

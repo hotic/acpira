@@ -340,6 +340,17 @@ pub(super) fn busy(persona: &SubagentPersona, thread: &str) -> anyhow::Error {
   anyhow!("{} is still working on the previous round of thread {thread}. Call ask_agent with this thread and an empty prompt to wait for it.", who(persona))
 }
 
+/// A caller-facing note when a summoned round ended on its own for a reason other than `end_turn`
+pub(super) fn stop_note(stop: &str) -> Option<String> {
+  match stop {
+    "" | "end_turn" | "cancelled" => None,
+    "max_tokens" => Some("stopped at the output token limit (stopReason: max_tokens); the reply may be incomplete — follow up on this thread to continue".into()),
+    "max_turn_requests" => Some("stopped at its step limit (stopReason: max_turn_requests) before finishing — follow up on this thread to continue or ask for a summary".into()),
+    "refusal" => Some("stopped with a model refusal (stopReason: refusal)".into()),
+    other => Some(format!("stopped early with stopReason: {other}")),
+  }
+}
+
 /// A finished round as the caller reads it, the same live and later: the reply (and the round's notes: its setup and
 /// what it changed), or why there is none (with the same notes: a stopped round may have changed files already)
 pub(super) fn round_result(c: &Core, node: &str) -> std::result::Result<String, String> {
@@ -347,6 +358,7 @@ pub(super) fn round_result(c: &Core, node: &str) -> std::result::Result<String, 
   let notes = c.relays.notes.get(node).filter(|n| !n.is_empty()).map(|n| format!("\n\n(Acpira: {}.)", n.join("; "))).unwrap_or_default();
   match state {
     SubagentState::Completed if notes.is_empty() => Ok(reply),
+    SubagentState::Completed if reply.trim().is_empty() => Ok(format!("(no reply text){notes}")),
     SubagentState::Completed => Ok(format!("{}{notes}", reply.trim())),
     SubagentState::Cancelled if reply.trim().is_empty() => Err(format!("was cancelled.{notes}")),
     SubagentState::Cancelled => Err(format!("was cancelled. Its last words:\n\n{}{notes}", reply.trim())),
@@ -647,5 +659,14 @@ mod tests {
     );
     assert!(out.contains("Verify caller constants."), "{out}");
     assert!(out.contains("asked you for an independent review") && out.contains("severity (high / medium / low)"), "{out}");
+  }
+
+  #[test]
+  fn non_normal_stop_reasons_yield_actionable_caller_notes() {
+    assert_eq!(stop_note("end_turn"), None);
+    assert_eq!(stop_note("cancelled"), None);
+    assert!(stop_note("max_tokens").unwrap().contains("output token limit"));
+    assert!(stop_note("max_turn_requests").unwrap().contains("step limit"));
+    assert!(stop_note("refusal").unwrap().contains("refusal"));
   }
 }

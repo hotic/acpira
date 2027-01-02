@@ -517,7 +517,8 @@ impl AcpSession {
         c.peer.autonomous_blocked = false;
       }
       // Mid-turn /compact cannot be injected: the next user-facing request is the earliest slot, compact that first
-      let compact_first = !auto && !is_compact_command(text) && self.should_auto_compact(&c);
+      let joins_run = std::mem::take(&mut c.phase.joins_run);
+      let compact_first = !auto && !joins_run && !is_compact_command(text) && self.should_auto_compact(&c);
       // A turn the user asked for reads the settings of whoever sent last, fixed until it ends: a send meanwhile waits
       // for the next one. Turns Acpira starts on its own (a /compact ahead of an accepted prompt, a goal's next turn,
       // owed results, the gate's follow-up) go on with what the session reads and leave a pending sender pending

@@ -10,9 +10,10 @@ import { Host } from '../lib/host';
 //
 // --command: launch the agent from PATH instead of its usual command (an adapter version installed elsewhere)
 // --model: switch the session's model control to the first value whose id or name contains TEXT (case-insensitive)
-// --autonomous (Claude): the steer goes into an autonomous cycle instead. A background `sleep` ends the first turn; its
-// notification wakes the model, which runs a foreground `sleep` in that cycle. A composer steer sent then must go out as
-// a prompt without stopping anything, be answered, and settle the session (no hang on the adapter's turn accounting)
+// --autonomous (Claude, agy): the steer goes into an autonomous cycle (agy: a late reply) instead. A background `sleep`
+// ends the first turn; its notification wakes the model, which runs a foreground `sleep` in that cycle. A composer steer
+// sent then must go out as a prompt without stopping anything, be answered, and settle the session (no hang on the
+// adapter's turn accounting), and that foreground `sleep` must finish
 //
 // A prompt runs `sleep 8` through the agent's shell tool; once its tool row shows up, two prompts are queued. The first is steered
 // (`steerQueued`), the second stays queued. Checks: the view advertises canSteer, the steered prompt leaves the queue and becomes a
@@ -99,9 +100,17 @@ async function steerIntoCycle() {
   check('prompt settled end_turn', tail.stop === 'end_turn', String(tail.stop));
   check(`reply has ${MARKER}`, reply.includes(MARKER), reply.slice(-160));
   console.log(`settled after ${Date.now() - t0} ms; prompt turn blocks:`, tail.blocks.map(b => b.type === 'tool_call' ? `tool_call(${b.target ?? ''})` : b.type).join(' '));
-  // Nothing of the cycle may reopen the settled session afterwards
-  await new Promise(r => setTimeout(r, 8000));
-  check('session stays settled', !m.active()!.running);
+  const work = () => m.active()!.turns.flatMap(t => t.role === 'agent' ? t.blocks : []).flatMap(b => b.type === 'tool_call' && /sleep 25/.test(b.target ?? '') ? [b.status] : [])[0];
+  if (work() === 'in_progress') {
+    // agy answers ahead of the command, which runs on in the background and wakes the model once more
+    await m.until(() => work() !== 'in_progress', 60_000, 'the cycle\'s foreground command to end');
+  } else {
+    // Nothing of the cycle may reopen the settled session afterwards
+    await new Promise(r => setTimeout(r, 8000));
+    check('session stays settled', !m.active()!.running);
+  }
+  check('the cycle\'s foreground command finished', work() === 'completed', work());
+  check('nothing was cancelled', !host.logs.some(l => l.endsWith('] cancel')));
 }
 
 async function steerIntoTurn(sessionId: string) {

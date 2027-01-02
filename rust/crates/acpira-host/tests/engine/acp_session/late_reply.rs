@@ -151,6 +151,10 @@ async fn a_stop_ends_a_streaming_late_reply_and_drops_what_follows() {
   assert_eq!(agent_text(&last_turn(&view(&s))), "next");
 }
 
+fn user_texts(s: &AcpSession) -> Vec<String> {
+  view(s)["turns"].as_array().unwrap().iter().filter(|t| t["role"] == "user").filter_map(|t| t["text"].as_str()).map(str::to_owned).collect()
+}
+
 // A turn that leaves the context over budget while its command runs in the background: the auto /compact waits for that
 // command's late reply and follows it, so the model wakes up to the history it had
 #[tokio::test(flavor = "multi_thread")]
@@ -163,9 +167,7 @@ async fn auto_compaction_waits_for_a_background_commands_late_reply() {
     ..TestPolicy::default()
   });
   let s = started(&h, "/tmp").await;
-  let users = || -> Vec<String> {
-    view(&s)["turns"].as_array().unwrap().iter().filter(|t| t["role"] == "user").filter_map(|t| t["text"].as_str()).map(str::to_owned).collect()
-  };
+  let users = || user_texts(&s);
   prompt(&s, "late-big").await;
   until(|| h.logs().iter().any(|l| l.contains("auto compaction waits for background commands")), 5000).await;
   assert_eq!(users(), ["late-big"]);
@@ -175,4 +177,81 @@ async fn auto_compaction_waits_for_a_background_commands_late_reply() {
   until(|| users().len() == 2 && !s.is_running(), 30000).await;
   assert_eq!(users(), ["late-big", "/compact"]);
   expect_match(last_turn(&view(&s)), json!({ "stop": "end_turn", "blocks": [{ "type": "compaction", "status": "completed" }] }));
+}
+
+fn steered_late(fake: &FakeAgent, version: &str, extra: Value) -> Harness {
+  let mut env = json!({ "FAKE_LATE_REPLY": "1200", "FAKE_LATE_LIVE": "1", "FAKE_STEERING": "agy", "FAKE_AGENT_VERSION": version });
+  env.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+  Harness::for_agent(fake, "antigravity", json!({ "env": env }))
+}
+
+fn cancelled(h: &Harness) -> bool {
+  h.logs().iter().any(|l| l.ends_with("] cancel"))
+}
+
+// agy 1.6.7 writes its late reply inside the prompt it still holds: a steer goes out as a prompt at once, nothing is
+// stopped, and the rest of the reply lands on the prompt's turn (reported 2027-01-02: the Steer button stopped the run)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_during_a_late_reply_goes_out_as_a_prompt_without_a_stop() {
+  let fake = fake_or_skip!();
+  let h = steered_late(&fake, "1.6.7", json!({ "FAKE_SLOW_STEP_MS": "80" }));
+  let s = started(&h, "/tmp").await;
+  prompt(&s, "late-steps").await;
+  until(|| calls(&s).len() == 2, 15000).await;
+  assert_eq!(view(&s)["canSteer"], true);
+  s.steer_prompt("slow".into(), vec![]).await.unwrap();
+  let vw = view(&s);
+  expect_absent(&vw, "queued");
+  expect_match(&vw["turns"][1], json!({ "stop": "end_turn" }));
+  expect_match(&vw["turns"][2], json!({ "role": "user", "text": "slow" }));
+  until(|| !s.is_running(), 15000).await;
+  let vw = view(&s);
+  expect_match(&vw["turns"][3], json!({ "stop": "end_turn" }));
+  assert!(agent_text(&vw["turns"][3]).contains("Late reply: late-done"), "{vw}");
+  // The call that was running at the handover closes on the row it has
+  let open = vw["turns"][1]["blocks"].as_array().unwrap().iter().find(|b| b["id"] == "late-2").unwrap();
+  expect_match(open, json!({ "status": "completed" }));
+  assert!(!cancelled(&h), "{:?}", h.logs());
+}
+
+// An agy whose late replies run outside any prompt: nothing says a prompt joins one, so the row offers Send now instead of
+// Steer, and a Steer that still comes in waits for the reply's end
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_that_cannot_join_a_late_reply_waits_and_never_stops_it() {
+  let fake = fake_or_skip!();
+  let h = steered_late(&fake, "1.5.12", json!({}));
+  let s = started(&h, "/tmp").await;
+  assert_eq!(view(&s)["canSteer"], true);
+  prompt(&s, "late-steps").await;
+  until(|| calls(&s).len() == 2, 15000).await;
+  expect_absent(view(&s), "canSteer");
+  s.steer_prompt("say:next".into(), vec![]).await.unwrap();
+  let id = view(&s)["queued"][0]["id"].as_str().unwrap().to_owned();
+  s.steer_queued(&id).await.unwrap();
+  let vw = view(&s);
+  assert_eq!(vw["running"], true);
+  expect_match(&vw["queued"], json!([{ "text": "say:next" }]));
+  until(|| view(&s)["turns"][3]["stop"] == "end_turn", 25000).await;
+  let vw = view(&s);
+  expect_match(&vw["turns"][1], json!({ "stop": "end_turn" }));
+  assert!(agent_text(&vw["turns"][1]).contains("Late reply: late-done"));
+  assert!(!cancelled(&h), "{:?}", h.logs());
+}
+
+// Over budget, a /compact ahead of the steer would cut the late reply off: it waits for the end of the steer's turn
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_into_an_over_budget_late_reply_goes_ahead_of_the_compaction() {
+  let fake = fake_or_skip!();
+  let mut h = steered_late(&fake, "1.6.7", json!({ "FAKE_COMPACTION": "antigravity" }));
+  h.deps.policy = Arc::new(TestPolicy {
+    compaction: Some(Arc::new(|| acpira_host::acp::session::CompactionPolicy { at_tokens: 300_000.0, auto: true })),
+    ..TestPolicy::default()
+  });
+  let s = started(&h, "/tmp").await;
+  let users = || user_texts(&s);
+  prompt(&s, "late-big").await;
+  until(|| s.is_running() && agent_text(&last_turn(&view(&s))).contains("Late reply"), 15000).await;
+  s.steer_prompt("say:next".into(), vec![]).await.unwrap();
+  until(|| users().len() == 3 && !s.is_running(), 15000).await;
+  assert_eq!(users(), ["late-big", "say:next", "/compact"]);
 }

@@ -233,6 +233,9 @@ pub(crate) struct Phase {
   /// session (or gives up), else a queued prompt would take the freed turn first
   pub edit_waiting: bool,
   pub edit_notifications: Vec<Value>,
+  /// The next prompt joins a run the agent started on its own (`hand_over_run`): an auto /compact ahead of it would cut
+  /// that run off, so it waits for the turn's end
+  pub joins_run: bool,
   /// Running turn (`started_at`) currently awaiting a peer reply after `session/cancel`, plus when Stop was first sent
   pub cancelling: Option<(i64, tokio::time::Instant)>,
 }
@@ -996,9 +999,24 @@ impl AcpSession {
     c.state.commands.iter().any(|x| x.name == "compact") || Self::droid_compact_launch(c).is_some()
   }
 
-  /// A queued prompt can join the running turn: over `_session/steering` (`vendors::steering::supported`), or as a
-  /// `session/prompt` of its own on an agent that takes one as a steer (`Vendor::steers_by_prompt`)
+  /// A queued prompt can join what runs now. Clients label the queue row's button by it: Steer, else Send now, which stops
+  /// the turn. A turn the agent started on its own takes no steer, at most a prompt (`prompt_joins_run`)
   pub(crate) fn can_steer_of(&self, c: &Core) -> bool {
+    self.steers(c) && (!c.peer.detached || self.prompt_joins_run(c))
+  }
+
+  /// The agent writes on by itself with no prompt of the host's turn to steer, and a `session/prompt` sent meanwhile joins
+  /// that run: a Claude autonomous cycle, or the late reply Antigravity writes inside the prompt it still holds. Not on a
+  /// process due for a reopen, which would come ahead of the prompt and end the run
+  pub(crate) fn prompt_joins_run(&self, c: &Core) -> bool {
+    let Some(p) = c.proc.as_ref().filter(|_| !c.adapter_stale) else { return false };
+    (c.peer.autonomous && crate::acp::vendors::claude_autonomous::prompt_joins_cycle(&p.init))
+      || (c.late.open && self.vendor == Vendor::Antigravity && crate::acp::vendors::antigravity::holds_background_prompt(&p.init))
+  }
+
+  /// The agent takes steers: over `_session/steering` (`vendors::steering::supported`), or as a `session/prompt` of its own
+  /// (`Vendor::steers_by_prompt`)
+  pub(crate) fn steers(&self, c: &Core) -> bool {
     c.proc.as_ref().is_some_and(|p| crate::acp::vendors::steering::supported(&p.init) || self.vendor.steers_by_prompt(&p.init) || self.vendor.batches_prompts(&p.init))
   }
 

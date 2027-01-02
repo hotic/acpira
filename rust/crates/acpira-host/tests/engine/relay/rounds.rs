@@ -506,3 +506,28 @@ async fn idle_restorable_relay_child_is_reclaimed_and_resumes_on_follow_up() {
   assert_eq!(all[1]["harness"]["sessionId"], peer_before);
   assert_eq!(h.logs().iter().filter(|l| l.contains("relay ") && l.contains("spawn ")).count(), 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn non_end_turn_stop_reasons_surface_in_caller_notes_and_child_transcript() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+
+  let (ok, truncated) = last_text(&run(&s, &roster, 0, ask("fake-worker", "please truncate")).await);
+  assert!(ok && truncated.contains("once upon a") && truncated.contains("stopReason: max_tokens"), "{truncated}");
+
+  let (ok, refused) = last_text(&run(&s, &roster, 0, ask("fake-worker", "please refuse")).await);
+  assert!(ok && refused.starts_with("(no reply text)") && refused.contains("stopReason: refusal"), "{refused}");
+
+  let all = nodes(&s);
+  let id0 = all[0]["id"].as_str().unwrap();
+  let id1 = all[1]["id"].as_str().unwrap();
+  let (t0, ..) = s.subagent_transcript(id0).unwrap();
+  let (t1, ..) = s.subagent_transcript(id1).unwrap();
+  let v0: Value = serde_json::from_str(t0.0.get()).unwrap();
+  let v1: Value = serde_json::from_str(t1.0.get()).unwrap();
+  assert_eq!(v0.as_array().unwrap().last().unwrap()["stop"], "max_tokens");
+  assert_eq!(v1.as_array().unwrap().last().unwrap()["stop"], "refusal");
+}

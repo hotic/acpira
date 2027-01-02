@@ -6,12 +6,15 @@ import { builtinAgent } from '../lib/sidecarBin';
 
 // Raw-wire `_session/steering` probe: what an adapter really does with a steer, mid-turn and idle. Spends real model calls.
 //
-//   pnpm exec tsx scripts/probe/steering.ts <claude|codex|…> [--model TEXT] [--idle-wait MS] [--via-prompt] [--steer-meta JSON] [--out FILE]
+//   pnpm exec tsx scripts/probe/steering.ts <claude|codex|…> [--model TEXT] [--idle-wait MS] [--via-prompt | --late] [--steer-meta JSON] [--out FILE]
 //
 // --model: switch the session's model configOption to the first value whose id or name contains TEXT (case-insensitive)
 // --via-prompt: for agents that steer by a second `session/prompt` sent mid-turn (agy acp): the steer goes out that way, during
 //   a running tool, during streamed prose, and once more followed by a `session/cancel`; there is no idle phase. Checks which
 //   request settles when, which updates land after each answer, and whether the steer is echoed
+// --late: agy acp again, steered while it writes on by itself: a background command's exit wakes the model, which then runs a
+//   foreground command; the steer goes out as a `session/prompt` during it. Checks that the command finishes, that a second
+//   background command survives, that the reply carries both the work and the marker, and which request settles when
 // --steer-meta: with --via-prompt, the `_meta` each steer prompt carries (fx: '{"fx":{"steer":true}}'); one more steer then
 //   goes out once the session is idle, to see what a steer with no turn to join answers
 //
@@ -58,6 +61,9 @@ let answers = 0;
 const updates: { t: number; phase: string; kind: string; answers: number }[] = [];
 let firstChunk: (() => void) | undefined;
 let firstTool: (() => void) | undefined;
+// --late: every root tool call by id, with its command line and each status it went through
+const calls = new Map<string, { command: string; statuses: { status: string; t: number }[] }>();
+let onCall: (() => void) | undefined;
 
 const def = builtinAgent(agentId);
 const agent = new RawAgent(def.spawn!, cwd, def.env ?? {}, {
@@ -78,6 +84,14 @@ const agent = new RawAgent(def.spawn!, cwd, def.env ?? {}, {
     const u = (params.update ?? {}) as Record<string, unknown>;
     const kind = String(u.sessionUpdate);
     updates.push({ t: Date.now() - t0, phase, kind, answers });
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      const id = String(u.toolCallId);
+      const call = calls.get(id) ?? { command: '', statuses: [] };
+      call.command = (u.rawInput as { CommandLine?: string } | undefined)?.CommandLine ?? (call.command || String(u.title ?? ''));
+      if (u.status) call.statuses.push({ status: String(u.status), t: Date.now() - t0 });
+      calls.set(id, call);
+      onCall?.();
+    }
     if (kind === 'agent_message_chunk') {
       const c = u.content as { type?: string; text?: string } | undefined;
       if (c?.type === 'text') { text[phase] += c.text ?? ''; process.stdout.write(c.text ?? ''); }
@@ -186,6 +200,42 @@ async function steerByPrompt(sessionId: string) {
   summary.after = { stopReason: r.stopReason, ms: Date.now() - finalSent, text: text.final.slice(-200) };
 }
 
+async function steerLateReply(sessionId: string) {
+  const callOf = (word: string) => [...calls.values()].find(c => c.command.includes(word));
+  const until = async (done: () => boolean, ms: number) => {
+    const end = Date.now() + ms;
+    while (!done() && Date.now() < end) await Promise.race([new Promise<void>(r => { onCall = r; }), sleep(250)]);
+    return done();
+  };
+  const ended = (word: string) => callOf(word)?.statuses.some(s => ['completed', 'failed', 'cancelled'].includes(s.status)) ?? false;
+  const p1 = prompt(sessionId, 'prompt 1 (background)', [
+    'Follow these steps exactly.',
+    '1. Start two shell commands in the background, each with WaitMsBeforeAsync 500: `sleep 15 && echo alpha-done` and `sleep 100 && echo omega-done`.',
+    '2. Reply with just the word STARTED and end your turn without waiting for either.',
+    '3. When you are told alpha finished, run `sleep 20 && echo bravo-done` in the foreground with WaitMsBeforeAsync 60000, then reply with one line containing the word BRAVO-REPORTED.',
+    'Do nothing when omega finishes.',
+  ].join('\n'));
+  const woke = await until(() => callOf('bravo-done') !== undefined, 120_000);
+  const answersAtWake = answers;
+  await sleep(4000);
+  const bravoBefore = callOf('bravo-done')?.statuses.at(-1)?.status;
+  phase = 'after';
+  const sentAt = Date.now() - t0;
+  const p2 = prompt(sessionId, 'steer prompt (late reply)', `Additional instruction from the user: also put the exact word ${MARKER} in your next reply. Carry on with what you were doing.`);
+  const a2 = await p2;
+  const settledAt = Date.now() - t0;
+  const omegaAtSettle = callOf('omega-done')?.statuses.at(-1)?.status;
+  await until(() => ended('omega-done'), 120_000);
+  await sleep(5000);
+  summary.late = {
+    woke, answersAtWake, bravoBefore, sentAt, steer: a2, settledAt, omegaAtSettle,
+    first: await Promise.race([p1, sleep(1000).then(() => 'still open')]),
+    calls: [...calls.values()], kinds: { before: kindsByAnswers('before'), after: kindsByAnswers('after') },
+    marker: text.after.includes(MARKER), workReported: text.after.includes('BRAVO-REPORTED'),
+    textBefore: text.before.slice(-300), textAfter: text.after.slice(-500),
+  };
+}
+
 const steer = (sessionId: string, message: string) => agent.request<Record<string, unknown>>('_session/steering', {
   sessionId, prompt: [{ type: 'text', text: message }], _meta: { steering: { idleBehavior: 'promptRequired' } },
 });
@@ -214,6 +264,10 @@ try {
   summary.model = model ?? modelOption?.currentValue;
   if (viaPrompt) {
     await steerByPrompt(sessionId);
+    await finish(0);
+  }
+  if (argv.includes('--late')) {
+    await steerLateReply(sessionId);
     await finish(0);
   }
 

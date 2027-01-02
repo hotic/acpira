@@ -126,6 +126,15 @@ impl SubagentTree {
     self.bump(id);
   }
 
+  /// Seal a summoned round's closing turn with an explicit non-default stop reason before `relay_end` settles the node
+  pub fn relay_seal_turn(&mut self, id: &str, stop: TurnStop) {
+    let Some(i) = self.idx(id) else { return };
+    if matches!(self.nodes[i].state.turns.last(), Some(Turn::Agent(a)) if a.stop.is_none()) {
+      end_turn(&mut self.nodes[i].state, stop);
+      self.bump(id);
+    }
+  }
+
   /// The round ended (`result` = the child's reply, or the error shown in its place)
   pub fn relay_end(&mut self, id: &str, state: SubagentState, result: Option<String>) {
     let Some(i) = self.idx(id) else { return };
