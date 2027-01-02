@@ -26,7 +26,7 @@ export function useVoiceLead({ row, session, empty, recording }: { row: RefObjec
     const el = row.current;
     const send = el?.lastElementChild;
     // Another session's draft is simply there, and so is what changed under the settings page
-    if (!el || !send || last !== session || !el.offsetWidth || still(el)) return;
+    if (!el || !send || last !== session || el.checkVisibility?.() === false || still(el)) return;
     // Send's arrow comes up where the microphone's glyph was
     if (led && !recorded && (!lead || recording)) send.querySelector('svg')?.animate([{ opacity: 0, transform: 'translateY(5px) scale(.7)' }, { opacity: 1, transform: 'none' }], GIVE_WAY);
     if (led === lead || recording || recorded) return;
