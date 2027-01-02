@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use acpira_shared::slash_commands::{command_name, named_command};
+use acpira_shared::slash_commands::command_name;
 use acpira_shared::transcript::*;
 use acpira_shared::turn_settings::capture_turn_settings;
 
@@ -22,7 +22,7 @@ use crate::acp::session::{AcpSession, Core};
 use crate::acp::transcript::normalize::{activity_of, apply_goal};
 use crate::acp::transport::process::AgentProcess;
 use crate::acp::transport::rpc::{BoxFuture, RpcError};
-use crate::acp::vendors::{Vendor, antigravity, codex_persistent, droid_usage};
+use crate::acp::vendors::{Vendor, antigravity, codex_persistent, dollar_skills, droid_usage};
 use crate::i18n::{t, tp};
 use crate::limits::TITLE_MAX;
 use crate::util::{now_ms, random_uuid};
@@ -712,7 +712,7 @@ impl AcpSession {
       }
     }
     let before = capture_turn_settings(&c.state.controls);
-    let command = named_command(&c.state.commands, text).map(|x| x.name.clone());
+    let command = dollar_skills::named(&c.state.commands, text);
     let command_name = command_name(text).map(str::to_owned);
     let mut user_turn = match origin {
       Origin::Compact => UserTurn { text: text.to_owned(), auto: Some(true), ..Default::default() },

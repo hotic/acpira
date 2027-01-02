@@ -135,7 +135,7 @@ fn boundary(c: char) -> bool {
 /// Whether `after` cleanly ends a `/name` token. ASCII `:` and `.` terminate a token unless immediately followed
 /// by a name-continuation character, so `please /dig...` and `please /dig.)` still match `/dig` while namespaced
 /// or dotted identifiers like `/pstack:poteto-mode` and `/v1.2` do not false-match `/pstack` or `/v1`.
-fn ends_token(after: &str) -> bool {
+pub fn ends_token(after: &str) -> bool {
   let mut chars = after.chars();
   match chars.next() {
     None => true,
@@ -147,7 +147,7 @@ fn ends_token(after: &str) -> bool {
 /// What may sit right before a `/` for it to start a skill: whitespace, or CJK text and its full-width punctuation, which
 /// Chinese / Japanese / Korean prose writes without spaces (`然后/release`). The same ranges as `SIGIL_LEAD` in the
 /// webview's `chat/slashCommands.ts`, so whatever the composer paints is what gets expanded
-fn sigil_lead(c: char) -> bool {
+pub fn sigil_lead(c: char) -> bool {
   c.is_whitespace()
     || matches!(c,
       '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{2fdf}' | '\u{3000}'..='\u{30ff}' | '\u{3130}'..='\u{318f}'

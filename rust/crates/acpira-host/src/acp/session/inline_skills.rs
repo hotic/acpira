@@ -25,9 +25,10 @@ use acpira_shared::slash_commands::command_name;
 
 use super::AcpSession;
 use crate::acp::agents::registry::SELF_AGENT_ID;
-use crate::acp::vendors::Vendor;
+use crate::acp::vendors::{Vendor, dollar_skills};
 use crate::agent_ext::{AgentExt, agent_ext};
-use crate::inventory::{ScanEnv, SkillsManifestEntry, expand_path, manifest_allows_skill, parse_skills_manifest, scope_of};
+use crate::inventory::{ScanEnv, SkillsManifestEntry, expand_path, manifest_allows_skill, native_tail, parse_skills_manifest, scope_of};
+use crate::platform::paths::native;
 use crate::shared_config::project_root;
 
 /// Cap for one inlined `SKILL.md` body (characters), matching Cursor's 100k-char cap.
@@ -36,6 +37,8 @@ const MAX_SKILL_BODY_CHARS: usize = 100_000;
 const MAX_SKILL_FILE_BYTES: u64 = 512 * 1024;
 /// Look back up to this many characters for a clean line break when truncating an oversized skill.
 const TRUNCATE_LINE_WINDOW: usize = 2_000;
+/// How long a prompt naming a skill waits for a fresh Codex session's commands.
+const CODEX_COMMANDS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What non-leading `/skill` resolution produced for one outgoing prompt.
 #[derive(Debug, PartialEq)]
@@ -215,7 +218,7 @@ fn read_skill_file(path: &Path, fallback_name: Option<&str>) -> Option<DiskSkill
   if body.is_empty() {
     return None;
   }
-  Some(DiskSkill { name, path: path.to_path_buf(), canonical_path: canonical, body, file_truncated })
+  Some(DiskSkill { name, path: native(path), canonical_path: canonical, body, file_truncated })
 }
 
 /// Scan a single skills root directory (`<dir>/<folder>/SKILL.md`), optionally filtered by a
@@ -284,7 +287,7 @@ fn scan_agent_skills(input: &SkillScan<'_>) -> (BTreeMap<String, DiskSkill>, Vec
     && let Some(home) = input.home
   {
     for own in input.own_dirs {
-      scan_manifest_file(&own.join("config/skills.json"), home, &mut by_name, &mut all);
+      scan_manifest_file(&own.join(native_tail("config/skills.json")), home, &mut by_name, &mut all);
     }
   }
 
@@ -305,7 +308,7 @@ fn scan_agent_skills(input: &SkillScan<'_>) -> (BTreeMap<String, DiskSkill>, Vec
     }
     None => {
       if let Some(home) = input.home {
-        scan_skill_dir(&home.join(".agents/skills"), None, &mut by_name, &mut all);
+        scan_skill_dir(&home.join(native_tail(".agents/skills")), None, &mut by_name, &mut all);
       }
     }
   }
@@ -313,8 +316,8 @@ fn scan_agent_skills(input: &SkillScan<'_>) -> (BTreeMap<String, DiskSkill>, Vec
   // 4. Account-private directories (saved Antigravity accounts with their own `--gemini-dir`).
   if input.agent == "antigravity" {
     for own in input.own_dirs {
-      scan_skill_dir(&own.join("antigravity-cli/skills"), None, &mut by_name, &mut all);
-      scan_skill_dir(&own.join("config/skills"), None, &mut by_name, &mut all);
+      scan_skill_dir(&own.join(native_tail("antigravity-cli/skills")), None, &mut by_name, &mut all);
+      scan_skill_dir(&own.join(native_tail("config/skills")), None, &mut by_name, &mut all);
     }
   }
 
@@ -339,7 +342,7 @@ fn scan_agent_skills(input: &SkillScan<'_>) -> (BTreeMap<String, DiskSkill>, Vec
           }
         }
         None => {
-          scan_skill_dir(&base.join(".agents/skills"), None, &mut by_name, &mut all);
+          scan_skill_dir(&base.join(native_tail(".agents/skills")), None, &mut by_name, &mut all);
         }
       }
     }
@@ -604,6 +607,27 @@ impl AcpSession {
     })
   }
 
+  /// `text` with the `$` back on the skills the agent advertises with one (`dollar_skills`); None when it names none
+  pub(crate) fn dollar_skill_text(&self, text: &str) -> Option<String> {
+    dollar_skills::wire_text(text, &self.core.lock().state.commands)
+  }
+
+  /// codex-acp advertises its commands a moment after `session/new` answers, and a phone sends a new chat's first prompt
+  /// right behind it: a prompt that may name a skill waits for the list, which is what tells a skill from plain text
+  pub(crate) async fn await_codex_commands(&self, text: &str) {
+    if self.vendor != Vendor::Codex || (command_name(text).is_none() && extract_non_leading_tokens(text).is_empty()) {
+      return;
+    }
+    let deadline = tokio::time::Instant::now() + CODEX_COMMANDS_WAIT;
+    while self.core.lock().state.commands.is_empty() {
+      if tokio::time::Instant::now() >= deadline {
+        self.log("skills: no commands from Codex yet, the prompt goes out as typed");
+        return;
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+  }
+
   /// Apply host and inline `/skill` expansions to an outgoing steer's wire blocks without mutating the transcript entry.
   pub(crate) fn apply_inline_skills_to_blocks(&self, user_text: &str, blocks: &mut Vec<Value>) {
     let mut wire = user_text.to_owned();
@@ -625,6 +649,9 @@ impl AcpSession {
       } else if let Some(block) = exp.block {
         blocks.push(block);
       }
+    }
+    if let Some(named) = self.dollar_skill_text(&wire) {
+      wire = named;
     }
     if wire != user_text
       && let Some(b) = blocks
@@ -671,17 +698,17 @@ mod tests {
     let (home, work) = (dir.path().join("home"), dir.path().join("work"));
     std::fs::create_dir_all(work.join(".git")).unwrap();
     let poteto_path = write_skill(
-      &home.join(".gemini/config/skills"),
+      &home.join(native_tail(".gemini/config/skills")),
       "poteto-mode",
       "---\nname: poteto-mode\ndescription: Hidden mode\ndisable-model-invocation: true\n---\nAlways think like a potato.\n",
     );
     let ui_pick_path = write_skill(
-      &home.join(".agents/skills"),
+      &home.join(native_tail(".agents/skills")),
       "ui-pick",
       "---\nname: ui-pick\ndescription: Pick UI\n---\nOffer visual variants.\n",
     );
     std::fs::write(
-      home.join(".gemini/config/skills.json"),
+      home.join(native_tail(".gemini/config/skills.json")),
       r#"{ "entries": [{ "path": "~/.agents/skills" }] }"#,
     )
     .unwrap();
@@ -792,7 +819,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let (home, work) = (dir.path().join("home"), dir.path().join("work"));
     std::fs::create_dir_all(&work).unwrap();
-    write_skill(&home.join(".agents/skills"), "secret", "---\nname: secret\ndisable-model-invocation: true\n---\nSecret body.\n");
+    write_skill(&home.join(native_tail(".agents/skills")), "secret", "---\nname: secret\ndisable-model-invocation: true\n---\nSecret body.\n");
     let empty_paths = BTreeMap::new();
     let empty_skip = BTreeSet::new();
 
@@ -882,8 +909,8 @@ mod tests {
     assert!(got.block.unwrap()["text"].as_str().unwrap().contains("Plugin potato."));
 
     // Account-private `--gemini-dir` under `own_dirs`
-    let acct_gemini = dir.path().join("accounts/a1/.gemini");
-    write_skill(&acct_gemini.join("config/skills"), "acct-skill", "---\nname: acct-skill\n---\nFrom account dir.\n");
+    let acct_gemini = dir.path().join(native_tail("accounts/a1/.gemini"));
+    write_skill(&acct_gemini.join(native_tail("config/skills")), "acct-skill", "---\nname: acct-skill\n---\nFrom account dir.\n");
     let got = resolve_inline(&ResolveArgs {
       agent: "antigravity",
       vendor: Vendor::Antigravity,
@@ -1072,7 +1099,7 @@ mod tests {
     let work = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(work.path().join(".git")).unwrap();
     let hidden_path = write_skill(
-      &work.path().join(".gemini/skills"),
+      &work.path().join(native_tail(".gemini/skills")),
       "poteto-mode",
       "---\nname: poteto-mode\ndescription: Hidden\ndisable-model-invocation: true\n---\nPotato protocol.\n",
     );
@@ -1204,7 +1231,7 @@ mod tests {
     let work = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(work.path().join(".git")).unwrap();
     write_skill(
-      &work.path().join(".agents/skills"),
+      &work.path().join(native_tail(".agents/skills")),
       "poteto-mode",
       "---\nname: poteto-mode\ndisable-model-invocation: true\n---\nPotato protocol.\n",
     );

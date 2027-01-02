@@ -520,6 +520,13 @@ impl AcpSession {
         }
       }
     }
+    // Codex's skills are listed without the `$` it calls them up by
+    if explicit_skills {
+      self.await_codex_commands(text).await;
+      if let Some(wire) = self.dollar_skill_text(plugins.text.as_deref().unwrap_or(text)) {
+        plugins.text = Some(wire);
+      }
+    }
     // A leading slash command must remain the last text block (Claude Code inspects only the final text block for
     // leading commands), so fold any remaining text tail blocks (e.g. decision context on `Origin::Goal`) into it.
     let final_is_command = command_name(plugins.text.as_deref().unwrap_or(text)).is_some();

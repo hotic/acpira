@@ -18,6 +18,7 @@ pub mod claude_window;
 pub(crate) mod codex_notices;
 pub(crate) mod codex_persistent;
 pub mod dispatch;
+pub(crate) mod dollar_skills;
 pub(crate) mod droid_compact;
 pub(crate) mod droid_core;
 pub(crate) mod droid_retry;

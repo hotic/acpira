@@ -29,7 +29,7 @@ The React UI in `packages/ui` and the render budget every stream chunk depends o
 - Slash commands are the agents' own (`SessionView.commands`, `chat/slashCommands.ts`). The list is discovery, never a whitelist: an unmatched `/tmp/x` sends as typed. The engine adds and expands only what an agent cannot offer: plugins' commands, a stand-in CLI's host skills (`local-run.md`).
 - A `/` or `@` sigil also opens after CJK text and full-width punctuation (`SIGIL_LEAD`): Chinese puts no space before `然后/review`.
 - `AcpSession::open_session` clears the commands before `session/new`, never after: Devin advertises during the request.
-- Skill naming: Grok `/release`, Kimi `/skill:release`, Codex `/$release`, Devin `/agents:release` + `/claude:release` (one row via `matchCommands`).
+- Skill naming: Grok `/release`, Kimi `/skill:release`, Codex `/$release` (pages drop the `$`: `vendors/dollar_skills.rs`), Devin `/agents:release` + `/claude:release` (one row via `matchCommands`).
 - The composer mirror must keep every glyph where the textarea draws it, so a pill's overhang is margin and padding that cancel (`markRoom`).
 
 ## Render budget
