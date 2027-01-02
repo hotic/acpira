@@ -76,6 +76,32 @@ export function leadIn(before: string, text: string): string {
   return ` ${text}`;
 }
 
+export interface DictatedInsert {
+  text: string;
+  caret: number;
+}
+
+const TRAILING_PUNCT: string = ',.?!:;)]}"\'，。、？！：；…》」』）】”’';
+
+/** Inserts dictated `spoken` into `draft` across `[start, end)`, preserving CJK/Latin spacing and trailing punctuation. */
+export function insertDictated(draft: string, start: number, end: number, spoken: string): DictatedInsert {
+  const s = Math.max(0, Math.min(start, draft.length));
+  const e = Math.max(s, Math.min(end, draft.length));
+  const before = draft.slice(0, s);
+  const after = draft.slice(e);
+  const piece = leadIn(before, spoken);
+  let trail = '';
+  if (after.length > 0 && piece.length > 0) {
+    const last = lastCodePoint(piece);
+    const first = firstCodePoint(after);
+    if (!isWhitespaceCode(last) && !isWhitespaceCode(first) &&
+      !TRAILING_PUNCT.includes(after[0]) && !isUnspacedCode(last) && !isUnspacedCode(first)) {
+      trail = ' ';
+    }
+  }
+  return { text: before + piece + trail + after, caret: s + piece.length };
+}
+
 /**
  * The text of one dictation (apps/ios DictationText.swift). Recognition engines restart per utterance after a pause,
  * so each finished utterance is kept and the next continues it; a recognizer repeating everything so far is taken at

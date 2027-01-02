@@ -33,6 +33,10 @@ describe('VoiceLogic', () => {
     expect(said([['Fix it', true, false], ['Fix it then test', false, true]])).toBe('Fix it then test');
     expect(said([['One.', true, false], ['Two.', true, false], ['Two.', false, true]])).toBe('One. Two.');
     expect(said([['Go.', true, false], ['Yes.', true, false], ['Yes.', true, false]])).toBe('Go. Yes. Yes.');
+    expect(voiceMod.VoiceLogic.insertDictated('帮我看看这个问题', 4, 4, '登录页的')).toEqual({ text: '帮我看看登录页的这个问题', caret: 8 });
+    expect(voiceMod.VoiceLogic.insertDictated('fix bug', 4, 4, 'the')).toEqual({ text: 'fix the bug', caret: 7 });
+    expect(voiceMod.VoiceLogic.insertDictated('hello, world', 5, 5, 'there')).toEqual({ text: 'hello there, world', caret: 11 });
+    expect(voiceMod.VoiceLogic.insertDictated('把旧的改掉', 1, 3, '新的')).toEqual({ text: '把新的改掉', caret: 3 });
   });
 
   it('matches preferred system languages to recognizer tags', () => {
@@ -461,6 +465,20 @@ describe('OfflineModels', () => {
     m.cancelDownload('en-ru-uk');
     await second;
     expect([m.progress.size, m.failed]).toEqual([0, ['fr-de']]);
+  });
+
+  it('downloads a missing language when chosen and reverts to the installed pack on cancel', async () => {
+    const m = models(shelf(['zh']));
+    expect(m.selected.lang).toBe('zh');
+    m.chooseLanguage('ru');
+    expect([m.selected.pack.id, m.selected.lang, m.spoken.pack.id]).toEqual(['en-ru-uk', 'ru', 'zh']);
+    m.cancelDownload('en-ru-uk');
+    expect(m.selected.lang).toBe('zh');
+    m.chooseLanguage('fr');
+    await vi.waitFor(() => expect(m.failed).toEqual(['fr-de']));
+    expect([m.selected.lang, m.spoken.lang]).toEqual(['fr', 'zh']);
+    m.chooseLanguage('zh');
+    expect(m.selected.lang).toBe('zh');
   });
 
   it('writes Chinese as the app is', () => {

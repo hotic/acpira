@@ -18,6 +18,7 @@ import { UsagePage } from './Usage';
 import { WelcomeFlow } from './Welcome';
 import { ChatBarActions, Lead } from '../components/ChatBar';
 import { ToastLayer, toastHitTest } from '../components/Chrome';
+import { VoiceFlightLayer } from '../components/composer/VoiceFlightLayer';
 import { ComputerPage, ComputersPage, covers, PairConnect } from './Pairing';
 import { PairSheet } from './PairSheet';
 import { webPage, WebPageState, WebPageView } from '../components/WebPage';
@@ -472,6 +473,8 @@ export struct Root {
       ToastLayer({ model: this.model })
         // The component's own wrapper node is hit-testable by default (docs/dev/harmony.md)
         .hitTestBehavior(toastHitTest(this.model))
+      VoiceFlightLayer()
+        .hitTestBehavior(HitTestMode.None)
       // Adding a computer, from the connect frame, the computers page, settings or a pairing link; the first run pairs
       // in place instead
       Column()

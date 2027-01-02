@@ -24,6 +24,7 @@ import { CompactionRow, GoalMilestone, itemSig, NoticeRow, OutcomeRow, ProcessHi
 import { AcpRow, folds, RowSpec, TapRow } from './Rows';
 import { ChildPermissions, DelegatedSubagents, SubagentGroup } from './SubagentViews';
 import { blockSig, ImageResults } from './ToolViews';
+import { voiceFlight } from '../store/VoiceFlight';
 
 // The transcript's turns (apps/ios Transcript/AgentMessage.swift, chat/Turns.tsx under fold = codex; apps/android
 // ui/Transcript.kt): the prompt as a right-hand bubble, each agent turn as one process fold whose head carries the live
@@ -39,6 +40,8 @@ export struct UserBubble {
   /** The agent's advertised command names (observed: a kept row keeps its params), and the personas it can summon */
   @Param thread: ThreadContext | undefined = undefined;
   @Param summons: string[] = [];
+  @Param turnIndex: number = -1;
+  @Param sessionId: string = '';
 
   attachments(): Attachment[] {
     return this.turn !== undefined ? (asTurn(this.turn).attachments ?? []) : [];
@@ -54,7 +57,8 @@ export struct UserBubble {
   build() {
     Bubble({
       text: this.turn?.text ?? this.text, attachments: this.attachments(),
-      auto: this.turn !== undefined && asTurn(this.turn).auto === true, commands: this.names(), summons: this.summons
+      auto: this.turn !== undefined && asTurn(this.turn).auto === true, commands: this.names(), summons: this.summons,
+      turnIndex: this.turnIndex, sessionId: this.sessionId
     })
   }
 }
@@ -254,6 +258,8 @@ export struct AgentMessage {
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
+    .opacity(voiceFlight.agentOpacity(this.scope, this.index))
+    .animation({ duration: voiceFlight.agentRevealMs(this.scope, this.index), curve: Curve.EaseOut })
     // Rows, links and buttons inside keep their own taps; a tap anywhere else on an older reply flips its action row
     .onClick(() => {
       if (this.revealable()) {
@@ -771,6 +777,8 @@ export struct AgentHeadItem {
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
+    .opacity(voiceFlight.agentOpacity(this.scope, this.index))
+    .animation({ duration: voiceFlight.agentRevealMs(this.scope, this.index), curve: Curve.EaseOut })
     .onClick(() => {
       if (this.index !== this.thread.newest && showsTurnActions(asTurn(this.turn), false)) {
         this.thread.toggleReveal(this.index);

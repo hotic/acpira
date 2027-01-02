@@ -33,6 +33,7 @@ import { ChatBar, ChatBarActions } from '../components/ChatBar';
 import { CardButton } from '../components/Cards';
 import { GlassButton, topFade } from '../components/Chrome';
 import { AccountQuotaSection } from './Settings';
+import { voiceFlight } from '../store/VoiceFlight';
 
 // The chat (apps/ios Chat/ChatView.swift): the bar with back and the title, the thread in the reading column, the
 // dock under it (Chat/Dock.swift: question, alert, the prompt being edited, the composer), the to-do card floating over
@@ -509,6 +510,7 @@ export struct ChatPage {
             voiceInput: voicePrefs.enabled,
             voiceWords: this.model.settings.voiceWords ?? [],
             voiceScope: this.model.view.id,
+            flightFrom: this.model.composer.draftFor(this.model.view.id).edit === undefined && this.placeholder().length === 0 ? earlierTurns(this.model.view) + this.model.view.turns.length : -1,
             motion: voicePrefs.effectiveMotion(this.model.motion),
             away: this.model.away,
             onToast: (message: string) => this.model.showToast(message),
@@ -584,16 +586,16 @@ export struct ChatPage {
         } else if (row.kind === 'held' && row.turn !== undefined) {
           ListItem() {
             if (row.turn.role === 'user') {
-              UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread })
+              UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread, turnIndex: row.turnAt, sessionId: this.model.view?.id ?? '' })
             } else {
-              AcpRow({ spec: this.heldRow() })
+              AcpRow({ spec: this.heldRow() }).opacity(voiceFlight.agentOpacity(this.model.view?.id ?? '', row.turnAt)).animation({ duration: voiceFlight.agentRevealMs(this.model.view?.id ?? '', row.turnAt), curve: Curve.EaseOut })
             }
           }
           .constraintSize({ maxWidth: Metrics.contentW })
           .width('100%')
         } else if (row.kind === 'user' && row.turn !== undefined) {
           ListItem() {
-            UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread })
+            UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread, turnIndex: row.turnAt, sessionId: this.model.view?.id ?? '' })
               .bindContextMenu(this.promptMenu(row.turnAt, row.turn), ResponseType.LongPress)
           }
           .constraintSize({ maxWidth: Metrics.contentW })

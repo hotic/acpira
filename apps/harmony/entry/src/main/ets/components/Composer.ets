@@ -8,13 +8,14 @@ import { ComposerControls } from '../logic/ModelCatalog';
 import { ModelChoices } from '../logic/ModelChoices';
 import { modeIcon, modeName } from '../logic/Modes';
 import { MentionPersona, PromptEdit, SigilSpan, SlashCommands } from '../logic/SlashCommands';
-import { leadIn } from '../logic/VoiceLogic';
+import { insertDictated } from '../logic/VoiceLogic';
 import { AttachSource, ComposerDraft, FileSearch, Goo } from '../store/Composing';
 import { attachmentsTooBig, pickFiles, pickPhotos, takePhoto } from '../store/AttachPickers';
 import { dictationFailureText } from '../store/Dictation';
 import { offlineModels } from '../store/OfflineModels';
 import { t } from '../store/L10n';
 import { VoiceDraft, VoiceEnd, VoicePhase } from '../store/VoiceDraft';
+import { FlightRect, voiceFlight } from '../store/VoiceFlight';
 import { AgentMark, Lucide } from './Glyphs';
 import { CardButton, ContextRing, FastGlyph, SendButton } from './composer/ComposerBits';
 import { PhotoAttachmentPicker, PhotoPickerSession } from './composer/PhotoAttachmentPicker';
@@ -62,6 +63,8 @@ export struct Composer {
   @Param voiceInput: boolean = true;
   @Param voiceWords: string[] = [];
   @Param voiceScope: string = '';
+  /** Next turn index for voice flight landing match; -1 disables flight (edit or plan revision) */
+  @Param flightFrom: number = 0;
   @Param motion: boolean = true;
   @Param away: boolean = false;
   @Event onToast: ((message: string) => void) | undefined = undefined;
@@ -91,6 +94,9 @@ export struct Composer {
   /** The text as the field last wrote it; any other change puts the caret at the end */
   private typed: string = '';
   private lastTakenId: number = 0;
+  private voiceStart: number = -1;
+  private voiceEnd: number = -1;
+  private voiceRect: FlightRect | undefined = undefined;
 
   aboutToAppear(): void {
     this.card = this.popup === 'focus' || this.popup === 'edit';
@@ -119,6 +125,7 @@ export struct Composer {
     this.goo.source = undefined;
     this.fullEditor = false;
     this.photos = undefined;
+    this.voiceStart = -1; this.voiceEnd = -1;
     this.voice.drop(true);
     clearTimeout(this.mentionTimer);
     this.files?.close();
@@ -128,15 +135,14 @@ export struct Composer {
   onScopeChange(): void {
     // Switching sessions immediately cancels any active or dropping dictation so partial words can never cross chats.
     if (this.voice.on || this.voice.phase === VoicePhase.Dropping) {
+      this.voiceStart = -1; this.voiceEnd = -1;
       this.voice.drop(true);
     }
   }
 
   @Monitor('voiceInput')
   onVoiceToggle(): void {
-    if (!this.voiceInput && this.voice.on) {
-      this.voice.drop();
-    }
+    if (!this.voiceInput && this.voice.on) this.voice.drop();
   }
 
   @Monitor('motion')
@@ -147,33 +153,39 @@ export struct Composer {
   @Monitor('away')
   onAwayChange(): void {
     // App backgrounded mid-dictation: stop listening and keep words in the draft field instead of auto-sending.
-    if (this.away && this.voice.on) {
-      this.voice.finish(VoiceEnd.Edit);
-    }
+    if (this.away && this.voice.on) this.voice.finish(VoiceEnd.Edit);
   }
 
   @Monitor('voice.taken')
   onVoiceTaken(): void {
     const taken = this.voice.taken;
-    if (taken === undefined || taken.id === this.lastTakenId) {
-      return;
-    }
+    if (taken === undefined || taken.id === this.lastTakenId) return;
     this.lastTakenId = taken.id;
-    if (taken.scope !== this.voiceScope || this.watching || this.locked) {
-      return;
-    }
+    const len = this.d().text.length;
+    const start = this.voiceStart >= 0 ? this.voiceStart : len;
+    const end = this.voiceEnd >= 0 ? this.voiceEnd : len;
+    this.voiceStart = -1; this.voiceEnd = -1;
+    if (taken.scope !== this.voiceScope || this.watching || this.locked) return;
+    const merged = insertDictated(this.d().text, start, end, taken.text);
     if (taken.end === VoiceEnd.Send) {
-      this.onSend(taken.text, []);
-      return;
+      if (draftBytes(merged.text, this.d().staged) <= MESSAGE_BYTES) {
+        const staged = this.d().staged;
+        const isNew = this.voiceScope === '__new__';
+        if (this.voiceRect !== undefined && !this.running && !this.filled() && (isNew || this.flightFrom >= 0)) {
+          voiceFlight.launch(merged.text, this.flightFrom, this.voiceScope, isNew, this.voiceRect, this.motion);
+        }
+        this.voiceRect = undefined;
+        this.typed = ''; this.d().text = ''; this.d().staged = [];
+        this.onSend(merged.text, staged);
+        return;
+      }
+      this.toast(attachmentsTooBig());
     }
-    const next = this.d().text + leadIn(this.d().text, taken.text);
-    this.typed = next;
-    this.d().text = next;
-    this.selStart = next.length;
-    this.selEnd = next.length;
+    this.typed = merged.text; this.d().text = merged.text;
+    this.selStart = merged.caret; this.selEnd = merged.caret;
     if (!this.away) {
       this.focusField();
-      setTimeout(() => this.controller.caretPosition(next.length), 0);
+      setTimeout(() => this.controller.caretPosition(merged.caret), 0);
     }
   }
 
@@ -200,8 +212,8 @@ export struct Composer {
     return offlineModels.usable && this.voiceInput && !this.watching && !this.locked;
   }
 
-  private voiceBesideStop(): boolean {
-    return this.voiceEnabled() && this.running && !this.filled();
+  private voiceBeside(): boolean {
+    return this.voiceEnabled() && (this.running || this.filled());
   }
 
   private voiceSlot(): boolean {
@@ -220,6 +232,9 @@ export struct Composer {
     if (!this.voiceEnabled() || this.voice.on) {
       return;
     }
+    const len = this.d().text.length;
+    this.voiceStart = this.selStart >= 0 && this.selEnd >= 0 ? Math.min(this.selStart, this.selEnd) : len;
+    this.voiceEnd = this.selStart >= 0 && this.selEnd >= 0 ? Math.max(this.selStart, this.selEnd) : len;
     this.goo.close();
     this.card = false;
     try {
@@ -496,7 +511,8 @@ export struct Composer {
           room: this.voiceBubbleRoom(),
           motion: this.motion,
           instant: this.popup === 'voice' || this.popup === 'voice.hold',
-          onEdit: () => this.voice.finish(VoiceEnd.Edit)
+          onEdit: () => this.voice.finish(VoiceEnd.Edit),
+          onBubbleBounds: (x: number, y: number, w: number, h: number) => { this.voiceRect = { x: x, y: y, w: w, h: h }; }
         })
           .margin({ bottom: Cmp.gooGap - Cmp.s1_5 })
       }
@@ -514,8 +530,8 @@ export struct Composer {
       }
       Stack({ alignContent: Alignment.BottomStart }) {
         Column() {
-          // Staged attachments ride inside the card over the text; anything staged keeps the card open
-          if (!this.inlineBar() && this.d().staged.length > 0) {
+          // Staged attachments ride inside the card over the text; hidden while recording so the bar stays compact
+          if (!this.voice.on && !this.inlineBar() && this.d().staged.length > 0) {
             StagedStrip({ draft: this.d(), popup: this.popup })
               .padding({ left: Cmp.s3 + Metrics.s1, top: Metrics.s1 })
               .onAreaChange((_: Area, now: Area) => {
@@ -532,7 +548,7 @@ export struct Composer {
         .blur(this.goo.open !== undefined && this.expanded() ? Metrics.s1 : 0)
         .hitTestBehavior(this.voice.on ? HitTestMode.None : HitTestMode.Default)
         .animation({ duration: this.motion ? Cmp.quickMs : 0 })
-        if (this.inlineBar() && this.d().staged.length > 0) {
+        if (!this.voice.on && this.inlineBar() && this.d().staged.length > 0) {
           StagedStrip({ draft: this.d(), popup: this.popup, tileSide: Cmp.bar - Metrics.s2 })
             .width(Cmp.stagedTile * 2)
             .position({ left: this.leadingControls() + Metrics.s1, top: Metrics.s1 })
@@ -561,7 +577,11 @@ export struct Composer {
             this.goo.chipTop = now.globalPosition.y as number;
           })
           // ArkUI hit-tests the custom component wrapper separately from its inner Row.
-          RecorderFace({ draft: this.voice, motion: this.motion, onCancel: () => this.voice.drop() })
+          RecorderFace({
+            draft: this.voice, motion: this.motion,
+            onCancel: () => { this.voiceStart = -1; this.voiceEnd = -1; this.voice.drop(); },
+            onStop: () => this.voice.finish(VoiceEnd.Edit)
+          })
             .hitTestBehavior(this.voice.on ? HitTestMode.Default : HitTestMode.None)
             .accessibilityLevel(this.voice.on ? 'auto' : 'no-hide-descendants')
           Row() {
@@ -573,8 +593,8 @@ export struct Composer {
                   onCompact: () => this.onCompact()
                 })
               }
-              if (this.voiceBesideStop()) {
-                WaveButton({ tag: 'composer.voiceBesideStop', onTap: () => this.startVoice() })
+              if (this.voiceBeside()) {
+                WaveButton({ tag: 'composer.voiceBeside', onTap: () => this.startVoice() })
               }
             }
             VoiceSendSlot({
@@ -712,7 +732,7 @@ export struct Composer {
   /** The field's top inset: the text centred in the bar, or below the staged strip */
   private fieldTop(): number {
     if (this.inlineBar()) return Metrics.s1;
-    return this.d().staged.length > 0 ? Metrics.s2 : (Cmp.bar - Cmp.fieldLine) / 2;
+    return (!this.voice.on && this.d().staged.length > 0) ? Metrics.s2 : (Cmp.bar - Cmp.fieldLine) / 2;
   }
 
   private offersExpand(): boolean {
@@ -725,7 +745,7 @@ export struct Composer {
   }
 
   private trailingControls(): number {
-    return Cmp.bar * (this.voiceBesideStop() ? 2 : 1) + Metrics.s1 + (this.usage !== undefined && this.usage.size > 0 ? Cmp.ctlSm : 0);
+    return Cmp.bar * (this.voiceBeside() && !this.voice.on ? 2 : 1) + Metrics.s1 + (this.usage !== undefined && this.usage.size > 0 ? Cmp.ctlSm : 0);
   }
 
   private padStart(): number {
@@ -939,7 +959,7 @@ export struct Composer {
         })
         .onPaste((value: string, event: PasteEvent) => this.paste(value, event))
       Row() {
-        if (this.inlineBar() && this.d().staged.length > 0) {
+        if (!this.voice.on && this.inlineBar() && this.d().staged.length > 0) {
           StagedStrip({ draft: this.d(), tileSide: Cmp.bar - Metrics.s2 })
             .layoutWeight(1)
         } else {

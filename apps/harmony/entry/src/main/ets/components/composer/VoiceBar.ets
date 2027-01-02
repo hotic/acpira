@@ -7,10 +7,11 @@ import { Lucide } from '../Glyphs';
 import { SendButton } from './ComposerBits';
 
 // Voice input UI in the composer's bar (apps/ios Chat/VoiceBar.swift).
-// An empty field's trailing slot shows a five-bar waveform; typing turns it into send. Tapping the waveform turns the
-// bar into the recorder (×, live loudness wave, elapsed clock, send). Recognized words appear in a floating bubble over
-// the bar: existing words stay mounted by stable id and glide smoothly without overshoot or replaying; only newly
-// appended tail words rise gently from below, starting invisible on frame 0 so they never flash and drop.
+// An empty idle field's trailing slot shows a five-bar waveform; with a draft, attachments or a running turn it stands
+// beside send/stop. Tapping the waveform turns the bar into the recorder (×, live loudness wave, elapsed clock, stop ■
+// to keep text in the field, send). Recognized words appear in a floating bubble over the bar: existing words stay
+// mounted by stable id and glide smoothly without overshoot or replaying; only newly appended tail words rise gently
+// from below, starting invisible on frame 0 so they never flash and drop.
 
 const WAVE_BARS: number[] = [0.34, 0.66, 1.0, 0.66, 0.34];
 const STATIC_WAVE_BARS: number = 20;
@@ -234,12 +235,13 @@ struct LiveWave {
   }
 }
 
-/** Recorder overlay inside the composer bar: cancel button, live wave and elapsed clock. */
+/** Recorder overlay inside the composer bar: cancel button, live wave, elapsed clock and stop button. */
 @ComponentV2
 export struct RecorderFace {
   @Require @Param draft: VoiceDraft;
   @Param motion: boolean = true;
   @Event onCancel: () => void = () => {};
+  @Event onStop: () => void = () => {};
   @Local clock: number = Date.now();
   private timer: number = -1;
 
@@ -295,17 +297,40 @@ export struct RecorderFace {
         .layoutWeight(1)
         .accessibilityText(this.statusLabel())
 
-      Text(formatElapsed(this.draft.seconds(this.clock)))
-        .id('voice.timer')
-        .fontSize(Type.text3)
-        .fontFeature('"tnum" on')
-        .fontColor($r('app.color.cmp_fg2'))
-        .maxLines(1)
+      Row() {
+        Text(formatElapsed(this.draft.seconds(this.clock)))
+          .id('voice.timer')
+          .fontSize(Type.text3)
+          .fontFeature('"tnum" on')
+          .fontColor($r('app.color.cmp_fg2'))
+          .maxLines(1)
+        Stack() {
+          Column()
+            .width(Cmp.barIcon / 2)
+            .height(Cmp.barIcon / 2)
+            .borderRadius(Cmp.s0_5)
+            .backgroundColor($r('app.color.cmp_fg2'))
+            .opacity(this.draft.phase === VoicePhase.Ending ? 0.4 : 1)
+        }
+        .id('voice.stop')
+        .width(Cmp.bar)
+        .height(Cmp.bar)
+        .borderRadius(Cmp.bar / 2)
+        .accessibilityText(t('voice.stop'))
+        .scale({ x: this.draft.on ? 1 : 0.72, y: this.draft.on ? 1 : 0.72 })
+        .animation({ duration: this.motion ? VoiceMetrics.openMs : 0, curve: Curve.Friction })
+        .enabled(this.draft.on && this.draft.phase !== VoicePhase.Ending)
+        .onClick(() => {
+          if (this.draft.on && this.draft.phase !== VoicePhase.Ending) {
+            this.onStop();
+          }
+        })
+      }
     }
     .id('voice.recorder')
     .width('100%')
     .height(Cmp.bar)
-    .padding({ right: Cmp.bar + Metrics.s1 })
+    .padding({ right: Cmp.bar })
     .opacity(this.draft.on ? 1 : 0)
     .animation({
       duration: this.motion ? (this.draft.on ? VoiceMetrics.turnInMs : VoiceMetrics.turnOutMs) : 0,
@@ -387,6 +412,7 @@ export struct VoiceBubbleView {
   /** Previewer snapshots skip entrance delays so words render at full opacity immediately. */
   @Param instant: boolean = false;
   @Event onEdit: () => void = () => {};
+  @Event onBubbleBounds: (x: number, y: number, w: number, h: number) => void = () => {};
   @Local hostWidth: number = 0;
 
   private widthCache: Map<string, number> = new Map<string, number>();
@@ -475,6 +501,13 @@ export struct VoiceBubbleView {
         .accessibilityText(this.draft.said)
         .accessibilityDescription(t('mobile.voice.edit'))
         .hitTestBehavior(this.draft.on ? HitTestMode.Default : HitTestMode.None)
+        .onAreaChange((_: Area, now: Area) => {
+          const w = Number(now.width);
+          const h = Number(now.height);
+          if (w > 0 && h > 0) {
+            this.onBubbleBounds(Number(now.globalPosition.x), Number(now.globalPosition.y), w, h);
+          }
+        })
         .onClick(() => {
           if (this.draft.on) {
             this.onEdit();

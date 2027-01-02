@@ -7,6 +7,7 @@ import { t } from '../store/L10n';
 import { Lucide } from './Glyphs';
 import { SessionAttachmentPill, TextAttachmentChip } from './composer/Staged';
 import { parseSessionLink } from '../logic/SessionLinks';
+import { voiceFlight } from '../store/VoiceFlight';
 
 // The sent prompt (apps/ios Transcript/Cards.swift UserMessageCard + TurnAttachments, apps/android ui/Transcript.kt
 // UserBubble, MediaViews.kt TurnAttachments): a right-aligned bubble on the bubble fill that always leaves `bubbleInset`
@@ -218,6 +219,9 @@ export struct Bubble {
   @Param commands: string[] = [];
   /** The personas the agent can summon */
   @Param summons: string[] = [];
+  /** Turn index and session id for matching an in-flight voice bubble landing */
+  @Param turnIndex: number = -1;
+  @Param sessionId: string = '';
 
   private hasAttachments(): boolean {
     return this.attachments.length > 0;
@@ -264,6 +268,15 @@ export struct Bubble {
         })
         .backgroundColor($r('app.color.bubble_bg'))
         .borderRadius(Metrics.rBubble)
+        .opacity(voiceFlight.carries(this.sessionId, this.text, this.turnIndex) ? 0 : 1)
+        .onAreaChange((_: Area, now: Area) => {
+          if (voiceFlight.tracks(this.sessionId, this.text, this.turnIndex)) {
+            voiceFlight.reportTarget({
+              x: Number(now.globalPosition.x), y: Number(now.globalPosition.y),
+              w: Number(now.width), h: Number(now.height)
+            });
+          }
+        })
       }
       .alignItems(HorizontalAlign.End)
       .padding({ left: Metrics.bubbleInset })
