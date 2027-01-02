@@ -31,7 +31,7 @@ const BOARD_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const CHILD_LOG_TAIL_BYTES: u64 = 256 * 1024;
 /// Tail window read from the session's own `transcript.jsonl` for the latest step's model: one step's line holds its
 /// whole reply and thinking
-const ROOT_LOG_TAIL_BYTES: u64 = 256 * 1024;
+pub(super) const ROOT_LOG_TAIL_BYTES: u64 = 256 * 1024;
 /// Maximum recent board posts retained in memory to enrich root `read_board` rows
 const BOARD_HISTORY_MAX: usize = 512;
 
@@ -655,7 +655,7 @@ impl AntigravityMetaCursor {
 }
 
 /// The last `max` bytes of a log, from its first whole line
-fn read_tail(path: &Path, max: u64) -> Option<String> {
+pub(super) fn read_tail(path: &Path, max: u64) -> Option<String> {
   let meta = std::fs::metadata(path).ok()?;
   if !meta.is_file() || meta.len() == 0 {
     return None;

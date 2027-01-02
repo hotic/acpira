@@ -1137,6 +1137,10 @@ pub(crate) mod test_support {
   use crate::acp::transport::process::ClientHandlers;
 
   pub(crate) fn make_session(record: serde_json::Value) -> (tempfile::TempDir, Arc<AcpSession>) {
+    make_session_with(record, Arc::new(InertPolicy))
+  }
+
+  pub(crate) fn make_session_with(record: serde_json::Value, policy: Arc<dyn SessionPolicy>) -> (tempfile::TempDir, Arc<AcpSession>) {
     let dir = tempfile::tempdir().unwrap();
     let store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_| {}), None);
     let deps = SessionDeps {
@@ -1146,7 +1150,7 @@ pub(crate) mod test_support {
       blobs: store,
       notify: None,
       accounts: None,
-      policy: Arc::new(InertPolicy),
+      policy,
       pool: None,
       host_mcp: None,
       shared_mcp: None,
