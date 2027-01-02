@@ -123,6 +123,8 @@ val LocalProcessPrefs = androidx.compose.runtime.compositionLocalOf { cc.hotic.a
 fun UserBubble(
   turn: UserTurn,
   pending: Boolean = false,
+  turnIndex: Int? = null,
+  sessionId: String? = null,
   onToast: ((String) -> Unit)? = null,
   onEdit: (() -> Unit)? = null,
   onGoal: (() -> Unit)? = null,
@@ -142,6 +144,9 @@ fun UserBubble(
   val names = LocalPromptMarks.current.let { m -> m.copy(commands = m.commands + listOfNotNull(turn.command)) }
   val bounds = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
   val hasMenu = onEdit != null || (hasText && onToast != null)
+  val flight = LocalVoiceFlight.current
+  val tracking = flight.tracks(sessionId, shown, turnIndex)
+  val flying = flight.carries(sessionId, shown, turnIndex)
   Box(
     Modifier.fillMaxWidth().padding(start = Metrics.bubbleInset, end = Metrics.pad).alpha(if (pending) 0.55f else 1f),
     contentAlignment = Alignment.CenterEnd,
@@ -149,6 +154,8 @@ fun UserBubble(
     Box {
       Column(
         Modifier
+          .alpha(if (flying) 0f else 1f)
+          .then(if (tracking) Modifier.onGloballyPositioned { flight.reportTarget(it.boundsInRoot()) } else Modifier)
           .background(Palette.bubbleBg, RoundedCornerShape(Metrics.rBubble))
           .then(if (!hasMenu || selecting) Modifier else Modifier.pointerInput(hasMenu, selecting) {
             detectTapGestures(onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menu = true })

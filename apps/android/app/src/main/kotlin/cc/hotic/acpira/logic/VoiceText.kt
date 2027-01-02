@@ -83,6 +83,23 @@ class DictationText {
       return " $text"
     }
 
+    /** Inserts dictated [spoken] into [draft] across [start]..[end], keeping CJK/Latin spacing and punctuation intact */
+    fun insert(draft: String, start: Int, end: Int, spoken: String): PromptEdit {
+      val s = start.coerceIn(0, draft.length)
+      val e = end.coerceIn(s, draft.length)
+      val before = draft.substring(0, s)
+      val after = draft.substring(e)
+      val piece = leadIn(before, spoken)
+      val trail = if (after.isNotEmpty() && piece.isNotEmpty()) {
+        val last = Character.codePointBefore(piece, piece.length)
+        val first = Character.codePointAt(after, 0)
+        if (!Character.isWhitespace(last) && !Character.isWhitespace(first) &&
+          !isTrailingPunct(first) && !isUnspaced(last) && !isUnspaced(first)
+        ) " " else ""
+      } else ""
+      return PromptEdit(before + piece + trail + after, s + piece.length)
+    }
+
     /** Maps Android `RecognitionListener.onRmsChanged` dB value onto a 0..1 loudness level */
     fun rmsToLevel(rmsdB: Float): Float {
       if (!rmsdB.isFinite()) return 0f

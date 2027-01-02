@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,9 +48,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -79,10 +83,11 @@ import kotlin.math.ceil
 import kotlin.math.max
 
 // Voice input UI in the composer bar and its live speech bubble (apps/ios Chat/VoiceBar.swift).
-// An empty composer bar shows a five-bar waveform in the trailing slot; tapping it turns the bar into the recorder
-// (cancel ×, scrolling live loudness wave, elapsed timer, send). Recognized words appear in a right-aligned bubble
-// over the bar: existing words keep stable ids and glide smoothly when siblings shift, mid-sentence insertions fade in
-// place, and only newly spoken tail words rise monotonically without overshoot or frame-0 flash.
+// An empty idle composer bar shows a five-bar waveform in the trailing slot; with a draft, attachments or a running
+// turn it stands beside send/stop. Tapping it turns the bar into the recorder (cancel ×, scrolling live loudness wave,
+// elapsed timer, stop ■ to keep text in the field, send). Recognized words appear in a right-aligned bubble over the
+// bar: existing words keep stable ids and glide smoothly when siblings shift, mid-sentence insertions fade in place,
+// and only newly spoken tail words rise monotonically without overshoot or frame-0 flash.
 
 /** App-level voice settings flowed down from Root to every Composer */
 @Immutable
@@ -192,7 +197,7 @@ internal fun takeTurnsAlpha(shown: Boolean, motion: Boolean): Float {
 }
 
 /**
- * Recorder face overlaid inside the composer bar: cancel ×, live scrolling waveform, elapsed time.
+ * Recorder face overlaid inside the composer bar: cancel ×, live scrolling waveform, elapsed time, stop ■.
  * Leaves trailing room for SendButton in its fixed bottom-end slot.
  */
 @Composable
@@ -200,9 +205,11 @@ internal fun RecorderFace(
   draft: VoiceDraft,
   motion: Boolean,
   onCancel: () -> Unit,
+  onStop: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val on = draft.on
+  val ending = draft.phase == VoicePhase.Ending
   val faceAlpha = takeTurnsAlpha(on, motion)
   if (!on && faceAlpha <= SLOT_GONE) return
   val openProgress by animateFloatAsState(
@@ -211,20 +218,24 @@ internal fun RecorderFace(
     label = "recorderOpen",
   )
   var nowMs by remember(draft) { mutableLongStateOf(System.currentTimeMillis()) }
+  var heldSec by remember(draft) { mutableIntStateOf(0) }
   LaunchedEffect(draft, on) {
     while (on) {
       nowMs = System.currentTimeMillis()
       delay(TIMER_TICK_MS)
     }
   }
-  val elapsedSec = draft.seconds(nowMs).toInt()
+  val liveSec = draft.seconds(nowMs).toInt()
+  if (on) heldSec = liveSec
+  val elapsedSec = if (on) liveSec else heldSec
   val timer = "%d:%02d".format(elapsedSec / 60, elapsedSec % 60)
   val statusText = t(if (draft.phase == VoicePhase.Starting) "voice.starting" else "voice.listening")
+  val stopLabel = t("voice.stop")
   Row(
     modifier = modifier
       .fillMaxWidth()
       .height(Metrics.barCtl)
-      .padding(end = Metrics.barCtl + Metrics.s1)
+      .padding(end = Metrics.barCtl)
       .graphicsLayer { alpha = faceAlpha }
       .then(
         if (on) Modifier.semantics { stateDescription = statusText }.testTag("voice.recorder")
@@ -260,16 +271,40 @@ internal fun RecorderFace(
           scaleY = WAVE_ENTER_Y + (1f - WAVE_ENTER_Y) * openProgress
         },
     )
-    Text(
-      text = timer,
-      color = Palette.fg2,
-      fontSize = Type.text3,
-      lineHeight = Type.text3Line,
-      maxLines = 1,
-      softWrap = false,
-      style = TextStyle(fontFeatureSettings = "tnum"),
-      modifier = Modifier.testTag("voice.timer"),
-    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        text = timer,
+        color = Palette.fg2,
+        fontSize = Type.text3,
+        lineHeight = Type.text3Line,
+        maxLines = 1,
+        softWrap = false,
+        style = TextStyle(fontFeatureSettings = "tnum"),
+        modifier = Modifier.testTag("voice.timer"),
+      )
+      Box(
+        Modifier
+          .size(Metrics.barCtl)
+          .clip(CircleShape)
+          .then(if (on && !ending) Modifier.clickable(role = Role.Button, onClick = onStop) else Modifier)
+          .graphicsLayer {
+            val s = CANCEL_SCALE_FROM + (1f - CANCEL_SCALE_FROM) * openProgress
+            scaleX = s
+            scaleY = s
+          }
+          .then(
+            if (on) Modifier.semantics { contentDescription = stopLabel }.testTag("voice.stop")
+            else Modifier.clearAndSetSemantics {},
+          ),
+        contentAlignment = Alignment.Center,
+      ) {
+        Box(
+          Modifier
+            .size(Metrics.barIcon / 2)
+            .background(Palette.fg2.copy(alpha = if (ending) STOP_ENDING_ALPHA else 1f), RoundedCornerShape(Metrics.s0_5)),
+        )
+      }
+    }
   }
 }
 
@@ -380,6 +415,7 @@ internal fun VoiceBubbleOverlay(
   draft: VoiceDraft,
   motion: Boolean,
   compact: Boolean,
+  onBounds: (Rect) -> Unit = {},
 ) {
   if (draft.phase == VoicePhase.Off || draft.words.isEmpty()) return
   val density = LocalDensity.current
@@ -455,6 +491,10 @@ internal fun VoiceBubbleOverlay(
           width = with(density) { animW.value.toDp() },
           height = with(density) { animH.value.toDp() },
         )
+        .onGloballyPositioned { coords ->
+          val bounds = coords.boundsInRoot()
+          if (bounds.width > 0f && bounds.height > 0f) onBounds(bounds)
+        }
         .clip(shape)
         .then(
           if (draft.on) {
@@ -629,3 +669,4 @@ private const val BUBBLE_SCALE_FROM = 0.94f
 private const val LINE_EPSILON_PX = 1f
 private const val TIMER_TICK_MS = 250L
 private const val REDUCED_WAVE_TICK_MS = 150L
+private const val STOP_ENDING_ALPHA = 0.4f

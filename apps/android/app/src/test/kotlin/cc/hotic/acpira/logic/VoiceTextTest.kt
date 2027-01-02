@@ -2,7 +2,10 @@ package cc.hotic.acpira.logic
 
 import androidx.compose.animation.core.TargetBasedAnimation
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.ui.geometry.Rect
 import cc.hotic.acpira.design.VoiceMotion
+import cc.hotic.acpira.ui.VoiceFlight
+import cc.hotic.acpira.ui.VoiceFlightPrompt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
@@ -61,6 +64,13 @@ class VoiceTextTest {
     assertEquals("帮我看一下", DictationText.combinePartial("帮我看一下", "看一下"))
     assertEquals("hello", DictationText.combinePartial("", "hello"))
     assertEquals("hello", DictationText.combinePartial("hello", null))
+  }
+
+  @Test fun insertAtCaretPreservesSpacingAndSelectionReplacement() {
+    assertEquals(PromptEdit("帮我看看登录页的这个问题", 8), DictationText.insert("帮我看看这个问题", 4, 4, "登录页的"))
+    assertEquals(PromptEdit("fix the bug", 7), DictationText.insert("fix bug", 4, 4, "the"))
+    assertEquals(PromptEdit("hello there, world", 11), DictationText.insert("hello, world", 5, 5, "there"))
+    assertEquals(PromptEdit("把新的改掉", 3), DictationText.insert("把旧的改掉", 1, 3, "新的"))
   }
 
   @Test fun rmsToLevelClampsAndNormalizes() {
@@ -258,6 +268,35 @@ class VoiceTextTest {
     // “很好” must have vacated the two slots where “不是” becomes visible.
     val visible = (0L..opacity.durationNanos step 1_000_000L).first { opacity.getValueFromNanos(it) >= 0.05f }
     assertTrue(travel.getValueFromNanos(visible) > 0.95f)
+  }
+
+  @Test fun voiceFlightMatchesExistingAndNewSessionTargets() {
+    val flight = VoiceFlight()
+    val start = Rect(40f, 700f, 340f, 780f)
+    flight.launch(VoiceFlightPrompt("Go on", fromIndex = 4, sessionId = "s1"), start = start, motion = true)
+    assertTrue(flight.carries("s1", "Go on", 4))
+    assertFalse(flight.carries("s1", "Go on", 2))
+    assertFalse(flight.carries("s2", "Go on", 4))
+    assertFalse(flight.carries("s1", "Go on", null))
+    assertTrue(flight.holdsAgent("s1", 5))
+    assertFalse(flight.holdsAgent("s1", 3))
+    assertFalse(flight.holdsAgent("s2", 5))
+
+    // New-session flight matches only turn 0 of the incoming chat and holds turn 1+ until landed
+    flight.launch(VoiceFlightPrompt("First spoken prompt", fromIndex = 0, sessionId = null), start = start, motion = true)
+    assertTrue(flight.carries("chat-new", "First spoken prompt", 0))
+    assertFalse(flight.carries("chat-new", "First spoken prompt", 1))
+    assertTrue(flight.holdsAgent("chat-new", 1))
+    assertFalse(flight.holdsAgent("chat-new", 0))
+
+    flight.reportTarget(Rect(40f, 120f, 340f, 200f))
+    assertNotNull(flight.target)
+    flight.revealCard()
+    assertTrue(flight.tracks("chat-new", "First spoken prompt", 0))
+    assertFalse(flight.carries("chat-new", "First spoken prompt", 0))
+    assertFalse(flight.holdsAgent("chat-new", 1))
+    flight.cancel()
+    assertFalse(flight.tracks("chat-new", "First spoken prompt", 0))
   }
 
   private class RecordingEngine : DictationEngine {

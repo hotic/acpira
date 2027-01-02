@@ -565,6 +565,9 @@ fun ChatScreen(model: AppModel, id: String) {
           syncing = model.syncing(id),
           sessionKey = id,
           voicePopup = model.voicePopup,
+          canFlyVoice = edit == null && !revising,
+          flightSessionId = id,
+          flightFromIndex = before + (view?.turns?.size ?: 0),
         )
       }
       }
@@ -678,7 +681,7 @@ fun ChatScreen(model: AppModel, id: String) {
               // Summoned agents' wake continues the reply above a row gap under it (Shell.tsx switchedAway)
               Column(Modifier.pullUp(if (wake) Metrics.msgGap - Metrics.gap else 0.dp), verticalArrangement = Arrangement.spacedBy(Metrics.msgGap)) {
                 UserBubble(
-                  turn, onToast = turnActions.toast,
+                  turn, turnIndex = at, sessionId = id, onToast = turnActions.toast,
                   onEdit = if (editable) ({ handlers.editPrompt(at) }) else null,
                   onGoal = if (index == goalPrompt) ({ handlers.goal(GoalAction.set, turn.text.trim()) }) else null,
                 )
@@ -718,7 +721,7 @@ fun ChatScreen(model: AppModel, id: String) {
                 }
                 else -> Metrics.msgGap - Metrics.gap
               }
-              Box(Modifier.pullUp(pull)) {
+              VoiceAgentHold(LocalVoiceFlight.current, id, at, model.motion, Modifier.pullUp(pull)) {
                 AgentMessage(
                   turn = turn,
                   running = turnRunning,

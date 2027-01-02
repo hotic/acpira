@@ -97,6 +97,8 @@ fun Root(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel? = null) {
     androidx.compose.ui.platform.LocalUriHandler provides rememberLinkHandler(model),
     // The list's bottom bar and a composer handed over as one bar across a push or pop (ui/BarHandoff.kt)
     LocalBarHandoff provides remember { BarHandoff() },
+    // Sent voice bubbles flying from the composer into the thread, including across NewSession -> Chat
+    LocalVoiceFlight provides remember { VoiceFlight() },
   ) { Stack(model, pairing) }
 }
 
@@ -114,6 +116,7 @@ private fun Stack(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?)
       PhoneStack(model, pairing)
       BarHandoffLayer(model)
     }
+    VoiceFlightLayer(LocalVoiceFlight.current, model.motion)
     // The add-computer sheet, also for an `acpira://pair/…` link opened from outside; the first-run flow pairs in place
     if (pairing != null && pairing.addOpen && !pairing.onboarding) PairSheet(pairing)
     // The engine's and the app's own notices, over every screen

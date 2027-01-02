@@ -88,6 +88,8 @@ class VoiceDraft(
   val samples = ArrayDeque<VoiceSample>()
 
   var motion: Boolean = true
+  /** Optional synchronous handoff invoked in the same frame visuals clear, avoiding a 1-frame bubble gap before flight */
+  var onTake: ((VoiceTaken) -> Unit)? = null
   private var endAction: VoiceEnd = VoiceEnd.Edit
   private var nextWordId: Int = 0
   private var nextTakenId: Long = 0L
@@ -207,8 +209,14 @@ class VoiceDraft(
       clearVisuals()
       return
     }
-    taken = VoiceTaken(++nextTakenId, sessionKey, text, endAction)
+    val result = VoiceTaken(++nextTakenId, sessionKey, text, endAction)
+    val handler = onTake
     clearVisuals()
+    if (handler != null) {
+      handler(result)
+    } else {
+      taken = result
+    }
   }
 
   private fun clearVisuals() {

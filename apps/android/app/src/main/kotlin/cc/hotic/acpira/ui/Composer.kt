@@ -74,6 +74,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -248,6 +249,14 @@ fun Composer(
   sessionKey: Any = Unit,
   /** Launch popup (`voice`, `voice.edit`, `voice.hold`, `voice.correct`) for scripted UI verification */
   voicePopup: String? = null,
+  /** Whether a pure voice send flies its bubble into the thread (false when editing a prompt or revising a plan) */
+  canFlyVoice: Boolean = true,
+  /** True on NewSessionScreen: bubble flies across the screen swap onto turn 0 of the newly created chat */
+  isNewSession: Boolean = false,
+  /** Session id for an existing chat's flight landing match */
+  flightSessionId: String? = null,
+  /** Next turn index in the live session for landing match */
+  flightFromIndex: Int = 0,
 ) {
   val context = LocalContext.current
   val haptics = LocalHapticFeedback.current
@@ -289,9 +298,18 @@ fun Composer(
   val latestVoiceSettings by rememberUpdatedState(voiceSettings)
   val latestPersonas by rememberUpdatedState(assist.personas)
   val latestSessionKey by rememberUpdatedState(sessionKey)
+  val latestRunning by rememberUpdatedState(running)
+  val latestMotion by rememberUpdatedState(motion)
+  val latestCanFly by rememberUpdatedState(canFlyVoice)
+  val latestFlightFrom by rememberUpdatedState(flightFromIndex)
+  val latestFlightSession by rememberUpdatedState(flightSessionId)
+  val voiceFlight = LocalVoiceFlight.current
+  var voiceInsertRange by remember(sessionKey) { mutableStateOf<TextRange?>(null) }
+  var voiceBubbleBounds by remember(sessionKey) { mutableStateOf<Rect?>(null) }
 
   fun beginVoice() {
     if (latestWatch != null || voice.on) return
+    voiceInsertRange = prompt.selection
     goo.close()
     fullEditor = false
     focusManager.clearFocus(force = true)
@@ -320,6 +338,7 @@ fun Composer(
 
   BackHandler(enabled = recording) {
     haptics.play(Haptic.Stop)
+    voiceInsertRange = null
     voice.drop(voiceScope)
   }
   DisposableEffect(voice) {
@@ -335,34 +354,63 @@ fun Composer(
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
-  LaunchedEffect(voice, voice.taken) {
-    val taken = voice.taken ?: return@LaunchedEffect
-    voice.consumeTaken(taken.id)
-    if (taken.sessionKey != latestSessionKey || latestWatch != null) return@LaunchedEffect
+  fun handleTaken(taken: cc.hotic.acpira.logic.VoiceTaken) {
+    val range = voiceInsertRange
+    voiceInsertRange = null
+    if (taken.sessionKey != latestSessionKey || latestWatch != null) return
     val body = taken.text.trim()
-    if (body.isEmpty()) return@LaunchedEffect
+    if (body.isEmpty()) return
+    val start = range?.min ?: latestText.length
+    val end = range?.max ?: latestText.length
+    val merged = DictationText.insert(latestText, start, end, body)
+    fun applyMerged() {
+      prompt.edit {
+        replace(0, length, merged.text)
+        selection = TextRange(merged.caret.coerceIn(0, merged.text.length))
+      }
+      latestOnText(merged.text)
+    }
     when (taken.end) {
       VoiceEnd.Send -> {
         if (VideoJobs.pending(latestStaged)) {
-          latestOnText(latestText + DictationText.leadIn(latestText, body))
-        } else if (!fitsMessage(latestStaged, body)) {
-          latestOnText(latestText + DictationText.leadIn(latestText, body))
+          applyMerged()
+        } else if (!fitsMessage(latestStaged, merged.text)) {
+          applyMerged()
           latestOnToast(attachmentsTooBig())
         } else {
-          latestOnText(body)
+          val bounds = voiceBubbleBounds
+          if (latestCanFly && !latestRunning && latestText.isBlank() && latestStaged.isEmpty() && bounds != null) {
+            voiceFlight.launch(
+              prompt = VoiceFlightPrompt(
+                text = merged.text,
+                fromIndex = if (isNewSession) 0 else latestFlightFrom,
+                sessionId = if (isNewSession) null else latestFlightSession,
+              ),
+              start = bounds,
+              maxWaitMs = if (isNewSession) VoiceFlight.NEW_SESSION_WAIT_MS else VoiceFlight.EXISTING_WAIT_MS,
+              motion = latestMotion,
+            )
+          }
+          voiceBubbleBounds = null
+          latestOnText(merged.text)
           fullEditor = false
           latestOnSend()
         }
       }
       VoiceEnd.Edit -> {
-        val merged = latestText + DictationText.leadIn(latestText, body)
-        latestOnText(merged)
+        applyMerged()
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
           focus.requestFocus()
           keyboard?.show()
         }
       }
     }
+  }
+  SideEffect { voice.onTake = ::handleTaken }
+  LaunchedEffect(voice, voice.taken) {
+    val taken = voice.taken ?: return@LaunchedEffect
+    voice.consumeTaken(taken.id)
+    handleTaken(taken)
   }
   LaunchedEffect(voice, voice.failure) {
     val reason = voice.failure ?: return@LaunchedEffect
@@ -389,7 +437,7 @@ fun Composer(
   val gooScope = rememberCoroutineScope()
   SideEffect { goo.scope = gooScope; goo.motion = motion }
   // Defer building beans and polling ClipboardManager IPC until the corresponding picker actually opens
-  LaunchedEffect(watch != null) { if (watch != null) { goo.close(); fullEditor = false; voice.dropImmediate() } }
+  LaunchedEffect(watch != null) { if (watch != null) { goo.close(); fullEditor = false; voiceInsertRange = null; voice.dropImmediate() } }
   val open = goo.open
   val showModelChip = remember(choices) { hasModelBeans(choices) }
   var attachMounted by remember { mutableStateOf(false) }
@@ -416,9 +464,9 @@ fun Composer(
   val corner by animateDpAsState(if (expanded) Metrics.rComposer else Metrics.barCtl / 2, anim(), label = "corner")
   val padStart by animateDpAsState(if (expanded) Metrics.s3 + Metrics.s1 * 2 else lead + Metrics.s1, anim(), label = "start")
   val ring = usage?.takeIf { it.size > 0 }
-  val voiceBesideStop = voiceEnabled && running && !filled && !recording
+  val showVoiceBeside = voiceEnabled && (running || filled)
   val showWaveInSlot = voiceEnabled && !filled && !running && !recording
-  val trailingControls = Metrics.barCtl * (if (voiceBesideStop) 2 else 1) + Metrics.s1 + if (ring != null) Metrics.ctlSm else Metrics.s0
+  val trailingControls = Metrics.barCtl * (if (showVoiceBeside && !recording) 2 else 1) + Metrics.s1 + if (ring != null) Metrics.ctlSm else Metrics.s0
   val stripWidth = if (staged.isEmpty()) Metrics.s0 else Metrics.stagedTile * 2
   // In the card the text stops short of the expand corner's column, so its arrival never rewraps the text
   val padEnd by animateDpAsState(
@@ -437,7 +485,7 @@ fun Composer(
     suggestions = {
       if (watch == null) {
         if (!recording) Suggestions(tokens, assist, motion)
-        VoiceBubbleOverlay(voice, motion, compact = room.inline)
+        VoiceBubbleOverlay(voice, motion, compact = room.inline, onBounds = { voiceBubbleBounds = it })
       }
     },
   ) {
@@ -464,13 +512,13 @@ fun Composer(
             .blur(if (goo.open != null) Metrics.s1 else Metrics.s0)
             .then(if (recording) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
-          if (!inline && staged.isNotEmpty()) StagedStrip(staged, onStaged, Modifier.padding(start = Metrics.s3 + Metrics.s1, top = Metrics.s2).onSizeChanged { stripHeight = it.height })
+          if (!recording && !inline && staged.isNotEmpty()) StagedStrip(staged, onStaged, Modifier.padding(start = Metrics.s3 + Metrics.s1, top = Metrics.s2).onSizeChanged { stripHeight = it.height })
           // Keep the same focused field across the change of layout.
           val fieldBox = if (inline) {
             Modifier.padding(start = lead + Metrics.s2 + stripWidth, end = trailingControls + padEnd)
               .heightIn(min = Metrics.barCtl)
           } else {
-            Modifier.padding(start = padStart, end = padEnd, top = if (staged.isEmpty()) line else Metrics.s2, bottom = padBottom)
+            Modifier.padding(start = padStart, end = padEnd, top = if (recording || staged.isEmpty()) line else Metrics.s2, bottom = padBottom)
           }
           Box(Modifier.fillMaxWidth().then(fieldBox), contentAlignment = Alignment.CenterStart) {
             if (text.isEmpty()) {
@@ -495,7 +543,7 @@ fun Composer(
             )
           }
         }
-        if (inline && staged.isNotEmpty()) {
+        if (!recording && inline && staged.isNotEmpty()) {
           StagedStrip(staged, onStaged, Modifier.align(Alignment.CenterStart).padding(start = lead + Metrics.s2)
             .width(stripWidth - Metrics.s2).alpha((if (goo.open != null) GOO_RECEDE else 1f) * restAlpha), tileSide = Metrics.barCtl - Metrics.s2)
         }
@@ -529,7 +577,12 @@ fun Composer(
             motion = motion,
             onCancel = {
               haptics.play(Haptic.Stop)
+              voiceInsertRange = null
               voice.drop(voiceScope)
+            },
+            onStop = {
+              haptics.play(Haptic.Stop)
+              voice.finish(VoiceEnd.Edit)
             },
             modifier = Modifier.align(Alignment.BottomStart),
           )
@@ -547,7 +600,7 @@ fun Composer(
           Modifier.align(Alignment.BottomEnd).padding(end = inset, bottom = inset).alpha(if (goo.open != null) GOO_RECEDE else 1f),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          if (ring != null || voiceBesideStop) {
+          if (ring != null || showVoiceBeside) {
             Row(
               Modifier
                 .alpha(restAlpha)
@@ -555,7 +608,7 @@ fun Composer(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               if (ring != null) ContextRing(ring, motion, usageCard, running)
-              if (voiceBesideStop) WaveButton(enabled = !recording, onClick = ::requestVoice)
+              if (showVoiceBeside) WaveButton(enabled = !recording, onClick = ::requestVoice)
             }
           }
           // A staged video still compressing holds the draft back, and the button does not stop the turn meanwhile
